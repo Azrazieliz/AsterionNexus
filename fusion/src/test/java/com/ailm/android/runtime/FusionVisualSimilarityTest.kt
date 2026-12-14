@@ -26,4 +26,19 @@ class FusionVisualSimilarityTest {
         assertNull(FusionVisualSimilarity.score(valid,ByteArray(valid.size)))
         assertNull(FusionVisualSimilarity.score(valid,ByteArray(2)))
     }
+
+    @Test fun equalScoresAtAFrontierNeitherSkipNorRepeatIdsInEitherDirection() {
+        fun read(anchor:Int?=null,back:Boolean=false):List<Int> {
+            val cursor=anchor?.let{NexusVisualCursor("stamp","image:1",it,0.6,back,0)}
+            val page=FusionVisualSearchIndex.Window(3,cursor)
+            for(id in listOf(7,4,5,2,8,1,3,6))
+                page.offer(FusionVisualSearchIndex.Match(id,when(id){1->0.9;8->0.2;else->0.6}))
+            return page.rows().map{it.imageId}
+        }
+        assertEquals(listOf(1,2,3),read())
+        assertEquals(listOf(4,5,6),read(3))
+        assertEquals(listOf(7,8),read(6))
+        assertEquals(listOf(4,5,6),read(7,true))
+        assertEquals(listOf(1,2,3),read(4,true))
+    }
 }

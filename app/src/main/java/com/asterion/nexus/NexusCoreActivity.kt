@@ -17,15 +17,14 @@ class NexusCoreActivity : Activity() {
     private lateinit var content:LinearLayout
     private var ready=false
     private var page=0
-    private val ink=0xfff4f5f7.toInt()
-    private val muted=0xffa8b0bb.toInt()
-    private val gold=0xffd4d9e1.toInt()
-    private val background=0xff0e1013.toInt()
-    private val panel=0xff1b1e23.toInt()
+    private val ink=NexusViewRoles.TEXT
+    private val muted=NexusViewRoles.MUTED
+    private val background=NexusViewRoles.CANVAS
+    private val panel=NexusViewRoles.PANEL
     private val pages=listOf("Library","Scan","Review","Tags","AI models","Health")
     private fun dp(value:Int)=(value*resources.displayMetrics.density+0.5f).toInt()
     private fun shape()=GradientDrawable().apply {
-        setColor(panel);cornerRadius=dp(14).toFloat();setStroke(dp(1),0xff454a53.toInt())
+        setColor(panel);cornerRadius=dp(14).toFloat();setStroke(dp(1),NexusViewRoles.BORDER)
     }
     private fun text(value:String,sp:Float=14f,title:Boolean=false)=TextView(this).apply {
         text=value;textSize=sp;setTextColor(if(title)ink else muted)
@@ -35,6 +34,7 @@ class NexusCoreActivity : Activity() {
     private fun button(label:String, action:()->Unit)=text(label,15f,true).apply {
         gravity=Gravity.CENTER;minHeight=dp(52);setPadding(dp(13),dp(13),dp(13),dp(13))
         background=shape();isFocusable=true;isClickable=true;contentDescription=label
+        NexusViewRoles.action(this)
         setOnClickListener{action()}
     }
     private fun execute(label:String,op:()->String){
@@ -65,10 +65,10 @@ class NexusCoreActivity : Activity() {
             orientation=LinearLayout.VERTICAL
             setPadding(dp(20),dp(27),dp(20),dp(28))
         }
-        scroll.addView(parent);setContentView(scroll)
-        parent.addView(text("NEXUS / CORE",12f,true).apply{setTextColor(gold);letterSpacing=.15f})
-        parent.addView(text("Native runtime",29f,true),line(12))
+        scroll.addView(parent);NexusViewRoles.install(this,scroll)
+        parent.addView(text("Native runtime",23f,true),line(12))
         val select=Spinner(this).apply {
+            minimumHeight=dp(48);contentDescription="Choose native runtime section"
             adapter=ArrayAdapter(this@NexusCoreActivity,
                 android.R.layout.simple_spinner_dropdown_item,pages)
         }

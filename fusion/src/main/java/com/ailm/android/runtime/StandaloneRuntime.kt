@@ -5089,11 +5089,18 @@ object StandaloneRuntime {
         return if (ArtworkVisualPreferenceModel.valid(values)) values else emptyList()
     }
 
-    /** Nexus must reuse Core's manual artwork rating, not duplicate it. */
+    fun nexusVisualPage(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
+                        expected:NexusRatingSource?):NexusVisualPage {
+        ensureInitialized()
+        return FusionVisualSearchIndex(database.writableDatabase).page(imageId,filename,cursor,expected)
+    }
+
     fun nexusVisualSimilar(imageId: Int, limit: Int = 40): Map<String, Any> {
         ensureInitialized()
+        val index=FusionVisualSearchIndex(database.writableDatabase)
+        index.recoverCached()
         val stamp=FusionCollectionRevision.stamp(database.readableDatabase)
-        val result = FusionVisualSearchIndex(database.writableDatabase).similar(imageId,limit)
+        val result = index.similar(imageId,limit)
         val matches = result.matches.mapNotNull { match ->
             repository.searchImages(LibraryQueryOptions(imageId=match.imageId,page=1,pageSize=1))
                 .firstOrNull()?.plus("visual_score" to match.score)

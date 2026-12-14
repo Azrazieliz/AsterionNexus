@@ -548,9 +548,13 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("gallery_id", media.galleryStableId)
             put("entity_id", entityId)
             put("media_index", media.index)
-            put("url", media.url)
+            // Resume uses the selected article to refresh its official link.
+            // Neither a signed bridge URL nor extracted member's private
+            // referrer belongs in a plaintext history row.
+            val official=media.provider.equals("4KHD",true)
+            put("url",if(official&&media.kind==MediaKind.ARCHIVE)media.normalizedUrl else media.url)
             put("normalized_url", media.normalizedUrl)
-            put("referer", media.referer)
+            put("referer",if(official)media.referer.substringBefore('?') else media.referer)
             put("updated_at", System.currentTimeMillis())
         }
         val updated = writableDatabase.update(

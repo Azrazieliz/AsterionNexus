@@ -115,6 +115,10 @@ object BrowserPageFetch {
                     else->it
                 }
             }
+        val selected4khd=com.azrael.galleryflow.SelectedAlbumScope.is4khdAlbum(url) ||
+            com.azrael.galleryflow.SelectedAlbumScope.is4khdBridge(url)
+        fun stillSelected(address:String?)=!selected4khd || address!=null &&
+            com.azrael.galleryflow.SelectedAlbumScope.same4khdSelection(url,address)
         val result=AtomicReference<String?>()
         val error=AtomicReference<String?>()
         val latch=CountDownLatch(1)
@@ -308,6 +312,11 @@ object BrowserPageFetch {
                     return !allowed
                 }
                 override fun onPageFinished(v:WebView,finished:String){
+                    if(!stillSelected(finished)||!stillSelected(v.url)){
+                        error.set("4KHD opened a different article or bridge; select the original again")
+                        latch.countDown()
+                        return
+                    }
                     browserStage.set("page_finished_or_player_poll")
                     if(approvedMp4Mirror && mirrorSelectedClickAttempts<7){
                         mirrorSelectedClickAttempts++
@@ -888,31 +897,44 @@ object BrowserPageFetch {
                             // click adverts or fabricate a TeraBox URL.
                             if(publisher==='m.4khd.com' &&
                                 /^\/(?:link\/)?[A-Za-z0-9_-]{4,90}\/?$/.test(location.pathname)){
-                                const button=document.querySelector(
-                                    'a#custom_button[href]');
-                                // A button with href="#" exists before the
-                                // publisher initializes its genuine TeraBox
-                                // share. It must NOT satisfy readiness.
-                                let ready=false;
-                                try{
-                                    const destination=new URL(
-                                        button?.getAttribute('href')||'',location.href);
-                                    const h=destination.hostname.toLowerCase();
-                                    const allowed=['terabox.com','terabox.app',
-                                        'teraboxapp.com','1024tera.com',
-                                        '1024terabox.com','4funbox.com',
-                                        'nephobox.com','mirrobox.com',
-                                        'momerybox.com'];
-                                    ready=destination.protocol==='https:' &&
-                                        allowed.some(host=>h===host ||
-                                            h.endsWith('.'+host)) &&
-                                        !destination.username &&
-                                        !destination.password &&
-                                        !destination.port && !destination.hash &&
-                                        (destination.pathname.length>3 ||
-                                            destination.searchParams.has('surl'));
-                                }catch(_){}
-                                if(!ready)return '<html><head>'+
+                                const destinations=new Set();
+                                for(const button of document.querySelectorAll(
+                                    '#custom_button[href],#custom_button[data-href],'+
+                                    '#custom_button[data-url],#custom_button a[href]')){
+                                    if(button.closest('aside,nav,footer,.related,.ads,'+
+                                        '.advertisement,.recommended,[data-ad]'))continue;
+                                    for(const key of ['href','data-href','data-url']){
+                                        const raw=button.getAttribute(key);
+                                        if(!raw)continue;
+                                        try{
+                                            const destination=new URL(raw,location.href);
+                                            const h=destination.hostname.toLowerCase();
+                                            const allowed=['terabox.com','terabox.app',
+                                                'teraboxapp.com','1024tera.com',
+                                                '1024terabox.com','4funbox.com',
+                                                'nephobox.com','mirrobox.com','momerybox.com'];
+                                            const ids=destination.searchParams.getAll('surl');
+                                            const share=allowed.some(host=>h===host ||
+                                                h.endsWith('.'+host)) && (
+                                                /^\/s\/[A-Za-z0-9_-]{6,160}\/?$/.test(destination.pathname) ||
+                                                (['/wap/share/filelist','/sharing/link','/share/link']
+                                                    .includes(destination.pathname) &&
+                                                 ids.length===1 && /^[A-Za-z0-9_-]{4,160}$/.test(ids[0])));
+                                            const archive=(h==='4khd.com'||h.endsWith('.4khd.com')) &&
+                                                /\.(?:zip|rar|7z)$/i.test(destination.pathname);
+                                            if(destination.protocol==='https:' && (share||archive) &&
+                                                !destination.username && !destination.password &&
+                                                !destination.port && !destination.hash)
+                                                destinations.add(destination.href);
+                                        }catch(_){}
+                                    }
+                                }
+                                if(destinations.size===1)
+                                    return '<main><a id="custom_button" href="'+
+                                        esc([...destinations][0])+'">Original</a></main>';
+                                if(destinations.size>1)
+                                    return '<meta name="asterion-4khd-link-ambiguous" content="true">';
+                                return '<html><head>'+
                                     '<meta name="asterion-4khd-link-pending" content="true">'+
                                     '</head></html>';
                             }
@@ -1284,7 +1306,7 @@ object BrowserPageFetch {
                                 for(const el of [...document.querySelectorAll(
                                     'main a[href],article a[href],'+
                                     '.entry-content a[href],.post-content a[href]'
-                                )].slice(0,400)){
+                                )]){
                                     if(el.closest('nav,header,footer,aside,'+
                                         '.related,.recommended,.advertisement,'+
                                         '.ads,.sidebar,.pagination,[data-ad]'))
@@ -1293,13 +1315,18 @@ object BrowserPageFetch {
                                         const link=new URL(el.getAttribute('href')||'',
                                             location.href);
                                         const meaning=((el.innerText||el.textContent||'')+
-                                            ' '+(el.parentElement?.innerText||''))
+                                            ' '+(el.getAttribute('title')||'')+
+                                            ' '+(el.getAttribute('aria-label')||'')+
+                                            ' '+(el.querySelector('img[alt]')?.alt||'')+
+                                            ' '+[...(el.parentElement?.childNodes||[])]
+                                                .filter(node=>node.nodeType===3)
+                                                .map(node=>node.textContent).join(' '))
                                             .toLowerCase();
                                         if(link.protocol==='https:' &&
                                             link.hostname==='m.4khd.com' &&
                                             !link.username && !link.password &&
                                             !link.port && !link.hash &&
-                                            /^\/[A-Za-z0-9_-]{4,60}\/?$/.test(link.pathname) &&
+                                            /^\/(?:link\/)?[A-Za-z0-9_-]{4,90}\/?$/.test(link.pathname) &&
                                             (meaning.includes('terabox') ||
                                             meaning.includes('full hd') ||
                                             meaning.includes('without watermark')))
@@ -1338,6 +1365,17 @@ object BrowserPageFetch {
                             val observedPage=runCatching{
                                 JSONTokener(raw).nextValue() as? String
                             }.getOrNull()
+                            if(!stillSelected(v.url)){
+                                error.set("4KHD changed the selected album while reading its original link")
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            if(selected4khd && (observedPage?.contains("asterion-4khd-link-ambiguous")==true ||
+                                    observedPage?.contains("asterion-4khd-article-ambiguous")==true)){
+                                error.set("4KHD published several archives; choose the intended original")
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
                             val observedMp4=if(selectedRecordingFrame)
                                 synchronized(selectedRecordingLock){
                                     selectedRecordingCandidates.singleOrNull()

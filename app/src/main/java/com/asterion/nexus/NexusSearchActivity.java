@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Never sends search text to an online service without user selection.
  */
 public final class NexusSearchActivity extends Activity {
-    private static final int BACK=0xff0e1013,PANEL=0xff1b1e23,EDGE=0xff454a53,
-        PRIMARY=0xfff4f5f7,SECONDARY=0xffa8b0bb,ACCENT=0xffd4d9e1;
+    private static final int BACK=NexusViewRoles.CANVAS,PANEL=NexusViewRoles.PANEL,EDGE=NexusViewRoles.BORDER,
+        PRIMARY=NexusViewRoles.TEXT,SECONDARY=NexusViewRoles.MUTED,ACCENT=NexusViewRoles.ACCENT;
     private static final String[] MODES={"All videos","Porn","Hentai videos","Games","EPUB"};
     private final ExecutorService worker=Executors.newFixedThreadPool(3);
     private final AtomicInteger request=new AtomicInteger();
@@ -60,7 +60,7 @@ public final class NexusSearchActivity extends Activity {
         d.setCornerRadius(dp(14));d.setStroke(dp(1),EDGE);return d;
     }
     private TextView text(String value,int sp,boolean strong){
-        TextView t=new TextView(this);t.setText(value);t.setTextSize(sp);
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(Math.max(12,sp));
         t.setTextColor(strong?PRIMARY:SECONDARY);
         if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         return t;
@@ -71,7 +71,7 @@ public final class NexusSearchActivity extends Activity {
     private TextView button(String title,Runnable run){
         TextView t=text(title,15,true);t.setBackground(panel());t.setGravity(Gravity.CENTER);
         t.setMinHeight(dp(52));t.setPadding(dp(13),dp(13),dp(13),dp(13));
-        t.setFocusable(true);t.setClickable(true);t.setContentDescription(title);
+        NexusViewRoles.action(t);t.setClickable(true);t.setContentDescription(title);
         t.setOnClickListener(v->run.run());return t;
     }
     @Override public void onCreate(Bundle saved){
@@ -81,10 +81,8 @@ public final class NexusSearchActivity extends Activity {
         scroll.setBackgroundColor(BACK);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(20),dp(27),dp(20),dp(32));scroll.addView(root);
-        setContentView(scroll);
-        TextView overline=text("NEXUS / DISCOVERY",12,true);overline.setTextColor(ACCENT);
-        overline.setLetterSpacing(.15f);root.addView(overline);
-        root.addView(text("Search",30,true),spaced(12));
+        NexusViewRoles.install(this,scroll);
+        root.addView(text("Search",23,true),spaced(12));
         term=new EditText(this);term.setSingleLine(true);term.setTextColor(PRIMARY);
         term.setHintTextColor(SECONDARY);term.setHint("Title, artist or original source");
         term.setBackground(panel());term.setMinHeight(dp(54));

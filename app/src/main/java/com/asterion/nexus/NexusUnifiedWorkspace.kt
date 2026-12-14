@@ -207,7 +207,7 @@ fun NexusWorkspace(
         "Creators"->NexusAcquisitionModule(AcquisitionModule.Sources)
         // Different saved-state keys and different entry points. A private
         // query cannot become an external draft when switching destinations.
-        "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder)}
+        "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder,onCoreRoute)}
         "Search"->key("external-only"){NexusUnifiedSearch(onLibraryRefresh)}
         "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
@@ -464,8 +464,11 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
 @Composable
 private fun NexusPrivateSearch(
     onOpen:(Uri,String,String,Int)->Unit,
-    onSearchFolder:(Uri?,String,String)->Unit
+    onSearchFolder:(Uri?,String,String)->Unit,
+    onCoreRoute:(String)->Unit
 ){
+    var visual by rememberSaveable{mutableStateOf(false)}
+    androidx.activity.compose.BackHandler(visual){visual=false}
     var draft by rememberSaveable{mutableStateOf("")}
     var submitted by rememberSaveable{mutableStateOf("")}
     var request by rememberSaveable{mutableIntStateOf(0)}
@@ -479,8 +482,19 @@ private fun NexusPrivateSearch(
         submitted=query;request++
     }
     Column(Modifier.fillMaxSize()){
+        if(visual){
+            TextButton(onClick={visual=false}){Text("Back to Library search")}
+            NexusVisualComparison(initialName=draft.trim().take(180))
+            return@Column
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:AdvancedSearch")},label={Text("Tags & subjects")})
+            AssistChip(onClick={focus.clearFocus();visual=true},label={Text("By image")})
+            AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:SemanticSearch")},label={Text("Descriptions")})
+        }
         OutlinedTextField(value=draft,onValueChange={draft=it;submitted="";invalid=false},
-            placeholder={Text("Search Library")},singleLine=true,isError=invalid,
+            placeholder={Text("File names and book text")},singleLine=true,isError=invalid,
             modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={submit()}),

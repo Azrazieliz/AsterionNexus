@@ -21,8 +21,8 @@ import java.io.*;
 
 /** Native cloud browser, metadata-only indexed search and explicit offline publication. */
 public final class NexusCloudActivity extends Activity {
-    private static final int BACKGROUND=0xff0e1013,PANEL=0xff1b1e23,WHITE=0xfff4f5f7,
-        SECONDARY=0xffa8b0bb,GOLD=0xffd4d9e1,EDGE=0xff454a53;
+    private static final int BACKGROUND=NexusViewRoles.CANVAS,PANEL=NexusViewRoles.PANEL,WHITE=NexusViewRoles.TEXT,
+        SECONDARY=NexusViewRoles.MUTED,GOLD=NexusViewRoles.ACCENT,EDGE=NexusViewRoles.BORDER;
     private final ExecutorService queue=Executors.newFixedThreadPool(3);
     private final FgTeraboxClient[] cloud=new FgTeraboxClient[1];
     private FgTeraboxSearchIndex index;
@@ -56,7 +56,7 @@ public final class NexusCloudActivity extends Activity {
     private TextView button(String title,Runnable onClick){
         TextView x=label(title,14,WHITE,true);x.setGravity(Gravity.CENTER);
         x.setPadding(dp(13),dp(14),dp(13),dp(14));x.setMinHeight(dp(52));
-        x.setBackground(box(PANEL));x.setFocusable(true);x.setClickable(true);
+        x.setBackground(box(PANEL));NexusViewRoles.action(x);x.setClickable(true);
         x.setContentDescription(title);x.setOnClickListener(v->onClick.run());return x;
     }
     private void state(String value){status.setText(value);}
@@ -90,15 +90,8 @@ public final class NexusCloudActivity extends Activity {
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20),dp(25),dp(20),dp(36));scroll.addView(content);
         screen.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
-        screen.setOnApplyWindowInsetsListener((v,insets)->{
-            android.graphics.Insets a=insets.getInsets(android.view.WindowInsets.Type.statusBars());
-            android.graphics.Insets b=insets.getInsets(android.view.WindowInsets.Type.navigationBars());
-            v.setPadding(0,a.top,0,b.bottom);return insets;
-        });
-        setContentView(screen);
-        TextView brand=label("NEXUS / TERABox",12,GOLD,true);
-        brand.setLetterSpacing(.15f);content.addView(brand);
-        content.addView(label("Cloud",31,WHITE,true),spacing(10));
+        NexusViewRoles.install(this,screen);
+        content.addView(label("TeraBox",23,WHITE,true),spacing(10));
         accountPanel=new LinearLayout(this);accountPanel.setOrientation(LinearLayout.VERTICAL);
         content.addView(accountPanel,spacing(22));
         searchInput=field("Search local and indexed cloud files");

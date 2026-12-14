@@ -26,13 +26,13 @@ public final class NexusFusionActivity extends Activity {
     private int dp(int v){return (int)(v*getResources().getDisplayMetrics().density+.5f);}
     private TextView text(String content,int size,boolean header){
         TextView t=new TextView(this);t.setText(content);t.setTextSize(size);
-        t.setTextColor(header?0xfff4f5f7:0xffa8b0bb);
+        t.setTextColor(header?NexusViewRoles.TEXT:NexusViewRoles.MUTED);
         if(header)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         return t;
     }
     private GradientDrawable panel(){
-        GradientDrawable d=new GradientDrawable();d.setColor(0xff1b1e23);
-        d.setCornerRadius(dp(14));d.setStroke(dp(1),0xff454a53);return d;
+        GradientDrawable d=new GradientDrawable();d.setColor(NexusViewRoles.PANEL);
+        d.setCornerRadius(dp(14));d.setStroke(dp(1),NexusViewRoles.BORDER);return d;
     }
     private LinearLayout.LayoutParams space(int top){
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
@@ -42,21 +42,20 @@ public final class NexusFusionActivity extends Activity {
         TextView v=text(value,15,true);v.setGravity(Gravity.CENTER);
         v.setBackground(panel());v.setMinHeight(dp(52));
         v.setPadding(dp(15),dp(12),dp(15),dp(12));
-        v.setFocusable(true);v.setClickable(true);
+        NexusViewRoles.action(v);v.setClickable(true);
         v.setOnClickListener(x->run.run());return v;
     }
     private void setState(String value){runOnUiThread(()->state.setText(value));}
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
-        getWindow().setStatusBarColor(0xff0e1013);
-        getWindow().setNavigationBarColor(0xff0e1013);
+        getWindow().setStatusBarColor(NexusViewRoles.CANVAS);
+        getWindow().setNavigationBarColor(NexusViewRoles.CANVAS);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
-        scroll.setBackgroundColor(0xff0e1013);
+        scroll.setBackgroundColor(NexusViewRoles.CANVAS);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(22),dp(35),dp(22),dp(30));scroll.addView(root);
-        setContentView(scroll);
-        root.addView(text("NEXUS / CORE",12,false));
-        root.addView(text("Fusion",31,true),space(12));
+        NexusViewRoles.install(this,scroll);
+        root.addView(text("Fusion",23,true),space(12));
         root.addView(text("Native database",16,true),space(28));
         overview=text("Reading Fusion database",14,false);root.addView(overview,space(8));
         state=text("Local, private data",13,false);root.addView(state,space(20));

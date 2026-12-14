@@ -29,6 +29,7 @@ class NexusGltfActivity : Activity() {
     private lateinit var root:FrameLayout
     private lateinit var chrome:LinearLayout
     private lateinit var status:TextView
+    private var controlsTray:LinearLayout?=null
     private var animationControls:View?=null
     private var chromeVisible=true
     private var renderReady=false
@@ -139,15 +140,15 @@ class NexusGltfActivity : Activity() {
         restoredElapsed=(state?.getFloat("elapsed",0f)?:0f).takeIf{it.isFinite()&&it>=0f}?:0f
         playing=state?.getBoolean("playing",true)?:true
         chromeVisible=state?.getBoolean("chrome",true)?:true
-        root=FrameLayout(this).apply{setBackgroundColor(0xff101216.toInt())}
+        root=FrameLayout(this).apply{setBackgroundColor(NexusViewRoles.CANVAS)}
         chrome=LinearLayout(this).apply{
-            orientation=LinearLayout.VERTICAL;setBackgroundColor(0xe5101216.toInt())
+            orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.OVERLAY)
         }
         val header=LinearLayout(this)
-        header.addView(TextView(this).apply{text=name;setTextColor(-1);textSize=16f;maxLines=1},LinearLayout.LayoutParams(0,-2,1f))
+        header.addView(TextView(this).apply{text=name;setTextColor(NexusViewRoles.TEXT);textSize=16f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
         header.addView(Button(this).apply{text="Details";setOnClickListener{NexusFileDetails.show(this@NexusGltfActivity,uri,intent.type,name)}})
         chrome.addView(header)
-        status=TextView(this).apply{text="Reading model…";setTextColor(0xffcbd1db.toInt());setPadding(16,12,16,12)}
+        status=TextView(this).apply{text="Reading model…";setTextColor(NexusViewRoles.MUTED);val d=NexusViewRoles.dp(this,12);setPadding(d,d/2,d,d/2)}
         chrome.addView(status)
         resourceTree=state?.getString("resourceTree")?.let(Uri::parse)
         chooseFolder=Button(this).apply{
@@ -374,11 +375,13 @@ class NexusGltfActivity : Activity() {
             val overlay=LinearLayout(this).apply{
                 orientation=LinearLayout.HORIZONTAL
                 gravity=Gravity.CENTER_VERTICAL
-                setBackgroundColor(0xe5101216.toInt())
+                setBackgroundColor(NexusViewRoles.OVERLAY)
                 setPadding((8*density).toInt(),0,(8*density).toInt(),0)
             }
-            overlay.addView(selector,LinearLayout.LayoutParams((148*density).toInt(),-2))
+            selector.minimumHeight=NexusViewRoles.dp(selector,48)
+            overlay.addView(selector,LinearLayout.LayoutParams(0,-2,1f))
             seek=SeekBar(this).apply {
+                minimumHeight=NexusViewRoles.dp(this,48)
                 max=1000;contentDescription=if(boneMorphPreview)"Selected bone morph weight" else "Animation position"
                 setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
                     override fun onStartTrackingTouch(bar:SeekBar) {}
@@ -399,8 +402,7 @@ class NexusGltfActivity : Activity() {
             // Overlay is a child of the stage, not of its vertically weighted
             // parent: showing / hiding animation controls leaves surface size
             // unchanged after Filament creates the swapchain.
-            val stage=checkNotNull(renderStage)
-            stage.addView(overlay,FrameLayout.LayoutParams(-1,(64*density).toInt(),Gravity.BOTTOM))
+            placeControls(overlay)
             animationControls=overlay;updateChrome()
         }
         if(!combined)installMorphControls(v)
@@ -442,15 +444,15 @@ class NexusGltfActivity : Activity() {
             }
             apply()
             val panel=LinearLayout(this).apply{
-                orientation=LinearLayout.VERTICAL;setBackgroundColor(0xe5101216.toInt())
+                orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.OVERLAY)
             }
             val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
             val select=Spinner(this)
             select.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,(0 until pose.count()).map{pose.label(it)})
             select.setSelection(manualSelected)
             var changing=false
-            val label=TextView(this).apply{setTextColor(0xffffffff.toInt());gravity=Gravity.CENTER}
-            val slider=SeekBar(this).apply{max=2000;contentDescription="Signed selected morph weight"}
+            val label=TextView(this).apply{setTextColor(NexusViewRoles.TEXT);gravity=Gravity.CENTER}
+            val slider=SeekBar(this).apply{minimumHeight=NexusViewRoles.dp(this,48);max=2000;contentDescription="Signed selected morph weight"}
             fun sync(){
                 changing=true
                 slider.progress=(manualWeights[manualSelected]*1000).toInt()+1000
@@ -478,6 +480,7 @@ class NexusGltfActivity : Activity() {
                     try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
                 }
             })
+            select.minimumHeight=NexusViewRoles.dp(select,48)
             panel.addView(select,LinearLayout.LayoutParams(-1,-2))
             row.addView(slider,LinearLayout.LayoutParams(0,-2,1f));row.addView(label,LinearLayout.LayoutParams(-2,-2))
             row.addView(Button(this).apply{text="Reset all";setOnClickListener{
@@ -485,8 +488,7 @@ class NexusGltfActivity : Activity() {
                 try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
             }})
             panel.addView(row);sync()
-            val dp=resources.displayMetrics.density
-            checkNotNull(renderStage).addView(panel,FrameLayout.LayoutParams(-1,(104*dp).toInt(),Gravity.BOTTOM))
+            placeControls(panel)
             morphControls=panel;manualPose=pose;playing=false;updateChrome()
             return true
         }catch(e:Exception){
@@ -509,7 +511,7 @@ class NexusGltfActivity : Activity() {
         morphWeights=FloatArray(names.length())
         val panel=LinearLayout(this).apply{
             orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
-            setBackgroundColor(0xe5101216.toInt())
+            setBackgroundColor(NexusViewRoles.OVERLAY)
         }
         val select=Spinner(this)
         select.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,(0 until names.length()).map{names.getString(it)})
@@ -529,16 +531,27 @@ class NexusGltfActivity : Activity() {
                 if(fromUser&&!changing){morphWeights[selected]=value/1000f;applyWeights()}
             }
         })
+        select.minimumHeight=NexusViewRoles.dp(select,48)
+        slider.minimumHeight=NexusViewRoles.dp(slider,48)
         panel.addView(select,LinearLayout.LayoutParams(0,-2,1f))
         panel.addView(slider,LinearLayout.LayoutParams(0,-2,1f))
         panel.addView(Button(this).apply{text="Reset morphs";setOnClickListener{
             morphWeights.fill(0f);changing=true;slider.progress=0;changing=false;applyWeights()
         }})
-        val dp=resources.displayMetrics.density
-        checkNotNull(renderStage).addView(panel,FrameLayout.LayoutParams(-1,(58*dp).toInt(),Gravity.BOTTOM).apply{
-            bottomMargin=if(animationControls!=null)(64*dp).toInt() else 0
-        })
+        placeControls(panel)
         morphControls=panel;updateChrome()
+    }
+    /** Size to the measured labels, not a fixed animation-row height. The
+     * scrollable tray belongs to the overlay rather than the GL viewport. */
+    private fun placeControls(control:View){
+        val tray=controlsTray?:LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL
+            val scroll=android.widget.ScrollView(this@NexusGltfActivity)
+            scroll.addView(this,FrameLayout.LayoutParams(-1,-2))
+            checkNotNull(renderStage).addView(scroll,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+            controlsTray=this
+        }
+        tray.addView(control,0,LinearLayout.LayoutParams(-1,-2))
     }
     private fun updateChrome(){
         chrome.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
@@ -566,7 +579,7 @@ class NexusGltfActivity : Activity() {
         // ModelViewer owns its engine and releases it on surface detach.
         viewer=null;renderSurface=null;sky=null;ambient=null
         renderStage?.let{root.removeView(it)};renderStage=null
-        seek=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
+        seek=null;controlsTray=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
         manualPose=null;manualWeights=FloatArray(0);manualSelected=0
         renderReady=false;scenePrimed=false;morphAdmissionError=false;previous=0L
         animation=0;elapsed=0f;lastRenderDiagnosticNs=0L;updateChrome()

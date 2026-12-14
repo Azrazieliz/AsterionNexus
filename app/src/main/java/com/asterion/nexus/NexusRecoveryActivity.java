@@ -39,7 +39,16 @@ public final class NexusRecoveryActivity extends Activity {
             catch(android.content.ActivityNotFoundException e){status.setText("No document picker available");}
         });
         layout.addView(title);layout.addView(identity);layout.addView(status);layout.addView(pick);
-        setContentView(layout);check();
+        title.setAccessibilityHeading(true);
+        identity.setTextIsSelectable(true);
+        identity.setTextColor(NexusViewRoles.MUTED);
+        identity.setPadding(0,pad,0,pad);
+        status.setPadding(0,0,0,pad);
+        status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(layout);
+        NexusViewRoles.install(this,scroll);check();
     }
     private void check(){
         worker.execute(()->{

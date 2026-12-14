@@ -46,8 +46,8 @@ internal object GalleryAccessGate {
         val host=runCatching{URI(url).host.orEmpty()
             .lowercase(Locale.ROOT).removePrefix("www.")}
             .getOrDefault("")
-        return host=="4kgirl.com" &&
-            forbiddenTitle.containsMatchIn(body)
+        return (host=="4kgirl.com" || SelectedAlbumScope.is4khdAlbum(url) ||
+            SelectedAlbumScope.is4khdBridge(url)) && forbiddenTitle.containsMatchIn(body)
     }
 }
 
@@ -63,12 +63,19 @@ open class HttpClient(private val context:android.content.Context?=null) {
         referer: String? = null,
         accept: String = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         timeoutMs:Int=30_000
-    ): TextResponse {
-        if (!SyncControl.checkpoint()) throw SyncCancelledException()
+    ): TextResponse = fetchMetadata(url,referer,accept,timeoutMs,0)
+
+    private fun fetchMetadata(url:String,referer:String?,accept:String,timeoutMs:Int,hops:Int):TextResponse{
+        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        val bridge=SelectedAlbumScope.is4khdBridge(url)
+        val article=SelectedAlbumScope.is4khdAlbum(url)
+        val publicShare=isTeraBoxHost(hostOf(url))
+        val scoped=bridge||article||publicShare
+        val started=System.nanoTime()
         val connection = Jsoup.connect(url)
             .userAgent(USER_AGENT)
             .timeout(timeoutMs.coerceIn(1,30_000))
-            .followRedirects(true)
+            .followRedirects(!scoped)
             .ignoreHttpErrors(true)
             .ignoreContentType(true)
             .header("Accept-Language", "en-US,en;q=0.8")
@@ -84,18 +91,40 @@ open class HttpClient(private val context:android.content.Context?=null) {
         webCookies(url)?.let { connection.header("Cookie", it) }
 
         val response = connection.execute()
+        if(scoped&&response.statusCode() in setOf(301,302,303,307,308)){
+            // Jsoup receives cookies for one origin only. Reopen the confirmed
+            // next hop with its own cookie jar, never forward raw account data.
+            val target=response.header("Location")?.let{location->
+                runCatching{URI(url).resolve(location).toASCIIString()}.getOrNull()
+            }?:throw AdapterException("Publisher redirect lacked a usable destination")
+            val within=when{
+                bridge->SelectedAlbumScope.same4khdSelection(url,target)||isReal4khdBridge(target)
+                article->SelectedAlbumScope.same4khdSelection(url,target)
+                publicShare->isTeraBoxHost(hostOf(target)) && isReal4khdBridge(target)
+                else->false
+            }
+            if(!within || hops>=5 || target==url)
+                throw AdapterException("Publisher redirected outside the selected album or public share")
+            persistResponseCookies(url,response.headers("Set-Cookie"))
+            if(bridge && isReal4khdBridge(target) && !isTeraBoxHost(hostOf(target)))
+                return TextResponse("",target,null) // binary archive: metadata is not the payload
+            val ms=timeoutMs.toLong()-(System.nanoTime()-started).coerceAtLeast(0L)/1_000_000L
+            if(ms<=0)throw GalleryMetadataTimeoutException()
+            val from=if(hostOf(url)==hostOf(target))url else URI(url).resolve("/").toASCIIString()
+            return fetchMetadata(target,from,accept,ms.toInt(),hops+1)
+        }
         // These calls never ask for a Range. A successful 206 contains only
         // part of an original, even when its shorter Content-Length matches.
         if (response.statusCode() == 206)
-            throw java.io.IOException("Unsolicited HTTP 206 partial page: " + url)
+            throw java.io.IOException("Publisher returned only part of a metadata page")
         if (response.statusCode() !in 200..299) {
-            throw HttpStatusException(response.statusCode(), "HTTP " + response.statusCode() + " for " + url)
+            throw HttpStatusException(response.statusCode(), "Publisher returned HTTP " + response.statusCode())
         }
         val finalUrl = response.url().toString()
         val body=response.body()
         if(GalleryAccessGate.isMaskedForbidden(finalUrl,response.statusCode(),body)){
             throw HttpStatusException(403,
-                "4KGirl returned a 403 Forbidden page despite HTTP 200; "+
+                "The publisher returned a 403 Forbidden page despite HTTP 200; "+
                 "authorized browser session needed")
         }
         persistResponseCookies(finalUrl, response.headers("Set-Cookie"))
@@ -142,7 +171,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
                         context,url,referer)
                     if(GalleryAccessGate.isMaskedForbidden(url,200,html))
                         throw HttpStatusException(403,
-                            "4KGirl browser still returned 403 Forbidden; "+
+                            "Publisher browser still returned 403 Forbidden; "+
                             "gallery previews require publisher access")
                     return Jsoup.parse(html,url)
                 }
@@ -248,49 +277,25 @@ open class HttpClient(private val context:android.content.Context?=null) {
                     throw blocked
                 TextResponse(rendered,url,"text/html")
             }
-            val doc = Jsoup.parse(page.body, page.finalUrl)
-            // A placeholder #custom_button can have href="#",
-            // javascript:void(0), or the current bridge page. Those are
-            // NOT a selected TeraBox archive and must never prevent the
-            // real delayed first-party link from being rendered.
-            val staticBridge =
-                doc.select("#custom_button[href],a[href*=terabox],"+
-                    "a[href*=1024tera],a[href*=teraboxapp]")
-                    .mapNotNull{it.absUrl("href").takeIf(::isReal4khdBridge)}
-                    .firstOrNull()
-                    ?: extractTeraBoxUrl(page.body)?.takeIf(::isReal4khdBridge)
-                    ?: extractRedirect(doc)?.takeIf(::isReal4khdBridge)
-            // m.4khd.com often adds the official TeraBox link AFTER its
-            // first-party JavaScript initializes. Static HTML returning
-            // only a page shell does not prove the selected archive absent.
-            val browserContext=context
-            val browserBridge=if(staticBridge.isNullOrBlank() &&
-                host=="m.4khd.com" && browserContext!=null &&
-                com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(url)){
-                runCatching{
-                    val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                        browserContext,url,referer)
-                    val rendered=Jsoup.parse(html,url)
-                    rendered.selectFirst("a#custom_button[href]")
-                        ?.absUrl("href")?.takeIf(::isReal4khdBridge)
-                        ?:extractTeraBoxUrl(html)?.takeIf(::isReal4khdBridge)
-                }.getOrNull()
-            }else null
-            val bridgeTarget=staticBridge?:browserBridge
-
-            if (!bridgeTarget.isNullOrBlank() && bridgeTarget != url) {
-                return resolveDownloadUrlInternal(
-                    bridgeTarget,
-                    page.finalUrl,
-                    if (isTeraBoxHost(hostOf(bridgeTarget))) "TeraBox" else provider,
-                    depth + 1,
-                    requireArchive
-                )
+            // A first-party redirect to the share IS the selected landing,
+            // not another page to scan for unrelated links or refetch.
+            if(isReal4khdBridge(page.finalUrl)){
+                if(isTeraBoxHost(hostOf(page.finalUrl)))return TeraBoxResolver(this)
+                    .resolvePublicShareTarget(page.finalUrl,url,requireArchive,openedLanding=page)
+                return ResolvedGalleryOriginal(page.finalUrl,url)
             }
-
-            val finalHost = hostOf(page.finalUrl)
-            if (isTeraBoxHost(finalHost)) {
-                return TeraBoxResolver(this).resolvePublicShareTarget(page.finalUrl, referer,requireArchive)
+            if(!SelectedAlbumScope.same4khdSelection(url,page.finalUrl))
+                throw AdapterException("4KHD opened a different bridge; retry from the selected album")
+            val publisher=selectedBridgeTarget(page.body,page.finalUrl)
+            val browserContext=context
+            val resolved=publisher?:if(SelectedAlbumScope.is4khdBridge(url) && browserContext!=null &&
+                com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(url)){
+                val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(browserContext,url,referer)
+                selectedBridgeTarget(html,url)
+            }else null
+            if(resolved!=null&&resolved!=url){
+                return resolveDownloadUrlInternal(resolved,page.finalUrl,
+                    if(isTeraBoxHost(hostOf(resolved)))"TeraBox" else provider,depth+1,requireArchive)
             }
 
             throw InteractiveProviderRequiredException(
@@ -378,39 +383,42 @@ open class HttpClient(private val context:android.content.Context?=null) {
             Regex("""(?i)\.(?:zip|rar|7z)$""").containsMatchIn(path)
     }
 
-    private fun extractRedirect(doc: Document): String? {
-        doc.selectFirst("meta[http-equiv=refresh],meta[http-equiv=Refresh]")?.attr("content")?.let { content ->
-            Regex("(?i)url\\s*=\\s*['\"]?([^'\";]+)").find(content)?.groupValues?.get(1)?.trim()?.let { raw ->
-                return runCatching { URI(doc.baseUri()).resolve(raw).toString() }.getOrDefault(raw)
+    private fun uniqueBridge(targets:Sequence<String>):String?{
+        val distinct=targets.filter(::isReal4khdBridge).distinct().take(2).toList()
+        if(distinct.size>1)throw AdapterException("4KHD published several archive targets; choose the exact file")
+        return distinct.singleOrNull()
+    }
+
+    internal fun selectedBridgeTarget(html:String,base:String):String?{
+        if(!SelectedAlbumScope.is4khdBridge(base))return null
+        val doc=Jsoup.parse(html,base)
+        doc.select("aside,nav,footer,.ads,.advertisement,.recommended,.related,.sidebar,[data-ad]").remove()
+        fun href(value:String):String?=runCatching{URI(base).resolve(value.trim()).toASCIIString()}.getOrNull()
+        val buttons=doc.select("#custom_button,#custom_button a[href]")
+        uniqueBridge(buttons.asSequence().flatMap{element->
+            sequenceOf("href","data-href","data-url").mapNotNull{attr->
+                if(element.hasAttr(attr))href(element.attr(attr))else null
             }
+        })?.let{return it}
+        // Never let a help link, an unrelated archive or an ad script
+        // outrank a selected, still-initialising publisher control.
+        if(buttons.isNotEmpty())return null
+        val redirects=doc.select("meta[http-equiv=refresh][content]").asSequence().mapNotNull{
+            Regex("""(?i)url\s*=\s*['"]?([^'";]+)""").find(it.attr("content"))
+                ?.groupValues?.get(1)?.let(::href)
         }
-
-        doc.select("a[href]").mapNotNull { it.absUrl("href").takeIf(String::isNotBlank) }
-            .firstOrNull { candidate ->
-                val h = hostOf(candidate)
-                isTeraBoxHost(h) ||
-                    isDirectFilePath(runCatching { URI(candidate).path.lowercase(Locale.ROOT) }.getOrDefault(""))
-            }?.let { return it }
-
-        val html = unescapeHtmlJs(doc.html())
-        val scripted = listOf(
-            Regex("(?i)(?:window\\.)?location(?:\\.href)?\\s*=\\s*['\"](https?://[^'\"]+)"),
-            Regex("(?i)location\\.replace\\(\\s*['\"](https?://[^'\"]+)"),
-            Regex("(?i)[\"'](?:url|target|redirect|location)[\"']\\s*:\\s*[\"'](https?://[^\"']+)")
-        )
-        for (regex in scripted) {
-            regex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let { return it }
-        }
-        return null
+        val explicit=doc.select("main a[href],article a[href],a[download][href],a.download[href]")
+            .asSequence().mapNotNull{href(it.attr("href"))}
+        uniqueBridge(redirects+explicit)?.let{return it}
+        val scripts=doc.select("script:not([src])").asSequence().map{unescapeHtmlJs(it.data())}
+        val redirect=Regex("""(?i)(?:location(?:\.href)?\s*=|location\.replace\(\s*|["'](?:url|target|redirect|location)["']\s*:)\s*['"](https://[^'"]+)""")
+        uniqueBridge(scripts.flatMap{script->redirect.findAll(script).map{it.groupValues[1]}})?.let{return it}
+        return extractTeraBoxUrl(doc.outerHtml())
     }
 
-    internal fun extractTeraBoxUrl(text: String): String? {
-        val html = unescapeHtmlJs(text)
-        return URL_REGEX.findAll(html)
-            .map { it.value.trimEnd(')', ']', '}', ',', ';') }
-            .firstOrNull { isTeraBoxHost(hostOf(it)) &&
-                isReal4khdBridge(it) }
-    }
+    internal fun extractTeraBoxUrl(text:String):String?=uniqueBridge(
+        URL_REGEX.findAll(unescapeHtmlJs(text)).map{it.value.trimEnd(')',']','}',',',';')}
+            .filter{isTeraBoxHost(hostOf(it))})
 
     private fun extractDirectFromText(text: String): String? {
         val html = unescapeHtmlJs(text)
@@ -451,7 +459,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
             ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"
         ).any { path.endsWith(it) }
 
-    private fun isTeraBoxHost(host: String): Boolean {
+    internal fun isTeraBoxHost(host: String): Boolean {
         val normalized=host.lowercase(Locale.ROOT)
         return setOf("terabox.com","terabox.app","teraboxapp.com",
             "1024tera.com","1024terabox.com","4funbox.com",
@@ -498,12 +506,12 @@ open class HttpClient(private val context:android.content.Context?=null) {
                 conn.disconnect()
                 NetworkRequestRegistry.unregister(conn)
                 throw java.io.IOException(
-                    "Unsolicited HTTP 206 partial original; no Range was requested: " + url)
+                    "Unsolicited HTTP 206 partial original; no Range was requested")
             }
             if (code !in 200..299) {
                 conn.disconnect()
                 NetworkRequestRegistry.unregister(conn)
-                throw HttpStatusException(code, "HTTP " + code + " for " + url)
+                throw HttpStatusException(code,"Publisher returned HTTP "+code)
             }
 
             conn.headerFields["Set-Cookie"]?.let { persistResponseCookies(conn.url.toString(), it) }

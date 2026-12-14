@@ -17,8 +17,8 @@ import java.util.concurrent.*;
 
 /** Paged, read-only DocumentsProvider browser, including existing Rounder accounts. */
 public final class NexusSafBrowserActivity extends Activity {
-    private static final int BACK=0xff0e1013,PANEL=0xff1b1e23,
-        WHITE=0xfff4f5f7,GRAY=0xffa8b0bb,GOLD=0xffd4d9e1, PAGE=96;
+    private static final int BACK=NexusViewRoles.CANVAS,PANEL=NexusViewRoles.PANEL,
+        WHITE=NexusViewRoles.TEXT,GRAY=NexusViewRoles.MUTED,GOLD=NexusViewRoles.ACCENT, PAGE=96;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private final ArrayDeque<String> parents=new ArrayDeque<>();
     private Uri tree;
@@ -29,7 +29,7 @@ public final class NexusSafBrowserActivity extends Activity {
     private int dp(int x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}
     private GradientDrawable surface(){
         GradientDrawable d=new GradientDrawable();d.setColor(PANEL);
-        d.setStroke(dp(1),0xff454a53);d.setCornerRadius(dp(14));return d;
+        d.setStroke(dp(1),NexusViewRoles.BORDER);d.setCornerRadius(dp(14));return d;
     }
     private TextView text(String s,int size,boolean strong){
         TextView t=new TextView(this);t.setText(s);t.setTextSize(size);
@@ -42,7 +42,7 @@ public final class NexusSafBrowserActivity extends Activity {
     private TextView button(String label,Runnable handler){
         TextView t=text(label,14,true);t.setGravity(Gravity.CENTER);
         t.setMinHeight(dp(52));t.setPadding(dp(13),dp(13),dp(13),dp(13));
-        t.setBackground(surface());t.setFocusable(true);t.setClickable(true);
+        t.setBackground(surface());NexusViewRoles.action(t);t.setClickable(true);
         t.setOnClickListener(v->handler.run());return t;
     }
     @Override public void onCreate(Bundle state){
@@ -68,9 +68,8 @@ public final class NexusSafBrowserActivity extends Activity {
         ScrollView scroller=new ScrollView(this);scroller.setFillViewport(true);
         scroller.setBackgroundColor(BACK);
         LinearLayout root=new LinearLayout(this);root.setPadding(dp(20),dp(26),dp(20),dp(34));
-        root.setOrientation(LinearLayout.VERTICAL);scroller.addView(root);setContentView(scroller);
-        TextView brand=text("NEXUS / FILES",12,true);brand.setTextColor(GOLD);
-        root.addView(brand);root.addView(text("Source browser",27,true),space(12));
+        root.setOrientation(LinearLayout.VERTICAL);scroller.addView(root);NexusViewRoles.install(this,scroller);
+        root.addView(text("Source browser",23,true),space(12));
         location=text(documentId,13,false);location.setMaxLines(2);root.addView(location,space(10));
         LinearLayout navigation=new LinearLayout(this);navigation.setOrientation(LinearLayout.HORIZONTAL);
         TextView up=button("Up",()->{

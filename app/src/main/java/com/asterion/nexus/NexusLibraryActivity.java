@@ -29,9 +29,9 @@ import java.util.concurrent.Executors;
 /** Library-first, source-backed interim Nexus entry: no speculative controls or marketing copy. */
 public final class NexusLibraryActivity extends Activity {
     private static final int PICK=822;
-    private static final int BG=Color.rgb(12,14,19), PANEL=Color.rgb(24,27,35);
-    private static final int TEXT=Color.rgb(237,237,239), MUTED=Color.rgb(159,164,175);
-    private static final int ACCENT=Color.rgb(205,171,108);
+    private static final int BG=NexusViewRoles.CANVAS, PANEL=NexusViewRoles.PANEL;
+    private static final int TEXT=NexusViewRoles.TEXT, MUTED=NexusViewRoles.MUTED;
+    private static final int ACCENT=NexusViewRoles.ACCENT;
     private final ExecutorService worker=Executors.newFixedThreadPool(2);
     private LinearLayout list;
     private TextView status;
@@ -40,11 +40,11 @@ public final class NexusLibraryActivity extends Activity {
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private GradientDrawable surface(int color,int radius,boolean outlined){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));
-        if(outlined)d.setStroke(dp(1),Color.rgb(59,61,71));
+        if(outlined)d.setStroke(dp(1),NexusViewRoles.BORDER);
         return d;
     }
     private TextView text(String value,int sp,int color,boolean strong){
-        TextView t=new TextView(this);t.setText(value);t.setTextColor(color);t.setTextSize(sp);
+        TextView t=new TextView(this);t.setText(value);t.setTextColor(color);t.setTextSize(Math.max(12,sp));
         if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         return t;
     }
@@ -90,24 +90,17 @@ public final class NexusLibraryActivity extends Activity {
         column.setPadding(dp(20),dp(28),dp(20),dp(30));
         scroll.addView(column);
         full.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
-        full.setOnApplyWindowInsetsListener((view,insets)->{
-            android.graphics.Insets top=insets.getInsets(android.view.WindowInsets.Type.statusBars());
-            android.graphics.Insets bottom=insets.getInsets(android.view.WindowInsets.Type.navigationBars());
-            view.setPadding(0,top.top,0,bottom.bottom);return insets;
-        });
-        setContentView(full);
-        TextView brand=text("ASTERION  /  NEXUS",11,ACCENT,true);brand.setLetterSpacing(.16f);
-        column.addView(brand,space(6));
-        column.addView(text("Library",31,TEXT,true),space(14));
+        NexusViewRoles.install(this,full);
+        column.addView(text("Library",23,TEXT,true),space(14));
         LinearLayout workspaces=new LinearLayout(this);
         workspaces.setOrientation(LinearLayout.HORIZONTAL);
         TextView cloudNav=action("Cloud",()->startActivity(
             new Intent(this,NexusCloudActivity.class)));
-        LinearLayout.LayoutParams n1=new LinearLayout.LayoutParams(0,dp(52),1);
+        LinearLayout.LayoutParams n1=new LinearLayout.LayoutParams(0,-2,1);
         n1.rightMargin=dp(8);workspaces.addView(cloudNav,n1);
         workspaces.addView(action("Fusion",()->startActivity(
             new Intent(this,NexusFusionActivity.class))),
-            new LinearLayout.LayoutParams(0,dp(52),1));
+            new LinearLayout.LayoutParams(0,-2,1));
         column.addView(workspaces,space(18));
         column.addView(action("Search all sources",()->startActivity(
             new Intent(this,NexusSearchActivity.class))),space(10));
@@ -123,10 +116,10 @@ public final class NexusLibraryActivity extends Activity {
         });
         LinearLayout tools=new LinearLayout(this);tools.setOrientation(LinearLayout.HORIZONTAL);
         TextView add=action("Add file",this::selectFile);
-        LinearLayout.LayoutParams b1=new LinearLayout.LayoutParams(0,dp(52),1);
+        LinearLayout.LayoutParams b1=new LinearLayout.LayoutParams(0,-2,1);
         b1.rightMargin=dp(8);tools.addView(add,b1);
         TextView update=action("Refresh",this::refresh);
-        tools.addView(update,new LinearLayout.LayoutParams(0,dp(52),1));
+        tools.addView(update,new LinearLayout.LayoutParams(0,-2,1));
         column.addView(tools,space(12));
         column.addView(text("Selected original URL",13,MUTED,true),space(24));
         address=entry("https://.../original.mp4");

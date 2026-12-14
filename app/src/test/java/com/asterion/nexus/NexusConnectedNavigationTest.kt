@@ -38,4 +38,15 @@ class NexusConnectedNavigationTest {
         assertFalse(NexusDownloadBoardPolicy.isBoardRow(true,true))
         assertFalse(NexusDownloadBoardPolicy.isBoardRow(false,true))
     }
+    @Test fun bulkFolderSelectionIndexesEachLoadedObservationOnce() {
+        data class Entry(val version:String,val title:String)
+        val folders=listOf(Entry("folder:1","Folder"))
+        val files=(1..5000).map{Entry("file:$it","File $it")}
+        var reads=0
+        val loaded=NexusFolderSelectionPolicy.index(folders,files){reads++;it.version}
+        val selected=(5000 downTo 1).map{"file:$it"}
+        assertEquals(5001,reads)
+        assertEquals(files.asReversed(),selected.mapNotNull{loaded[it]})
+        assertEquals(selected,NexusFolderSelectionPolicy.retain(selected,loaded.keys,true))
+    }
 }

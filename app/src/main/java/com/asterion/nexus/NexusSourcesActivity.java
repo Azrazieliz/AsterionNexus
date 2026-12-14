@@ -17,8 +17,8 @@ import java.util.concurrent.*;
 
 /** Owner-authorized SAF roots: existing Rounder TeraBox or local/provider folders. */
 public final class NexusSourcesActivity extends Activity {
-    private static final int PICK=7201, BG=0xff0e1013,PANEL=0xff1b1e23,
-        TEXT=0xfff4f5f7,MUTED=0xffa8b0bb,GOLD=0xffd4d9e1;
+    private static final int PICK=7201, BG=NexusViewRoles.CANVAS,PANEL=NexusViewRoles.PANEL,
+        TEXT=NexusViewRoles.TEXT,MUTED=NexusViewRoles.MUTED,GOLD=NexusViewRoles.ACCENT;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private NexusSourceRegistry sourceRegistry;
     private FgSearchIndex index;
@@ -27,10 +27,10 @@ public final class NexusSourcesActivity extends Activity {
     private int dp(int x){return (int)(getResources().getDisplayMetrics().density*x+.5f);}
     private GradientDrawable surface(){
         GradientDrawable d=new GradientDrawable();d.setColor(PANEL);
-        d.setCornerRadius(dp(14));d.setStroke(dp(1),0xff454a53);return d;
+        d.setCornerRadius(dp(14));d.setStroke(dp(1),NexusViewRoles.BORDER);return d;
     }
     private TextView text(String value,int sp,boolean strong){
-        TextView t=new TextView(this);t.setText(value);t.setTextSize(sp);
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(Math.max(12,sp));
         t.setTextColor(strong?TEXT:MUTED);
         if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;
     }
@@ -40,7 +40,7 @@ public final class NexusSourcesActivity extends Activity {
     private TextView button(String title,Runnable run){
         TextView t=text(title,14,true);t.setGravity(Gravity.CENTER);
         t.setPadding(dp(13),dp(13),dp(13),dp(13));t.setMinHeight(dp(52));
-        t.setBackground(surface());t.setFocusable(true);t.setClickable(true);
+        t.setBackground(surface());NexusViewRoles.action(t);t.setClickable(true);
         t.setContentDescription(title);t.setOnClickListener(v->run.run());return t;
     }
     @Override public void onCreate(Bundle saved){
@@ -63,10 +63,8 @@ public final class NexusSourcesActivity extends Activity {
         scroll.setBackgroundColor(BG);
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20),dp(26),dp(20),dp(32));scroll.addView(content);
-        setContentView(scroll);
-        TextView brand=text("NEXUS / SOURCES",12,true);brand.setTextColor(GOLD);
-        brand.setLetterSpacing(.15f);content.addView(brand);
-        content.addView(text("Connected folders",29,true),space(12));
+        NexusViewRoles.install(this,scroll);
+        content.addView(text("Connected folders",23,true),space(12));
         content.addView(text("Use folders granted through Android’s document picker, including the existing Rounder cloud provider. The original source remains in place.",13,false),space(12));
         content.addView(button("Add folder",()->{
             Intent choose=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);

@@ -157,7 +157,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             return
         }
         NexusVideoInputs.begin(applicationContext);lease=true
-        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(0xff101216.toInt())}
+        val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(NexusViewRoles.CANVAS)}
         fun heading(s:String)=TextView(this).apply{text=s;setTextColor(-1);textSize=16f}
         fun choices(values:List<String>)=Spinner(this).apply{adapter=ArrayAdapter(this@NexusVideoEditActivity,android.R.layout.simple_spinner_dropdown_item,values)}
         layout.addView(heading(if(intent.getBooleanExtra("automatic",false))"Episode Assembly review" else "Video timeline"))
@@ -230,7 +230,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             if(reviewingScenes)status.text="Cancelling scene review; originals unchanged"
             else if(!ready){initialTask?.cancel(true);status.text="Preparation cancelled; originals unchanged"}
         }}
-        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101216.toInt())}
+        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.CANVAS)}
         root.addView(ScrollView(this).apply{isFillViewport=true;addView(layout)},LinearLayout.LayoutParams(-1,0,1f))
         val footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
         footer.addView(status)

@@ -19,7 +19,8 @@ public final class NexusMeshActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private GLSurfaceView surface;
     private FrameLayout root;
-    private LinearLayout chrome,controls;
+    private LinearLayout chrome;
+    private android.widget.HorizontalScrollView controls;
     private TextView status;
     private boolean chromeVisible=true;
     private float savedYaw=30f,savedPitch=15f,savedZoom=1f;
@@ -35,15 +36,15 @@ public final class NexusMeshActivity extends Activity {
         if(source==null){finish();return;}
         String title=getIntent().getStringExtra("title");
         final String name=title==null?"Model":title,mime=getIntent().getType();
-        getWindow().setStatusBarColor(0xff101216);getWindow().setNavigationBarColor(0xff101216);
-        root=new FrameLayout(this);root.setBackgroundColor(0xff101216);
-        chrome=new LinearLayout(this);chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackgroundColor(0xe5101216);
+        getWindow().setStatusBarColor(NexusViewRoles.CANVAS);getWindow().setNavigationBarColor(NexusViewRoles.CANVAS);
+        root=new FrameLayout(this);root.setBackgroundColor(NexusViewRoles.CANVAS);
+        chrome=new LinearLayout(this);chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackgroundColor(NexusViewRoles.OVERLAY);
         LinearLayout toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView heading=new TextView(this);heading.setText(name);heading.setTextColor(Color.WHITE);heading.setTextSize(16);heading.setMaxLines(1);
+        TextView heading=new TextView(this);heading.setText(name);heading.setTextColor(NexusViewRoles.TEXT);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setTextSize(16);heading.setMaxLines(1);
         toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         Button details=new Button(this);details.setText("Details");details.setOnClickListener(v->NexusFileDetails.show(this,source,mime,name));toolbar.addView(details);
         chrome.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
-        status=new TextView(this);status.setPadding(12,10,12,10);status.setTextColor(0xffcbd1db);status.setText("Reading model geometry…");chrome.addView(status);
+        status=new TextView(this);int gap=NexusViewRoles.dp(status,12);status.setPadding(gap,gap/2,gap,gap/2);status.setTextColor(NexusViewRoles.MUTED);status.setText("Reading model geometry…");chrome.addView(status);
         root.addView(chrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root,(view,insets)->{
@@ -100,10 +101,12 @@ public final class NexusMeshActivity extends Activity {
             }
         });
         root.addView(surface,0,new FrameLayout.LayoutParams(-1,-1));
-        controls=new LinearLayout(this);controls.setBackgroundColor(0xe5101216);
+        controls=new android.widget.HorizontalScrollView(this);
+        controls.setFillViewport(true);controls.setBackgroundColor(NexusViewRoles.OVERLAY);
+        LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_HORIZONTAL);controls.addView(actions);
         String[] labels={"Rotate left","Rotate right","Zoom −","Zoom +","Reset"};
         for(int i=0;i<labels.length;i++){
-            final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(11);
+            final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(14);b.setMinimumHeight(NexusViewRoles.dp(b,48));
             b.setOnClickListener(v->{
                 if(action==0)renderer.yaw-=20;
                 else if(action==1)renderer.yaw+=20;
@@ -112,7 +115,7 @@ public final class NexusMeshActivity extends Activity {
                 else{renderer.yaw=30;renderer.pitch=15;renderer.zoom=1;}
                 surface.requestRender();
             });
-            controls.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+            actions.addView(b,new LinearLayout.LayoutParams(-2,-2));
         }
         root.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
         setChrome(chromeVisible);

@@ -851,7 +851,7 @@ private fun NexusHome(
                             "library"->{
                                 DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
                                 listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
-                                    "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
+                                    "Advanced artwork search" to "AdvancedSearch","Match indexed descriptions" to "SemanticSearch",
                                     "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
                                     DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                                 }

@@ -37,11 +37,29 @@ internal object SelectedAlbumScope {
 
     fun is4khdAlbum(url:String):Boolean=runCatching {
         val uri=URI(url)
-        uri.scheme=="https" && uri.userInfo==null &&
+        uri.scheme=="https" && uri.userInfo==null && uri.port==-1 &&
             uri.host.orEmpty().lowercase(Locale.ROOT)
                 .removePrefix("www.")=="4khd.com" &&
             uri.path.orEmpty().matches(
                 Regex("""(?i)^/content/[0-9]{1,8}/[a-z0-9][a-z0-9_-]{2,180}\.html/?$"""))
+    }.getOrDefault(false)
+
+    fun is4khdBridge(url:String):Boolean=runCatching{
+        val uri=URI(url)
+        uri.scheme=="https" && uri.userInfo==null && uri.port==-1 &&
+            uri.rawFragment==null && uri.host.equals("m.4khd.com",true) &&
+            Regex("""^/(?:link/)?[A-Za-z0-9_-]{4,90}/?$""").matches(uri.rawPath.orEmpty())
+    }.getOrDefault(false)
+
+    // Browser and HTTP must stay on the held work. A same-site redirect to
+    // another article or a related bridge is not selected-original evidence.
+    fun same4khdSelection(selected:String,actual:String):Boolean=runCatching{
+        val a=URI(selected)
+        val b=URI(actual)
+        val article=is4khdAlbum(selected)&&is4khdAlbum(actual)
+        val bridge=is4khdBridge(selected)&&is4khdBridge(actual)
+        (article || bridge) && a.rawQuery==b.rawQuery &&
+            a.rawPath.trimEnd('/')==b.rawPath.trimEnd('/')
     }.getOrDefault(false)
 
     /** The publisher calls these its full-HD originals; its paginated
@@ -52,28 +70,34 @@ internal object SelectedAlbumScope {
         require(is4khdAlbum(selectedUrl)){
             "Official full-quality 4KHD bridge needs an exact album URL"
         }
+        if(!same4khdSelection(selectedUrl,doc.location().ifEmpty { doc.baseUri() }))
+            throw AdapterException("4KHD opened a different album; select the original again")
         val links=LinkedHashSet<String>()
         for(anchor in doc.select("main a[href],article a[href],"+
-            ".entry-content a[href],.post-content a[href]").take(400)){
-            if(anchor.closest("nav,header,footer,aside,.related,.recommended,"+
-                    ".advertisement,.ads,.sidebar,.pagination")!=null)
-                continue
-            val uri=runCatching {
-                URI(doc.baseUri()).resolve(anchor.attr("href"))
+            ".entry-content a[href],.post-content a[href]")){
+            if(anchor.closest(excluded+",[data-ad]")!=null)continue
+            val link=runCatching{
+                URI(selectedUrl).resolve(anchor.attr("href").trim()).toASCIIString()
             }.getOrNull()?:continue
-            val host=uri.host.orEmpty().lowercase(Locale.ROOT)
-            if(uri.scheme!="https" || uri.userInfo!=null || uri.port!=-1 ||
-                host!="m.4khd.com" ||
-                !uri.path.orEmpty().matches(Regex("""^/[A-Za-z0-9_-]{4,60}/?$""")))
-                continue
-            val text=(anchor.text()+" "+anchor.parent()?.text().orEmpty())
-                .lowercase(Locale.ROOT)
-            if("terabox" !in text && "full hd" !in text &&
-                "without watermark" !in text)
-                continue
-            links+=uri.toString().substringBefore('#')
+            if(!is4khdBridge(link))continue
+            val text=listOf(anchor.text(),anchor.attr("title"),anchor.attr("aria-label"),
+                anchor.selectFirst("img[alt]")?.attr("alt").orEmpty(),
+                anchor.parent()?.ownText().orEmpty()).joinToString(" ").lowercase(Locale.ROOT)
+            if("terabox" !in text && "full hd" !in text && "without watermark" !in text)continue
+            links+=link
+            if(links.size>1)throw AdapterException(
+                "4KHD published multiple original links; choose the exact archive on the selected page")
         }
         return links.toList()
+    }
+
+    // Query values can select a different file, or be transient credentials.
+    // Distinguish them without saving the provider URL in an index or receipt.
+    fun archiveIdentity(bridge:String):String{
+        require(is4khdBridge(bridge))
+        val uri=URI(bridge)
+        return if(uri.rawQuery==null)bridge
+            else bridge.substringBefore('?')+"?selection="+GalleryRangePolicy.hash(bridge)
     }
 
     /** Two time-limited CDN signatures for the same host + original path

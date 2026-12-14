@@ -44,8 +44,8 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
         val mime=intent.type?:"image/*"
         val title=intent.getStringExtra("title")?:"Artwork"
         if(!mime.startsWith("image/")){finish();return}
-        window.statusBarColor=0xff0e1013.toInt()
-        window.navigationBarColor=0xff0e1013.toInt()
+        window.statusBarColor=NexusViewRoles.CANVAS
+        window.navigationBarColor=NexusViewRoles.CANVAS
         setContent{
             NexusSkin{
                 var retry by remember{mutableIntStateOf(0)}

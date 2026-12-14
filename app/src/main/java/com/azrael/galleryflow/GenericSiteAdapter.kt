@@ -155,9 +155,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                     // JPEGs is not evidence that the archive was absent.
                     // The browser can only add first-party validated archive
                     // references from this exact selected album.
-                    val rendered=runCatching {
-                        http.selected4KhdArticleHtml(url)
-                    }.getOrNull()
+                    val rendered=http.selected4KhdArticleHtml(url)
                     if(!rendered.isNullOrBlank()) {
                         officialArchives.addAll(
                             SelectedAlbumScope.officialOriginalArchives(
@@ -221,10 +219,9 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             // actual archive image independently after download. Unknown
             // completeness must not be represented as a publisher match.
             val expected=declaredAlbumPhotos ?: SelectedAlbumScope.advertisedCount(meta.title,gallery.title)
-            val bridge=officialArchives.first()
-            val normalized=URI(bridge).let{
-                URI(it.scheme,it.authority,it.path,null,null).toString()
-            }
+            val bridge=officialArchives.singleOrNull()
+                ?:throw AdapterException("4KHD selected archive could not be identified uniquely")
+            val normalized=SelectedAlbumScope.archiveIdentity(bridge)
             return meta to listOf(MediaRef(gallery.source,
                 digest(url+"|original-archive|"+normalized).take(32),
                 gallery.stableId,0,bridge,normalized,url,

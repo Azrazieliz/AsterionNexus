@@ -45,6 +45,8 @@ internal object GalleryOriginalSetPolicy {
         if(manifest==null)return false
         val members=records.filter{it.source==archive.source&&it.galleryId==archive.galleryStableId&&
             it.url.startsWith("archive:"+archive.normalizedUrl+"#")}.associateBy{it.mediaId}
+        if((archive.provider=="4KHD"||archive.expectedArchivePhotos!=null||archive.archiveVideosOnly) &&
+            archiveNeedsRecovery(archive,members.values.filter{it.mediaId in manifest},valid))return false
         return manifest.all{(id,sha)->
             val row=members[id]
             id in valid&&row!=null&&row.state==TransferState.COMPLETE&&row.sha256==sha

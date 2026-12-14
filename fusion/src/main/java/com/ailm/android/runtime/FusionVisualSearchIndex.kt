@@ -38,9 +38,40 @@ internal object FusionVisualSimilarity {
     }
 }
 
+/** Stable continuation is scoped to a comparison and its access snapshot.
+ * For equal cosine, smaller image ID ranks first. No offset truncation. */
+data class NexusVisualCursor(val stamp:String,val key:String,val id:Int,val score:Double?,
+                             val reverse:Boolean,val start:Int)
+data class NexusVisualItem(val id:Int,val name:String,val mime:String,
+                           val source:StandaloneRuntime.NexusRatingSource,val score:Double?)
+data class NexusVisualPage(val reference:NexusVisualItem?,val items:List<NexusVisualItem>,
+                           val compared:Int?,val first:Int,val previous:NexusVisualCursor?,
+                           val next:NexusVisualCursor?)
+
 internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     data class Match(val imageId: Int, val score: Double)
     data class Result(val indexed: Boolean, val compared: Int, val matches: List<Match>)
+    /** Bounded heap, including backwards pages. A score alone is not a
+     * valid cursor: identical vectors often share exactly the same cosine. */
+    internal class Window(limit:Int,cursor:NexusVisualCursor?) {
+        private val count=limit.coerceIn(1,100)
+        private val ascending=compareBy<Match>{it.score}.thenByDescending{it.imageId}
+        private val order=if(cursor?.reverse==true)ascending.reversed() else ascending
+        private val boundary=cursor?.let{Match(it.id,requireNotNull(it.score))}
+        private val best=PriorityQueue(count,order)
+        fun offer(match:Match) {
+            if(boundary!=null && order.compare(match,boundary)>=0)return
+            if(best.size<count)best.add(match)
+            else if(order.compare(match,best.peek())>0){best.poll();best.add(match)}
+        }
+        fun rows()=best.toList().sortedWith(ascending.reversed())
+    }
+    private val eligible="""FROM fusion_visual_search_index s
+            JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
+            JOIN images i ON i.image_id=s.image_id
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
+              AND length(s.feature)=${FusionVisualLinearMath.FEATURE_WIDTH} AND length(s.source_hash)=64
+              AND length(s.encoder_hash)>0 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
     fun store(imageId: Int, source: String, encoder: String, raw: FloatArray) {
         val feature = FusionVisualSimilarity.quantize(raw) ?: return
         // Fingerprint validation and insert occur in the same SQL statement.
@@ -91,15 +122,10 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
 
     /** Stream only same-encoder, active, fingerprint-consistent records.
      * Memory is bounded by the requested result count; no fake fallback. */
-    fun similar(imageId:Int, limit:Int):Result {
-        recoverCached()
+    fun similar(imageId:Int, limit:Int, cursor:NexusVisualCursor?=null):Result {
         var encoder:String?=null
         var query:ByteArray?=null
-        val join="""FROM fusion_visual_search_index s
-            JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
-            JOIN images i ON i.image_id=s.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
-              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
+        val join=eligible
         db.rawQuery("SELECT s.encoder_hash,s.feature "+join+" AND s.image_id=?",arrayOf(imageId.toString())).use {
             if(it.moveToFirst()){encoder=it.getString(0);query=it.getBlob(1)}
         }
@@ -107,9 +133,7 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         val vector=query?:return Result(false,0,emptyList())
         val norm=FusionVisualSimilarity.normSquared(vector)
         if(vector.size!=FusionVisualLinearMath.FEATURE_WIDTH||norm==0)return Result(false,0,emptyList())
-        val count=limit.coerceIn(1,100)
-        val order=compareBy<Match>{it.score}.thenByDescending{it.imageId}
-        val best=PriorityQueue(count,order)
+        val window=Window(limit,cursor)
         var compared=0
         db.rawQuery("SELECT s.image_id,s.feature "+join+" AND s.encoder_hash=? AND s.image_id<>?",
             arrayOf(model,imageId.toString())).use {cur->
@@ -117,11 +141,65 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
                 val score=FusionVisualSimilarity.score(vector,cur.getBlob(1),norm)?:continue
                 compared++
-                val match=Match(cur.getInt(0),score)
-                if(best.size<count)best.add(match)
-                else if(order.compare(match,best.peek())>0){best.poll();best.add(match)}
+                window.offer(Match(cur.getInt(0),score))
             }
         }
-        return Result(true,compared,best.toList().sortedWith(order.reversed()))
+        return Result(true,compared,window.rows())
+    }
+
+    fun page(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
+             expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage {
+        require(filename.length<=180 && (imageId==null || filename.isEmpty()))
+        val key=if(imageId==null)"filename:"+filename else "image:"+imageId
+        if(cursor==null)recoverCached()
+        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+        val stamp=FusionCollectionRevision.stamp(db)
+        val changed="Artwork, analysis or access changed. Refresh this search."
+        require(cursor==null || cursor.stamp==stamp && cursor.key==key) { changed }
+        val limit=30
+        val first=cursor?.start?:0
+        fun item(id:Int,score:Double?):NexusVisualItem {
+            val source=checkNotNull(StandaloneRuntime.nexusRatingSource(id)){changed}
+            return db.rawQuery("SELECT i.filename,i.mime_type,s.source_hash "+eligible+
+                " AND i.image_id=?",arrayOf(id.toString())).use { c ->
+                check(c.moveToFirst() && source.sha256==c.getString(2)){changed}
+                NexusVisualItem(id,c.getString(0),c.getString(1).orEmpty().ifBlank{"image/*"},source,score)
+            }
+        }
+        val reference=imageId?.let { id ->
+            val current=StandaloneRuntime.nexusRatingSource(id)
+            check(current!=null && (expected==null || current==expected)){changed}
+            check(db.rawQuery("SELECT 1 "+eligible+" AND i.image_id=?",arrayOf(id.toString())).use {
+                it.moveToFirst()
+            }){"Analyse this image first to create a compatible whole-image descriptor."}
+            item(id,null)
+        }
+        var compared:Int?=null
+        val items:List<NexusVisualItem>
+        val more:Boolean
+        if(imageId!=null){
+            val result=similar(imageId,limit,cursor)
+            check(result.indexed){"No usable whole-image descriptor. Analyse this image again."}
+            compared=result.compared
+            items=result.matches.map { item(it.imageId,it.score) }
+            more=first+items.size<result.compared
+        } else {
+            val backwards=cursor?.reverse==true
+            val direction=if(backwards)"<" else ">"
+            val sort=if(backwards)"DESC" else "ASC"
+            val ids=db.rawQuery("SELECT s.image_id "+eligible+
+                " AND s.image_id $direction ? AND instr(lower(i.filename),lower(?))>0 ORDER BY s.image_id $sort LIMIT ?",
+                arrayOf((cursor?.id?:0).toString(),filename,(limit+1).toString())).use { c ->
+                buildList { while(c.moveToNext())add(c.getInt(0)) }
+            }
+            more=backwards||ids.size>limit
+            items=ids.take(limit).let{if(backwards)it.reversed() else it}.map{item(it,null)}
+        }
+        check(stamp==FusionCollectionRevision.stamp(db)){changed}
+        fun anchor(row:NexusVisualItem,reverse:Boolean)=NexusVisualCursor(stamp,key,row.id,row.score,reverse,
+            if(reverse)(first-limit).coerceAtLeast(0) else Math.addExact(first,items.size))
+        return NexusVisualPage(reference,items,compared,first,
+            if(first>0 && items.isNotEmpty())anchor(items.first(),true) else null,
+            if(more && items.isNotEmpty())anchor(items.last(),false) else null)
     }
 }

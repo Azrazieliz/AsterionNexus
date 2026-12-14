@@ -632,42 +632,28 @@ object NexusFileDetails {
             }
             body.addView(similar)
             similar.setOnClickListener{
-                val id=target?.coreId?:return@setOnClickListener
-                similar.isEnabled=false;similar.text="Searching visual index…"
+                val identity=target?:return@setOnClickListener
+                val id=identity.coreId?:return@setOnClickListener
+                similar.isEnabled=false;similar.text="Checking original…"
                 worker.execute{
                     val result=runCatching{
-                        StandaloneRuntime.initialize(activity.applicationContext)
-                        StandaloneRuntime.nexusVisualSimilar(id,40)
+                        val reopened=identify(activity,uri,type)
+                        check(reopened.coreId==id && reopened.remote==identity.remote &&
+                            (identity.sha==null || reopened.sha==identity.sha) &&
+                            reopened.localSource==identity.localSource &&
+                            (!identity.boundCloud || reopened.boundCloud && reopened.coreUri==identity.coreUri)){
+                            "The selected artwork changed. Reopen details."
+                        }
+                        checkNotNull(StandaloneRuntime.nexusRatingSource(id)){
+                            "The selected artwork is no longer available."
+                        }
                     }
                     activity.runOnUiThread{
-                        if(activity.isFinishing||activity.isDestroyed)return@runOnUiThread
-                        similar.text="Find similar artwork";similar.isEnabled=true
-                        result.onSuccess{response->
-                            val matches=(response["matches"] as? List<*>)?.mapNotNull{it as? Map<*,*>}.orEmpty()
-                            val visible=matches.filter{!it["uri"]?.toString().isNullOrBlank()}
-                            val compared=response["compared"] as? Number?:0
-                            val heading="Visual matches · "+compared+" indexed images compared"
-                            val dialog=AlertDialog.Builder(activity).setTitle(heading)
-                                .setPositiveButton("Close",null)
-                            if(response["indexed"]!=true){
-                                dialog.setMessage("No compatible whole-image descriptor. Analyse this artwork in Core first.")
-                            }else if(visible.isEmpty()){
-                                dialog.setMessage("No compatible visual matches are available in the analysed library.")
-                            }else{
-                                val labels=visible.map{row->
-                                    val name=row["filename"]?.toString()?:"Artwork"
-                                    val score=(row["visual_score"] as? Number)?.toDouble()?:0.0
-                                    name+" · cosine "+String.format(java.util.Locale.ROOT,"%.3f",score)
-                                }.toTypedArray()
-                                dialog.setItems(labels){_,which->
-                                    val row=visible[which]
-                                    runCatching{NexusFileOpen.open(activity,Uri.parse(row["uri"].toString()),
-                                        row["mime_type"]?.toString()?:"image/*",row["filename"]?.toString()?:"Artwork")}
-                                        .onFailure{AlertDialog.Builder(activity).setMessage("Artwork could not be opened.")
-                                            .setPositiveButton("Close",null).show()}
-                                }
-                            }
-                            dialog.show()
+                        if(activity.isFinishing||activity.isDestroyed||!visible())return@runOnUiThread
+                        similar.text="Find similar artwork";similar.isEnabled=target?.coreId!=null
+                        if(identity!==target)return@runOnUiThread
+                        result.onSuccess{source->
+                            showNexusVisualComparison(activity,id,source)
                         }.onFailure{
                             AlertDialog.Builder(activity).setMessage("Visual search unavailable: "+it.message.orEmpty().take(120))
                                 .setPositiveButton("Close",null).show()

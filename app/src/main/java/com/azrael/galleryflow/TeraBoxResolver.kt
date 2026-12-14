@@ -7,7 +7,10 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
-internal data class ResolvedGalleryOriginal(val url:String,val publisherReferer:String?=null)
+internal data class ResolvedGalleryOriginal(
+    val url:String,val publisherReferer:String?=null,
+    val expectedBytes:Long?=null,val expectedMd5:String?=null
+)
 
 class TeraBoxResolver(private val http: HttpClient) {
     fun resolvePublicShare(url: String, referer: String? = null,
@@ -15,22 +18,32 @@ class TeraBoxResolver(private val http: HttpClient) {
         resolvePublicShareTarget(url,referer,requireArchive).url
 
     internal fun resolvePublicShareTarget(url:String,referer:String?=null,
-                                          requireArchive:Boolean=false):ResolvedGalleryOriginal {
+                                          requireArchive:Boolean=false,
+                                          openedLanding:HttpClient.TextResponse?=null):ResolvedGalleryOriginal {
         val budget=GalleryAcquisitionBudget()
-        val landing = http.textResponse(url, referer, timeoutMs=budget.nextTimeoutMs())
-        val html = unescape(landing.body)
+        val landing=openedLanding?:http.textResponse(url,referer,timeoutMs=budget.nextTimeoutMs())
+        if(!http.isTeraBoxHost(runCatching{URI(landing.finalUrl).host}.getOrNull().orEmpty()) ||
+            !secureFileUrl(landing.finalUrl) || (requireArchive && !http.isReal4khdBridge(landing.finalUrl)))
+            throw InteractiveProviderRequiredException("TeraBox",url,
+                "Selected share requires normal website access or a fresh public link")
+        val html=unescape(landing.body)
 
         // A selected 4KHD album must resolve an actual archive, not a
         // share landing page's generic direct URL or promotional video.
         if(!requireArchive)extractDirect(html)?.let { return ResolvedGalleryOriginal(it,landing.finalUrl) }
-        else uniqueArchiveLandingLink(html)?.let{return ResolvedGalleryOriginal(it,landing.finalUrl)}
-
-        val jsToken = extractJsToken(html)
-            ?: throw InteractiveProviderRequiredException(
+        // Do not short-circuit a complete publisher listing just because
+        // one download URL (possibly a different archive) is present in HTML.
+        val jsToken=extractJsToken(html)
+        if(jsToken==null){
+            if(requireArchive)uniqueArchiveLandingLink(html)?.let{
+                return ResolvedGalleryOriginal(it,landing.finalUrl)
+            }
+            throw InteractiveProviderRequiredException(
                 "TeraBox",
                 landing.finalUrl,
-                "TeraBox share token could not be resolved automatically."
+                "TeraBox did not publish a usable share listing; check the selected link"
             )
+        }
         val shortUrl = extractShortUrl(landing.finalUrl, html)
             ?: throw InteractiveProviderRequiredException(
                 "TeraBox",
@@ -59,7 +72,19 @@ class TeraBoxResolver(private val http: HttpClient) {
         val preferred = if(requireArchive){
             // A second archive without a usable link is still a second
             // candidate. Do not silently choose another file from the share.
-            val candidates=files.filter{isArchive(it.name)}.distinctBy{it.identity}
+            // Duplicate rows across pages can expose the link only on a later
+            // observation. Merge solely when all available identity facts agree.
+            val candidates=files.groupBy{it.identity}.values.mapNotNull{versions->
+                if(versions.none{isArchive(it.name)})return@mapNotNull null
+                val names=versions.map{it.name}.distinct()
+                val sizes=versions.map{it.size}.filter{it>0}.distinct()
+                val paths=versions.mapNotNull{it.path}.distinct()
+                val digests=versions.mapNotNull{it.md5}.distinct()
+                if(names.size!=1||sizes.size>1||paths.size>1||digests.size>1)
+                    throw AdapterException("TeraBox archive changed during inspection; reopen this album")
+                val candidate=versions.lastOrNull{secureFileUrl(it.url)}?:versions.last()
+                candidate.copy(size=sizes.singleOrNull()?:0L,md5=digests.singleOrNull())
+            }
             if(candidates.size!=1)
                 throw InteractiveProviderRequiredException(
                     "TeraBox",landing.finalUrl,
@@ -76,7 +101,11 @@ class TeraBoxResolver(private val http: HttpClient) {
             if(requireArchive)secureFileUrl(it)
             else it.startsWith("http://") || it.startsWith("https://")
         }
-        if (!direct.isNullOrBlank()) return ResolvedGalleryOriginal(direct,landing.finalUrl)
+        if(!direct.isNullOrBlank()){
+            val original=checkNotNull(preferred)
+            return ResolvedGalleryOriginal(direct,landing.finalUrl,
+                original.size.takeIf{requireArchive&&it>0},original.md5.takeIf{requireArchive})
+        }
 
         throw InteractiveProviderRequiredException(
             "TeraBox",
@@ -116,6 +145,8 @@ class TeraBoxResolver(private val http: HttpClient) {
                 lastError="Share-list request failed: "+t.javaClass.simpleName
                 return null
             }
+            if(response.finalUrl!=route.base+"/share/list?"+query)
+                throw AdapterException("Share listing redirected; reopen the publisher link")
             val json=try{JSONObject(response.body)}catch(_:org.json.JSONException){
                 lastError="Share-list response was not JSON";return null
             }
@@ -156,7 +187,7 @@ class TeraBoxResolver(private val http: HttpClient) {
                 val item=list.optJSONObject(i)?:throw AdapterException("Invalid share file metadata")
                 val isDir=item.optInt("isdir",0)==1||item.optString("isdir")=="1"
                 val path=item.optString("path")
-                val name=item.optString("server_filename")
+                val name=item.optString("server_filename").ifBlank{path.substringAfterLast('/')}
                 val id=item.optString("fs_id").takeIf{it.isNotBlank()&&it!="0"}
                     ?:path.takeIf{it.isNotBlank()}
                     ?: (directory.orEmpty()+"/"+name)
@@ -172,7 +203,12 @@ class TeraBoxResolver(private val http: HttpClient) {
                     }
                     // Retain unavailable files as metadata so uniqueness is
                     // established over the complete share, not usable links.
-                    files+=RemoteFile(name,item.optString("dlink"),size,id)
+                    if(name.isBlank())throw AdapterException("Share file name is missing; cannot verify the selected archive")
+                    val link=sequenceOf("dlink","downloadUrl","download_url","directUrl","direct_url")
+                        .map{item.optString(it)}.firstOrNull(::secureFileUrl).orEmpty()
+                    val md5=item.optString("md5").lowercase(Locale.ROOT)
+                        .takeIf{it.matches(Regex("[0-9a-f]{32}"))}
+                    files+=RemoteFile(name,link,size,id,path.takeIf{it.isNotBlank()},md5)
                 }
             }
             if(list.length()>0&&!seenPages.add(fingerprint))
@@ -187,6 +223,7 @@ class TeraBoxResolver(private val http: HttpClient) {
             if(list.length()==0||pageNumber>=100)
                 throw AdapterException("Share listing did not complete within the bounded page limit")
             pageNumber++
+            SyncControl.updateMessage("Reading publisher share · page "+pageNumber)
             json=fetch(selected,pageNumber)?:throw AdapterException("Share page $pageNumber unavailable: $lastError")
         }
     }
@@ -340,6 +377,8 @@ class TeraBoxResolver(private val http: HttpClient) {
         val name: String,
         val url: String,
         val size: Long,
-        val identity:String
+        val identity:String,
+        val path:String?,
+        val md5:String?
     )
 }

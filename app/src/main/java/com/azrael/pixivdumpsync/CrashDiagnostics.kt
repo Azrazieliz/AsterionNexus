@@ -7,8 +7,41 @@ import android.os.Build
 import android.util.AtomicFile
 import java.io.File
 import java.io.PrintWriter
-import java.io.StringWriter
+import java.io.Reader
+import java.io.Writer
 import java.util.Date
+
+/** Crash reporting must itself stay bounded, including after an OOM and
+ * when a platform trace contains tens of thousands of frames. */
+internal object CrashTraceWindow {
+    fun read(reader:Reader,limit:Int):String{
+        require(limit in 1..48_000)
+        val buffer=CharArray(minOf(limit,2048))
+        val text=StringBuilder(minOf(limit,2048))
+        while(text.length<limit){
+            val n=reader.read(buffer,0,minOf(buffer.size,limit-text.length))
+            if(n<=0)break
+            text.append(buffer,0,n)
+        }
+        return text.toString()
+    }
+    class Capture(private val limit:Int):Writer(){
+        init{require(limit in 1..48_000)}
+        private val text=StringBuilder(minOf(limit,2048))
+        override fun write(cbuf:CharArray,off:Int,len:Int){
+            val n=minOf(len,limit-text.length)
+            if(n>0)text.append(cbuf,off,n)
+        }
+        override fun write(value:String,off:Int,len:Int){
+            val n=minOf(len,limit-text.length)
+            if(n>0)text.append(value,off,off+n)
+        }
+        override fun write(c:Int){if(text.length<limit)text.append(c.toChar())}
+        override fun flush()=Unit
+        override fun close()=Unit
+        override fun toString()=text.toString()
+    }
+}
 
 /**
  * Crash capture is installed in EVERY Android process (including VideoFlow).
@@ -26,16 +59,7 @@ object CrashDiagnostics {
             .sortedByDescending { it.lastModified() }.take(2)
         val records = org.json.JSONArray()
         for (file in files) runCatching {
-            val text = file.reader().use { reader ->
-                val chars = CharArray(16_384)
-                var used = 0
-                while (used < chars.size) {
-                    val read = reader.read(chars, used, chars.size - used)
-                    if (read < 0) break
-                    used += read
-                }
-                String(chars, 0, used)
-            }
+            val text = file.reader().use { CrashTraceWindow.read(it,16_384) }
             val signature = CrashSignature.parse(text)
             records.put(org.json.JSONObject().put("recorded_at_ms", file.lastModified())
                 .put("exception_classes", org.json.JSONArray(signature["exception_classes"]))
@@ -56,9 +80,19 @@ object CrashDiagnostics {
                 runCatching{
                     val process=Application.getProcessName().orEmpty()
                         .ifBlank{app.packageName}
-                    val stack=StringWriter().also{
+                    val stack=if(error is OutOfMemoryError){
+                        // Avoid an expensive cause/suppressed chain after a
+                        // failed allocation. Keep the actual top code frames
+                        // if available; Android independently retains exits.
+                        val excerpt=CrashTraceWindow.Capture(4096)
+                        val writer=PrintWriter(excerpt)
+                        writer.println(error.javaClass.name)
+                        val frames=error.stackTrace
+                        for(i in 0 until minOf(frames.size,24))writer.println("\tat "+frames[i])
+                        excerpt.toString()
+                    }else CrashTraceWindow.Capture(48_000).also{
                         error.printStackTrace(PrintWriter(it))
-                    }.toString().take(48_000)
+                    }.toString()
                     val folder=File(app.filesDir,DIRECTORY).apply{mkdirs()}
                     val atomic=AtomicFile(File(folder,id(process)+".txt"))
                     val handle=atomic.startWrite()
@@ -91,12 +125,12 @@ object CrashDiagnostics {
                 .orEmpty().asSequence()
                 .filter{it.isFile && it.name.endsWith(".txt")}
                 .sortedByDescending{it.lastModified()}.take(6)
-                .map{it.readText().take(12_000)}.toList()
+                .map{file->file.reader().use{CrashTraceWindow.read(it,12_000)}}.toList()
                 .joinToString("\n\n--- NEXT PROCESS ---\n\n")
         }.getOrDefault("")
         val legacy=runCatching{
             File(context.filesDir,"last_asterion_crash.txt")
-                .takeIf{it.isFile}?.readText()?.take(12_000)
+                .takeIf{it.isFile}?.reader()?.use{CrashTraceWindow.read(it,12_000)}
         }.getOrNull().orEmpty()
         val os=if(Build.VERSION.SDK_INT>=30)runCatching{
             val manager=context.getSystemService(ActivityManager::class.java)
@@ -117,12 +151,14 @@ object CrashDiagnostics {
                     }
                     val trace=runCatching{
                         item.traceInputStream?.bufferedReader()?.use{
-                            it.readText().take(12_000)
+                            CrashTraceWindow.read(it,12_000)
                         }
                     }.getOrNull().orEmpty()
                     "Android recorded: "+type+
                         "\nTimestamp: "+Date(item.timestamp)+
                         "\nProcess: "+item.processName+
+                        (if(item.rss>0)"\nLast recorded RSS: "+item.rss+" KiB" else "")+
+                        (if(item.pss>0)"\nLast recorded PSS: "+item.pss+" KiB" else "")+
                         "\nDescription: "+item.description.orEmpty().take(500)+
                         (if(trace.isNotBlank())"\nAndroid trace:\n"+trace else "")
                 }.joinToString("\n\n--- NEXT SYSTEM EXIT ---\n\n")

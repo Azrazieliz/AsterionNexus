@@ -106,7 +106,7 @@ class MediaStoreFiles @JvmOverloads constructor(
         val members=when{
             isZip(primary.filename,primary.mimeType)->extractZip(archive,open,primary.sha256)
             isRar(primary.filename,primary.mimeType)->extractRar(archive,open,primary.sha256)
-            archive.archiveVideosOnly||archive.expectedArchivePhotos!=null->
+            archive.archiveVideosOnly||archive.expectedArchivePhotos!=null||archive.provider=="4KHD"->
                 throw AdapterException("Saved archive format is unsupported")
             else->emptyList()
         }
@@ -357,7 +357,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                     media.kind!=MediaKind.ARCHIVE->emptyList()
                     isZip(primary.name,primary.mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
                     isRar(primary.name,primary.mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
-                    media.archiveVideosOnly||media.expectedArchivePhotos!=null->
+                    media.archiveVideosOnly||media.expectedArchivePhotos!=null||media.provider=="4KHD"->
                         throw AdapterException("Archive format is not supported: "+primary.name)
                     else->emptyList()
                 }
@@ -384,12 +384,16 @@ class MediaStoreFiles @JvmOverloads constructor(
                                 checkLease:()->Unit):GalleryTransferJournal.Receipt{
         report("Resolving original file · "+gallery.title.take(90))
         var previous=journal.partial(checkLease)
+        var publisher:ResolvedGalleryOriginal?=null
         fun open(pin:GalleryRangePin?):GalleryMediaResponse{
             if(media.source==SourceId.ADAPTIVE)
                 return AdaptiveProviderTransport(context,gallery.canonicalUrl,checkpoint).open(media,pin)
+            if(media.provider=="4KHD")report("Checking selected 4KHD archive and share · "+gallery.title.take(70))
             val resolved=if(media.provider.equals("SoraFolder",ignoreCase=true))
                 ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
             else http.resolveOriginalTarget(media.url,media.referer,media.provider)
+            publisher=resolved
+            if(media.provider=="4KHD")report("Opening selected 4KHD original · "+gallery.title.take(70))
             val referer=resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
             return openWithFallback(media,resolved.url,referer,resolved.publisherReferer!=null,pin)
         }
@@ -399,7 +403,9 @@ class MediaStoreFiles @JvmOverloads constructor(
             // prefix until a complete replacement response is available.
             open(null)
         }
-        if(original.statusCode==206&&(previous==null||!GalleryRangePolicy.matches(checkNotNull(previous).pin,original))){
+        if(original.statusCode==206&&(previous==null||
+            publisher?.expectedBytes?.let{it!=previous?.pin?.total}==true ||
+            !GalleryRangePolicy.matches(checkNotNull(previous).pin,original))){
             original.close()
             original=open(null)
         }
@@ -413,17 +419,21 @@ class MediaStoreFiles @JvmOverloads constructor(
                 if(!GalleryRangePolicy.identityEncoding(response.contentEncoding))
                     throw AdapterException("Original response is not identity-encoded")
                 val resumed=response.statusCode==206
+                val publishedSize=publisher?.expectedBytes
+                if(publishedSize!=null&&media.expectedOriginalBytes!=null&&publishedSize!=media.expectedOriginalBytes)
+                    throw AdapterException("The archive size changed after selection")
+                val expected=publishedSize?:media.expectedOriginalBytes
                 if(resumed&&!GalleryRangePolicy.matches(checkNotNull(previous).pin,response))
                     throw AdapterException("Publisher did not prove the retained original range")
                 if(!resumed){
                     if(response.statusCode!=200||response.contentRange!=null)
                         throw AdapterException("Original response is neither a complete file nor a verified range")
-                    if(media.expectedOriginalBytes!=null&&response.contentLength>=0&&response.contentLength!=media.expectedOriginalBytes)
+                    if(expected!=null&&response.contentLength>=0&&response.contentLength!=expected)
                         throw AdapterException("Original extent changed after provider verification")
                     journal.complete();previous=null
                 }
                 val prior=previous
-                val total=prior?.pin?.total?:media.expectedOriginalBytes?:response.contentLength
+                val total=prior?.pin?.total?:expected?:response.contentLength
                 val pin=prior?.pin?:GalleryRangePolicy.newPin(response,total)
                 val dispositionName=filenameFromDisposition(response.contentDisposition)
                 val digest=prior?.digest?:MessageDigest.getInstance("SHA-256")
@@ -478,6 +488,25 @@ class MediaStoreFiles @JvmOverloads constructor(
                 checkLease()
                 if(bytes<=0||total>0&&bytes!=total)
                     throw java.io.IOException("Incomplete or changed original extent")
+                publisher?.expectedMd5?.let{expectedMd5->
+                    report("Checking TeraBox archive against publisher digest · "+gallery.title.take(65))
+                    // Including every retained prefix byte is mandatory on
+                    // resume. The publication receipt still uses SHA-256.
+                    val observed=MessageDigest.getInstance("MD5")
+                    journal.payload.inputStream().buffered().use{source->
+                        val block=ByteArray(128*1024)
+                        while(true){
+                            checkLease()
+                            val n=source.read(block)
+                            if(n<0)break
+                            if(n>0)observed.update(block,0,n)
+                        }
+                    }
+                    if(observed.digest().joinToString(""){"%02x".format(it)}!=expectedMd5){
+                        journal.complete()
+                        throw AdapterException("Publisher archive checksum changed; retry from the selected album")
+                    }
+                }
                 val specialistFormat=if(media.kind==MediaKind.FILE)
                     AdaptiveFileFormat.fromMime(media.mimeHint)?:throw AdapterException("Unknown specialist original format") else null
                 try{
@@ -539,8 +568,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                 ) {
                     response.close()
                     last = AdapterException(
-                        "Media endpoint returned " + (type.ifBlank { "text" }) +
-                            " with referer " + (referer ?: "<none>")
+                        "Media endpoint returned " + type.ifBlank { "text" } + " instead of the selected original"
                     )
                     continue
                 }
@@ -585,6 +613,8 @@ class MediaStoreFiles @JvmOverloads constructor(
                     val read=source.read(buffer)
                     if(read<0)break
                     if(read==0)continue
+                    if(temp.usableSpace<512L*1024*1024+read)
+                        throw AdapterException("Insufficient storage to verify the saved archive")
                     output.write(buffer,0,read)
                     if(expectedHash!=null)digest.update(buffer,0,read)
                 }
@@ -743,6 +773,10 @@ class MediaStoreFiles @JvmOverloads constructor(
         val signature=ByteArray(40)
         var signatureSize=0
         var bytes=0L
+        val reserve=512L*1024*1024
+        if(declared>file.usableSpace-reserve)
+            throw AdapterException("Free storage before unpacking this archive; the original is retained")
+        var checkSpaceAt=0L
         file.outputStream().buffered().use{output->
             val buffer=ByteArray(DEFAULT_BUFFER_SIZE*4)
             while(true){
@@ -750,7 +784,12 @@ class MediaStoreFiles @JvmOverloads constructor(
                 val read=input.read(buffer)
                 if(read<0)break
                 if(read==0)continue
-                bytes+=read
+                if(bytes>=checkSpaceAt){
+                    if(file.usableSpace<reserve+read)
+                        throw AdapterException("Free storage before unpacking this archive; the original is retained")
+                    checkSpaceAt=bytes+4L*1024*1024
+                }
+                bytes=Math.addExact(bytes,read.toLong())
                 if(declared>=0L && bytes>declared)
                     throw AdapterException("Archive member exceeds declared size")
                 if(signatureSize<signature.size){
@@ -827,6 +866,8 @@ class MediaStoreFiles @JvmOverloads constructor(
 
     private fun verifyArchivePhotos(archive: MediaRef, files: List<StagedMember>) {
         val expected=archive.expectedArchivePhotos
+        if(files.mapTo(HashSet()){it.media.stableId}.size!=files.size)
+            throw AdapterException("Archive contains duplicate member paths; cannot verify album membership")
         // Original 4KHD archives still need per-image signature/size
         // verification when the publisher does not disclose a photo count.
         // Other providers keep their existing verifier behavior untouched.

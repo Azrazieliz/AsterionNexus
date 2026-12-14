@@ -557,16 +557,20 @@ internal fun NexusCloudMediaPane(
     var selectedKeys by rememberSaveable{mutableStateOf(emptyList<String>())}
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
-    val selectedItems=selectedKeys.mapNotNull{key->(directory.folders+directory.files).firstOrNull{it.version==key}}
-    val selectedFiles=selectedItems.filterNot{it.folder}
+    val loadedVersions=remember(directory.folders,directory.files){
+        NexusFolderSelectionPolicy.index(directory.folders,directory.files){it.version}
+    }
+    val selectedLookup=remember(selectedKeys){selectedKeys.toHashSet()}
+    val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}}
+    val selectedFiles=remember(selectedItems){selectedItems.filterNot{it.folder}}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
     LaunchedEffect(query,viewFilter){
         if(selectionQuery!=query||selectionFilter!=viewFilter){
             selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
-    LaunchedEffect((directory.folders+directory.files).map{it.version},allPagesLoaded){
-        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,(directory.folders+directory.files).map{it.version},allPagesLoaded)
+    LaunchedEffect(loadedVersions,allPagesLoaded){
+        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,loadedVersions.keys,allPagesLoaded)
     }
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
@@ -644,7 +648,7 @@ internal fun NexusCloudMediaPane(
                         // launch a nested cover scan for every folder in the rail.
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,onlyWarm=true),
-                            selected=item.version in selectedKeys,onSelect={toggle(item)}) {
+                            selected=item.version in selectedLookup,onSelect={toggle(item)}) {
                             if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
                     }
@@ -661,7 +665,7 @@ internal fun NexusCloudMediaPane(
                     rowItems(files,key={it.version}){item->
                         NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
-                            selected=item.version in selectedKeys,
+                            selected=item.version in selectedLookup,
                             onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)},
                             onSelect={toggle(item)},
                             onDetails=if(item.folder)null else ({details(item)}))
@@ -697,7 +701,7 @@ internal fun NexusCloudMediaPane(
                             if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)
                         }),contentAlignment=Alignment.Center){
                             CloudPoster(item,preview)
-                            if(item.version in selectedKeys)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
+                            if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
                         }
                     }
                 }
@@ -714,7 +718,7 @@ internal fun NexusCloudMediaPane(
                     items(folders, key = { it.version }) { item ->
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
-                            selected=item.version in selectedKeys,onSelect={toggle(item)}) {
+                            selected=item.version in selectedLookup,onSelect={toggle(item)}) {
                             if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
                     }
@@ -762,9 +766,9 @@ internal fun NexusCloudMediaPane(
                             .combinedClickable(onClick={open(item)},onLongClick={toggle(item)})){
                             Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.panel),contentAlignment=Alignment.Center){
                                 if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                                else if(item.version !in selectedKeys)NexusPreviewRecovery(item.name,state)
+                                else if(item.version !in selectedLookup)NexusPreviewRecovery(item.name,state)
                                 else NexusMediaGlyph("book",NexusVisual.muted,Modifier.size(34.dp))
-                                if(item.version in selectedKeys)Surface(Modifier.align(Alignment.TopStart).padding(6.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(6.dp),color=NexusVisual.silver,fontSize=11.sp)}
+                                if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(6.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(6.dp),color=NexusVisual.silver,fontSize=11.sp)}
                             }
                             Text(item.name,Modifier.padding(5.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
@@ -779,7 +783,7 @@ internal fun NexusCloudMediaPane(
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusCloudVideoTile(item.name,item.uri,item.version,item.size,item.modified,
-                        item.parent,item.listingPage,item.objectId,item.version in selectedKeys,
+                        item.parent,item.listingPage,item.objectId,item.version in selectedLookup,
                         {open(item)},{toggle(item)},autoplay=active,onOpenAt={position->open(item,position)})
                 }
             } else if (!(videoShelf&&videoFeed)) {
@@ -804,7 +808,7 @@ internal fun NexusCloudMediaPane(
                         val state=if(visual&&!animate)cloudPreviewState(item,clients,previewDispatcher,book) else null
                         val bitmap=state?.image
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
-                        val chosen=item.version in selectedKeys
+                        val chosen=item.version in selectedLookup
                         Box(cellSize
                             .background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick={toggle(item)},onClick={open(item)}),
@@ -865,7 +869,9 @@ internal fun NexusCloudMediaPane(
                         NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
                         DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
                             DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedItems.size+" loaded")},enabled=false,onClick={})
-                            DropdownMenuItem(text={Text("Select all loaded items")},onClick={selectionMenu=false;selectedKeys=(folders+rows).map{it.version}})
+                            DropdownMenuItem(text={Text("Select all loaded items")},onClick={selectionMenu=false;selectedKeys=buildList{
+                                folders.forEach{add(it.version)};rows.forEach{add(it.version)}
+                            }.distinct()})
                             if(selectedItems.size==selectedKeys.size&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
                                 DropdownMenuItem(text={Text("Organize selected items")},onClick={
                                     selectionMenu=false

@@ -26,7 +26,7 @@ import java.security.*;
  * Content remains in its source; only chapter/page bytes are requested.
  */
 public final class NexusReaderActivity extends androidx.activity.ComponentActivity {
-    private static final int PANEL=0xff1b1e23,ACCENT=0xffd4d9e1,FG=0xfff4f5f7;
+    private static final int PANEL=NexusViewRoles.PANEL,ACCENT=NexusViewRoles.ACCENT,FG=NexusViewRoles.TEXT;
     private static final String ASSET_HOST="fg-assets.invalid";
     private final ExecutorService work=Executors.newSingleThreadExecutor();
     private final ExecutorService prefetch=Executors.newSingleThreadExecutor();
@@ -137,12 +137,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
     }
     private TextView text(String value,int sp){
-        TextView t=new TextView(this);t.setText(value);t.setTextColor(FG);t.setTextSize(sp);
+        TextView t=new TextView(this);t.setText(value);t.setTextColor(FG);t.setTextSize(Math.max(12,sp));
         return t;
     }
     private GradientDrawable buttonBg(){
         GradientDrawable d=new GradientDrawable();d.setColor(PANEL);d.setCornerRadius(dp(12));
-        d.setStroke(dp(1),0xff414550);return d;
+        d.setStroke(dp(1),NexusViewRoles.BORDER);return d;
     }
     private TextView button(String title,Runnable run){
         TextView t=text(title,15);t.setGravity(Gravity.CENTER);
@@ -180,14 +180,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,getIntent().getStringExtra("title")))mode=4;
         else mode=0;
         originalMode=mode;
-        getWindow().setStatusBarColor(0xff0e1013);
-        getWindow().setNavigationBarColor(0xff0e1013);
+        getWindow().setStatusBarColor(NexusViewRoles.CANVAS);
+        getWindow().setNavigationBarColor(NexusViewRoles.CANVAS);
         view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);
-        view.setBackgroundColor(0xff0e1013);
+        view.setBackgroundColor(NexusViewRoles.CANVAS);
         FrameLayout root=new FrameLayout(this);
         readerRoot=root;
         getOnBackPressedDispatcher().addCallback(this,metadataBack);
-        root.setBackgroundColor(0xff0e1013);
+        root.setBackgroundColor(NexusViewRoles.CANVAS);
         root.addView(view,new FrameLayout.LayoutParams(-1,-1));
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root,(target,insets)->{
@@ -214,11 +214,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         labels.setContentDescription("Reading position and contents");
         metadataHeading.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         readerMenu=button("Reader",()->showReaderMenu());
-        readerMenu.setMinHeight(dp(44));readerMenu.setPadding(dp(12),dp(5),dp(12),dp(5));
+        readerMenu.setMinHeight(dp(48));readerMenu.setPadding(dp(12),dp(5),dp(12),dp(5));
         metadataHeading.addView(readerMenu,new LinearLayout.LayoutParams(-2,-2));
         readerChrome=new LinearLayout(this);
         readerChrome.setOrientation(LinearLayout.VERTICAL);
-        readerChrome.setBackgroundColor(0xed17191f);
+        readerChrome.setBackgroundColor(NexusViewRoles.OVERLAY);
         readerChrome.setPadding(dp(10),dp(4),dp(8),dp(4));
         readerChrome.addView(metadataHeading,new LinearLayout.LayoutParams(-1,-2));
         // A direct seek is part of temporary reader chrome, never permanent
@@ -228,14 +228,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         readingSeekRow.setGravity(Gravity.CENTER_VERTICAL);
         readingSeekRow.setVisibility(View.GONE);
         readingSeek=new SeekBar(this);
-        readingSeek.setMinHeight(dp(44));
+        readingSeek.setMinHeight(dp(48));
         readingSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
         readingSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(ACCENT));
-        readingSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff414550));
+        readingSeek.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(NexusViewRoles.BORDER));
         readingSeek.setContentDescription("Reading progression");
-        readingSeekRow.addView(readingSeek,new LinearLayout.LayoutParams(0,dp(44),1));
+        readingSeekRow.addView(readingSeek,new LinearLayout.LayoutParams(0,dp(48),1));
         seekPage=button("Go to",this::showJump);
-        seekPage.setTextSize(12);seekPage.setMinHeight(dp(44));
+        seekPage.setTextSize(12);seekPage.setMinHeight(dp(48));
         seekPage.setPadding(dp(9),dp(4),dp(9),dp(4));
         readingSeekRow.addView(seekPage,new LinearLayout.LayoutParams(-2,-2));
         readingSeek.setOnTouchListener((v,event)->{
