@@ -722,11 +722,10 @@ internal object NexusOriginalImage {
                      deviceImage:NexusObservedDeviceImage?):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
-            val revision=NexusDeviceRevision.read(context,uri)
-            if(deviceImage!=null&&!deviceImage.matches(revision?.size(),revision?.modified()))
-                throw IOException("Selected device original changed")
+            val displayPin=NexusDeviceDisplayPin(deviceImage)
             fun confirm(){
-                if(revision!=null&&NexusDeviceRevision.read(context,uri)!=revision)
+                val observation=NexusDeviceRevision.observe(context,uri)
+                if(!displayPin.admit(observation?.size(),observation?.modified()))
                     throw IOException("Selected device original changed")
             }
             confirm()

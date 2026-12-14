@@ -94,4 +94,26 @@ class NexusGifAdmissionTest {
         assertTrue(unknownSize.matches(36,103))
         assertFalse(unknownSize.matches(36,100))
     }
+
+    @Test fun oneMissingFieldNeverMasksAnotherContradiction(){
+        val observed=NexusObservedDeviceImage(35,0)
+        assertFalse(observed.matches(36,null))
+        assertFalse(observed.matches(0,null))
+        assertTrue(observed.matches(35,null))
+        assertFalse(NexusObservedDeviceImage(-1,103).matches(null,104))
+        assertFalse(NexusObservedDeviceImage(35,103).matches(35,null))
+        assertFalse(NexusObservedDeviceImage(35,103).matches(null,103))
+    }
+
+    @Test fun displayLeaseRetainsIndependentFactsWithoutInferringAStrongRevision(){
+        val pin=NexusDeviceDisplayPin()
+        assertTrue(pin.admit(35,null))
+        assertTrue(pin.admit(null,103))
+        assertTrue(pin.admit(null,null))
+        assertFalse(pin.admit(null,104))
+        assertFalse(pin.admit(36,null))
+        assertTrue(pin.admit(35,103))
+        assertFalse(pin.admit(null,103))
+        assertFalse(pin.admit(35,null))
+    }
 }

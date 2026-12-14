@@ -54,7 +54,23 @@ internal class NexusGifAdmission {
  * but a previously observed full revision must not silently lose its pin. */
 internal data class NexusObservedDeviceImage(val bytes:Long,val modified:Long) {
     fun matches(actualBytes:Long?,actualModified:Long?):Boolean {
-        if(actualBytes==null||actualModified==null)return bytes<0L||modified<=0L
-        return (bytes<0L||bytes==actualBytes)&&(modified<=0L||modified==actualModified)
+        return NexusDeviceDisplayPin(this).admit(actualBytes,actualModified)
+    }
+}
+
+/** Keep all facts learned across one display lease. Never manufacture a
+ * cacheable revision by combining facts observed at different times. */
+internal class NexusDeviceDisplayPin(listing:NexusObservedDeviceImage?=null) {
+    private var bytes=listing?.bytes?.takeIf{it>=0L}
+    private var time=listing?.modified?.takeIf{it>0L}
+    private var exact=bytes!=null&&time!=null
+
+    @Synchronized fun admit(size:Long?,modified:Long?):Boolean {
+        if(exact&&(size==null||modified==null))return false
+        if(size!=null&&bytes!=null&&bytes!=size||modified!=null&&time!=null&&time!=modified)return false
+        if(size!=null)bytes=size
+        if(modified!=null)time=modified
+        if(size!=null&&modified!=null)exact=true
+        return true
     }
 }

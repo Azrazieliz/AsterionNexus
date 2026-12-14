@@ -28,12 +28,6 @@ internal object NexusDevicePreviews {
     }
     internal fun key(uri:String,identity:String,kind:String)=
         FgDerivedPreviewCache.identity("nexus-device-preview-v1",uri,identity,kind)
-    private fun observed(c:Context,uri:Uri,bytes:Long,modified:Long):NexusDeviceRevision?{
-        val actual=NexusDeviceRevision.read(c,uri)?:return null
-        if(bytes>=0&&bytes!=actual.size()||modified>0&&modified!=actual.modified())
-            throw NexusCorpusProtocol.Denied("STALE","Device preview source changed")
-        return actual
-    }
     private fun checkThread(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Preview interrupted")}
     private fun decodeOriginal(c:Context,uri:Uri,name:String,kind:String,size:Long):Bitmap?{
         checkThread()
@@ -51,17 +45,26 @@ internal object NexusDevicePreviews {
     }
     fun load(c:Context,uri:Uri,name:String,mime:String,bytes:Long,modified:Long,durable:Boolean,regenerate:Boolean=false):Bitmap?{
         val kind=kind(name,mime)?:return null
-        val initial=observed(c,uri,bytes,modified)
+        val displayPin=NexusDeviceDisplayPin(NexusObservedDeviceImage(bytes,modified))
+        fun observed():NexusDeviceRevision? {
+            checkThread()
+            val facts=NexusDeviceRevision.observe(c,uri)
+            P.require(displayPin.admit(facts?.size(),facts?.modified()),"STALE","Device preview source changed")
+            return facts?.revision(uri)
+        }
+        val initial=observed()
         if(initial==null){
             if(durable)throw NexusCorpusProtocol.Denied("UNSUPPORTED","Provider has no retained size/time revision")
             // Unversioned originals may be decoded for display only.
             // Provider thumbnails are not authoritative original pixels.
-            return decodeOriginal(c,uri,name,kind,bytes)
+            val image=decodeOriginal(c,uri,name,kind,bytes)
+            try{observed()}catch(e:Exception){image?.recycle();throw e}
+            return image
         }
         val cacheKey=key(uri.toString(),initial.identity(),kind)
         fun confirm(){
             checkThread()
-            P.require(observed(c,uri,bytes,modified)==initial,"STALE","Device preview revision or permission changed")
+            P.require(observed()==initial,"STALE","Device preview revision or permission changed")
         }
         confirm()
         val generator=FgDerivedPreviewCache.Generator{

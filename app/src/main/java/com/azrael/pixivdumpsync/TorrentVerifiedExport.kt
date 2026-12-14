@@ -10,6 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -21,8 +22,8 @@ import java.util.Locale
  * an executable, or claims that piece hashes constitute a malware scan.
  *
  * Files are copied through MediaStore IS_PENDING and are published only after
- * the expected original size is copied. Successful receipts survive process
- * interruption so an export retry does not duplicate completed originals.
+ * exact readback and a durable URI-bound intent. A retry reconciles the same
+ * pending or published row, never a look-alike filename or a size match.
  */
 internal object TorrentVerifiedExport {
     private val jobPattern=Regex("[a-f0-9]{24}")
@@ -63,7 +64,7 @@ internal object TorrentVerifiedExport {
     }
 
     fun open(a:android.app.Activity,id:String) {
-        val exported=receipts(a,id).filter{stillPublished(a,it)}
+        val exported=receipts(a,id)
         if(exported.isEmpty()){
             android.widget.Toast.makeText(a,"No exported originals found",
                 android.widget.Toast.LENGTH_LONG).show()
@@ -79,39 +80,114 @@ internal object TorrentVerifiedExport {
                     .lowercase(Locale.ROOT)
                 val mime=MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(ext)?:"application/octet-stream"
-                runCatching {
-                    // Verification establishes original integrity, not a
-                    // right to launch an installer or an external handler.
-                    // Unsupported files remain exported and untouched.
-                    com.asterion.nexus.NexusFileOpen.openSaved(a,Uri.parse(item.uri),mime,
-                        item.path.substringAfterLast('/'))
-                }.onFailure {
-                    android.widget.Toast.makeText(a,
-                        "Cannot open verified original: "+(it.message?:"native viewer unavailable"),
-                        android.widget.Toast.LENGTH_LONG).show()
+                // Reopen only the chosen output, off the UI thread; a torrent
+                // can contain thousands of very large files.
+                kotlin.concurrent.thread(name="torrent-export-readback"){
+                    val verified=stillPublished(a.applicationContext,item)
+                    a.runOnUiThread{
+                        if(a.isFinishing || a.isDestroyed)return@runOnUiThread
+                        if(!verified){
+                            android.widget.Toast.makeText(a,
+                                "Export changed or is unavailable. The private original was not removed.",
+                                android.widget.Toast.LENGTH_LONG).show()
+                            return@runOnUiThread
+                        }
+                        openVerified(a,item,mime)
+                    }
                 }
             }.setNegativeButton("Close",null).show()
     }
-    data class Receipt(val path:String,val uri:String,val size:Long,val sha256:String)
 
-    fun receipts(c:Context,id:String):List<Receipt> {
-        if(!jobPattern.matches(id))return emptyList()
-        return runCatching {
-            val items=JSONObject(File(root(c),"$id.export.json").readText())
-                .getJSONArray("files")
-            (0 until items.length()).map { index->
-                val item=items.getJSONObject(index)
-                Receipt(item.getString("path"),item.getString("uri"),
-                    item.getLong("size"),item.getString("sha256"))
-            }
-        }.getOrDefault(emptyList())
+    private fun openVerified(a:android.app.Activity,item:Receipt,mime:String) {
+        runCatching {
+            // Verification establishes original integrity, not a
+            // right to launch an installer or an external handler.
+            // Unsupported files remain exported and untouched.
+            com.asterion.nexus.NexusFileOpen.openSaved(a,Uri.parse(item.uri),mime,
+                item.path.substringAfterLast('/'))
+        }.onFailure {
+            android.widget.Toast.makeText(a,
+                "Cannot open verified original: "+(it.message?:"native viewer unavailable"),
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
-    private fun stillPublished(c:Context,receipt:Receipt):Boolean=
-        runCatching {
-            c.contentResolver.openFileDescriptor(Uri.parse(receipt.uri),"r")
-                ?.use{it.statSize==receipt.size}?:false
-        }.getOrDefault(false)
+    data class Receipt(val path:String,val uri:String,val size:Long,val sha256:String,
+                       val prepared:Boolean=false)
+
+    private fun readLedger(c:Context,id:String,writer:Boolean):List<Receipt> {
+        require(jobPattern.matches(id))
+        val file=File(root(c),"$id.export.json")
+        // Only the single service writer may recover AtomicFile backups.
+        // Never translate a malformed or inaccessible ledger to “not exported”.
+        val data=if(writer) {
+            if(!file.exists() && !File(file.path+".bak").exists())return emptyList()
+            android.util.AtomicFile(file).openRead().bufferedReader().use{it.readText()}
+        }else file.readText()
+        val ledger=JSONObject(data)
+        require(ledger.getString("job")==id){"Export receipt belongs to a different job"}
+        val items=ledger.getJSONArray("files")
+        val paths=HashSet<String>()
+        val uris=HashSet<String>()
+        return (0 until items.length()).map { index->
+            val item=items.getJSONObject(index)
+            val row=Receipt(item.getString("path"),item.getString("uri"),
+                item.getLong("size"),item.getString("sha256"),
+                if(item.has("prepared"))item.getBoolean("prepared") else false)
+            val uri=Uri.parse(row.uri)
+            require(TorrentExportPathPolicy.valid(row.path) && paths.add(row.path) &&
+                uris.add(row.uri) && row.size>=0 && row.sha256.matches(Regex("[a-f0-9]{64}")) &&
+                uri.scheme=="content" && uri.authority==MediaStore.AUTHORITY &&
+                uri.pathSegments.size==3 && uri.pathSegments[1]=="downloads" &&
+                uri.lastPathSegment?.toLongOrNull()!=null && uri.query==null && uri.fragment==null
+            ){"Export receipt is inconsistent; private originals retained"}
+            row
+        }
+    }
+
+    fun receipts(c:Context,id:String):List<Receipt> =
+        runCatching { readLedger(c,id,false).filterNot{it.prepared} }.getOrDefault(emptyList())
+
+    private fun pending(c:Context,uri:Uri):Boolean =
+        c.contentResolver.query(uri,arrayOf(MediaStore.Downloads.IS_PENDING),null,null,null)
+            ?.use{cursor->
+                check(cursor.moveToFirst() && !cursor.isNull(0)){"The recorded export is unavailable"}
+                val value=cursor.getInt(0)
+                check(value in 0..1 && !cursor.moveToNext()){"Ambiguous export state"}
+                value==1
+            }?:throw IOException("Cannot read the recorded export state")
+
+    private fun readBack(c:Context,row:Receipt):Boolean =
+        c.contentResolver.openInputStream(Uri.parse(row.uri))?.use {
+            TorrentExportIntegrity.matches(it,row.size,row.sha256)
+        }?:false
+
+    private fun stillPublished(c:Context,receipt:Receipt):Boolean=runCatching {
+        !receipt.prepared && !pending(c,Uri.parse(receipt.uri)) && readBack(c,receipt)
+    }.getOrDefault(false)
+
+    /** PREPARED is durable *before* IS_PENDING is cleared. A failed update
+     * can mean the provider committed without returning a result. In either
+     * case retain the record and re-open this URI only on the next attempt. */
+    private fun finishPrepared(c:Context,id:String,row:Receipt,
+                               existing:MutableMap<String,Receipt>,checkActive:()->Unit){
+        val uri=Uri.parse(row.uri)
+        val hidden=pending(c,uri)
+        check(!hidden || row.prepared){"Previously published export is no longer visible"}
+        check(readBack(c,row)){"Export bytes changed; private original retained"}
+        if(hidden){
+            checkActive()
+            val update=ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)}
+            check(c.contentResolver.update(uri,update,null,null)==1){
+                "Could not confirm publication. Retry to recheck this export."
+            }
+            check(!pending(c,uri) && readBack(c,row)){"Published export could not be verified"}
+        }
+        if(row.prepared){
+            existing[row.path]=row.copy(prepared=false)
+            save(c,id,existing.values.toList())
+        }
+    }
 
     private fun save(c:Context,id:String,receipts:List<Receipt>) {
         val json=JSONObject().apply {
@@ -120,7 +196,7 @@ internal object TorrentVerifiedExport {
                 receipts.forEach { row->
                     put(JSONObject().apply {
                         put("path",row.path);put("uri",row.uri)
-                        put("size",row.size);put("sha256",row.sha256)
+                        put("size",row.size);put("sha256",row.sha256);put("prepared",row.prepared)
                     })
                 }
             })
@@ -129,8 +205,10 @@ internal object TorrentVerifiedExport {
         val stream=atomic.startWrite()
         try{
             stream.write(json.toString().toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
             atomic.finishWrite(stream)
         }catch(t:Throwable){atomic.failWrite(stream);throw t}
+        check(readLedger(c,id,true)==receipts){"Export receipt could not be retained"}
     }
 
     /** Can only be invoked by the foreground service after the owner accepts
@@ -159,11 +237,15 @@ internal object TorrentVerifiedExport {
         }
         val destination=File(c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?:c.filesDir,"torrent-data/$id").canonicalFile
-        val existing=receipts(c,id).associateBy{it.path}.toMutableMap()
+        val existing=readLedger(c,id,true).associateBy{it.path}.toMutableMap()
+        fun checkActive(){
+            if(Thread.currentThread().isInterrupted || TorrentTransfers.isMarkedCancelled(c,id) ||
+                prefs.getBoolean("job_paused_$id",false))
+                throw IOException("Export stopped. Previously published files retained.")
+        }
         var done=0
         for(index in selected){
-            if(Thread.currentThread().isInterrupted)
-                throw IOException("Export interrupted; previously published files retained")
+            checkActive()
             val item=manifest.getJSONObject(index)
             val path=item.getString("path")
             val size=item.getLong("size")
@@ -182,7 +264,12 @@ internal object TorrentVerifiedExport {
                 "Unsafe quarantine contents: $path"
             }
             val old=existing[path]
-            if(old!=null && old.size==size && stillPublished(c,old)){
+            if(old!=null){
+                check(old.size==size && source.inputStream().use {
+                    TorrentExportIntegrity.matches(it,size,old.sha256)
+                }){"Selected original no longer matches the recorded export"}
+                checkActive()
+                finishPrepared(c,id,old,existing,::checkActive)
                 done++;onProgress(done,selected.size);continue
             }
             val targetName=path.substringAfterLast('/')
@@ -200,8 +287,10 @@ internal object TorrentVerifiedExport {
                 put(MediaStore.Downloads.IS_PENDING,1)
             }
             val resolver=c.contentResolver
+            checkActive()
             val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
                 ?:throw IOException("MediaStore rejected selected file: $targetName")
+            var retaining=false
             try{
                 val hash=MessageDigest.getInstance("SHA-256")
                 val transferred=DigestInputStream(source.inputStream()
@@ -210,8 +299,7 @@ internal object TorrentVerifiedExport {
                         val buffer=ByteArray(131_072)
                         var count=0L
                         while(true){
-                            if(Thread.currentThread().isInterrupted)
-                                throw IOException("Torrent export interrupted")
+                            checkActive()
                             val read=input.read(buffer)
                             if(read<0)break
                             output.write(buffer,0,read)
@@ -225,22 +313,43 @@ internal object TorrentVerifiedExport {
                 require(transferred==size && source.length()==size){
                     "Selected torrent original changed during export"
                 }
-                val update=ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)}
-                check(resolver.update(uri,update,null,null)==1){
-                    "Could not finalize downloaded file"
-                }
                 val digest=hash.digest().joinToString(""){"%02x".format(it)}
-                existing[path]=Receipt(path,uri.toString(),size,digest)
+                val prepared=Receipt(path,uri.toString(),size,digest,prepared=true)
+                check(pending(c,uri) && readBack(c,prepared)){"Pending export failed readback"}
+                checkActive()
+                existing[path]=prepared
+                // Do not delete the row after attempting any durable write:
+                // even a readback failure can leave a committed intent.
+                retaining=true
                 save(c,id,existing.values.toList())
+                finishPrepared(c,id,prepared,existing,::checkActive)
                 done++
                 onProgress(done,selected.size)
                 DownloadStateSignals.changed(c)
             }catch(t:Throwable){
-                runCatching{resolver.delete(uri,null,null)}
+                if(!retaining)runCatching{if(pending(c,uri))resolver.delete(uri,null,null)}
                 throw t
             }
         }
         return done
+    }
+}
+
+internal object TorrentExportIntegrity {
+    fun matches(input:InputStream,size:Long,expected:String):Boolean {
+        if(size<0 || !expected.matches(Regex("[a-f0-9]{64}")))return false
+        val hash=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(131_072)
+        var remaining=size
+        while(true){
+            if(Thread.currentThread().isInterrupted)throw IOException("Torrent readback interrupted")
+            val count=input.read(buffer)
+            if(count<0)break
+            if(count==0 || count>remaining)return false
+            hash.update(buffer,0,count)
+            remaining-=count
+        }
+        return remaining==0L && hash.digest().joinToString(""){"%02x".format(it)}==expected
     }
 }
 

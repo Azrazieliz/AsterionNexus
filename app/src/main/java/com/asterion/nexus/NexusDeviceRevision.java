@@ -10,7 +10,31 @@ import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 /** Existing Android Open File grants are the only authority for direct-device
  * continuation. No filesystem enumeration and no copied original. */
 public record NexusDeviceRevision(String identity,long size,long modified) {
+    /** Observation is never itself a revision or a grant. A provider may
+     * return either field independently, including a known zero-byte file. */
+    record Observation(Long size,Long modified) {
+        NexusDeviceRevision revision(Uri uri){
+            if(size==null||size<=0||modified==null||modified<=0)return null;
+            return new NexusDeviceRevision("device-revision:"+NexusOriginalStore.sourceKey(
+                uri.toString()+"\n"+size+"\n"+modified),size,modified);
+        }
+    }
+
     public static NexusDeviceRevision read(Context context,Uri uri){
+        Observation observation=observe(context,uri);
+        return observation==null?null:observation.revision(uri);
+    }
+
+    private static Long field(Cursor cursor,String name,long minimum){
+        try{
+            int column=cursor.getColumnIndex(name);
+            if(column<0||cursor.isNull(column))return null;
+            long value=cursor.getLong(column);
+            return value>=minimum?value:null;
+        }catch(NumberFormatException unsupported){return null;}
+    }
+
+    static Observation observe(Context context,Uri uri){
         if(uri==null||!"content".equals(uri.getScheme())||
             FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
             (context.getPackageName()+".library").equals(uri.getAuthority()))return null;
@@ -31,11 +55,9 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
             try(Cursor c=context.getContentResolver().query(uri,
                 new String[]{DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED},
                 null,null,null)){
-                if(c==null||!c.moveToFirst()||c.isNull(0)||c.isNull(1))return null;
-                long bytes=c.getLong(0),time=c.getLong(1);
-                if(bytes<=0||time<=0)return null;
-                return new NexusDeviceRevision("device-revision:"+NexusOriginalStore.sourceKey(
-                    uri.toString()+"\n"+bytes+"\n"+time),bytes,time);
+                if(c==null||!c.moveToFirst())return null;
+                return new Observation(field(c,DocumentsContract.Document.COLUMN_SIZE,0),
+                    field(c,DocumentsContract.Document.COLUMN_LAST_MODIFIED,1));
             }
         }catch(RuntimeException unavailable){return null;}
     }
