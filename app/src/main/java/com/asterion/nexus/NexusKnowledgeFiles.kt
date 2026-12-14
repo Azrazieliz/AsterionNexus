@@ -69,6 +69,26 @@ internal object NexusKnowledgeFiles {
         }
     }.sortedWith(compareBy<JSONObject>{it.getString("namespace")}.thenByDescending{it.getBoolean("selected")}.thenByDescending{it.optLong("created")})
 
+    internal fun visitReceipts(c:Context,visit:(String,()->JSONObject)->Unit){
+        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{dirs->
+            for(path in dirs){
+                val dir=path.toFile()
+                if(!dir.isDirectory||dir.canonicalFile!=dir||!p.sha.matches(dir.name))continue
+                java.nio.file.Files.newDirectoryStream(path,"*.json").use{receipts->
+                    for(file in receipts){
+                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                        val entry=file.toFile()
+                        if(!p.sha.matches(entry.nameWithoutExtension)||entry.canonicalFile!=entry)continue
+                        visit(dir.name+"/"+entry.nameWithoutExtension){
+                            val pin=binding(read(entry))
+                            require(p.digest(pin.namespace)==dir.name&&pin.sha==entry.nameWithoutExtension)
+                            metadata(c,pin)
+                        }
+                    }
+                }
+            }
+        }
+    }
     fun select(c:Context,requested:JSONObject,expected:String,signal:CancellationSignal){
         val pin=binding(requested)
         val dir=folder(c,pin.namespace)
@@ -310,6 +330,7 @@ internal object NexusKnowledgeFiles {
                     // not expose a new file under its stable name before that.
                     if(checked==stage)java.nio.file.Files.createLink(target.toPath(),stage.toPath())
                     save(File(directory,sha+".json"),row)
+                    NexusResultIndex.published(c){listOf(NexusResultIndex.knowledge(row))}
                     if(old==null)save(head,row)
                     row.put("selected",old==null)
                     row

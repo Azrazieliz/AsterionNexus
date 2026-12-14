@@ -319,16 +319,31 @@ object NexusCloudOperations {
     }
     /** Only the explicitly selected object is downloaded. Bytes are checked
      * against remote MD5 when supplied, then independently SHA-256 registered. */
-    @Synchronized fun pin(context:Context,account:String,location:String,title:String,mime:String,expectedSize:Long):NexusRegistry.Item{
+    @Synchronized fun pin(context:Context,account:String,location:String,title:String,mime:String,expectedSize:Long):NexusRegistry.Item =
+        pinChecked(context,account,location,title,mime,expectedSize,null){true}
+
+    @Synchronized internal fun restoreDuplicate(context:Context,item:NexusRegistry.Item,selected:NexusRegistry.RemoteLocation,
+            current:()->Boolean):NexusRegistry.Item =
+        NexusPublicationLock.withFolderLock(context.filesDir,selected.account,parent(selected.path),{!current()}){
+            check(item.sha256==selected.sha256 && item.length==selected.length &&
+                !NexusCloudTreeOrganization.conflicts(context,selected.account,listOf(selected.path)))
+            pinChecked(context,selected.account,selected.path,item.displayName,item.mime,item.length,selected,current)
+        }
+
+    private fun pinChecked(context:Context,account:String,location:String,title:String,mime:String,expectedSize:Long,
+            selected:NexusRegistry.RemoteLocation?,current:()->Boolean):NexusRegistry.Item{
         val client=FgTeraboxClient.forScope(context,account)
         val remote=inspect(client,account,location)
+        if(selected!=null)check(selected.fsId==remote.fsId && selected.md5==remote.md5 && selected.path==remote.path &&
+            selected.account==remote.account && selected.length==remote.bytes && current())
         check(expectedSize<0||remote.bytes==expectedSize){"Cloud file changed"}
         val registry=NexusRegistry(context)
         val existing=registry.remote(account,remote.fsId)
+        if(selected!=null)check(existing?.sha256==selected.sha256 && !registry.localPresent(checkNotNull(registry.find(selected.sha256))))
         if(existing!=null){
             check(existing.length==remote.bytes&&(existing.md5.isEmpty()||remote.md5.isEmpty()||existing.md5==remote.md5)){"Stored remote identity changed"}
             val local=registry.find(existing.sha256)
-            if(local!=null&&registry.verifyOriginal(local)&&remote.md5.isNotEmpty()){
+            if(selected==null&&local!=null&&registry.verifyOriginal(local)&&remote.md5.isNotEmpty()){
                 val digest=MessageDigest.getInstance("MD5")
                 registry.original(local).inputStream().use{input->
                     val buf=ByteArray(131072)
@@ -369,6 +384,7 @@ object NexusCloudOperations {
             check(remote.same(after)&&(after.md5.isEmpty()||downloadedMd5==after.md5)){"Remote changed during pin"}
             val digest=sha.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(existing==null||existing.sha256==digest){"Previously verified content identity changed"}
+            if(selected!=null)check(selected.sha256==digest && after==remote && current())
             registry.job(job,"VERIFIED",count,null)
             val item=staged.inputStream().use{registry.ingest(it,title,mime,"terabox",account,
                 "terabox:"+account+":"+remote.fsId,count,digest)}

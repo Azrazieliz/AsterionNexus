@@ -627,6 +627,9 @@ internal fun NexusLibraryHome(
                 }
             }
         }
+        if(showCreative&&refresh)item(key="retained-creation"){
+            NexusRetainedWorkShelf(NexusResultIndex.Filter(),"Recent creations",hideEmpty=true,epoch=resumeEpoch)
+        }
         val active=downloadActivity.values.sumOf{it.active}
         val queued=downloadActivity.values.sumOf{it.queued}
         val paused=downloadActivity.values.sumOf{it.paused+it.held}

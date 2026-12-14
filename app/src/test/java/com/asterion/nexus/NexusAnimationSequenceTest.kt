@@ -28,6 +28,19 @@ class NexusAnimationSequenceTest {
         }finally{file.delete()}
     }
 
+    @Test fun exactArtistEditionsRemainBoundAcrossAReopenedPlan(){
+        val art=E04Artwork("E01","6ca458df-4233-4441-a5fe-7d4be6d9148f","output-0.png",201L,"a".repeat(64),
+            "94279369-dd64-4ac0-a6b8-8cb22c352eb7","b".repeat(64),"c".repeat(64))
+        val closing=art.copy(profile="E02",result="2be03364-8dcd-4c5c-b67c-d06f6b6f9c9b",sha="d".repeat(64))
+        val shot=E04Shot(instruction="Turn",keyIn=art,keyOut=closing)
+        val take=E04Take("one",name="A",shots=listOf(shot),reference=art)
+        assertEquals(take,E04Take.read(take.json()))
+        assertThrows(IllegalArgumentException::class.java){shot.copy(keyIn=null).check()}
+        assertThrows(IllegalArgumentException::class.java){shot.copy(frames=1).check()}
+        assertThrows(IllegalArgumentException::class.java){art.copy(profile="E07")}
+        assertThrows(IllegalArgumentException::class.java){art.copy(file="../source.png")}
+    }
+
     @Test fun cutRevisionsDoNotReassignShotIds(){
         val a=E04Shot(instruction="Opening",frames=17)
         val b=E04Shot(instruction="Response",frames=14)

@@ -14,7 +14,9 @@ internal data class E04Shot(
     val frames:Int=24,
     val from:List<Double> = neutral,
     val to:List<Double> = neutral,
-    val ease:Boolean=true
+    val ease:Boolean=true,
+    val keyIn:E04Artwork?=null,
+    val keyOut:E04Artwork?=null
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -25,14 +27,17 @@ internal data class E04Shot(
                 return List(7){values.getDouble(it)}
             }
             return E04Shot(row.getString("id"),row.getString("instruction"),row.getInt("frames"),
-                pose("from"),pose("to"),row.getBoolean("ease"))
+                pose("from"),pose("to"),row.getBoolean("ease"),
+                row.optJSONObject("keyIn")?.let{E04Artwork.read(it)},row.optJSONObject("keyOut")?.let{E04Artwork.read(it)})
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
         .put("from",JSONArray(from)).put("to",JSONArray(to)).put("ease",ease)
+        .put("keyIn",keyIn?.json()).put("keyOut",keyOut?.json())
     fun check(){
         require(NexusCorpusProtocol.uuid.matches(id)&&frames>0&&instruction.isNotBlank()){"Every shot needs a direction and a positive frame count"}
         for(camera in listOf(from,to))require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
+        require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
         require(frames!=1||from==to){"A one-frame shot needs one camera position"}
     }
 }
@@ -45,20 +50,20 @@ internal data class E04Take(
     val seed:String=UUID.randomUUID().toString(),
     val shots:List<E04Shot> = listOf(E04Shot()),
     val knowledge:List<String> = emptyList(),
-    val reference:String?=null,
+    val reference:E04Artwork?=null,
     val recall:Double=0.25,
     val reviseOnly:String?=null,
     val brief:String?=null
 ) {
     fun json():JSONObject=JSONObject().put("project",project).put("sequence",sequence).put("name",name)
         .put("parent",parent).put("fps",fps).put("seed",seed).put("shots",JSONArray(shots.map{it.json()}))
-        .put("knowledge",JSONArray(knowledge)).put("reference",reference).put("recall",recall).put("reviseOnly",reviseOnly).put("brief",brief)
+        .put("knowledge",JSONArray(knowledge)).put("reference",reference?.json()).put("recall",recall).put("reviseOnly",reviseOnly).put("brief",brief)
     fun check():Int {
         require(NexusCorpusProtocol.uuid.matches(sequence)&&name.isNotBlank()&&seed.isNotBlank()){"Name the sequence"}
         require(fps in 1..65535&&recall in 0.0..1.0)
         require(shots.isNotEmpty()&&shots.distinctBy{it.id}.size==shots.size)
         require(knowledge.all{NexusCorpusProtocol.sha.matches(it)}&&knowledge.distinct().size==knowledge.size)
-        require(listOfNotNull(reference,parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
+        require(listOfNotNull(parent,brief).all{NexusCorpusProtocol.sha.matches(it)})
         if(reviseOnly!=null)require(parent!=null&&shots.any{it.id==reviseOnly})
         return shots.fold(0){n,shot->shot.check();Math.addExact(n,shot.frames)}
     }
@@ -81,7 +86,7 @@ internal data class E04Take(
             fun value(key:String)=if(doc.has(key))doc.getString(key) else null
             return E04Take(doc.getString("project"),doc.getString("sequence"),doc.getString("name"),
                 value("parent"),doc.getInt("fps"),doc.getString("seed"),List(rows.length()){E04Shot.read(rows.getJSONObject(it))},
-                List(selected.length()){selected.getString(it)},value("reference"),doc.getDouble("recall"),value("reviseOnly"),value("brief")).also{it.check()}
+                List(selected.length()){selected.getString(it)},doc.optJSONObject("reference")?.let{E04Artwork.read(it)},doc.getDouble("recall"),value("reviseOnly"),value("brief")).also{it.check()}
         }
     }
 }

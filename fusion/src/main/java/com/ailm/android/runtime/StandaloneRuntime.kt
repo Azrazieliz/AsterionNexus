@@ -1047,6 +1047,23 @@ object StandaloneRuntime {
         )
     }
 
+    @Volatile private var duplicateRetention:DuplicateRetention? = null
+    fun installDuplicateRetention(owner:DuplicateRetention) { duplicateRetention=owner }
+
+    internal fun duplicateStorage():FusionDuplicateStorage {
+        ensureInitialized()
+        return FusionDuplicateStorage(database.writableDatabase,duplicateRetention)
+    }
+
+    internal fun undoDuplicate(receipt:FusionDuplicateStorage.Receipt):Boolean {
+        ensureInitialized()
+        return repository.undoLastReviewUpdate(receipt.reviewId,receipt.id)!=null
+    }
+
+    private val duplicateRetentionLock=Any()
+    internal fun changeDuplicateStorage(receipt:FusionDuplicateStorage.Receipt,active:()->Boolean) =
+        synchronized(duplicateRetentionLock) { duplicateStorage().operate(receipt,active) }
+
     internal fun compareDuplicate(review:Long):FusionDuplicateConsolidation.PairReview {
         ensureInitialized()
         return FusionDuplicateConsolidation(database.readableDatabase).preview(review)

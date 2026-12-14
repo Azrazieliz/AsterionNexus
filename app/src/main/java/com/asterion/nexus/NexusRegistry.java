@@ -164,6 +164,9 @@ public final class NexusRegistry {
         app=context.getApplicationContext();
         privateRoot=new File(app.getFilesDir(),"nexus-library");
     }
+    /** Navigation locators for generated work belong to this Library.
+     * They are NOT originals, corpus permissions, or transferred ownership. */
+    SQLiteOpenHelper retainedResultIndex(){return new Database(app);}
     /** Read the installed registry without SQLiteOpenHelper's implicit
      * create/upgrade/onOpen path. An as-yet unused registry has no rows:
      * use its existing schema in transient memory only, never create a second

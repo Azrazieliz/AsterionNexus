@@ -140,6 +140,9 @@ internal object NexusControlCreativeBrief {
         val cuts=body.getJSONArray("shots")
         val shots=List(cuts.length()){index->
             val row=cuts.getJSONObject(index)
+            // Do not accept owner-local asset selectors or hidden staging
+            // from remote producers. A future bridge must scope them first.
+            row.fields("id","instruction","frames","from","to","ease")
             row.clean("instruction")
             val shot=E04Shot.read(row)
             require(p.same(row,shot.json())){"Shot, lens or duration unsupported"}

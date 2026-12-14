@@ -45,7 +45,10 @@ internal object NexusAnimationSequence {
             return checked(source.readBytes(),id)
         }
         val out=invoke(request)
-        require(out.getInt("frames")==maximum&&out.getBoolean("sourceConditioned")==request.has("anchor"))
+        require(out.getInt("frames")==maximum&&out.getBoolean("sourceConditioned")==(request.has("anchor")||request.has("keys")))
+        if(request.has("keys"))require(out.optString("keyframeSpace")=="unprojected-scene-plate/1"){
+            "This Animation runtime does not support authored keyframes"
+        }
         val n=maximum-out.getInt("splice")
         require(n in 1..maximum)
         val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"))
@@ -98,7 +101,7 @@ internal object NexusAnimationSequence {
             require(animation.canonicalFile==animation)
             val worstCase=Math.multiplyExact(maximum,2L)
             require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room for both APNG copies and the storage reserve"}
-            require(take.reference==null){"The pinned reference must be available to direct this sequence"}
+            record.put("appearanceSource",take.reference?.json())
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
                 take.checkTarget(saved.take)
@@ -118,7 +121,7 @@ internal object NexusAnimationSequence {
                     "The opening identity is unavailable. Reopen or regenerate the parent before targeting a cut."
                 }
                 original.readBytes().also{data->require(sha(data)==digest)}
-            }
+            }?:take.reference?.sample(c,width,height,signal)
             val shotEvidence=JSONArray()
             var unseen=0L
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
@@ -150,6 +153,10 @@ internal object NexusAnimationSequence {
                         done+=shot.frames
                         continue
                     }
+                    val opening=shot.keyIn?.sample(c,width,height,signal)
+                    val closing=shot.keyOut?.sample(c,width,height,signal)
+                    val keys=opening?.let{first->JSONObject().put("from",hex(first)).put("to",closing?.let(::hex))
+                        .put("duration",shot.frames)}
                     var previous:ByteArray?=null
                     var offset=0
                     while(offset<shot.frames){
@@ -160,12 +167,15 @@ internal object NexusAnimationSequence {
                             .put("layout",layout).put("mode","generate").put("instruction",shot.instruction)
                             .put("seed",seed).put("knowledge",knowledge)
                         identity?.let{source.put("anchor",hex(it))}
+                        keys?.let{source.put("keys",it.put("offset",offset))}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
                         val clip=plate(base,source,stride,window,previous!=null,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
                         previous=clip.bytes.copyOfRange(clip.bytes.size-2*stride,clip.bytes.size)
                         val count=minOf(shot.frames-offset,clip.frames)
                         val used=clip.bytes.copyOf(count*stride)
+                        if(offset==0&&opening!=null)require(used.copyOfRange(0,stride).contentEquals(opening))
+                        if(offset+count==shot.frames&&closing!=null)require(used.copyOfRange(used.size-stride,used.size).contentEquals(closing))
                         plates.update(used)
                         val projection=invoke(JSONObject().put("mode","project").put("count",count)
                             .put("duration",shot.frames).put("offset",offset).put("plates",hex(used))
@@ -187,7 +197,8 @@ internal object NexusAnimationSequence {
                     unseen=Math.addExact(unseen,gaps)
                     shotEvidence.put(JSONObject().put("id",shot.id).put("frames",shot.frames)
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
-                        .put("plateSha256",p.hex(plates.digest())))
+                        .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())
+                        .put("keyInPlate",opening?.let(::sha)).put("keyOutPlate",closing?.let(::sha)))
                 }
                 prior?.finish()
                 }

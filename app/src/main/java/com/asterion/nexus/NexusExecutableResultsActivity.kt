@@ -26,6 +26,11 @@ import kotlinx.coroutines.withContext
 class NexusExecutableResultsActivity:ComponentActivity(){
     companion object{
         private const val PROFILE="nexus.results.profile"
+        internal fun focus(c:Context,ref:NexusResultIndex.Ref):Intent=intent(c,ref.producer,ref.project)
+            .putExtra("result.key",ref.key).putExtra("result.sha",ref.sha)
+            .putExtra("result.id",ref.id).putExtra("result.asset",ref.asset)
+            .putExtra("result.revision",ref.revision)
+            .putExtra("result.knowledge",ref.knowledge)
         fun intent(c:Context,profile:String,project:String?=null):Intent{
             require(profile in NexusIntegratedExecutables.profiles)
             return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile).putExtra("project",project)
@@ -38,7 +43,14 @@ class NexusExecutableResultsActivity:ComponentActivity(){
         setContent{NexusSkin{
             var allProjects by rememberSaveable{mutableStateOf(selectedProject==null)}
             val project=if(allProjects)null else selectedProject
-            var tab by rememberSaveable{mutableStateOf("Outputs")}
+            var focus by rememberSaveable{mutableStateOf(intent.getStringExtra("result.key"))}
+            val openedKnowledge=intent.getBooleanExtra("result.knowledge",false)
+            var tab by rememberSaveable{mutableStateOf(if(openedKnowledge)"Knowledge" else "Outputs")}
+            val list=androidx.compose.foundation.lazy.rememberLazyListState()
+            val cursors=remember(project){mutableStateListOf<NexusResultIndex.Cursor>()}
+            val after=cursors.lastOrNull()
+            var next by remember(project,after,focus){mutableStateOf<NexusResultIndex.Cursor?>(null)}
+            var incomplete by remember(project,after,focus){mutableStateOf(false)}
             var projects by remember{mutableStateOf(emptyMap<String,String>())}
             var retry by remember{mutableIntStateOf(0)}
             var loadError by remember{mutableStateOf("")}
@@ -48,23 +60,45 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 else->projects[id]?:"Retained project · "+id.take(10)
             }
             val scope=rememberCoroutineScope()
-            var files by remember{mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
+            var files by remember(project,after,focus){mutableStateOf<List<NexusIntegratedResults.Saved>?>(null)}
             var candidates by remember{mutableStateOf<List<NexusIntegratedExecutables.Revision>>(emptyList())}
             var knowledge by remember{mutableStateOf<List<org.json.JSONObject>>(emptyList())}
             // The picker can outlive the composition. Persist only an exact
             // reference and identity digest, never large native receipt bytes.
             var pending by rememberSaveable{mutableStateOf<String?>(null)}
-            val visibleKnowledge=remember(knowledge,project){knowledge.filter{
-                project==null||(it.has("project")&&it.getString("project")==project)
+            val visibleKnowledge=remember(knowledge,project,focus){knowledge.filter{
+                (project==null||(it.has("project")&&it.getString("project")==project))&&
+                    (focus==null||!openedKnowledge||(it.getString("namespace")==intent.getStringExtra("result.id")&&
+                        it.getString("sha256")==intent.getStringExtra("result.sha")&&
+                        it.getString("revision")==intent.getStringExtra("result.revision")))
             }}
             var busy by remember{mutableStateOf(false)}
             var exportSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
             DisposableEffect(profile){onDispose{exportSignal?.cancel()}}
             var message by remember{mutableStateOf("")}
-            LaunchedEffect(profile,project,retry){
-                files=null;knowledge=emptyList();loadError=""
+            LaunchedEffect(profile,project,retry,after,focus){
+                files=null;next=null;incomplete=false;loadError=""
                 try{
-                    files=withContext(Dispatchers.IO){NexusIntegratedResults.list(applicationContext,profile,project)}
+                    val page=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        if(focus!=null&&!openedKnowledge){
+                            val uri=android.net.Uri.Builder().scheme("content")
+                                .authority(packageName+".generated-content")
+                                .appendPath(profile).appendPath(intent.getStringExtra("result.id"))
+                                .appendPath(intent.getStringExtra("result.asset")).build()
+                            val file=NexusIntegratedResults.resolve(applicationContext,uri).first
+                            val ref=NexusResultIndex.media(file)
+                            require(ref.key==focus&&ref.sha==intent.getStringExtra("result.sha")&&
+                                ref.revision==intent.getStringExtra("result.revision")&&ref.project==selectedProject)
+                            NexusResultIndex.Page(listOf(NexusResultIndex.Item(ref,file)),null,false)
+                        }else NexusResultIndex.page(applicationContext,NexusResultIndex.Filter(
+                            profile=profile,project=project,mediaOnly=true),after)
+                    }
+                    files=page.items.mapNotNull{it.media};next=page.next;incomplete=page.incomplete
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(_:Exception){loadError="Result references unavailable. Refresh to recheck."}
+            }
+            LaunchedEffect(profile,retry){
+                try{
                     projects=withContext(Dispatchers.IO){
                         com.asterion.art.creation.DurableWorkspace(java.io.File(filesDir,"art-reconstruction-v1"))
                             .projects().associate{it.id to it.name}
@@ -143,7 +177,6 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                 if(loadError.isNotEmpty())Text(loadError,Modifier.padding(horizontal=16.dp),color=NexusVisual.error)
                 if(files==null&&loadError.isEmpty()||busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 exportSignal?.let{signal->TextButton(onClick={signal.cancel()}){Text("Stop export")}}
-                val list=androidx.compose.foundation.lazy.rememberLazyListState()
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     val choices=if(profile=="E09")listOf("Outputs","Knowledge","Learning") else listOf("Outputs","Learning")
@@ -157,13 +190,20 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             style=MaterialTheme.typography.bodySmall)
                         else{
                             Text(if(project==null)"All retained projects" else projectTitle(project),style=MaterialTheme.typography.titleLarge)
-                            if(selectedProject!=null)TextButton(enabled=!busy&&pending==null,onClick={allProjects=!allProjects}){
+                            if(focus!=null)TextButton(enabled=!busy&&pending==null,onClick={focus=null;cursors.clear()}){
+                                Text("Browse other results")
+                            }
+                            if(selectedProject!=null&&focus==null)TextButton(enabled=!busy&&pending==null,onClick={allProjects=!allProjects}){
                                 Text(if(allProjects)"Return to "+projectTitle(selectedProject) else "Show all projects and earlier work")
                             }
-                            if(files!=null&&loadError.isBlank()&&tab=="Outputs"&&files?.isEmpty()==true)
+                            if(tab=="Outputs"&&incomplete)Text("Some retained references could not be verified.",color=NexusVisual.error)
+                            if(tab=="Outputs"&&after!=null)TextButton(onClick={cursors.removeAt(cursors.lastIndex)}){
+                                Text("Newer results")
+                            }
+                            if(files!=null&&!incomplete&&loadError.isBlank()&&tab=="Outputs"&&files?.isEmpty()==true)
                                 Text("No retained outputs here yet.")
                             if(files!=null&&loadError.isBlank()&&tab=="Knowledge"&&visibleKnowledge.isEmpty())
-                                Text("No Knowledge revisions here yet.")
+                                Text(if(focus!=null)"The selected Knowledge revision is unavailable." else "No Knowledge revisions here yet.")
                         }
                     }
                     if(tab=="Learning"&&candidates.isEmpty())item{NexusEditionHistory(profile,candidates.size)}
@@ -270,6 +310,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }
+                    }
+                    val further=next
+                    if(tab=="Outputs"&&further!=null)item(key="more-results"){
+                        TextButton(onClick={cursors.add(further);scope.launch{list.scrollToItem(0)}}){Text("Earlier results")}
                     }
                 }
             }

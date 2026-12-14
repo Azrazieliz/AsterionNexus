@@ -1146,7 +1146,7 @@ class LocalRepository(
     }
 
     /** Undo one owner decision and return the exact affected image and category. */
-    fun undoLastReviewUpdate(reviewId: Long? = null): Pair<Int, String>? {
+    fun undoLastReviewUpdate(reviewId: Long? = null, expectedDuplicate:Long? = null): Pair<Int, String>? {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
@@ -1160,6 +1160,7 @@ class LocalRepository(
                 if (!row.moveToFirst()) return null
                 val correction=if(row.getString(2)=="duplicate_candidate") org.json.JSONObject(row.getString(3)) else null
                 val receipt=correction?.optLong("duplicate_receipt",0L) ?: 0L
+                if(expectedDuplicate!=null && receipt!=expectedDuplicate)return null
                 if(receipt>0L){
                     FusionDuplicateConsolidation(db).undo(row.getLong(0),receipt)
                     correction?.remove("duplicate_receipt")

@@ -183,9 +183,15 @@ internal object NexusAstraProfiles {
             Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             OutlinedTextField(projectFileQuery,{projectFileQuery=it},singleLine=true,
                 label={Text("Find specialist, file or revision")},modifier=Modifier.fillMaxWidth())
-            Text("All specialists · "+rows.size+" of "+retainedProjectFiles.size+" inspected references",style=MaterialTheme.typography.bodySmall)
-            if(rows.isEmpty())Text(if(retainedProjectFiles.isEmpty())"No inspected native files retained for this project yet." else "No matching retained references.")
-            else LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                item(key="retained-work"){
+                    NexusRetainedWorkShelf(NexusResultIndex.Filter(project=projectId,query=projectFileQuery.take(256)),
+                        "Outputs and Knowledge",epoch=integratedEpoch)
+                }
+                item(key="inspected"){
+                    Text("All specialists · "+rows.size+" of "+retainedProjectFiles.size+" inspected references",style=MaterialTheme.typography.bodySmall)
+                    if(rows.isEmpty())Text(if(retainedProjectFiles.isEmpty())"No inspected native files retained for this project yet." else "No matching retained references.")
+                }
                 items(rows,key={NexusAstraRecents.historyKey(it.uri.toString(),it.specialist,it.mode,it.project,it.namespace,it.revision)}){entry->
                     TextButton(onClick={
                         try{

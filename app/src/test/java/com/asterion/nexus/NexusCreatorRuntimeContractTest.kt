@@ -16,6 +16,7 @@ import org.junit.Test
 class NexusCreatorRuntimeContractTest {
     private enum class Bridge { LEGACY, COMPONENT, INSPECTION, PAIRED_LOWERING, PAIRED_VERIFICATION, CREATOR_VERIFICATION }
     private val reviewed = mapOf(
+        ("d8d5699904317c1bb11856c52a5eefcceeb9b845" to "05c60e01cba9c05375c6592f3c27f03a9b352dc4") to Bridge.CREATOR_VERIFICATION,
         ("2e63b4d007d121e3cda0669e3db233f61aa8fffd" to "cd4aaa378362b32b1102fb039025848249e7466d") to Bridge.CREATOR_VERIFICATION,
         ("f03eb587cc705bdfe8c19e592863bfdcb5496f44" to "379dc602f4c65ab625b3c2e94081bd5d2e2e592c") to Bridge.CREATOR_VERIFICATION,
         ("678275ab050b85f91108d6c09f15eb5e2f12b214" to "51868132e0a55da225b8f3be15d4c8070c21db69") to Bridge.CREATOR_VERIFICATION,

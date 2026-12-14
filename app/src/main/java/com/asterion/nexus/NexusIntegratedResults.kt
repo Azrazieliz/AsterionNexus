@@ -76,8 +76,10 @@ internal object NexusIntegratedResults {
         pending.outputStream().use{it.write(bytes);it.fd.sync()}
         check(pending.renameTo(File(dir,"receipt.json")))
         sync(dir)
-        check(dir.renameTo(File(root(c),id)))
+        val published=File(root(c),id)
+        check(dir.renameTo(published))
         sync(root(c))
+        NexusResultIndex.published(c){receiptRows(published).map(NexusResultIndex::media)}
     }
     fun retain(c:Context,pin:NexusPrivateReviewSource.Binding,native:NativePackage,raw:String,
                signal:CancellationSignal=CancellationSignal(),delivery:Delivery=Delivery(pin)){
@@ -457,12 +459,14 @@ internal object NexusIntegratedResults {
             receipt.isFile&&receipt.length() in 1..METADATA)
         return readFiles(JSONObject(receipt.readText()),directory.name)
     }
-    fun list(c:Context,profile:String,project:String?=null):List<Saved>{
-        require(profile in NexusIntegratedExecutables.profiles)
-        return root(c).listFiles().orEmpty().filter{p.uuid.matches(it.name)}
-            .flatMap{directory->runCatching{receiptRows(directory)}.getOrDefault(emptyList())}
-            .filter{it.profile==profile&&(project==null||it.project==project)}
-            .sortedWith(compareByDescending<Saved>{it.created}.thenBy{it.locator})
+    internal fun visitReceipts(c:Context,visit:(File)->Unit){
+        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use{dirs->
+            for(path in dirs){
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                val dir=path.toFile()
+                if(p.uuid.matches(dir.name))visit(dir)
+            }
+        }
     }
     fun recover(c:Context)=recover(c,null)
     private fun recover(c:Context,only:String?){
@@ -503,6 +507,7 @@ internal object NexusIntegratedResults {
                 sync(directory)
                 val target=File(base,id)
                 require(!target.exists()&&directory.renameTo(target));sync(base)
+                NexusResultIndex.published(c){receiptRows(target).map(NexusResultIndex::media)}
             }
         }
     }

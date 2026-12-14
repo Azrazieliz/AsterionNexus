@@ -120,19 +120,27 @@ internal object NexusImageComparison {
         val q=JSONObject().put("method","nativeInvoke").put("operation","produce/image")
             .put("revision",pin.revision).put("seed",rng).put("inputs",inputs)
         val raw=native.request(q.toString())
-        require(raw.length<=12*1024*1024){"Evaluation output exceeds comparison memory grant"}
+        val vm=Runtime.getRuntime()
+        fun free()=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())).coerceAtLeast(0L)
+        require(raw.length.toLong()*16L<=free()){"Insufficient working memory to inspect this production response"}
         val reply=JSONObject(raw)
         require(reply.getString("revision")==pin.revision&&reply.getString("namespace")==pin.namespace)
         val artifact=reply.getJSONObject("result").getJSONArray("artifacts").rows().single()
         require(artifact.getString("mime")=="image/png")
-        val bytes=artifact.getJSONArray("bytes")
-        require(bytes.length() in 1..2*1024*1024)
-        val png=ByteArray(bytes.length()){i->bytes.getInt(i).also{require(it in 0..255)}.toByte()}
+        val bytes=artifact.optJSONObject("bytes")?.getJSONArray("nativeBytes")?:artifact.getJSONArray("bytes")
+        require(bytes.length()>0&&bytes.length().toLong()<=free()/4){"Insufficient room to reopen the signed PNG"}
+        val png=ByteArray(bytes.length()){i->
+            val value=bytes.get(i)
+            require((value is Int||value is Long)&&(value as Number).toLong() in 0L..255L)
+            (value as Number).toByte()
+        }
         val sha=p.hex(MessageDigest.getInstance("SHA-256").digest(png))
         require(sha==artifact.getString("sha256"))
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeByteArray(png,0,png.size,options)
-        require(options.outWidth in 2..2048&&options.outHeight in 2..2048)
+        require(options.outWidth>=2&&options.outHeight>=2&&options.outWidth.toLong()*options.outHeight<=free()/16){
+            "Insufficient working memory for this decoded image"
+        }
         val bitmap=checkNotNull(BitmapFactory.decodeByteArray(png,0,png.size))
         val values=IntArray(1024)
         try{

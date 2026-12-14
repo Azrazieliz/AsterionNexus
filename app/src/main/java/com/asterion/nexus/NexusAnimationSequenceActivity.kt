@@ -141,6 +141,27 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }){Text("Remove shot")}
                     TextButton(enabled=canChange,onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
                 }
+                key(shot.id,original){
+                    var keyframes by remember{mutableStateOf(false)}
+                    TextButton(onClick={keyframes=!keyframes},enabled=canChange){
+                        Text(if(keyframes)"Hide artwork" else if(shot.keyIn==null)"Set keyframes" else "Edit keyframes")
+                    }
+                    if(keyframes){
+                        Text("Fit the opening and closing drawings to the learned grid, keeping their proportions. E04 uses its acquired motion model between them, without training. The camera moves after these frames are pinned.")
+                        for(end in listOf(false,true))key(end){
+                            if(!end||shot.keyIn!=null){
+                                val image=if(end)shot.keyOut else shot.keyIn
+                                Text((if(end)"Closing · " else "Opening · ")+(image?.label()?:"Unpinned"))
+                                AnimationArtPicker(canChange&&(!end||shot.frames>1)){art->
+                                    update(if(end)shot.copy(keyOut=art) else shot.copy(keyIn=art))
+                                }
+                                if(image!=null) TextButton(enabled=canChange,onClick={
+                                    update(if(end)shot.copy(keyOut=null) else shot.copy(keyIn=null,keyOut=null))
+                                }){Text(if(end)"Remove closing drawing" else "Remove both drawings")}
+                            }
+                        }
+                    }
+                }
                 if(lens)key(shot.id){
                     Text("Eye and aim are in half-image heights on the learned 2D plate. Unseen edges are transparent. This does not infer a 3D scene.")
                     var last by remember{mutableStateOf(false)}
@@ -168,7 +189,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 }
                 HorizontalDivider()
                 Text("Continuity",style=MaterialTheme.typography.titleMedium)
-                Text("The opening frame anchors later cuts. Between cuts the last two frames guide movement. Camera edits keep the original learned frames.")
+                Text("Choose a shared appearance reference, or let the opening frame anchor later cuts. During each shot the last two frames guide motion. Camera edits keep the original learned frames.")
+                Text("Shared appearance · "+(take.reference?.label()?:"Opening frame"))
+                AnimationArtPicker(global){take=take.copy(reference=it)}
+                if(take.reference!=null)TextButton(enabled=global,onClick={take=take.copy(reference=null)}){Text("Use opening frame")}
                 Text("Appearance recall  ${(take.recall*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
                 Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=global)
                 if(knowledge.isNotEmpty())Text("Optional Knowledge · custom combination, not independently qualified")

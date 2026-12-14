@@ -283,6 +283,13 @@ import kotlinx.coroutines.runInterruptible
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=listState,verticalArrangement=Arrangement.spacedBy(4.dp)){
+            val currentFilter=pin?.filter
+            if(currentFilter!=null&&currentFilter.collection.isEmpty()&&!paused&&!recheck)
+                item(key="retained-creative-results"){
+                    NexusRetainedWorkShelf(NexusResultIndex.Filter(query=currentFilter.name,
+                        mime=currentFilter.mimePrefix,minimum=currentFilter.minimumBytes,maximum=currentFilter.maximumBytes),
+                        "Creations · newest first",hideEmpty=true)
+                }
             if(showSources)items(pin?.selected.orEmpty().filter{it.state=="READY"},key={"ready:"+it.collection}){item->
                 Text(label(item)+" · "+item.count+" saved locations",style=MaterialTheme.typography.bodySmall,
                     color=NexusVisual.muted,modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))

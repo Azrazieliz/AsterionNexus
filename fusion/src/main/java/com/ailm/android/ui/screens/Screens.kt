@@ -3490,7 +3490,10 @@ private fun ReviewQueueScreen(
             TextButton(onClick=onRefreshQueue,enabled=!queueLoading){Text("Retry")}
         }
 
-        TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
+            DuplicateHistory(busy){pageRetry++;onRefreshQueue()}
+        }
         if (pageStarts.isNotEmpty()) TextButton(onClick = {
             olderItems = emptyList()
             currentIndex = 0
