@@ -55,14 +55,24 @@ internal object NexusIntegratedExecutables {
             JSONObject(it.readBytes().toString(Charsets.UTF_8))
         }
     }
-    private fun write(file: File, value: JSONObject) {
+    private fun write(file: File, value: JSONObject,requireScopedContinuity:Boolean=false) {
         if(file.name=="identity.json"){
             val profile=value.getString("profile")
             val field=routeField(profile)
             value.optJSONObject(field)?.let{route->
                 val heads=value.getJSONArray("revisions")
-                if(heads.length()==0||route.getString("baseline")!=heads.getString(heads.length()-1)){
-                    value.put(previousField(profile),route.put("stop","producer changed"))
+                val current=heads.optString(heads.length()-1)
+                val kept=if(heads.length()==0)false else try{
+                    route.getString("baseline")==current||compatibleScope(checkNotNull(file.parentFile),value,profile,route)
+                }catch(failure:Exception){
+                    // A revocation or damaged parent may retire this pointer
+                    // during recovery; a promotion may never discard it.
+                    if(requireScopedContinuity)throw failure
+                    false
+                }
+                if(!kept){
+                    require(!requireScopedContinuity){"The independent operation would lose its reviewed predecessor."}
+                    value.put(previousField(profile),route.put("stop","producer, authority or approved dependencies changed"))
                     value.remove(field)
                 }
             }
@@ -136,6 +146,19 @@ internal object NexusIntegratedExecutables {
         if(accepted.isEmpty())keys.remove(issuer)else keys.put(issuer,JSONArray(accepted.sorted()))
         trust.put("revokedKeys",JSONArray(blocked.sorted()))
         s.put("competenceAuthorities",trust)
+        if(revoke)s.optJSONObject(routeField(profile))?.let{route->
+            // Revocation must not depend on the current learning head
+            // moving. Retire only the affected isolated authority.
+            try{
+                val sha=route.getString("candidate")
+                require(p.sha.matches(sha))
+                val proof=checkNotNull(outcome(dir,sha)).getJSONObject("qualification").getJSONObject("certificate")
+                NexusJointActivation.requireAuthority(proof,trust)
+            }catch(_:Exception){
+                s.put(previousField(profile),route.put("stop","independent authority withdrawn or unavailable"))
+                s.remove(routeField(profile))
+            }
+        }
         write(File(dir,"identity.json"),s)
     }
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
@@ -539,7 +562,8 @@ internal object NexusIntegratedExecutables {
         return pins
     }
 
-    private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?)
+    private data class Routing(val general:Revision,val approved:JSONObject?,val limited:NexusMeasuredProduction.Route?,
+                               val unchangedExternalOperators:Boolean=true)
 
     // Walk authenticated predecessor links, not the chronological list (which
     // can include restored or withdrawn revisions). An unavailable ancestor
@@ -562,6 +586,7 @@ internal object NexusIntegratedExecutables {
         val pins=approvedKnowledge(s,report)
         var previousPins=pins
         var limited:NexusMeasuredProduction.Route?=null
+        var isolated=true
         while(true){
             val pin=selected.binding
             require(seen.add(pin.sha)&&pin.sha in accepted&&pin.namespace==head.binding.namespace)
@@ -573,6 +598,7 @@ internal object NexusIntegratedExecutables {
                 report.getString("candidate")==pin.sha&&report.getString("afterRevision")==pin.revision&&
                 contract.getString("candidateSha256")==pin.sha&&check.getString("candidate")==pin.revision)
             if(!NexusMeasuredProduction.restricted(profile,contract))break
+            if(s.has(routeField(profile)))isolated=isolated&&NexusScopedCoexistence.measured(profile,contract)
             val previous=report.getString("baseline")
             require(previous==row.getString("baselineSha256")&&contract.getString("baselineSha256")==previous&&
                 previous in accepted&&previous !in seen)
@@ -591,7 +617,7 @@ internal object NexusIntegratedExecutables {
                 report.has("qualification"))
             previousPins=NexusJointActivation.active(report,s.optJSONObject("competenceAuthorities"))
         }
-        return Routing(selected,previousPins,limited?.copy(general=selected.binding.sha))
+        return Routing(selected,previousPins,limited?.copy(general=selected.binding.sha),isolated)
     }
 
     fun measuredRoute(c:Context,profile:String):NexusMeasuredProduction.Route?{
@@ -1198,11 +1224,6 @@ internal object NexusIntegratedExecutables {
         require(report.getString("baseline")==baseline)
         val decision=report.getString("state")
         if(decision=="beneficial"){
-            // A whole-vs-whole comparison did not compare the owner's
-            // separately qualified operation. Do not silently displace it.
-            require(!identity.has(routeField(pin.profile))){
-                "Restore the independently routed operation before replacing the whole producer."
-            }
             val visual=pin.profile in setOf("E01","E02")
             val key=if(visual)"imageReview" else "probeReview"
             val next=identity.getJSONObject(key)
@@ -1228,6 +1249,13 @@ internal object NexusIntegratedExecutables {
                 else->null
             }
             val competence=NexusCompetenceQualification.requireActivation(c,pin,report,predecessor,row,signal,previous?.getJSONObject("certificate"))
+            identity.optJSONObject(routeField(pin.profile))?.let{route->
+                val target=report.getJSONObject("qualification").getJSONObject("certificate").getJSONObject("body").getJSONObject("contract")
+                require(NexusScopedCoexistence.measured(pin.profile,target)){
+                    "This change affects the general producer or dependencies. Restore the independent operation before replacing them."
+                }
+                requirePreservedScope(c,dir,identity,pin.profile,route,signal)
+            }
             require(journal.getString("parentCheckpoint")==prior.getString("checkpointSha256"))
             val recovered=journal.optJSONObject("recoveryBase")
             if(recovered!=null){NexusLearningRecovery.requireBase(recovered)
@@ -1307,8 +1335,9 @@ internal object NexusIntegratedExecutables {
             report.put("suggestedFocus",role)
             identity.put("suggestedFocus",role)
         }
+        signal.throwIfCanceled()
         write(File(dir,pin.sha+".comparison.json"),report)
-        write(File(dir,"identity.json"),identity)
+        write(File(dir,"identity.json"),identity,requireScopedContinuity=decision=="beneficial")
     }
     fun retryFocus(c:Context,pin:NexusPrivateReviewSource.Binding,report:JSONObject,signal:CancellationSignal)=
         learningLease(c,pin.profile){
@@ -1353,12 +1382,52 @@ internal object NexusIntegratedExecutables {
     }
     private fun routeField(profile:String)=if(profile=="E07")"entailmentRoute" else "operationRoute"
     private fun previousField(profile:String)=if(profile=="E07")"previousEntailmentRoute" else "previousOperationRoute"
+    /** Re-derive the unchanged, unrestricted predecessor by following
+     * every measured edge. This is not a second permission or pointer. */
+    private fun compatibleScope(dir:File,s:JSONObject,profile:String,route:JSONObject):Boolean{
+        val split=routing(dir,s,profile)?:return false
+        val limited=split.limited?:return false
+        val general=split.general.binding
+        if(!split.unchangedExternalOperators||limited.general!=general.sha||route.getString("baseline")!=general.sha)return false
+        val owner=route.getString("candidate")
+        require(p.sha.matches(owner))
+        val held=s.getJSONArray("retainedTrials")
+        if((0 until held.length()).none{held.getString(it)==owner})return false
+        val result=checkNotNull(outcome(dir,owner)).getJSONObject("qualification")
+        val proof=result.getJSONObject("certificate")
+        NexusJointActivation.requireAuthority(proof,s.optJSONObject("competenceAuthorities"))
+        return NexusScopedCoexistence.fixed(profile,checkNotNull(scopedCapability(profile)),general.sha,route,proof,
+            result.getJSONObject("verification"))
+    }
+
+    /** Called with the same exclusive identity lease as the atomic swap.
+     * Reopen the original qualification, never relabel it against the new
+     * measured producer, and keep the old replay cursor in its own grant. */
+    private fun requirePreservedScope(c:Context,dir:File,s:JSONObject,profile:String,route:JSONObject,signal:CancellationSignal){
+        val current=checkNotNull(routing(dir,s,profile))
+        val base=current.general.binding
+        val owner=route.getString("candidate")
+        val retained=s.getJSONArray("retainedTrials")
+        require(p.sha.matches(owner)&&current.unchangedExternalOperators&&
+            (0 until retained.length()).any{retained.getString(it)==owner}&&base.sha==route.getString("baseline"))
+        val pin=revision(dir,owner,profile).binding
+        val record=checkNotNull(outcome(dir,owner)).getJSONObject("qualification")
+        val proof=record.getJSONObject("certificate")
+        val prior=qualificationRecord(dir,base.sha)?.getJSONObject("certificate")
+        NexusJointActivation.requireAuthority(proof,s.optJSONObject("competenceAuthorities"))
+        val verified=NexusCompetenceQualification.verify(c,pin,proof,signal,prior)
+        require(pin.namespace==base.namespace&&verified.getString("baseline")==base.revision&&
+            p.same(verified,record.getJSONObject("verification"))&&
+            NexusScopedCoexistence.fixed(profile,checkNotNull(scopedCapability(profile)),base.sha,route,proof,verified))
+        if(current.limited!=null)inspect(c,File(dir,base.sha+".asterion"),current.general,signal)
+        signal.throwIfCanceled()
+    }
     fun scopedRoute(c:Context,profile:String,capability:String):JSONObject?=locked(c,profile){dir->
         require(scopedCapability(profile)==capability)
         val s=state(dir,profile)
         val route=s.optJSONObject(routeField(profile))?:return@locked null
         val list=s.getJSONArray("revisions")
-        require(route.getString("baseline")==list.getString(list.length()-1)&&
+        require((route.getString("baseline")==list.getString(list.length()-1)||compatibleScope(dir,s,profile,route))&&
             (profile=="E07"&&!route.has("capability")||route.getString("capability")==capability))
         val retired=s.getJSONArray("retainedTrials")
         require((0 until retired.length()).any{retired.getString(it)==route.getString("candidate")})
@@ -1373,6 +1442,9 @@ internal object NexusIntegratedExecutables {
         val list=s.getJSONArray("revisions")
         val baseline=list.getString(list.length()-1)
         val current=revision(dir,baseline,profile).binding
+        require(checkNotNull(routing(dir,s,profile)).general.binding==current){
+            "The reviewed fixed operation does not use this measured producer as its unrestricted baseline."
+        }
         val trial=revision(dir,pin.sha,profile)
         val scope=verified.getJSONArray("scope")
         require(scopedCapability(profile)==capability&&scope.length()==1&&scope.getString(0)==capability&&

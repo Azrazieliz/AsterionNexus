@@ -46,7 +46,13 @@ internal object DirectTransferControl {
         return fields[2]
     }
 
-    fun supportsPause(c:Context,job:WorkInfo)=file(c,job.id).isFile
+    @Synchronized fun keepRetry(c:Context,id:UUID,root:UUID,sealed:String){
+        if(hidden(c,root))return
+        if(!file(c,id).exists())retain(c,id,root,sealed)
+        else check(read(c,id,root)==sealed){"Selected retry receipt changed"}
+    }
+    fun supportsPause(c:Context,id:UUID)=file(c,id).isFile
+    fun supportsPause(c:Context,job:WorkInfo)=supportsPause(c,job.id)
     fun held(c:Context,job:WorkInfo)=resumable(job.state,stopped(c,job.id),supportsPause(c,job))
     internal fun resumable(state:WorkInfo.State,ownerPaused:Boolean,receipt:Boolean)=
         ownerPaused&&receipt&&(state==WorkInfo.State.CANCELLED||state==WorkInfo.State.FAILED)

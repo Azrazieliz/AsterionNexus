@@ -55,8 +55,38 @@ internal object AcquisitionRecoverySimulation {
             selectedQueues(context)
             episodeQueue(context)
             missingVideoEvidence(context)
+            directProjection(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun directProjection(context:IsolatedContext){
+        val root=java.util.UUID.randomUUID()
+        com.asterion.videoflow.DirectTransferIndex(context).use{index->
+            index.offer(root,root,8L,"Neutral",null)
+            check(index.pending(root)&&index.exact(root)==null)
+            check(runCatching{index.offer(java.util.UUID.randomUUID(),root,9L,"Other",null)}.isFailure)
+            val sql=index.writableDatabase
+            sql.execSQL("UPDATE attempts SET listed=1,finished=1,phase='FAILED' WHERE job=?",arrayOf(root.toString()))
+            val retry=java.util.UUID.randomUUID()
+            index.offer(retry,root,9L,"Neutral",root)
+            check(index.pending(root)&&index.exact(root)?.phase=="FAILED"&&index.exact(retry)==null)
+            index.abandon(retry)
+            check(!index.pending(root)&&index.exact(root)!=null)
+            for(n in 1..80){
+                val id=java.util.UUID.randomUUID()
+                sql.execSQL("""INSERT INTO attempts(job,root,stamp,offered,name,listed,phase,finished)
+                    VALUES(?,?,8,1,?,1,'DONE',1)""",arrayOf(id.toString(),id.toString(),"Neutral $n"))
+            }
+        }
+        com.asterion.videoflow.DirectTransferIndex(context).use{index->
+            val first=index.retainedPage(null,null)
+            val second=index.retainedPage(null,checkNotNull(first.after))
+            val third=index.retainedPage(null,checkNotNull(second.after))
+            check(third.after==null)
+            check((first.rows+second.rows+third.rows).map{it.root}.toSet().size==81)
+            check(index.retainedPage(null,checkNotNull(third.before)).rows==second.rows)
+            check(index.retainedPage("FAILED",null).rows.single().root==root)
+        }
     }
     private fun missingVideoEvidence(context:IsolatedContext){
         com.asterion.videoflow.VideoDb(context).use{db->

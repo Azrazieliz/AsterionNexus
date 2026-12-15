@@ -629,12 +629,13 @@ object StandaloneRuntime {
 
     fun getCollections(query: String? = null, page: Int = 1, pageSize: Int = 50): List<Map<String, Any>> {
         ensureInitialized()
-        val items = repository.collections(page = page, pageSize = pageSize)
-        if (query.isNullOrBlank()) {
-            return items
-        }
-        val term = query.trim().lowercase()
-        return items.filter { (it["name"]?.toString() ?: "").lowercase().contains(term) }
+        return repository.collections(page,pageSize,query)
+    }
+
+    internal fun artworkFolders(query:String,page:Int,stamp:String?,covers:Boolean,
+                                signal:android.os.CancellationSignal):ArtworkFolderPage{
+        ensureInitialized()
+        return repository.artworkFolders(query,page,30,stamp,covers,signal)
     }
 
     fun getLibraryImages(query: String? = null, page: Int = 1, pageSize: Int = 200): List<Map<String, Any>> {

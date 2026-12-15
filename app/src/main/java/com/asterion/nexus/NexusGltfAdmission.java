@@ -9,11 +9,13 @@ import java.io.IOException;
 final class NexusGltfAdmission {
     record Document(JSONObject json,int offset,int length){}
     static void verify(byte[] bytes)throws IOException{inspect(bytes);}
-    static Document inspect(byte[] bytes)throws IOException{
+    static Document inspect(byte[] bytes)throws IOException{return inspect(ByteBuffer.wrap(bytes));}
+    static Document inspect(ByteBuffer input)throws IOException{
         try{
-            if(bytes.length<28||bytes.length>NexusMesh.MAX_BYTES)throw new IOException("GLB size invalid");
-            ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            if(b.getInt()!=0x46546c67||b.getInt()!=2||b.getInt()!=bytes.length)throw new IOException("GLB header invalid");
+            ByteBuffer b=input.slice().order(ByteOrder.LITTLE_ENDIAN);
+            int size=b.remaining();
+            if(size<28||size>NexusMesh.MAX_BYTES)throw new IOException("GLB size invalid");
+            if(b.getInt()!=0x46546c67||b.getInt()!=2||b.getInt()!=size)throw new IOException("GLB header invalid");
             int n=b.getInt(),type=b.getInt();
             if(type!=0x4e4f534a||n<=0||n%4!=0||n>8*1024*1024||n>b.remaining()-8)throw new IOException("GLB JSON invalid");
             ByteBuffer metadata=b.slice();metadata.limit(n);b.position(b.position()+n);

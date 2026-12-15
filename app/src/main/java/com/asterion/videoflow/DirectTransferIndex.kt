@@ -1,0 +1,260 @@
+package com.asterion.videoflow
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.DatabaseUtils
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.WorkQuery
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/**
+ * Read model of WorkManager, not a second transfer queue. An offered UUID
+ * never displaces the prior attempt until WorkManager confirms the binding.
+ * No raw request, file data, authorization or ciphertext goes into this DB.
+ * The only replay input stays in DirectTransferControl's sealed receipt.
+ */
+internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
+    "nexus-direct-history.sqlite",null,1){
+    private val app=context.applicationContext
+    private val worker=NexusDirectAcquisitionWorker
+    init{setWriteAheadLoggingEnabled(true)}
+    override fun onCreate(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE attempts(
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL UNIQUE,
+            root TEXT NOT NULL, stamp INTEGER NOT NULL, offered INTEGER NOT NULL,
+            name TEXT NOT NULL, listed INTEGER NOT NULL DEFAULT 0,
+            rev INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0,
+            phase TEXT NOT NULL DEFAULT 'HELD', finished INTEGER NOT NULL DEFAULT 0,
+            problem TEXT, blocked INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0,
+            uri TEXT, mime TEXT, bytes INTEGER NOT NULL DEFAULT -1, receiving INTEGER NOT NULL DEFAULT 0,
+            expected INTEGER NOT NULL DEFAULT -1, percent INTEGER NOT NULL DEFAULT -1,
+            UNIQUE(root,listed))""")
+        db.execSQL("CREATE INDEX direct_phase ON attempts(listed,phase,stamp DESC,root DESC)")
+        db.execSQL("CREATE INDEX direct_order ON attempts(listed,stamp DESC,root DESC)")
+        db.execSQL("CREATE INDEX direct_dirty ON attempts(seq) WHERE finished=0")
+        db.execSQL("CREATE TABLE imported(version INTEGER PRIMARY KEY)")
+    }
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+
+    internal data class Record(
+        val id:UUID,val root:UUID,val stamp:Long,val name:String,val phase:String,val finished:Boolean,
+        val detail:String?,val blocked:Boolean,val retry:Boolean,val uri:String?,val mime:String?,
+        val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean
+    )
+    data class Edge(val stamp:Long,val root:String,val newer:Boolean)
+    data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?)
+    private data class Ticket(val seq:Long,val job:UUID,val root:UUID,val stamp:Long,
+                              val offered:Long,val rev:Long,val listed:Boolean)
+    private val columns="""job,root,stamp,name,phase,finished,problem,blocked,retry,uri,mime,bytes,
+        expected,percent,receiving"""
+    private fun row(c:Cursor)=Record(UUID.fromString(c.getString(0)),UUID.fromString(c.getString(1)),
+        c.getLong(2),c.getString(3),c.getString(4),c.getInt(5)!=0,c.getString(6),c.getInt(7)!=0,
+        c.getInt(8)!=0,c.getString(9),c.getString(10),c.getLong(11),c.getLong(12),
+        c.getInt(13).takeIf{it in 0..100},c.getInt(14)!=0)
+    private inline fun <R> write(block:(SQLiteDatabase)->R):R{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{return block(db).also{db.setTransactionSuccessful()}}finally{db.endTransaction()}
+    }
+
+    private fun fields(job:UUID,root:UUID,stamp:Long,name:String)=ContentValues().apply{
+        put("job",job.toString());put("root",root.toString());put("stamp",stamp)
+        put("name",name.take(150));put("offered",System.currentTimeMillis())
+    }
+    /** Reserve before the scheduler IPC. The unique pending slot also
+     * protects concurrent Retry taps from different Android processes. */
+    fun offer(job:UUID,root:UUID,stamp:Long,name:String,previous:UUID?){
+        write{db->
+            check(!DirectTransferControl.hidden(app,root))
+            val prior=db.rawQuery("SELECT job FROM attempts WHERE root=? AND listed=1",
+                arrayOf(root.toString())).use{if(it.moveToFirst())it.getString(0)else null}
+            check(prior==previous?.toString()){"Direct selection changed"}
+            db.insertOrThrow("attempts",null,fields(job,root,stamp,name))
+        }
+    }
+    fun abandon(job:UUID){
+        writableDatabase.delete("attempts","job=? AND listed=0",arrayOf(job.toString()))
+    }
+    fun changed(job:UUID){
+        writableDatabase.execSQL("UPDATE attempts SET checked=0,rev=rev+1 WHERE job=? AND finished=0",
+            arrayOf(job.toString()))
+    }
+    fun forget(root:UUID){
+        writableDatabase.delete("attempts","root=?",arrayOf(root.toString()))
+    }
+    fun pending(root:UUID)=DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT COUNT(*) FROM attempts WHERE root=? AND listed=0",arrayOf(root.toString()))!=0L
+    fun exact(job:UUID):Record?=readableDatabase.rawQuery(
+        "SELECT $columns FROM attempts WHERE job=? AND listed=1",arrayOf(job.toString())).use{
+        if(it.moveToFirst())row(it).takeUnless{r->DirectTransferControl.hidden(app,r.root)}else null
+    }
+    private fun ticket(c:Cursor)=Ticket(c.getLong(0),UUID.fromString(c.getString(1)),UUID.fromString(c.getString(2)),
+        c.getLong(3),c.getLong(4),c.getLong(5),c.getInt(6)!=0)
+    private val identity="seq,job,root,stamp,offered,rev,listed"
+
+    private fun observe(info:WorkInfo):ContentValues{
+        val phase=worker.phase(app,info)
+        val out=info.outputData
+        val progress=info.progress
+        val receipt=out.getString("retrySealedAddress")
+        val retry=info.state==WorkInfo.State.FAILED&&phase!="PAUSED"&&!receipt.isNullOrBlank()
+        val active=phase=="ACTIVE"
+        val bytes=if(active)progress.getLong("receivedBytes",-1L) else out.getLong("bytes",-1L)
+        return ContentValues().apply{
+            put("listed",1);put("phase",phase);put("finished",info.state.isFinished)
+            put("checked",System.currentTimeMillis())
+            put("problem",(if(phase=="DONE")out.getString("publication") else out.getString("problem"))?.take(300))
+            put("blocked",out.getBoolean("routeBlocked",false));put("retry",retry)
+            put("uri",out.getString("uri"));put("mime",out.getString("mime"))
+            put("bytes",bytes);put("expected",if(active)progress.getLong("expectedBytes",-1L)else bytes)
+            put("percent",if(phase=="DONE")100 else progress.getInt("percent",-1))
+            put("receiving",active&&progress.getBoolean("receiving",false))
+        }
+    }
+
+    /** WorkInfo is read outside any SQLite transaction. A worker state
+     * edge during that read invalidates the observation, never a newer job. */
+    private fun reconcile(t:Ticket,info:WorkInfo?){
+        val root=t.root.toString()
+        val id=t.job.toString()
+        if(DirectTransferControl.hidden(app,t.root)){forget(t.root);return}
+        if(info!=null)check(info.id==t.job&&worker.belongs(info)&&worker.logicalId(info)==t.root&&
+            worker.order(info)==t.stamp){"Direct scheduler identity changed"}
+        if(info==null&&!t.listed&&System.currentTimeMillis()-t.offered<2*60*60*1000L)return
+        val state=info?.let(::observe)
+        val retired=write{db->
+            val changed=DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM attempts WHERE seq=? AND job=? AND rev=? AND listed=? AND finished=0",
+                arrayOf(t.seq.toString(),id,t.rev.toString(),if(t.listed)"1" else "0"))!=1L
+            if(changed)return@write null
+            val prior=if(!t.listed)db.rawQuery("SELECT job FROM attempts WHERE root=? AND listed=1",
+                arrayOf(root)).use{if(it.moveToFirst())UUID.fromString(it.getString(0))else null}else null
+            if(state==null&&prior!=null){
+                // An unconfirmed retried attempt did not acquire a worker.
+                // Never displace the last known receipt or its replay choice.
+                db.delete("attempts","job=? AND listed=0",arrayOf(id))
+                return@write t.job
+            }
+            if(prior!=null)db.delete("attempts","job=? AND listed=1",arrayOf(prior.toString()))
+            val values=state?:ContentValues().apply{
+                put("listed",1);put("phase","HELD");put("finished",1)
+                put("problem","Scheduler receipt unavailable. Check Library before choosing this original again.")
+                put("receiving",0);put("retry",0);put("blocked",0)
+            }
+            values.put("rev",t.rev+1)
+            check(db.update("attempts",values,"job=?",arrayOf(id))==1)
+            prior
+        }
+        if(retired!=null)DirectTransferControl.release(app,retired)
+        if(state!=null&&info?.state?.isFinished==true&&state.getAsString("phase")!="PAUSED"&&
+            !state.getAsBoolean("retry")&&exact(t.job)?.finished==true)
+            DirectTransferControl.release(app,t.job)
+    }
+
+    fun confirm(job:UUID,info:WorkInfo){
+        val t=readableDatabase.rawQuery("SELECT $identity FROM attempts WHERE job=? AND finished=0",
+            arrayOf(job.toString())).use{if(it.moveToFirst())ticket(it)else return}
+        reconcile(t,info)
+        // The scheduler read may have preceded a worker lifecycle edge.
+        // Reobserve unfinished work on the next snapshot, regardless of age.
+        if(!info.state.isFinished)changed(job)
+    }
+
+    /** The old installation has no UUID index. Only the pre-upgrade tag
+     * uses this one-time import. New requests never join that result set. */
+    private fun importLegacy(work:WorkManager){
+        if(DatabaseUtils.longForQuery(readableDatabase,"SELECT COUNT(*) FROM imported",null)>0L)return
+        val previous=work.getWorkInfosByTag(worker.LEGACY_TAG).get(15,TimeUnit.SECONDS)
+            .sortedByDescending(worker::order).distinctBy(worker::logicalId)
+        for(info in previous){
+            val root=worker.logicalId(info)
+            if(DirectTransferControl.hidden(app,root))continue
+            val values=fields(info.id,root,worker.order(info),worker.title(info)).apply{putAll(observe(info))}
+            if(values.getAsBoolean("retry")){
+                val sealed=checkNotNull(info.outputData.getString("retrySealedAddress"))
+                try{DirectTransferControl.keepRetry(app,info.id,root,sealed)}
+                catch(_:Exception){
+                    values.put("retry",false)
+                    values.put("problem","Retry permission unavailable. Choose the exact original again.")
+                }
+            }
+            writableDatabase.insertWithOnConflict("attempts",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        writableDatabase.execSQL("INSERT OR IGNORE INTO imported VALUES(1)")
+    }
+    private fun refresh(){
+        val work=WorkManager.getInstance(app)
+        importLegacy(work)
+        // Capture the tail once; a busy creator cannot starve the reader.
+        val last=DatabaseUtils.longForQuery(readableDatabase,"SELECT COALESCE(MAX(seq),0) FROM attempts",null)
+        val now=System.currentTimeMillis()
+        var after=0L
+        while(after<last){
+            val batch=readableDatabase.rawQuery("""SELECT $identity FROM attempts WHERE finished=0 AND seq>? AND seq<=?
+                AND (checked=0 OR listed=0 OR phase='ACTIVE' OR checked>? OR checked<?)
+                ORDER BY seq LIMIT 64""",
+                arrayOf(after.toString(),last.toString(),now.toString(),(now-60_000L).toString())).use{c->
+                buildList{while(c.moveToNext())add(ticket(c))}
+            }
+            if(batch.isEmpty())break
+            val query=WorkQuery.Builder.fromIds(batch.map{it.job}).build()
+            val infos=work.getWorkInfos(query).get(10,TimeUnit.SECONDS).associateBy{it.id}
+            for(t in batch)reconcile(t,infos[t.job])
+            after=batch.last().seq
+        }
+    }
+    fun totals():Map<String,Int>{
+        refresh()
+        return readableDatabase.rawQuery("SELECT phase,COUNT(*) FROM attempts WHERE listed=1 GROUP BY phase",null)
+            .use{c->buildMap{while(c.moveToNext())put(c.getString(0),c.getInt(1))}}
+    }
+    fun sample(pinned:String?):List<Record>{
+        refresh()
+        val selected=pinned?.let{runCatching{UUID.fromString(it)}.getOrNull()}?.let(::exact)
+        return buildList{
+            selected?.let{add(it)}
+            for(phase in PHASES){
+                readableDatabase.rawQuery("""SELECT $columns FROM attempts WHERE listed=1 AND phase=?
+                    ORDER BY stamp DESC,root DESC LIMIT 100""",arrayOf(phase)).use{c->
+                    while(c.moveToNext())row(c).takeUnless{it.id==selected?.id}?.let{add(it)}
+                }
+            }
+        }
+    }
+    fun page(phase:String?,edge:Edge?):Page{
+        require(phase==null||phase in PHASES)
+        refresh()
+        return retainedPage(phase,edge)
+    }
+
+    internal fun retainedPage(phase:String?,edge:Edge?):Page{
+        require(phase==null||phase in PHASES)
+        val args=mutableListOf<String>()
+        val where=buildString{
+            append("listed=1")
+            if(phase!=null){append(" AND phase=?");args.add(phase)}
+            if(edge!=null){
+                val op=if(edge.newer)">" else "<"
+                append(" AND (stamp$op? OR (stamp=? AND root$op?))")
+                args+=listOf(edge.stamp.toString(),edge.stamp.toString(),edge.root)
+            }
+        }
+        val order=if(edge?.newer==true)"ASC" else "DESC"
+        val rows=readableDatabase.rawQuery("SELECT $columns FROM attempts WHERE $where ORDER BY stamp $order,root $order LIMIT 41",
+            args.toTypedArray()).use{c->buildList{while(c.moveToNext())add(row(c))}}
+        val newer=edge?.newer==true
+        val displayed=rows.take(40).let{if(newer)it.reversed()else it}
+        val more=rows.size>40
+        return Page(displayed,
+            displayed.firstOrNull()?.takeIf{if(newer)more else edge!=null}?.let{Edge(it.stamp,it.root.toString(),true)},
+            displayed.lastOrNull()?.takeIf{if(newer)true else more}?.let{Edge(it.stamp,it.root.toString(),false)})
+    }
+    companion object{
+        val PHASES=listOf("ACTIVE","FAILED","HELD","QUEUED","PAUSED","DONE")
+    }
+}

@@ -64,12 +64,16 @@ class NexusGltfActivity : Activity() {
     private var openingGeneration=0
     private var reading:android.os.CancellationSignal?=null
     private data class Loaded(val digest:String,val buffer:ByteBuffer,val survey:NexusGltfSurvey,
-                              val mmd:org.json.JSONObject?)
+                              val mmd:org.json.JSONObject?,val rig:NexusPivotStudy.Rig?)
     private var modelDigest:String?=null
     private var survey:NexusGltfSurvey?=null
     private var selectedMaterial=0
     private var illumination=0
     private lateinit var inspect:Button
+    private lateinit var pose:Button
+    private lateinit var clearPose:Button
+    private var rig:NexusPivotStudy.Rig?=null
+    private var requestedPose:NexusPivotStudy.Turn?=null
     private var restoredMorphWeights:FloatArray?=null
     private var restoredMorphSelection=0
     private var selectedMorph=0
@@ -131,7 +135,7 @@ class NexusGltfActivity : Activity() {
                         " primed="+scenePrimed+
                         " backend="+renderBackend)
                 }
-                val label=openingError?:if(opening!=null)"Reading model resources…" else if(v.progress<1f) "Loading model resources…" else if(mmdStatic||mmdFeatures!=null) mmdStatus() else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
+                val label=openingError?:if(opening!=null)"Reading model resources…" else if(v.progress<1f) "Loading model resources…" else if(rig!=null) rigStatus() else if(mmdStatic||mmdFeatures!=null) mmdStatus() else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
@@ -146,6 +150,9 @@ class NexusGltfActivity : Activity() {
         val name=intent.getStringExtra("title")?:"Model"
         mmdStatic=intent.type in setOf("model/x-pmx","model/x-pmd")||name.lowercase(Locale.ROOT).let{it.endsWith(".pmx")||it.endsWith(".pmd")||it.endsWith(".pmx.zip")||it.endsWith(".pmd.zip")}
         modelDigest=state?.getString("modelDigest")
+        requestedPose=state?.getIntArray("study")?.takeIf{it.size==4&&modelDigest!=null}?.let{
+            NexusPivotStudy.Turn(it[0],it[1],it[2],it[3]).takeIf{turn->turn.valid(65536)}
+        }
         selectedMaterial=state?.getInt("selectedMaterial",0)?:0
         illumination=(state?.getInt("illumination",0)?:0).coerceIn(0,2)
         restoredMorphWeights=state?.getFloatArray("morphWeights")
@@ -216,7 +223,27 @@ class NexusGltfActivity : Activity() {
             setOnClickListener{clearSelectedMotion()}
         }
         commandRow.addView(clearMotion)
-        listOf(chooseFolder,chooseMotion,clearMotion,retry).forEach(NexusViewRoles::action)
+        pose=Button(this).apply{
+            text="Pose study";visibility=View.GONE
+            setOnClickListener{
+                val current=rig?:return@setOnClickListener
+                NexusPivotDialog.show(this@NexusGltfActivity,current){change->
+                    if(rig===current&&change!=current.turn()&&!isFinishing&&!isDestroyed){
+                        requestedPose=change
+                        intent.data?.let(::openModel)
+                    }
+                }
+            }
+        }
+        clearPose=Button(this).apply{
+            text="Rest pose";visibility=View.GONE
+            setOnClickListener{
+                requestedPose=null
+                intent.data?.let(::openModel)
+            }
+        }
+        commandRow.addView(pose);commandRow.addView(clearPose)
+        listOf(chooseFolder,chooseMotion,clearMotion,retry,pose,clearPose).forEach(NexusViewRoles::action)
         headerScroll=ScrollView(this).apply{addView(chrome,FrameLayout.LayoutParams(-1,-2))}
         root.addView(headerScroll,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
@@ -242,6 +269,7 @@ class NexusGltfActivity : Activity() {
         chromeVisible=true
         status.text=message
         retry.visibility=View.VISIBLE
+        clearPose.visibility=if(requestedPose!=null)View.VISIBLE else View.GONE
         updateChrome()
     }
 
@@ -252,6 +280,7 @@ class NexusGltfActivity : Activity() {
             "Not enough memory for this model. Close other previews and retry."
         e.message?.contains("budget",true)==true->
             "These resources exceed the loaded preview budget. The original was not changed."
+        requestedPose!=null->"Couldn’t verify this rig or pose. Return to rest and check access to the original."
         motionUri!=null->"Couldn’t open this model and motion together. Check access or remove the motion."
         else->"Couldn’t verify the model and its resources. Check the file, folder and read access before retrying."
     }
@@ -266,6 +295,8 @@ class NexusGltfActivity : Activity() {
         reading=signal
         val selectedTree=resourceTree
         val selectedMotion=motionUri
+        val previousDigest=modelDigest
+        val selectedPose=requestedPose
         chooseFolder.visibility=View.GONE
         clearMotion.visibility=if(selectedMotion==null)View.GONE else View.VISIBLE
         retry.visibility=View.GONE
@@ -280,7 +311,10 @@ class NexusGltfActivity : Activity() {
                 val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
                 val digest=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(glb))
                 signal.throwIfCanceled()
-                Loaded(digest,ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()},report,mmd)
+                val projection=NexusPivotStudy.project(document,glb,selectedPose.takeIf{previousDigest==digest})
+                signal.throwIfCanceled()
+                val buffer=projection?.display()?:ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
+                Loaded(digest,buffer,report,mmd,projection?.rig())
             }
             runOnUiThread {
                 if(isDestroyed||isFinishing||generation!=openingGeneration||signal.isCanceled)return@runOnUiThread
@@ -298,6 +332,7 @@ class NexusGltfActivity : Activity() {
                         illumination=0;selectedMaterial=0
                     }
                     modelDigest=digest
+                    requestedPose=loaded.rig?.turn()
                     runCatching{showModel(loaded)}.onFailure{failOpening(failureMessage(it))}
                 }.onFailure{
                     failOpening(failureMessage(it))
@@ -330,6 +365,12 @@ class NexusGltfActivity : Activity() {
             intent.data?.let(::openModel)
         }
     }
+    private fun rigStatus():String{
+        val profile=rig?:return "Model"
+        val turn=profile.turn()
+        return if(turn.atRest())"Rest pose · ${profile.parents().size} pivots · ${profile.sets()} weight sets"
+        else "Pose preview · pivot-${turn.joint()} · X ${turn.x()}° · Y ${turn.y()}° · Z ${turn.z()}°"
+    }
     private fun mmdStatus():String{
         val f=mmdFeatures?:return "MMD · static rendering"
         val rig=if(f.optBoolean("linearSkin"))"linear rig" else "rest pose"
@@ -346,6 +387,7 @@ class NexusGltfActivity : Activity() {
     private fun showModel(loaded:Loaded) {
         val buffer=loaded.buffer
         survey=loaded.survey
+        rig=loaded.rig
         mmdFeatures=loaded.mmd
         chooseMotion.visibility=if(mmdFeatures!=null||mmdStatic)View.VISIBLE else View.GONE
         chooseMotion.text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
@@ -465,6 +507,8 @@ class NexusGltfActivity : Activity() {
         check(extent.all{it.isFinite()&&it>=0f}&&extent.maxOrNull()!!>0f){"Invalid model bounds"}
         v.transformToUnitCube()
         inspect.visibility=if(survey!=null)View.VISIBLE else View.GONE
+        pose.visibility=if(rig!=null)View.VISIBLE else View.GONE
+        clearPose.visibility=if(rig?.turn()?.atRest()==false)View.VISIBLE else View.GONE
         val animator=v.animator
         val count=animator?.animationCount?:0
         val combined=installManualPose(v)
@@ -692,6 +736,7 @@ class NexusGltfActivity : Activity() {
         state.putInt("animation",if(viewer!=null)animation else restoredAnimation)
         state.putFloat("elapsed",if(viewer!=null)elapsed else restoredElapsed)
         state.putString("modelDigest",modelDigest)
+        requestedPose?.let{state.putIntArray("study",intArrayOf(it.joint(),it.x(),it.y(),it.z()))}
         state.putInt("selectedMaterial",selectedMaterial);state.putInt("illumination",illumination)
         if(morphWeights.isNotEmpty()){
             state.putFloatArray("morphWeights",morphWeights.clone())
@@ -721,6 +766,7 @@ class NexusGltfActivity : Activity() {
         // ModelViewer owns its engine and releases it on surface detach.
         viewer=null;renderSurface=null;sky=null;ambient=null
         survey=null;mmdFeatures=null;inspect.visibility=View.GONE
+        rig=null;pose.visibility=View.GONE;clearPose.visibility=View.GONE
         renderStage?.let{root.removeView(it)};renderStage=null
         seek=null;controlsTray=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
         manualPose=null;manualWeights=FloatArray(0);manualSelected=0

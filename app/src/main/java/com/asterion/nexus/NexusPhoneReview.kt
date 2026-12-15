@@ -440,9 +440,13 @@ internal object NexusPhoneReview {
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
             .put("remaining",rows.length()*arms+8).put("phase","approved")
     }
-    private fun qualified(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):JSONObject{
+    private fun qualified(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal,
+                          preserved:NexusPrivateReviewSource.Binding?=null):JSONObject{
         val q=state.getJSONObject("request")
-        val base=checkNotNull(store.current(c,pin.profile,signal)).binding
+        // Only production can supply its just-resolved unrestricted
+        // predecessor. Initial installation still requires the current head.
+        val base=preserved?:checkNotNull(store.current(c,pin.profile,signal)).binding
+        require(base.namespace==pin.namespace&&base.profile==pin.profile)
         val attested=checkNotNull(store.qualification(c,pin))
         val cert=attested.getJSONObject("certificate")
         val key=enrolled(c,pin.profile)
@@ -559,7 +563,8 @@ internal object NexusPhoneReview {
                 val pin=store.retainedBinding(c,profile,route.getString("candidate"))
                 val file=job(c,pin.sha)
                 val state=checkNotNull(loadGrant(file,signal))
-                val certificate=qualified(c,pin,state,signal)
+                require(route.getString("baseline")==base.sha)
+                val certificate=qualified(c,pin,state,signal,base)
                 require(certificate.getString("certificateDigest")==route.getString("certificate")&&
                     route.getString("allocation")==state.getString("allocation"))
                 val covered=certificate.getJSONObject("capabilities").getJSONObject(capability).getJSONArray("conditions")
@@ -790,7 +795,11 @@ internal object NexusPhoneReview {
             if(previous?.optString("phase") in setOf("routed","restored"))return@exclusive checkNotNull(previous).getString("result")
             require(previous==null||text==null){"A review is already frozen. Resume that exact review instead."}
             val key=enrolled(c,pin.profile)
-            val base=checkNotNull(store.current(c,pin.profile,signal)).binding
+            val current=checkNotNull(store.current(c,pin.profile,signal))
+            val base=current.binding
+            if(previous==null&&!whole&&routeIfQualified)require(store.generalUse(c,current,signal).binding==base){
+                "Keep the active fixed operation and review the measured production conditions instead. A different unrestricted predecessor cannot be substituted."
+            }
             val history=history(c,pin,base,signal,previous?.getJSONObject("request")?.has("edition")?:whole)
             val state=previous?:kotlin.run{
                 val memory=Math.multiplyExact(memoryMiB,MIB)

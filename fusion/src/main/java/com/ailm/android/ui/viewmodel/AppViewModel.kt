@@ -61,7 +61,6 @@ data class AppUiState(
     val searchLoadingMore: Boolean = false,
     val searchPagingError: String? = null,
     val totalResults: Int = 0,
-    val collections: List<Map<String, Any>> = emptyList(),
     val libraryFolders: List<Map<String, Any>> = emptyList(),
     val scanRuns: List<Map<String, Any>> = emptyList(),
     val downloads: List<Map<String, Any>> = emptyList(),
@@ -360,7 +359,6 @@ class AppViewModel : ViewModel() {
                 val stats = StandaloneRuntime.libraryStatistics()
                 val folders = StandaloneRuntime.listLibraryFolders(includeDisabled = true)
                 val scanRuns = StandaloneRuntime.scanStatistics(limit = 100)
-                val collections = StandaloneRuntime.getCollections()
                 val downloads = StandaloneRuntime.listDownloads()
                 val knowledgePacks = StandaloneRuntime.listKnowledgePacks()
                 val knowledgeSummary = StandaloneRuntime.knowledgeSummary()
@@ -381,7 +379,6 @@ class AppViewModel : ViewModel() {
                         collectionLoading = current.collectionLoading,
                         collectionError = current.collectionError,
                         galleryHasMore = current.galleryWindow?.hasLater==true,
-                        collections = collections,
                         libraryFolders = folders,
                         scanRuns = scanRuns,
                         downloads = downloads,
@@ -3295,7 +3292,6 @@ class AppViewModel : ViewModel() {
 
     private suspend fun refreshOperationSummaries(includeTags: Boolean) {
         val refreshedStats = runCatching { StandaloneRuntime.libraryStatistics() }.getOrNull()
-        val refreshedCollections = runCatching { StandaloneRuntime.getCollections() }.getOrNull()
         val refreshedFolders = runCatching { StandaloneRuntime.listLibraryFolders(includeDisabled = true) }.getOrNull()
         val refreshedTags = if (includeTags) runCatching { StandaloneRuntime.getTags() }.getOrNull() else null
 
@@ -3303,7 +3299,6 @@ class AppViewModel : ViewModel() {
             val current = _uiState.value
             _uiState.value = current.copy(
                 stats = refreshedStats ?: current.stats,
-                collections = refreshedCollections ?: current.collections,
                 libraryFolders = refreshedFolders ?: current.libraryFolders,
                 tags = refreshedTags ?: current.tags,
             )

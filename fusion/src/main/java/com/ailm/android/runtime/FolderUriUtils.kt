@@ -39,6 +39,21 @@ object FolderUriUtils {
         "TeraBox · "+if(folder)path else path.substringBeforeLast('/').ifEmpty{"/"}
     }.getOrNull()
 
+    /** Distinguish two device roots with the same final directory.
+     * Do not present an encoded document handle as the folder name. */
+    internal fun registeredName(uri:String):String {
+        val parsed=Uri.parse(uri)
+        if(parsed.authority=="com.android.externalstorage.documents"){
+            val id=runCatching{android.provider.DocumentsContract.getDocumentId(parsed)}.getOrNull()
+                ?:runCatching{android.provider.DocumentsContract.getTreeDocumentId(parsed)}.getOrNull()
+            val path=id?.substringAfter(':',"")?.trim('/')?.takeIf{it.none(Char::isISOControl)}
+            if(!path.isNullOrEmpty())return "Device · /$path"
+            return "Device storage"
+        }
+        return displayName(uri).takeUnless{it.isBlank()||it.any(Char::isISOControl)||
+            it.matches(Regex("[0-9a-fA-F-]{32,36}|[A-Za-z0-9_-]{20,}[.]-?[0-9]+"))}?:"Artwork folder"
+    }
+
     fun displayName(uri: String): String {
         val normalized = uri.trim().trimEnd('/')
         if (normalized.isBlank()) {

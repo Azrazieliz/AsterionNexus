@@ -282,6 +282,15 @@ internal object NexusJointActivation {
         val approved=pair(frozen)
         if(approved==null&&!report.has("qualification"))return null // older owner-only evidence
         val proof=report.getJSONObject("qualification").getJSONObject("certificate")
+        requireAuthority(proof,authorities)
+        val pins=approved?.getJSONObject("after")?:return null
+        val dependencies=proof.getJSONObject("body").getJSONObject("contract").getJSONObject("dependenciesAfter")
+        require(pins.keys().asSequence().all{dependencies.getString(it)==pins.getString(it)})
+        return if(pins.length()==0)null else p.copy(pins)
+    }
+    /** Signature keys are rechecked against the current enrollment,
+     * including revocations, for both measured and isolated routes. */
+    internal fun requireAuthority(proof:JSONObject,authorities:JSONObject?){
         val trust=checkNotNull(authorities){"The independent evaluator is not enrolled"}
         for(statement in listOf(proof,proof.getJSONObject("body").getJSONObject("review"))){
             val key=statement.getJSONObject("proof").getString("publicKey")
@@ -292,10 +301,6 @@ internal object NexusJointActivation {
                 "The joint evaluator is no longer authorized"
             }
         }
-        val pins=approved?.getJSONObject("after")?:return null
-        val dependencies=proof.getJSONObject("body").getJSONObject("contract").getJSONObject("dependenciesAfter")
-        require(pins.keys().asSequence().all{dependencies.getString(it)==pins.getString(it)})
-        return if(pins.length()==0)null else p.copy(pins)
     }
     fun preserveForNext(spec:JSONObject,pins:JSONObject?){
         if(pins==null)spec.remove(FIELD)

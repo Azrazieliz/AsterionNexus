@@ -822,37 +822,14 @@ class LocalRepository(
         }
     }
 
-    fun collections(page: Int, pageSize: Int): List<Map<String, Any>> {
-        val normalizedPage = if (page < 1) 1 else page
-        val normalizedSize = if (pageSize < 1) 1 else pageSize
-        val offset = (normalizedPage - 1) * normalizedSize
-        val rows = mutableListOf<Map<String, Any>>()
-        val sql = """
-            SELECT f.folder_uri, f.enabled, COUNT(i.image_id) AS image_count
-            FROM library_folders f
-            LEFT JOIN images i ON i.folder_uri = f.folder_uri AND i.active = 1
-                AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-            GROUP BY f.folder_uri, f.enabled
-            ORDER BY f.added_at_ms ASC
-            LIMIT ? OFFSET ?
-        """.trimIndent()
-        database.readableDatabase.rawQuery(sql, arrayOf(normalizedSize.toString(), offset.toString())).use { cursor ->
-            while (cursor.moveToNext()) {
-                val folderUri = cursor.getString(0)
-                rows += mapOf(
-                    "collection_id" to folderUri.hashCode(),
-                    "name" to if (folderUri.isBlank()) "(root)" else folderUri,
-                    "kind" to "dynamic",
-                    "image_count" to cursor.getInt(2),
-                    "metadata" to mapOf(
-                        "folder_uri" to folderUri,
-                        "enabled" to (cursor.getInt(1) == 1),
-                    ),
-                )
-            }
-        }
-        return rows
-    }
+    internal fun artworkFolders(query:String,page:Int,size:Int,stamp:String?,covers:Boolean,
+                                signal:android.os.CancellationSignal):ArtworkFolderPage =
+        ArtworkFolderPage.read(database.readableDatabase,query,page,size,stamp,
+            if(covers)({uri:String->durableThumbnailUri(uri)}) else null,signal)
+
+    fun collections(page:Int,pageSize:Int,query:String?=null):List<Map<String,Any>> =
+        artworkFolders(query.orEmpty(),page.coerceAtLeast(1),pageSize.coerceIn(1,200),null,false,
+            android.os.CancellationSignal()).rows.map{it.legacy()}
 
     /**
      * Removes legacy placeholder review rows that were created merely because an

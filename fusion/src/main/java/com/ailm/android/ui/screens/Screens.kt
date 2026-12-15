@@ -84,6 +84,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.ailm.android.runtime.ArtworkFolderPage
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -5676,6 +5679,7 @@ private fun SearchScreen(
     var descending by rememberSaveable(mode){mutableStateOf(applied["sort_direction"]!="asc")}
     var filters by rememberSaveable(mode){mutableStateOf(false)}
     var chooseTag by rememberSaveable(mode){mutableStateOf(false)}
+    var chooseFolder by rememberSaveable(mode){mutableStateOf(false)}
     var more by rememberSaveable(mode){mutableStateOf(false)}
     var recent by rememberSaveable(mode){mutableStateOf(emptyList<String>())}
     val parsed=imageId.toIntOrNull()
@@ -5724,14 +5728,6 @@ private fun SearchScreen(
     val scope=if(semantic)"Semantic ranking" else "Artwork index"
     val count=listOf(code,collection,imageId,fullText,tags,anyTags,excludedTags).count{it.isNotBlank()}+
         (if(inactive)1 else 0)+(if(sort!="import_order"||!descending)1 else 0)
-    val folders=remember(state.libraryFolders,state.collections){
-        (state.libraryFolders.filter{it["enabled"]!=false}.mapNotNull{it["folder_uri"]?.toString()}+
-            state.collections.mapNotNull{row->
-                val info=row["metadata"] as? Map<*,*>
-                if(info?.get("enabled")==false)null else info?.get("folder_uri")?.toString()
-            })
-            .filter{it.isNotBlank()}.distinct()
-    }
     if(chooseTag)CanonicalTagPicker(
         imageId=-1,families=state.canonicalTagPickerFamilies,options=state.reviewCanonicalOptions,
         onLoadFamilies=vm::loadCanonicalTagPickerFamilies,onSelectFamily=vm::selectReviewCanonicalFamily,
@@ -5739,6 +5735,14 @@ private fun SearchScreen(
             code=selected
             tagName=state.reviewCanonicalOptions.firstOrNull{it["id"]==selected}?.get("name")?:selected
         },onDismiss={chooseTag=false})
+    else if(chooseFolder)AlertDialog(
+        onDismissRequest={chooseFolder=false},title={Text("Artwork folder")},
+        text={ArtworkFolderList(Modifier.fillMaxWidth().heightIn(max=420.dp),false){uri->
+            collection=uri;chooseFolder=false
+        }},
+        confirmButton={TextButton(onClick={collection="";chooseFolder=false}){Text("All folders")}},
+        dismissButton={TextButton(onClick={chooseFolder=false}){Text("Back")}}
+    )
     else if(filters)AlertDialog(
         onDismissRequest={filters=false},
         title={Text("Artwork filters")},
@@ -5777,19 +5781,9 @@ private fun SearchScreen(
                 if(excluded.isNotEmpty())Text("An unrecorded trait may still be visible.",style=MaterialTheme.typography.bodySmall)
                 if(missingSubject)Text("Require a tag to identify the subject first.",color=MaterialTheme.colorScheme.error)
                 if(conflict)Text("A required label is also excluded.",color=MaterialTheme.colorScheme.error)
-                if(folders.isNotEmpty()){
-                    Text("Collection",style=MaterialTheme.typography.titleSmall)
-                    var folderMenu by remember{mutableStateOf(false)}
-                    Box{
-                        AssistChip(onClick={folderMenu=true},label={Text(if(collection.isBlank())"All indexed folders"
-                            else folderLabelFromUri(collection),maxLines=1,overflow=TextOverflow.Ellipsis)})
-                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
-                            DropdownMenuItem(text={Text("All indexed folders")},onClick={collection="";folderMenu=false})
-                            folders.forEach{uri->DropdownMenuItem(text={Text(folderLabelFromUri(uri))},
-                                onClick={collection=uri;folderMenu=false})}
-                        }
-                    }
-                }
+                Text("Source",style=MaterialTheme.typography.titleSmall)
+                AssistChip(onClick={chooseFolder=true},label={Text(if(collection.isBlank())"All indexed folders"
+                    else FolderUriUtils.registeredName(collection),maxLines=2,overflow=TextOverflow.Ellipsis)})
                 if(!semantic){
                     Text("Order",style=MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
@@ -6362,6 +6356,95 @@ private fun MapListScreen(
     }
 }
 
+/** Bounded folder selection and real covers from the active index.
+ * Neither a current gallery window nor the dashboard's first fifty
+ * folders are a membership/coverage inventory. */
+@Composable
+private fun ArtworkFolderList(modifier:Modifier,covers:Boolean,choose:(String)->Unit){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var query by rememberSaveable{mutableStateOf("")}
+    var page by rememberSaveable{mutableStateOf(1)}
+    var expected by rememberSaveable{mutableStateOf<String?>(null)}
+    var reload by remember{mutableStateOf(0)}
+    var current by remember(query,page,reload){mutableStateOf<ArtworkFolderPage?>(null)}
+    var error by remember(query,page,reload){mutableStateOf<String?>(null)}
+    val signal=remember(query,page,reload){android.os.CancellationSignal()}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
+    val scope=rememberCoroutineScope()
+    val list=rememberSaveable(query,page,saver=LazyListState.Saver){LazyListState()}
+    LaunchedEffect(lifecycle,query,page,reload){
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+            try{
+                error=null
+                if(query.isNotBlank())delay(180)
+                val result=withContext(Dispatchers.IO){
+                    StandaloneRuntime.artworkFolders(query,page,expected,covers,signal)
+                }
+                current=result
+                expected=result.stamp
+                kotlinx.coroutines.awaitCancellation()
+            }catch(cancelled:kotlinx.coroutines.CancellationException){
+                throw cancelled
+            }catch(_:Exception){
+                current=null
+                error="Folders changed or could not be read."
+            }finally{current=null}
+        }
+    }
+    fun refresh(){expected=null;page=1;reload++}
+    fun move(delta:Int){page+=delta}
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(6.dp)){
+        OutlinedTextField(query,{value->
+            if(value.length<=180&&value!=query){query=value;expected=null;page=1}
+        },label={Text("Find a folder")},singleLine=true,modifier=Modifier.fillMaxWidth())
+        val view=current
+        when{
+            error!=null->{
+                Text(error.orEmpty(),style=MaterialTheme.typography.bodyMedium)
+                TextButton(onClick=::refresh){Text("Refresh folders")}
+            }
+            view==null->LinearProgressIndicator(Modifier.fillMaxWidth())
+            view.rows.isEmpty()->Text(if(query.isBlank())"No connected artwork folders." else "No matching folders.")
+            else->{
+                if(page>1||view.hasNext)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.SpaceBetween){
+                    TextButton(enabled=page>1,onClick={move(-1)}){Text("Previous")}
+                    Text("Page $page",style=MaterialTheme.typography.bodySmall)
+                    TextButton(enabled=view.hasNext,onClick={move(1)}){Text("Next")}
+                }
+                LazyColumn(Modifier.weight(1f),state=list,verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    items(view.rows,key={it.uri}){row->
+                        Card(Modifier.fillMaxWidth().clickable{
+                            scope.launch{
+                                val valid=withContext(Dispatchers.IO){
+                                    runCatching{StandaloneRuntime.artworkViewStamp()==view.stamp}.getOrDefault(false)
+                                }
+                                if(signal.isCanceled||current!==view||lifecycle.currentState!=Lifecycle.State.RESUMED)return@launch
+                                if(valid)choose(row.uri)
+                                else{current=null;error="Folders changed. Refresh before choosing."}
+                            }
+                        }){
+                            Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                                if(covers&&row.original!=null)ImageTile(
+                                    model=row.preview?:row.original,fallbackModel=row.original,artworkSource=row.original,
+                                    contentDescription=row.label,modifier=Modifier.size(76.dp),contentScale=ContentScale.Fit,
+                                    preferPreview=true,showRetry=true)
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                    Text(row.label,style=MaterialTheme.typography.titleMedium,
+                                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    Text(if(row.count==1)"1 indexed image" else "${row.count} indexed images",
+                                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CollectionsScreen(
     state: AppUiState,
@@ -6369,9 +6452,9 @@ private fun CollectionsScreen(
     onOpenArtwork: (Map<String, Any>) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
-    val collections = state.collections
+    val picker=rememberSaveableStateHolder()
     var selectedFolderUri by rememberSaveable { mutableStateOf("") }
-    val selectedName = folderLabelFromUri(selectedFolderUri)
+    val selectedName = FolderUriUtils.registeredName(selectedFolderUri)
     val collectionGridState = rememberLazyStaggeredGridState()
     LaunchedEffect(selectedFolderUri){
         if(selectedFolderUri.isNotBlank()&&selectedFolderUri!=state.collectionUri)
@@ -6455,61 +6538,10 @@ private fun CollectionsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (collections.isEmpty()) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    AsterionEmptyState(
-                        title = "No artwork folders",
-                        detail = "Add a folder in Settings to make its artwork browsable here.",
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    items(collections) { collection ->
-                        val meta = collection["metadata"] as? Map<*, *>
-                        val uri = meta?.get("folder_uri")?.toString().orEmpty()
-                        val label = folderLabelFromUri(uri).ifBlank { "Artworks" }
-                        val count = (collection["image_count"] as? Number)?.toInt() ?: 0
-                        val preview = state.images.firstOrNull {
-                            it["folder_uri"]?.toString() == uri
-                        }?.let { item ->
-                            item["thumbnail_url"]?.toString()?.takeIf(String::isNotBlank)
-                                ?: item["file_url"]?.toString()
-                        }
-                        Card(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                if (uri.isNotBlank()) {
-                                    selectedFolderUri = uri
-                                    onOpenCollection(uri,0)
-                                }
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (!preview.isNullOrBlank()) {
-                                    ImageTile(
-                                        model = preview,
-                                        contentDescription = label,
-                                        modifier = Modifier.width(76.dp).height(76.dp),
-                                        contentScale = ContentScale.Fit,
-                                        preferPreview = true,
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(label, style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("$count images", style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Text("View", color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
+            picker.SaveableStateProvider("connected-folders"){
+                ArtworkFolderList(Modifier.weight(1f).fillMaxWidth(),true){uri->
+                    selectedFolderUri=uri
+                    onOpenCollection(uri,0)
                 }
             }
             TextButton(onClick = { onNavigate(AppDestination.Settings) }) {

@@ -340,6 +340,7 @@ internal fun NexusResultComparison(
                     Text(if(first.sha==second.sha)"Same recorded byte digest" else "Different recorded bytes",
                         style=MaterialTheme.typography.labelLarge,color=NexusVisual.accent)
                     val audio=first.mime=="audio/wav"&&second.mime=="audio/wav"&&profile in setOf("E05","E06")
+                    val pixels=first.mime=="image/png"&&second.mime=="image/png"&&profile in setOf("E01","E02")
                     Text(if(first.producer==second.producer)"Same producer edition · owner review only"
                          else "Different producer editions · owner review only, not a qualification",
                         style=MaterialTheme.typography.bodySmall)
@@ -367,8 +368,9 @@ internal fun NexusResultComparison(
                         }
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)){
-                        if(audio)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
-                            NexusSoundResultReview(first,second)
+                        if(audio||pixels)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                            if(audio)NexusSoundResultReview(first,second)
+                            if(pixels)NexusImageDetailReview(first,second)
                             HorizontalDivider()
                             Side("A",first,reference,Modifier.fillMaxWidth())
                             HorizontalDivider()
