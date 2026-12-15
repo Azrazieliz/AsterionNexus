@@ -12,6 +12,8 @@ internal object NexusTranslationSimulation {
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
         NexusTranslationLocationFixture.checkAliases(context)
+        NexusEpubRangeProofFixture.verify()
+        NexusEpubRangeProofFixture.verifiedRange(context)
         NexusComicDialogueFixture.checkHistory()
         NexusComicAcceptanceFixture.checkCoverage()
         val lore=NexusLoreStore(context)

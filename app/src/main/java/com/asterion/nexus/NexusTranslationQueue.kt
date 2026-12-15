@@ -700,6 +700,8 @@ class NexusTranslationQueue(context:Context){
             catch(unseekable:IOException){
                 // A nonseekable provider may still supply a valid complete
                 // stream. Never fall back on a CRC, extent or SHA mismatch.
+                if((unseekable.cause as? android.system.ErrnoException)?.errno!=android.system.OsConstants.ESPIPE)
+                    throw unseekable
                 checkStop(stop)
                 null
             }

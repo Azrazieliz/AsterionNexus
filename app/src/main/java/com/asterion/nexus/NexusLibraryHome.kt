@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,8 +44,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -580,7 +579,7 @@ internal fun NexusLibraryHome(
     }
     // Only the visible shelf order changes. Keep each existing owner,
     // continuation and media locator; never synthesize a lead picture.
-    fun androidx.compose.foundation.lazy.LazyListScope.recentShelves(){
+    fun NexusHomeRows.recentShelves(){
         if(showRecent){
             val art=cloudArtwork.map{it to null}+recentArtwork
                 .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
@@ -602,8 +601,13 @@ internal fun NexusLibraryHome(
                 item(key="home-shelf:"+label){
                     Column{
                         HomeShelfHeader(label,null,{})
-                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            items(entries,key={(cloud,local)->cloud?.let(::homeMediaKey)?:"registry:"+local!!.locationId}){(cloud,local)->
+                        val strip=androidx.compose.foundation.lazy.rememberLazyListState()
+                        val keys=remember(entries){entries.map{(cloud,local)->
+                            cloud?.let(::homeMediaKey)?:checkNotNull(local).let{"registry:"+it.locationId+":"+it.sha256}
+                        }}
+                        NexusHomeAnchor(strip,keys,label,refresh,resumeEpoch)
+                        LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            itemsIndexed(entries,key={index,_->keys[index]}){_,(cloud,local)->
                                 if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
                                 else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
                             }
@@ -623,7 +627,7 @@ internal fun NexusLibraryHome(
         catch(_:Exception){accountsUnavailable=true}
     }
     val mediaLead=firstShelf !in setOf("continue","shortcuts")
-    fun androidx.compose.foundation.lazy.LazyListScope.ownerLinks(){
+    fun NexusHomeRows.ownerLinks(){
         // Keep Home usable even when every optional shelf is switched off.
         // These are scrolling owner actions, never another floating destination.
         item(key="owner-shortcuts"){
@@ -659,9 +663,7 @@ internal fun NexusLibraryHome(
             }
         }
     }
-    LazyColumn(state=homeList,modifier=modifier,
-        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=8.dp),
-        verticalArrangement=Arrangement.spacedBy(12.dp)){
+    NexusHomeViewport(homeList,modifier,firstShelf,refresh,resumeEpoch){
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
@@ -719,8 +721,12 @@ internal fun NexusLibraryHome(
                         .filter{(_,video)->visibleFilter.includes(video)}
                         .sortedByDescending{it.first.updatedAt()}
                     val strip=key(visibleFilter){androidx.compose.foundation.lazy.rememberLazyListState()}
+                    val keys=remember(entries){entries.map{(entry,video)->
+                        NexusCorpusProtocol.digest(org.json.JSONArray(listOf(video,entry.uri().toString(),entry.identity())).toString())
+                    }}
+                    NexusHomeAnchor(strip,keys,"continue:"+visibleFilter.name,refresh,resumeEpoch)
                     LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        items(entries,key={(entry,video)->"$video:${entry.uri()}"}){(entry,video)->
+                        itemsIndexed(entries,key={index,_->keys[index]}){_,(entry,video)->
                             ContinuationPreview(entry,video,!opening){
                                 if(!opening){
                                     val ticket=homeHandoff.begin()

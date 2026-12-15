@@ -159,6 +159,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private val homeHandoff=NexusHomeHandoff()
     private fun restore(target:NexusNavigationFrame){
+        pickedDocument.cancel()
         homeHandoff.cancel()
         retryFocus=null
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
@@ -305,16 +306,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
 
     // Opening an existing document is distinct from importing it into the library.
+    private val pickedDocument by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusPickedDocument::class.java]}
     private val openExistingDocument=registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ){uri:Uri?->
         if(uri!=null){
-            runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-            // Metadata queries on document providers may block; the same
-            // bounded lifecycle dispatch is used by external file opening.
-            NexusIncomingFileActivity.openSelected(this,uri,null,onFailure={message->
-                android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
-            })
+            homeHandoff.cancel()
+            pickedDocument.choose(uri)
         }
     }
 
@@ -413,7 +411,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     status=error,
                     onMore={loadPage(reset=false)},
                     onImport={openDocument.launch(arrayOf("*/*"))},
-                    onOpenFile={openExistingDocument.launch(arrayOf("*/*"))},
+                    onOpenFile={
+                        homeHandoff.cancel()
+                        try{openExistingDocument.launch(arrayOf("*/*"))}
+                        catch(_:Exception){android.widget.Toast.makeText(owner,
+                            "The Android file picker is unavailable.",android.widget.Toast.LENGTH_LONG).show()}
+                    },
                     onAcquire={homeHandoff.cancel();directDialog=true},
                     onOpen={item->openRegistered(item)},
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
@@ -435,6 +438,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     }
                 )
                 }
+                NexusPickedDocumentProgress(owner,pickedDocument)
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusAcquireDialog(
                     initialAddress=linkDraft.address,
@@ -478,6 +482,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
+        pickedDocument.cancel()
         homeHandoff.cancel()
         coldLaunch=false
         if(intent.action==Intent.ACTION_SEND){

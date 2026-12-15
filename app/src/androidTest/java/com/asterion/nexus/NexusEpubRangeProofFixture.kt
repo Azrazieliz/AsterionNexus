@@ -1,9 +1,55 @@
 package com.asterion.nexus
 
 import android.database.sqlite.SQLiteDatabase
+import android.os.ParcelFileDescriptor
+import com.openlocal.office.core.SeekableZip
+import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /** In-memory schema fixture: no remote or owner material is needed. */
 object NexusEpubRangeProofFixture {
+    /** Exercise the real random-access descriptor adapter, not an already
+     * populated ZipEntry. No provider, network or translation is required. */
+    fun verifiedRange(context:android.content.Context){
+        val source=File.createTempFile("epub-member-",".zip",context.cacheDir)
+        try{
+            val body="<p>海辺の道</p>".toByteArray(Charsets.UTF_8)
+            val crc=CRC32().apply{update(body)}.value
+            val digest=body.inputStream().use{NexusTranslationCheckpoint.sha(it){false}}
+            val methods=listOf(ZipEntry.STORED,ZipEntry.DEFLATED)
+            ZipOutputStream(source.outputStream()).use{zip->
+                methods.forEach{method->
+                    val member=ZipEntry("OPS/$method.xhtml")
+                    member.method=method
+                    if(method==ZipEntry.STORED){
+                        member.size=body.size.toLong()
+                        member.compressedSize=body.size.toLong()
+                        member.crc=crc
+                    }
+                    zip.putNextEntry(member)
+                    zip.write(body)
+                    zip.closeEntry()
+                }
+            }
+            ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
+                SeekableZip(fd).use{zip->
+                    methods.forEach{method->
+                        val name="OPS/$method.xhtml"
+                        val entry=checkNotNull(zip.getEntry(name))
+                        check(entry.method==method && entry.crc==crc)
+                        fun chapter(checksum:Long)=zip.getInputStream(entry).use{
+                            NexusEpubSourceSlices.markup(entry,name,body.size.toLong(),checksum,digest,it){false}
+                        }
+                        check(chapter(crc).contentEquals(body))
+                        check(runCatching{chapter(crc xor 1L)}.isFailure)
+                    }
+                }
+            }
+        }finally{source.delete()}
+    }
+
     fun verify(){
         SQLiteDatabase.create(null).use { db->
             NexusEpubSourceSlices.install(db)

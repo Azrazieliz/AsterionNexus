@@ -10,6 +10,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.runInterruptible
 
 /** A native file entry, not a second application or a library-import flow. */
@@ -35,7 +37,7 @@ class NexusIncomingFileActivity:ComponentActivity(){
         onBackPressedDispatcher.addCallback(this,object:androidx.activity.OnBackPressedCallback(true){
             override fun handleOnBackPressed()=cancelOpen()
         })
-        NexusViewRoles.install(this,android.widget.LinearLayout(this).apply{
+        val controls=android.widget.LinearLayout(this).apply{
             orientation=android.widget.LinearLayout.VERTICAL
             gravity=android.view.Gravity.CENTER
             setBackgroundColor(NexusViewRoles.CANVAS)
@@ -61,6 +63,11 @@ class NexusIncomingFileActivity:ComponentActivity(){
                 NexusViewRoles.action(this)
                 setOnClickListener{cancelOpen()}
             })
+        }
+        NexusViewRoles.install(this,android.widget.ScrollView(this).apply{
+            setBackgroundColor(NexusViewRoles.CANVAS)
+            isFillViewport=true
+            addView(controls)
         })
         openSelected(this,uri,intent.type,{message->
             if(!cancelled)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
@@ -69,20 +76,30 @@ class NexusIncomingFileActivity:ComponentActivity(){
     companion object{
         internal fun openSelected(owner:ComponentActivity,uri:Uri,declaredMime:String?,
                                   onFailure:(String)->Unit,onFinished:()->Unit={},nativeOnly:Boolean=false,fallbackTitle:String?=null,
-                                  signal:android.os.CancellationSignal=android.os.CancellationSignal()){
-            owner.lifecycleScope.launch{
+                                  signal:android.os.CancellationSignal=android.os.CancellationSignal(),
+                                  stillCurrent:()->Boolean={true}):kotlinx.coroutines.Job{
+            return owner.lifecycleScope.launch{
+                fun current()=!owner.isFinishing&&!owner.isDestroyed&&!owner.isChangingConfigurations&&
+                    !signal.isCanceled&&stillCurrent()
                 try{
                     val (name,mime,detached)=runInterruptible(Dispatchers.IO){
                         signal.throwIfCanceled()
                         require(uri.scheme=="content"){"Invalid document location"}
                         val resolver=owner.contentResolver
+                        // Only the explicit Android picker grants a possible
+                        // durable read. ACTION_VIEW remains a one-time grant.
+                        if(!nativeOnly)try{resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+                        catch(_:SecurityException){/* Some providers grant temporary reads only. */}
+                        catch(_:IllegalArgumentException){/* Not a persistable document. */}
+                        signal.throwIfCanceled()
                         // Some legitimate providers omit display names or
                         // MIME metadata. Unsupported metadata queries do not
                         // revoke an actual granted original; security errors
                         // are never hidden by a filename fallback.
                         val display=try{
                             resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null,signal)?.use{cursor->
-                                if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getString(0) else null
+                                val column=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if(column>=0&&cursor.moveToFirst()&&!cursor.isNull(column))cursor.getString(column) else null
                             }
                         }catch(e:UnsupportedOperationException){null}
                         catch(e:IllegalArgumentException){null}
@@ -99,7 +116,11 @@ class NexusIncomingFileActivity:ComponentActivity(){
                         val resolved=NexusFileOpen.resolveMime(selected,name)
                         Triple(name,resolved,NexusFileOpen.prepareDetachedSelection(owner,uri,resolved,name))
                     }
-                    if(!owner.isFinishing&&!owner.isDestroyed&&!signal.isCanceled){
+                    // A cloud document provider can return after Home has
+                    // been paused, replaced by a notification, or recreated.
+                    if(!current())return@launch
+                    owner.lifecycle.currentStateFlow.first{it.isAtLeast(Lifecycle.State.RESUMED)}
+                    if(current()){
                         if(detached!=null)owner.startActivity(detached)
                         else if(nativeOnly){
                             if(!NexusFileOpen.openNative(owner,uri,mime,name,-1L))
@@ -108,13 +129,13 @@ class NexusIncomingFileActivity:ComponentActivity(){
                     }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(failure:Exception){
-                    if(!owner.isDestroyed&&!signal.isCanceled)onFailure(when(failure){
+                    if(current())onFailure(when(failure){
                         is SecurityException->"File access expired. Select it again to allow reading."
                         is java.io.FileNotFoundException->"File unavailable. Reconnect the source or choose another copy."
                         else->"Could not open this file. Check the source and available storage, then try again."
                     })
                 }
-                finally{if(!owner.isDestroyed)onFinished()}
+                finally{if(current())onFinished()}
             }
         }
     }

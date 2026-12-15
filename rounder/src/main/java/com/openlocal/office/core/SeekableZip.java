@@ -172,6 +172,11 @@ public final class SeekableZip implements Closeable {
             Record r=new Record();r.name=name;r.flags=flags;r.method=method;
             r.packed=packed;r.unpacked=unpacked;r.localOffset=local;
             r.entry=new ZipEntry(name);
+            // Range consumers compare this entry to the fully inspected
+            // original. A synthetic -1 CRC rejected every retained EPUB
+            // chapter even when its bytes were unchanged.
+            r.entry.setCrc(u32(header,16));
+            if(method==ZipEntry.STORED||method==ZipEntry.DEFLATED)r.entry.setMethod(method);
             r.entry.setSize(unpacked);
             r.entry.setCompressedSize(packed);
             records.put(name,r);order.add(r.entry);
