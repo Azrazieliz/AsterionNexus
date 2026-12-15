@@ -91,6 +91,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Verify the exact Files checkpoint
+        id: source_identity
         run: |
           set -euxo pipefail
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
@@ -101,9 +102,9 @@ jobs:
         run: |
           set -euxo pipefail
           rustup toolchain install 1.100.1 --profile minimal
-          cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --test checkpoint19_nexus_receipt --test checkpoint19_sqlite_heap --test checkpoint19_budget --test checkpoint19_taxonomy --test checkpoint19_transport --test checkpoint19_transactions --test checkpoint19_leases -j 1
+          cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --no-fail-fast --test checkpoint19_nexus_receipt --test checkpoint19_sqlite_heap --test checkpoint19_budget --test checkpoint19_taxonomy --test checkpoint19_transport --test checkpoint19_transactions --test checkpoint19_leases -j 1
       - name: Targeted native repeat and independent matrix unit regressions
-        if: success()
+        if: ${{ !cancelled() && steps.source_identity.outcome == 'success' }}
         working-directory: vendor/asterion-format
         run: |
           set -euxo pipefail

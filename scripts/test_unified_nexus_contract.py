@@ -267,7 +267,11 @@ def check():
     )
 
     following=(APP/"java/com/asterion/nexus/NexusFollowingPane.kt").read_text(encoding="utf-8")
-    assert '"Saved profile · verify attribution in its specialist",\n                    provider,null,directoryVisible=false' in following, "Saved profiles are not global creator follows"
+    following_sources=(APP/"java/com/asterion/nexus/NexusFollowingSources.kt").read_text(encoding="utf-8")
+    assert 'providers.keys.filterNot{it=="PERFORMERS"}' in following, "Saved profiles are excluded from global creator follows"
+    performers=following_sources.split('"PERFORMERS"->NameWatchDb(a).use',1)[1].split('"KOIKATSU"->',1)[0]
+    assert '"Saved profile · verify attribution in its specialist"' in performers and 'provider,null)' in performers
+    assert 'sources.read(provider,candidate,account,target)' in following, "Directory uses the scoped source implementation"
     directory_menu=following.split('DropdownMenu(expanded=options',1)[1].split('if(loading||busy)',1)[0]
     assert '"Source tools"' in directory_menu and '"Pixiv account"' not in directory_menu
     legacy_following=(APP/"java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt").read_text(encoding="utf-8")
