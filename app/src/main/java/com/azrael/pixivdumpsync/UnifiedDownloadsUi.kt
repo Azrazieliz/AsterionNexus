@@ -1494,7 +1494,7 @@ object UnifiedDownloadsUi {
         val label=when{
             phase=="PAUSED"->"Resume"
             job.retry->"Retry selected original"
-            phase in setOf("ACTIVE","QUEUED")&&com.asterion.videoflow.DirectTransferControl.supportsPause(app,job.id)->"Pause"
+            phase in setOf("ACTIVE","QUEUED")&&job.canPause->"Pause"
             else->null
         }
         fun submitAction(remove:Boolean){

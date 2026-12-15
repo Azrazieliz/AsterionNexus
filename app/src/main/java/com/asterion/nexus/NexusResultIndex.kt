@@ -170,6 +170,21 @@ internal object NexusResultIndex {
         return Item(ref,file)
     }
 
+    internal fun checkedCursors(ceiling:Long,from:Cursor?,first:Cursor?,last:Cursor?,more:Boolean):Pair<Cursor?,Cursor?>{
+        require(listOfNotNull(from,first,last).all{it.ceiling==ceiling})
+        if(first==null||last==null){
+            // The last link can become empty if permissions changed while
+            // browsing. Keep the opposite link rather than stranding the UI.
+            val reverse=from?.copy(newer=!from.newer)
+            return if(from?.newer==true)reverse to null else null to reverse
+        }
+        return if(from?.newer==true){
+            first.copy(newer=false) to last.takeIf{more}?.copy(newer=true)
+        }else{
+            last.takeIf{more}?.copy(newer=false) to first.takeIf{from!=null}?.copy(newer=true)
+        }
+    }
+
     /** Keyset order plus an ordinal fence. Later publications, including
      * those after a wall-clock change, cannot reorder an in-progress page. */
     fun page(c:Context,filter:Filter,after:Cursor?=null,limit:Int=16):Page=open(c){db->
@@ -200,35 +215,57 @@ internal object NexusResultIndex {
             if(word.isNotEmpty())where("instr(terms,?)>0",word)
         }
         val newer=after?.newer==true
-        if(after!=null){
-            conditions.add(if(newer)"(created>? OR (created=? AND locator<?))" else "(created<? OR (created=? AND locator>?))")
-            args.add(after.created.toString());args.add(after.created.toString());args.add(after.key)
-        }
-        val hits=mutableListOf<Ref>()
         val order=if(newer)"created ASC,locator DESC" else "created DESC,locator ASC"
-        val sql="SELECT locator,receipt,owner,asset,profile,title,mime,bytes,created,sha,revision,project "+
-            "FROM result_locators WHERE "+conditions.joinToString(" AND ")+
-            " ORDER BY $order LIMIT "+(limit+1)
-        db.rawQuery(sql,args.toTypedArray()).use{r->
-            while(r.moveToNext())hits.add(Ref(r.getString(0),r.getString(1),r.getString(2),r.getString(3),
-                r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getLong(8),r.getString(9),r.getString(10),
-                if(r.isNull(11))null else r.getString(11)))
-        }
-        val within=hits.take(limit).let{if(newer)it.asReversed() else it}
-        val next=if(!newer&&hits.size<=limit)null else within.lastOrNull()?.let{Cursor(ceiling,it.created,it.key)}
-        val previous=if(after==null||newer&&hits.size<=limit)null else within.firstOrNull()?.let{Cursor(ceiling,it.created,it.key,true)}
-        val results=within.mapNotNull{ref->
+        val boundary=if(newer)"(created>? OR (created=? AND locator<?))" else "(created<? OR (created=? AND locator>?))"
+        val select="SELECT locator,receipt,owner,asset,profile,title,mime,bytes,created,sha,revision,project "+
+            "FROM result_locators WHERE "+conditions.joinToString(" AND ")
+        val results=ArrayList<Item>(limit)
+        var first:Ref?=null
+        var last:Ref?=null
+        var boundaryCursor=after
+        var more=false
+        var scanned=0
+        val scanLimit=512
+        // Index rows can briefly outlive exact underlying receipts. They
+        // must not use a display slot or terminate the search. Keep a
+        // bounded cursor so another page can resume after an inaccessible run.
+        while(scanned<scanLimit&&results.size<limit){
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException()
-            try{
-                val item=resolve(c,ref)
-                filter.uses?.let{parent->require(ref.knowledge&&parent in dependencies(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)))}
-                filter.proposal?.let{fingerprint->
-                    require(ref.knowledge&&NexusProposal.origin(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha))==fingerprint)
-                }
-                item
-            }catch(stop:InterruptedIOException){throw stop}
-            catch(_:Exception){incomplete=true;null}
+            val window=minOf(scanLimit-scanned,maxOf(32,limit))
+            val batch=ArrayList<Ref>(window+1)
+            val pivot=boundaryCursor
+            val bind=if(pivot==null)args else args+listOf(pivot.created.toString(),pivot.created.toString(),pivot.key)
+            val sql=select+(if(pivot==null)"" else " AND "+boundary)+" ORDER BY "+order+" LIMIT "+(window+1)
+            db.rawQuery(sql,bind.toTypedArray()).use{r->
+                while(r.moveToNext())batch.add(Ref(r.getString(0),r.getString(1),r.getString(2),r.getString(3),
+                    r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getLong(8),r.getString(9),r.getString(10),
+                    if(r.isNull(11))null else r.getString(11)))
+            }
+            more=batch.size>window
+            if(batch.isEmpty())break
+            for((position,ref) in batch.take(window).withIndex()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException()
+                scanned++
+                if(first==null)first=ref
+                last=ref
+                boundaryCursor=Cursor(ceiling,ref.created,ref.key,newer)
+                val resolved=try{
+                    val item=resolve(c,ref)
+                    filter.uses?.let{parent->require(ref.knowledge&&parent in dependencies(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)))}
+                    filter.proposal?.let{fingerprint->
+                        require(ref.knowledge&&NexusProposal.origin(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha))==fingerprint)
+                    }
+                    item
+                }catch(stop:InterruptedIOException){throw stop}
+                catch(_:Exception){incomplete=true;null}
+                if(resolved!=null)results.add(resolved)
+                if(results.size==limit){more=position+1<batch.size;break}
+            }
+            if(!more)break
         }
-        Page(results,next,incomplete,previous)
+        val visible=if(newer)results.asReversed() else results
+        fun Ref.anchor()=Cursor(ceiling,created,key,newer)
+        val (next,previous)=checkedCursors(ceiling,after,first?.anchor(),last?.anchor(),more)
+        Page(visible,next,incomplete,previous)
     }
 }

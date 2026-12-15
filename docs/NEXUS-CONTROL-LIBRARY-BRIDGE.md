@@ -341,6 +341,29 @@ digest and the exact motion curves. It does not grant the GLB, credentials
 or learned state; no retargeting, acting quality or contact between sampled
 instants is inferred.
 
+### Local animated GLB derivative
+
+On a completed whole shot with changing pivot keys the owner can prepare
+a separate `model/gltf-binary` 2.0 clip. This is not a world-space scene
+or a re-synthesis. It preserves the source rig's complete embedded binary
+prefix, hierarchy, materials and skin semantics. A single STEP animation
+adds local glTF XYZW rotation channels for the keyed pivots. Each input is
+binary32 seconds at or just before the corresponding frame, strictly less
+than half a sample early. A terminal hold preserves duration. Unsupported
+clock precision, an unchanged rotation, incomplete source, mismatched
+revision, partial repair, unprepared rig or changed consent fails closed.
+Do **not** apply camera, stage placement or the support-plane correction
+as joint motion. Preserve source axes, all influences, names, clip rate
+and STEP interpolation when importing. No retarget, engine playback,
+contact fidelity at arbitrary times or commercial suitability is asserted.
+
+The existing Files GLB serializer frames the document, rereads typed
+channels and checks quaternion basis error. Nexus preserves the original
+binary while streaming native curves, resumes at signed byte and sample
+boundaries, reads back every time and unit quaternion, signs the exact
+derivative and checks the chosen new Android document by digest. No
+controller, private plan or learning permission travels inside the GLB.
+
 Only the owner can select a same-project retained E03 Stereo surface in Director.
 The E04 camera projects its actual observed triangles. This is separate from
 moving an image matte: perspective division, UV interpolation and per-pixel

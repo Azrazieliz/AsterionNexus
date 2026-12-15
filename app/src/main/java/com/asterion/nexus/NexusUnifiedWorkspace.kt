@@ -2398,6 +2398,12 @@ private fun NexusUnifiedTransfers(){
                         }
                     }
                     TextButton(onClick={
+                        performDownloadAction("Direct history could not be opened."){
+                            ctx.startActivity(com.asterion.videoflow.MainActivity.directHistory(ctx))
+                            showCounts=false
+                        }
+                    }){Text("Browse all direct originals and creator files")}
+                    TextButton(onClick={
                         performDownloadAction("The video ledger could not be opened."){
                             ctx.startActivity(com.asterion.videoflow.MainActivity.history(ctx))
                             showCounts=false
@@ -2420,8 +2426,6 @@ private fun NexusUnifiedTransfers(){
                     if(record.detail.isNotBlank())Text(record.detail)
                     if(!record.isStorageStage||record.state=="DONE")
                         NexusDownloadMeter.describe(record.transferred,record.expected,readings[record.key]?.takeIf{moving(record)})?.let{Text(it)}
-                    if(record.key.startsWith("nexus-direct:"))
-                        Text("Job reference: "+record.key.substringAfter(':'),style=MaterialTheme.typography.bodySmall)
                 }
             }},
             confirmButton={TextButton(onClick={issueDetails=null}){Text("Close")}})

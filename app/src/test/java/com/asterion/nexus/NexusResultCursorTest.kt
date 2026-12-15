@@ -25,4 +25,23 @@ class NexusResultCursorTest {
         assertNull(NexusResultIndex.Cursor.decode(scope,"$scope|10|10|2|k:record"))
         assertNull(NexusResultIndex.Cursor.decode(scope,"$scope|10|10|1|untyped"))
     }
+    @Test fun checkedRowsNotVisibleCountDriveOlderAndNewerLinks(){
+        val newest=NexusResultIndex.Cursor(99L,90L,"m:new")
+        val middle=NexusResultIndex.Cursor(99L,60L,"m:unavailable")
+        val previous=NexusResultIndex.Cursor(99L,100L,"m:start")
+        val (next,back)=NexusResultIndex.checkedCursors(99L,previous,newest,middle,true)
+        assertEquals(middle,next)
+        assertEquals(newest.copy(newer=true),back)
+        val (older,newer)=NexusResultIndex.checkedCursors(99L,middle.copy(newer=true),
+            middle.copy(newer=true),newest.copy(newer=true),false)
+        assertEquals(middle,older)
+        assertNull(newer)
+    }
+
+    @Test fun oppositeLinkRemainsWhenTheRestOfTheIndexBecameIneligible(){
+        val anchor=NexusResultIndex.Cursor(1L,1L,"k:retired")
+        val (older,back)=NexusResultIndex.checkedCursors(1L,anchor,null,null,false)
+        assertNull(older)
+        assertEquals(anchor.copy(newer=true),back)
+    }
 }

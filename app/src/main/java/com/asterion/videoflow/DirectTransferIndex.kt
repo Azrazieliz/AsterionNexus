@@ -44,7 +44,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     internal data class Record(
         val id:UUID,val root:UUID,val stamp:Long,val name:String,val phase:String,val finished:Boolean,
         val detail:String?,val blocked:Boolean,val retry:Boolean,val uri:String?,val mime:String?,
-        val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean
+        val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean,val canPause:Boolean
     )
     data class Edge(val stamp:Long,val root:String,val newer:Boolean)
     data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?)
@@ -55,7 +55,8 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     private fun row(c:Cursor)=Record(UUID.fromString(c.getString(0)),UUID.fromString(c.getString(1)),
         c.getLong(2),c.getString(3),c.getString(4),c.getInt(5)!=0,c.getString(6),c.getInt(7)!=0,
         c.getInt(8)!=0,c.getString(9),c.getString(10),c.getLong(11),c.getLong(12),
-        c.getInt(13).takeIf{it in 0..100},c.getInt(14)!=0)
+        c.getInt(13).takeIf{it in 0..100},c.getInt(14)!=0,
+        c.getInt(5)==0&&DirectTransferControl.supportsPause(app,UUID.fromString(c.getString(0))))
     private inline fun <R> write(block:(SQLiteDatabase)->R):R{
         val db=writableDatabase
         db.beginTransactionNonExclusive()

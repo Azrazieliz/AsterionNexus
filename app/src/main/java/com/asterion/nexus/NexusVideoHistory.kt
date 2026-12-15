@@ -106,7 +106,7 @@ internal fun NexusVideoHistory(activity:Activity){
                 Text("Video history",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
                 TextButton(onClick={activity.finish()}){Text("Back")}
             }
-            Text("By registration order. Filters use recorded states. Each visible saved receipt is checked for readable bytes.",
+            Text("By registration order. Filters use recorded states. Saved entries show available local files or previously verified TeraBox receipts. Open to check current access.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 for(choice in VideoHistory.Group.entries)FilterChip(selected=choice==group,enabled=!busy,
