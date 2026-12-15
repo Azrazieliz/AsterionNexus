@@ -22,7 +22,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
+internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit = {}) {
     val host = LocalContext.current
     val app = host.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -30,6 +30,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
     var owner by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(List<Uri?>(4) { null }) }
     var picking by remember { mutableStateOf(-1) }
+    var matchMedia by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -76,6 +77,26 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
         }
     }
 
+    val originals = rememberLauncherForActivityResult(NexusCreatorDocuments()) { files ->
+        val requested = picking == selected.size
+        picking = -1
+        if (requested && files.isNotEmpty() && active == null && review == null) {
+            val sheet = selected.first()
+            if (sheet == null || files.size != NexusCreatorIntake.media.size ||
+                files.distinct().size != files.size || files.any {
+                    it == sheet || it.scheme != "content" || it.authority != "com.android.externalstorage.documents"
+                }) {
+                message = "Choose exactly three separate local originals, without the lesson sheet."
+            } else {
+                // Do not read the selections until Review verifies the independent owner.
+                files.forEach(protect)
+                selected = listOf(sheet) + files
+                matchMedia = true
+                message = "Three files selected. Review will match each original to the signed sheet."
+            }
+        }
+    }
+
     fun reopen(saved: NexusCreatorStudy.Selection) {
         if (active != null || picking != -1 || saved != latest ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -107,6 +128,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
         val files = selected.filterNotNull()
         if (files.size != 4) return
         val fingerprint = owner
+        val matchSelection = matchMedia
         if (approved !== review || active != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
@@ -118,10 +140,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
             try {
                 if (approved == null) {
                     val (checked, retained) = withContext(Dispatchers.IO) {
-                        NexusCreatorForeground.inspect(app, files, fingerprint, signal) to NexusCreatorStudy.latest(app)
+                        NexusCreatorForeground.inspect(app, files, fingerprint, signal, matchSelection) to NexusCreatorStudy.latest(app)
                     }
                     signal.throwIfCanceled()
                     latest = retained
+                    if (matchSelection) {
+                        selected = listOf(checked.sheet) + checked.media
+                        matchMedia = false
+                    }
                     if (retained?.matches(checked.pin) == true) {
                         message = "These lessons already have a completed checkpoint. Reopen it instead of submitting another run."
                     } else {
@@ -142,15 +168,17 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                             result.get("qualityVerified") == false && result.get("accepted") == false)
                         val step = result.get("step") as Int
                         require(step in 4..16 && step % 4 == 0 && result.get("complete") == (step == 16))
-                        if (step < 16) "Paused at step $step of 16. Review the same inputs to resume."
+                        val detail = if (step < 16) "Paused at step $step of 16. Review the same inputs to resume."
                         else {
                             val study = intake.retained(app, result, signal)
                             "Reopened the private Creator study · 16 steps · ${study.parameters} parameter tensors. " +
                                 "Study revision: ${study.revision}\nReopen the signed checkpoint to check which edition is usable."
                         }
+                        detail to (step == 16)
                     }
                     signal.throwIfCanceled()
-                    message = status
+                    message = status.first
+                    if (status.second) onAcquired()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -160,6 +188,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same inputs to resume."
                     failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
+                    approved == null && matchSelection -> "Check the signed lesson sheet, owner key, permission dates and all three original hashes and sizes."
                     approved == null -> "Check the owner key, signed lessons, permission dates and exact raw file sizes."
                     else -> "Could not verify or advance Creator. Restore the exact files and check permission before resuming."
                 }
@@ -184,7 +213,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                 Text("Recorded checkpoint ${saved.checkpoint.take(12)}", style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(enabled = free, onClick = { reopen(saved) }) { Text("Reopen signed Creator study") }
                 if (needsWriting) Button(enabled = free, onClick = {
-                    host.startActivity(NexusExecutableLearningActivity.intent(host, "E07"))
+                    host.startActivity(NexusExecutableLearningActivity.intent(host, "E07")
+                        .putExtra("project", (host as? android.app.Activity)?.intent?.getStringExtra("project")))
                 }) { Text("Open Writing learning") }
             }
             if (unavailable) {
@@ -196,11 +226,24 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                 label = { Text("Independent owner key SHA-256") })
             for ((index, name) in listOf("signed Creator sheet", "image · 4 × 8 × 8",
                 "audio · 2 × 256", "video · 4 × 4 × 8 × 8").withIndex()) {
+                if (index != 0 && matchMedia) continue
                 OutlinedButton(enabled = free, onClick = {
                     picking = index
                     picker.launch(if (index == 0) arrayOf("application/json", "text/plain") else arrayOf("*/*"))
                 }) { Text((if (selected[index] == null) "Choose " else "Change ") + name) }
+                if (index == 0) {
+                    OutlinedButton(enabled = free && selected.first() != null, onClick = {
+                        picking = selected.size
+                        originals.launch(arrayOf("*/*"))
+                    }) { Text(if (matchMedia) "Change all three originals" else "Choose all three originals in any order") }
+                    if (matchMedia) Text("Image, audio and video will be matched by exact signed content, not filenames.")
+                }
             }
+            if (matchMedia) OutlinedButton(enabled = free, onClick = {
+                selected = List<Uri?>(4) { if (it == 0) selected.first() else null }
+                matchMedia = false
+                message = ""
+            }) { Text("Choose files individually instead") }
             Button(enabled = free && NexusCorpusProtocol.sha.matches(owner) && selected.none { it == null },
                 onClick = { run(null) }) { Text("Review signed lessons") }
         } else {

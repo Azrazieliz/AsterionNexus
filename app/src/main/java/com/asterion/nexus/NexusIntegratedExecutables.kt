@@ -160,6 +160,22 @@ internal object NexusIntegratedExecutables {
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
+    /** A navigation hint only. Unlike current(), this cannot select a revision,
+     * repair its journal, or open a measured route for general production. */
+    internal fun firstUse(c: Context, profile: String): NexusFirstUse.State {
+        val saved = locked(c, profile) { dir ->
+            val row = state(dir, profile)
+            NexusFirstUse.State(
+                edition = row.getJSONArray("revisions").length() > 0,
+                trial = (row.optJSONArray("candidates")?.length() ?: 0) > 0,
+                learning = row.optJSONObject("learning")?.optString("state"),
+                checkpoint = row.optJSONObject("acquisition")?.optBoolean("complete") == true
+            )
+        }
+        // Never hold two identity locks while checking the shared interpreter.
+        if (profile == "E07" || saved.trial || (saved.edition && saved.learning != "learned")) return saved
+        return saved.copy(needsWriting = operationalJournal(c, "E07") == null)
+    }
     fun isCurrentCheckpoint(c:Context,profile:String,sha:String):Boolean=locked(c,profile){dir->
         val list=state(dir,profile).getJSONArray("revisions")
         list.length()>0&&read(File(dir,list.getString(list.length()-1)+".json")).optJSONObject("journal")?.optString("checkpointSha256")==sha
@@ -1556,7 +1572,7 @@ internal object NexusIntegratedExecutables {
             when(NexusResidentBudget.journalRefusal(failure)){
                 NexusResidentBudget.Refusal.CANCELLED->throw failure
                 null->acquisition(c,profile)?.let{learning(c,profile,it.getString("job"),"learned",
-                    "New learned state preparation is pending. The previous usable state is retained.",it)}
+                    NexusIntegratedLearning.preparationProblem(failure),it)}
                 else->pending=failure
             }
         }

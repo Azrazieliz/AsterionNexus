@@ -67,12 +67,16 @@ internal object NexusAstraRecents {
         require(entry in read(c)){"The retained workspace changed"}
         restore(c,entry)
     }
-    fun activateProjectFile(c:Context,entry:Entry){
+    fun approveProjectOpen(c:Context,entry:Entry):()->Unit{
         require(entry.project.isNotBlank()&&entry in projectFiles(c,entry.project)){"The retained project reference changed"}
-        restore(c,entry)
+        NexusRetainedRead.retain(c,entry.uri)
+        return { persistSelection(c,entry) }
     }
     private fun restore(c:Context,entry:Entry){
         NexusRetainedRead.retain(c,entry.uri)
+        persistSelection(c,entry)
+    }
+    private fun persistSelection(c:Context,entry:Entry){
         val workspace=workspaceKey(entry.specialist,entry.mode,entry.project)
         prefs(c).edit().putString("mode:"+entry.specialist,entry.mode).putString("project",entry.project)
             .putString("file:$workspace",entry.uri.toString()).putString("revision:$workspace",entry.revision)

@@ -9,6 +9,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import androidx.core.content.IntentCompat;
 import com.openlocal.office.core.FgMediaPlayer;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
@@ -31,6 +35,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private final ExecutorService progressIO=Executors.newSingleThreadExecutor();
     private NexusPlaybackHistory.Binding openedBinding;
     private int openingGeneration;
+    // A missing grant/changed document can fail before the player and its
+    // transport exist. Only this failed request may offer manual queue steps.
+    private int unavailableGeneration=-1;
     private String openingRevision;
     private long openingPosition;
     private boolean openingRequested;
@@ -81,9 +88,17 @@ public final class NexusRounderPlaybackActivity extends Activity {
         setContentView(preparing);
         android.content.Context app=getApplicationContext();
         initialQueueWork=queueIO.submit(()->{
-            NexusPlaybackQueueStore.Snapshot snapshot=single==null?
-                NexusPlaybackQueueStore.readByWitness(app,recordedToken,witness):
-                NexusPlaybackQueueStore.read(app,recordedToken,single);
+            NexusPlaybackQueueStore.Snapshot loaded;
+            try{
+                loaded=single==null?
+                    NexusPlaybackQueueStore.readByWitness(app,recordedToken,witness):
+                    NexusPlaybackQueueStore.read(app,recordedToken,single);
+            }catch(RuntimeException unavailable){
+                // Even a failure resolving the private snapshot directory
+                // must end the loading state. Witness-only intents fail closed.
+                loaded=null;
+            }
+            final NexusPlaybackQueueStore.Snapshot snapshot=loaded;
             if(Thread.currentThread().isInterrupted())return;
             handler.post(()->{
                 if(isDestroyed()||isFinishing())return;
@@ -187,6 +202,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private void open(long start,boolean initiallyPlaying,String restoredRevision) {
         final NexusFileOpen.PlaybackItem item=queue.get(index);
         final int request=++openingGeneration;
+        unavailableGeneration=-1;
         final long startedAt=android.os.SystemClock.elapsedRealtime();
         openingRevision=restoredRevision;openingPosition=start;openingRequested=initiallyPlaying;
         final android.content.Context app=getApplicationContext();
@@ -222,12 +238,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     setContentView(player.getView());
                     }catch(RuntimeException unavailable){
                         if(player!=null){player.close();player=null;}
-                        loading.setText("Player unavailable");
-                        new AlertDialog.Builder(this).setTitle("Could not prepare playback")
-                            .setMessage("The original is unchanged. Retry here or return to the source.")
-                            .setNegativeButton("Close",(d,w)->finish())
-                            .setPositiveButton("Retry",(d,w)->open(start,initiallyPlaying,restoredRevision))
-                            .setOnCancelListener(d->finish()).show();
+                        showUnavailable(request,item,"Could not prepare playback",
+                            "The player could not start. The original is unchanged.");
                         return;
                     }
                     if(resumed&&pendingAdvance)navigate(pendingDirection,pendingShuffle,true);
@@ -235,14 +247,68 @@ public final class NexusRounderPlaybackActivity extends Activity {
             }catch(Exception failure){
                 handler.post(()->{
                     if(request!=openingGeneration||isFinishing()||isDestroyed())return;
-                    loading.setText("Original unavailable");
-                    new AlertDialog.Builder(this).setTitle("Could not open original")
-                        .setMessage(failure.getMessage()==null?"The source could not be verified.":failure.getMessage())
-                        .setNegativeButton("Close",(d,w)->finish())
-                        .setPositiveButton("Retry",(d,w)->open(start,initiallyPlaying,restoredRevision)).show();
+                    showUnavailable(request,item,"Could not open original",sourceAdvice(item,failure));
                 });
             }
         });
+    }
+
+    private static String sourceAdvice(NexusFileOpen.PlaybackItem item,Exception failure){
+        // Never put raw provider/permission exceptions (paths, account
+        // details, document IDs) into the playback surface.
+        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority()))
+            return "Check your TeraBox connection. If the file changed, reopen it from its folder.";
+        if(failure instanceof SecurityException||item.identity().startsWith("device-revision:"))
+            return "Check folder access. If the document changed, reopen it from its folder.";
+        return "Check that the original is still available in Library, then retry.";
+    }
+
+    private void showUnavailable(int request,NexusFileOpen.PlaybackItem item,String heading,String reason){
+        unavailableGeneration=request;
+        if(openedBinding!=null)openingRevision=openedBinding.identity();
+        openedBinding=null;
+        ScrollView root=new ScrollView(this);
+        root.setFillViewport(true);
+        root.setBackgroundColor(NexusViewRoles.CANVAS);
+        LinearLayout body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        int edge=NexusViewRoles.dp(body,24);
+        body.setPadding(edge,edge,edge,edge);
+        root.addView(body,new ScrollView.LayoutParams(-1,-2));
+        if(hasQueueNavigation())playbackLabel(body,"Item "+(index+1)+" of "+queue.size()+
+            (continuation==null?"":" loaded"),13,NexusViewRoles.ACCENT);
+        playbackLabel(body,heading,22,NexusViewRoles.TEXT);
+        playbackLabel(body,item.name(),17,NexusViewRoles.TEXT);
+        playbackLabel(body,reason,15,NexusViewRoles.MUTED);
+        playbackAction(body,request,"Retry this item",()->open(openingPosition,openingRequested,openingRevision));
+        if(index+1<queue.size()||continuation!=null)
+            playbackAction(body,request,"Next item",()->navigate(1,false));
+        if(index>0)playbackAction(body,request,"Previous item",()->navigate(-1,false));
+        playbackAction(body,request,"Close player",this::finish);
+        NexusViewRoles.install(this,root);
+    }
+
+    private void playbackLabel(LinearLayout body,String text,float size,int ink){
+        TextView label=new TextView(this);
+        label.setText(text);label.setTextSize(size);label.setTextColor(ink);
+        label.setPadding(0,0,0,NexusViewRoles.dp(body,10));
+        label.setMaxLines(5);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        body.addView(label,new LinearLayout.LayoutParams(-1,-2));
+    }
+
+    private void playbackAction(LinearLayout body,int request,String label,Runnable action){
+        Button button=new Button(this);
+        NexusViewRoles.action(button);
+        button.setAllCaps(false);button.setText(label);
+        button.setTextColor(NexusViewRoles.TEXT);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(NexusViewRoles.RAISED));
+        button.setOnClickListener(v->{
+            if(resumed&&!isFinishing()&&!isDestroyed()&&pageWork==null&&
+                request==openingGeneration&&request==unavailableGeneration)action.run();
+        });
+        body.addView(button,new LinearLayout.LayoutParams(-1,-2));
     }
 
     private void continueAfterEnd(int direction,boolean shuffle){
@@ -256,7 +322,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
     }
     private boolean hasQueueNavigation(){return queue.size()>1||continuation!=null;}
     private void navigate(int direction, boolean shuffle,boolean completed) {
-        if (isFinishing() || isDestroyed() || pageWork!=null || player==null) return;
+        if (isFinishing() || isDestroyed() || pageWork!=null) return;
+        // Never skip an unavailable revision automatically. An explicit
+        // neighbouring step reuses the same cursor and independent bind().
+        if(player==null&&(unavailableGeneration!=openingGeneration||!resumed||
+            completed||shuffle||(direction!=1&&direction!=-1)))return;
         if(completed&&!resumed)return;
         if(continuation!=null&&(shuffle||index+direction>=queue.size())){
             extendQueue(direction,shuffle,completed);
@@ -275,7 +345,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(destination==index){pendingAdvance=false;return;}
         pendingAdvance=false;
         saveProgress();
-        player.close();
+        if(player!=null)player.close();
         index = destination;
         // Automatic continuation starts the next original at its beginning;
         // manual navigation retains the previously confirmed resume position.
@@ -337,7 +407,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     if(request!=pageGeneration||isDestroyed()||isFinishing())return;
                     finishPages();
                     new AlertDialog.Builder(this).setTitle("Folder continuation unavailable")
-                        .setMessage(failure.getMessage()==null?"Could not read the next page":failure.getMessage())
+                        .setMessage("Check the connection and available space. If this folder changed, reopen it to use the new order.")
                         .setNegativeButton("Close",(dialog,which)->pendingAdvance=false)
                         .setPositiveButton("Retry",(dialog,which)->navigate(direction,shuffle,completed))
                         .setOnCancelListener(dialog->pendingAdvance=false).show();

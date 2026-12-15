@@ -15,14 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.asterion.nexus.NexusPrivateReviewSource.Binding
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** The roster describes types, not acquired files. The only private
  * file shortcuts here are previously indexed editions. A private study
@@ -95,7 +88,11 @@ internal fun NexusExecutableChooser(modes: List<NexusAstraProfiles.Mode>, modifi
             Row(Modifier.fillMaxWidth().clickable { select(mode) }.heightIn(min = 56.dp).padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(mode.profile, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
-                Text(mode.title, Modifier.weight(1f), style = type.titleMedium)
+                Column(Modifier.weight(1f)) {
+                    Text(mode.title, style = type.titleMedium)
+                    Text(NexusFirstUse.guide(mode.profile).output, style = type.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Text("›", style = type.titleLarge)
             }
         }
@@ -167,65 +164,18 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
 internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
                                      all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null) {
     val activity = LocalContext.current as Activity
-    val app = activity.applicationContext
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val profile = mode.profile
-    var epoch by remember { mutableIntStateOf(0) }
-    var status by remember(profile) { mutableStateOf<NexusIntegratedExecutables.Status?>(null) }
-    var current by remember(profile) { mutableStateOf<NexusIntegratedExecutables.Revision?>(null) }
-    var failure by remember(profile) { mutableStateOf("") }
     var knowledge by remember(profile) { mutableStateOf(false) }
-    if (knowledge) NexusKnowledgeChoices(activity,projectId) { knowledge = false }
-    DisposableEffect(lifecycle, profile) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) epoch++ }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(profile, epoch) {
-        val signal = CancellationSignal()
-        status = null
-        try {
-            current = withContext(Dispatchers.IO) { NexusIntegratedExecutables.reconcile(app, profile, signal) }
-            status = withContext(Dispatchers.IO) { NexusIntegratedExecutables.status(app, profile, signal) }
-            failure = ""
-        } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
-        catch (_: LinkageError) { failure = "The native runtime is unavailable." }
-        catch (problem: Exception) { failure = problem.message ?: "This intelligence could not initialize." }
-    }
+    if (knowledge) NexusKnowledgeChoices(activity, projectId) { knowledge = false }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
         Text(mode.title, style = MaterialTheme.typography.headlineSmall)
         Text(project, style = MaterialTheme.typography.bodyMedium)
-        val observed = status
-        if (observed == null && failure.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (failure.isNotBlank()) Text(failure, color = MaterialTheme.colorScheme.error)
-        if (observed != null) {
-            Text(when (observed.phase) {
-                NexusIntegratedExecutables.Phase.INITIALIZING -> "Initializing…"
-                NexusIntegratedExecutables.Phase.NEEDS_LEARNING -> "Initialized · learned state needed"
-                NexusIntegratedExecutables.Phase.PREPARING -> "Learned checkpoint retained · preparing usable state"
-                NexusIntegratedExecutables.Phase.PENDING_COMPARISON -> "Operational revision ready · improvement comparison pending"
-                NexusIntegratedExecutables.Phase.READY -> "Ready"
-                NexusIntegratedExecutables.Phase.LEARNING -> "Learning · previous usable state retained"
-                NexusIntegratedExecutables.Phase.INTERRUPTED -> "Learning paused · checkpoint retained"
-                NexusIntegratedExecutables.Phase.UNAVAILABLE -> "Unavailable"
-            }, style = MaterialTheme.typography.titleMedium)
-            if (observed.detail.isNotBlank()) Text(observed.detail)
-        }
-        val selected = current
-        if (selected != null) Button(onClick = { open(selected) }, enabled = idle,
-            modifier = Modifier.fillMaxWidth()) { Text("Use " + mode.title) }
-        if (profile == "E09") Button(onClick = { knowledge = true }, enabled = idle,
+        NexusFirstUsePanel(profile, projectId, idle, inLearning = false, open = open)
+        if (profile == "E09") OutlinedButton(onClick = { knowledge = true }, enabled = idle,
             modifier = Modifier.fillMaxWidth()) { Text("Create Knowledge") }
-        OutlinedButton(onClick = {
-            activity.startActivity(NexusExecutableLearningActivity.intent(activity, profile))
-        }, enabled = idle, modifier = Modifier.fillMaxWidth()) { Text("Learn from approved originals") }
-        TextButton(onClick = {
-            activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile,projectId))
-        }, enabled = idle) { Text("Retained results") }
         if (profile == "E08") TextButton(onClick = {
             activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
         }, enabled = idle) { Text("Review reference pairs") }
-        TextButton(onClick = { epoch++ }, enabled = idle) { Text("Refresh state") }
     }
 }

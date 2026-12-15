@@ -35,7 +35,10 @@ class NexusExecutableLearningActivity : ComponentActivity() {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
-                var writing by remember { mutableStateOf(profile == "E07") }
+                val project = intent.getStringExtra("project")
+                var writing by remember { mutableStateOf(false) }
+                var completion by remember { mutableIntStateOf(0) }
+                fun completed() { completion++ }
                 if(intent.getBooleanExtra(PRODUCTION,false)){
                     Surface(Modifier.fillMaxSize()){
                         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -47,34 +50,47 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         }
                     }
                 } else if (writing) {
-                    NexusFirstWritingPage(protect) { writing = false }
+                    NexusFirstWritingPage(protect, integrated = true) { result ->
+                        writing = false
+                        if (result != null) completed()
+                    }
                 } else Surface(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+                    val scroll = rememberScrollState()
+                    LaunchedEffect(completion) { if (completion > 0) scroll.scrollTo(0) }
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll)
                         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Train " + NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        Text("Approve originals and learning limits. Nexus retains the intelligence’s identity and the last usable learned state while saving progress.")
+                        NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
+                            val host = this@NexusExecutableLearningActivity
+                            host.startActivity(Intent(host, NexusNativeAsterionActivity::class.java)
+                                .setData(NexusPrivateReviewSource.uri(host, usable.binding))
+                                .putExtra("project", project)
+                                .putExtra("title", NexusInitialBaselines.profiles.getValue(profile)))
+                        }
+                        NexusEditionBudgetUi(profile)
+                        when (profile) {
+                            "E01", "E02" -> NexusVisualIntakeUi(profile, protect, ::completed)
+                            "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
+                            "E05" -> NexusSoundIntakeUi(protect, ::completed, integrated = true)
+                            "E06" -> NexusVoiceIntakeUi(protect, ::completed, integrated = true)
+                            "E07" -> Button(onClick = { writing = true }) { Text("Writing originals and resume") }
+                            "E08" -> NexusRecognitionIntakeUi(protect, ::completed)
+                            "E09" -> NexusCreatorIntakeUi(protect, ::completed)
+                        }
+                        Text("Learning uses only the originals and limits you approve. A saved checkpoint is not an independent quality assessment.",
+                            style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
+                        Text("Refinement and recovery", style = MaterialTheme.typography.titleMedium)
                         if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
                             NexusScopedOperationsUi(profile)
                         NexusComponentFocus(profile)
                         NexusArchitectureGrowthUi(profile)
-                        NexusEditionBudgetUi(profile)
                         NexusLearningExperimentUi(profile)
                         NexusPortableLearningUi(profile)
                         if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
                         else if(profile!="E07")NexusProbeUi(profile)
-                        when (profile) {
-                            "E01", "E02" -> NexusVisualIntakeUi(profile, protect) { }
-                            "E03", "E04" -> NexusSpatialIntakeUi(profile, protect) { }
-                            "E05" -> NexusSoundIntakeUi(protect) { }
-                            "E06" -> NexusVoiceIntakeUi(protect) { }
-                            "E07" -> Button(onClick = { writing = true }) { Text("Writing originals and resume") }
-                            "E08" -> NexusRecognitionIntakeUi(protect) { }
-                            "E09" -> NexusCreatorIntakeUi(protect)
-                        }
-                        Text("Interrupted runs resume from their signed checkpoints after the same originals are approved again.",
-                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

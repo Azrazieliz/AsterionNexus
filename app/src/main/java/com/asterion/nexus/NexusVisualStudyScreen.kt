@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -285,7 +286,115 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                 }){Text("Open signed comparison")}
             }
-            reportView?.let{report->
+            SignedStudyReport(type, visible, reportView, enabled) { active = it }
+            result?.takeIf{!it.optBoolean("selected")}?.let{row->
+                Text("This revision is retained for review. The previous revision remains selected. Switching does not change pinned dependents.")
+                OutlinedButton(enabled=enabled,onClick={
+                    val signal=CancellationSignal()
+                    active=signal
+                    scope.launch{
+                        try{
+                            withContext(Dispatchers.IO){NexusKnowledgeFiles.select(c,row,row.getString("previousSha"),signal)}
+                            result=JSONObject().apply{
+                                for(name in row.keys())put(name,row.get(name))
+                                put("selected",true)
+                            }
+                            prior=result
+                            message="Revision selected. Independent quality remains unevaluated."
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(e:Exception){message=e.message?:"Revision unavailable"}
+                        catch(_:LinkageError){message="Native runtime unavailable"}
+                        finally{active=null}
+                    }
+                }){Text("Use this revision")}
+            }
+            result?.let { row ->
+                Button(enabled = enabled, onClick = {
+                    val signal = CancellationSignal()
+                    active = signal
+                    scope.launch {
+                        try {
+                            val next = withContext(Dispatchers.IO) {
+                                NexusKnowledgeFiles.opening(c, row)
+                            }
+                            signal.throwIfCanceled()
+                            activity.startActivity(next.putExtra("project", row.opt("project") as? String))
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) {
+                            message = if (signal.isCanceled) "Inspection cancelled."
+                                else "This Knowledge revision is unavailable. Reopen its exact entry in Results."
+                        } finally { active = null }
+                    }
+                }) { Text("Inspect Knowledge") }
+            }
+        }
+    }
+}
+
+/** Historical comparisons do not need to become the selected revision.
+ * No mutable head, preview input, approval or construction goes through
+ * this path, even if a newer study exists in the same namespace. */
+@Composable
+internal fun NexusKnowledgeStudyReview(pin: NexusPrivateReviewSource.Binding, manifest: String,
+                                      project: String?, close: () -> Unit) {
+    val c = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var retry by remember { mutableIntStateOf(0) }
+    var report by remember { mutableStateOf<JSONObject?>(null) }
+    var failure by remember { mutableStateOf("") }
+    DisposableEffect(pin, manifest, project, retry) {
+        val signal = CancellationSignal()
+        val work = scope.launch {
+            failure = ""
+            report = null
+            try {
+                report = withContext(Dispatchers.IO) {
+                    val row = NexusKnowledgeFiles.metadata(c, pin)
+                    require(row.getBoolean("visual") && row.getString("manifestChunk") == manifest &&
+                        (row.opt("project") as? String) == project)
+                    NexusVisualKnowledge.evaluation(c, row, signal).also { signal.throwIfCanceled() }
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: LinkageError) { failure = "The native runtime is unavailable." }
+            catch (_: Exception) { failure = "This exact signed comparison could not be reopened. No other revision was substituted." }
+        }
+        onDispose { signal.cancel(); work.cancel() }
+    }
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = close) { Text("‹  Results") }
+            Text(NexusAstraExecutables.knowledge.getValue(pin.profile), style = MaterialTheme.typography.headlineSmall)
+            Text("Review only · revision " + pin.revision.take(12))
+            Text("These comparisons informed the study. They do not establish independent quality or change your selection.",
+                style = MaterialTheme.typography.bodySmall)
+            when {
+                failure.isNotBlank() -> {
+                    Text(failure, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = { retry++ }) { Text("Retry this revision") }
+                }
+                report == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                else -> SignedStudyReport(pin.profile, null, report, false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JSONObject?, enabled: Boolean,
+                              preview: ((CancellationSignal?) -> Unit)? = null) {
+    val c = LocalContext.current.applicationContext
+    reportView?.let { report ->
+        if (type in setOf("K02", "K03", "K04") && !report.has("composedChannelMAE") &&
+            !report.has("previousChannelMAE")) {
+            report.optJSONArray("alternatives")?.optJSONObject(report.optInt("selected", -1))
+                ?.optJSONArray("channelMAE")?.takeIf { it.length() == 3 }?.let { errors ->
+                    Text("Mean absolute error on the selection example", style = MaterialTheme.typography.titleMedium)
+                    listOf("Red", "Green", "Blue").forEachIndexed { index, name ->
+                        Text(name + String.format(" · %.4f", errors.getDouble(index)))
+                    }
+                }
+        }
                 report.optJSONObject("relations")?.optJSONObject("geometry")?.let{g->
                     Text("Canvas relationships · "+g.getJSONArray("active").length()+" supported · "+
                         g.getJSONArray("unresolved").length()+" unresolved")
@@ -600,8 +709,8 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")
                     Text("Variation",style=MaterialTheme.typography.titleMedium)
                     Text("Only full paths can move matching screen regions. A stationary or unmatched region does not establish contact.")
-                    if(visible!=null&&type=="K06")motion.optJSONObject("drivers")?.let{paths->
-                        key(visible.getString("sha256")){MotionPreviewPane(c,visible,paths,enabled){active=it}}
+                    if(preview!=null&&visible!=null&&type=="K06")motion.optJSONObject("drivers")?.let{paths->
+                        key(visible.getString("sha256")){MotionPreviewPane(c,visible,paths,enabled){preview(it)}}
                     }
                 }
                 report.optJSONObject("structure")?.let{structure->
@@ -649,30 +758,6 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     Text("Comparison used for selection. Semantic meaning and independent quality remain unverified.")
                 }
-            }
-            result?.takeIf{!it.optBoolean("selected")}?.let{row->
-                Text("This revision is retained for review. The previous revision remains selected. Switching does not change pinned dependents.")
-                OutlinedButton(enabled=enabled,onClick={
-                    val signal=CancellationSignal()
-                    active=signal
-                    scope.launch{
-                        try{
-                            withContext(Dispatchers.IO){NexusKnowledgeFiles.select(c,row,row.getString("previousSha"),signal)}
-                            result=JSONObject().apply{
-                                for(name in row.keys())put(name,row.get(name))
-                                put("selected",true)
-                            }
-                            prior=result
-                            message="Revision selected. Independent quality remains unevaluated."
-                        }catch(cancel:CancellationException){throw cancel}
-                        catch(e:Exception){message=e.message?:"Revision unavailable"}
-                        catch(_:LinkageError){message="Native runtime unavailable"}
-                        finally{active=null}
-                    }
-                }){Text("Use this revision")}
-            }
-            result?.let{row->Button(onClick={activity.startActivity(NexusKnowledgeFiles.opening(c,row))}){Text("Inspect Knowledge")}}
-        }
     }
 }
 

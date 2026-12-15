@@ -1,0 +1,177 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.os.CancellationSignal
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The starting point for the nine existing workspaces. Nothing in this
+ * description can authorize learning, claim competence or choose an edition. */
+internal object NexusFirstUse {
+    data class Guide(val inputs: String, val output: String)
+    fun guide(profile: String): Guide = when (profile) {
+        "E01" -> Guide("Matching RGBA drawings, region annotations and signed approval.", "Draw or revise an image")
+        "E02" -> Guide("Two or three calibrated views, edit regions and signed approval.", "Make a realistic image")
+        "E03" -> Guide("A measured surface and rig, reference, texture, depth and signed approval.", "Build a 3D model")
+        "E04" -> Guide("Eight digital frames in an APNG, timing, corrections and signed approval.", "Direct an animated shot")
+        "E05" -> Guide("Six stereo WAV originals and the matching approved sound study.", "Compose sound")
+        "E06" -> Guide("Speech and singing WAVs with a signed performer sheet.", "Produce a voice performance")
+        "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
+        "E08" -> Guide("A PNG, JPEG or WebP and its measured observation sheet.", "Inspect an image")
+        "E09" -> Guide("Eight signed lessons plus raw image, audio and video observations.", "Create Knowledge")
+        else -> error("Unknown integrated intelligence")
+    }
+
+    data class State(val edition: Boolean, val trial: Boolean, val learning: String?,
+                     val checkpoint: Boolean, val needsWriting: Boolean = false) {
+        val pending get() = !trial && (learning == "learned" || (!edition && checkpoint))
+        val interrupted get() = learning in setOf("interrupted", "paused", "failed")
+        val summary get() = when {
+            trial && edition -> "A trial is waiting for review. Only the prior general edition can open here."
+            trial -> "A trial is waiting for review. Check its evidence in Results."
+            learning == "running" -> "Learning is in progress. No new edition is assumed."
+            pending && needsWriting -> "Checkpoint retained. Prepare Writing to interpret requests, then return here. No need to repeat this run."
+            pending -> "Checkpoint retained. Finish preparation before starting another run."
+            interrupted -> "Learning paused. Reselect the same originals and limits to resume."
+            edition -> "A saved edition is indexed. Its signature and dependencies are checked before use."
+            needsWriting -> "Writing interprets requests for this workspace. Learn it once, or save this specialist’s checkpoint first."
+            else -> "Choose originals you can use. Learning stays on this phone."
+        }
+    }
+
+    fun canLearn(profile: String): Boolean = try {
+        if (profile == "E07") NexusGenesisJobs.available() && NexusCreatorTraining.fullWritingAvailable()
+        else NexusCreatorTraining.fullAvailable(profile)
+    } catch (_: LinkageError) { false } catch (_: Exception) { false }
+}
+
+/** Metadata refreshes are intentionally passive. A single explicit action
+ * may finish preparation or recover an existing edition. It never trains,
+ * acquires new authority, or opens a candidate in place of a general route. */
+@Composable
+internal fun NexusFirstUsePanel(
+    profile: String,
+    project: String?,
+    idle: Boolean,
+    inLearning: Boolean,
+    completed: Int = 0,
+    open: (NexusIntegratedExecutables.Revision) -> Unit
+) {
+    val activity = LocalContext.current as Activity
+    val app = activity.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val guide = NexusFirstUse.guide(profile)
+    var epoch by remember(profile) { mutableIntStateOf(0) }
+    var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
+    var unavailable by remember(profile) { mutableStateOf(false) }
+    var compatible by remember(profile) { mutableStateOf<Boolean?>(null) }
+    var active by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
+    var problem by remember(profile) { mutableStateOf("") }
+    LaunchedEffect(completed) { problem = "" }
+    DisposableEffect(lifecycle, profile, project) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> { epoch++; problem = "" }
+                Lifecycle.Event.ON_PAUSE -> active?.cancel()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); active?.cancel() }
+    }
+    LaunchedEffect(profile, epoch, completed, NexusPhoneBudget.version(profile), NexusPhoneBudget.version("E07")) {
+        try {
+            val state = withContext(Dispatchers.IO) {
+                NexusIntegratedExecutables.firstUse(app, profile) to NexusFirstUse.canLearn(profile)
+            }
+            saved = state.first
+            compatible = state.second
+            unavailable = false
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { saved = null; unavailable = true }
+        catch (_: LinkageError) { saved = null; unavailable = true }
+    }
+    fun verify() {
+        if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        problem = ""
+        scope.launch {
+            try {
+                val revision = withContext(Dispatchers.IO) {
+                    NexusIntegratedExecutables.reconcile(app, profile, signal)
+                }
+                signal.throwIfCanceled()
+                if (active !== signal || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                if (revision == null) {
+                    problem = when {
+                        saved?.pending == true -> "No general edition opened. Review Writing and the checkpoint limits in Learning."
+                        else -> "No saved general edition passed reopening. Restore a private checkpoint or choose approved originals."
+                    }
+                } else {
+                    check(!revision.candidate && revision.binding.kind == "integrated" && revision.binding.profile == profile)
+                    open(revision)
+                }
+            } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
+            catch (failure: LinkageError) { problem = NexusIntegratedLearning.preparationProblem(failure) }
+            catch (failure: Exception) { problem = NexusIntegratedLearning.preparationProblem(failure) }
+            finally {
+                if (active === signal) { active = null; epoch++ }
+            }
+        }
+    }
+    fun learn(role: String) {
+        activity.startActivity(NexusExecutableLearningActivity.intent(activity, role).putExtra("project", project))
+    }
+    val observed = saved
+    val free = idle && active == null
+    if (observed != null) {
+        Text(observed.summary, style = MaterialTheme.typography.bodyMedium)
+        if (!observed.edition && !observed.pending && !observed.trial)
+            Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (observed.needsWriting) {
+            OutlinedButton(enabled = free, onClick = { learn("E07") }) { Text("Set up Writing") }
+        }
+    } else if (unavailable) {
+        Text("The saved state could not be read. Wait for any active operation, then refresh.", color = MaterialTheme.colorScheme.error)
+        TextButton(enabled = free, onClick = { epoch++ }) { Text("Refresh saved state") }
+    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+
+    if (compatible == false) Text("This build lacks the required local learning runtime. Use a compatible Nexus build to train. Existing retained results remain separate.")
+    if (active != null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
+    } else if (observed?.edition == true || (observed?.pending == true && !observed.needsWriting)) {
+        Button(onClick = ::verify, enabled = free, modifier = Modifier.fillMaxWidth()) {
+            Text(if (observed.edition) "Verify and open · " + guide.output else "Prepare and open · " + guide.output)
+        }
+    } else if (!inLearning) {
+        TextButton(onClick = ::verify, enabled = free) { Text("Check existing editions") }
+    }
+    if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)
+    if (!inLearning) {
+        Button(onClick = { learn(profile) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
+            Text(when {
+                observed?.trial == true || observed?.pending == true -> "Review learning and preparation"
+                observed?.interrupted == true -> "Resume learning"
+                compatible == false -> "Learning and recovery"
+                else -> "Learn from approved originals"
+            })
+        }
+    }
+    if (!inLearning || observed?.trial == true || observed?.edition == true || observed?.pending == true || unavailable)
+        TextButton(onClick = { activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile, project)) },
+            enabled = free) { Text(if (observed?.trial == true) "Review trial in Results" else "Retained results") }
+}

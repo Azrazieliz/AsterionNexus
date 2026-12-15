@@ -39,8 +39,33 @@ class NexusArrangementActivity:ComponentActivity(){
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var retaking by remember{mutableStateOf(false)}
         var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
-        DisposableEffect(Unit){onDispose{job?.cancel()}}
-        LaunchedEffect(Unit){if(permit==null)artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")}}
+        var inspection by remember(pin,permit){mutableIntStateOf(0)}
+        val inspectSignal=remember(pin,permit,inspection){CancellationSignal()}
+        var inspecting by remember(inspectSignal){mutableStateOf(true)}
+        var snapshot by remember(inspectSignal){mutableStateOf<NexusSoundEstimate.Snapshot?>(null)}
+        var notice by remember(inspectSignal){mutableStateOf("")}
+        var knowledgeNotice by remember(pin){mutableStateOf("")}
+        DisposableEffect(pin){onDispose{job?.cancel()}}
+        DisposableEffect(inspectSignal){onDispose{inspectSignal.cancel()}}
+        LaunchedEffect(inspectSignal){
+            try{
+                snapshot=withContext(Dispatchers.IO){
+                    NexusSoundEstimate.inspect(applicationContext,pin,permit,inspectSignal)
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){notice=NexusAudioReadiness.advice(e)?:
+                "Could not read this edition’s limits. Recheck the workspace or resume an already saved take."}
+            catch(_:LinkageError){notice="The native Sound runtime is unavailable."}
+            finally{inspecting=false}
+        }
+        LaunchedEffect(pin,permit){
+            if(permit==null)try{
+                artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")
+                    .onEach{NexusVisualKnowledge.label(it)}}
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){knowledgeNotice="Artist Knowledge is unavailable. No artist is selected."}
+            catch(_:LinkageError){knowledgeNotice="The Artist runtime is unavailable. No artist is selected."}
+        }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -49,11 +74,13 @@ class NexusArrangementActivity:ComponentActivity(){
                 if(permit!=null)Text("Reviewed route · priority arrangement at seed 0 with pinned Knowledge. Give distinct phrases, fixed ends and at least one middle section with alternatives. The ending may reprise the opening. For global search or custom inputs use the general edition.")
                 Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
                 val idle=job==null&&!retaking
+                if(brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
+                    brief="Soft felt piano over brushed drums"
+                    score=if(permit==null)"D minor, bass pulse and a rising piano line"
+                        else "Low piano pulse\nHigh reply | Brushes answer\nLow piano pulse"
+                }){Text("Start with an editable score")}
                 if(permit==null)NexusAssetBriefPanel(this@NexusArrangementActivity,pin,idle,
-                    useDirection=if(brief.isBlank())({text:String->
-                        if(NexusCorpusProtocol.utf8(text).size<=94)brief=text
-                        else status="The full direction exceeds 94 UTF-8 bytes. Write a shorter sound brief."
-                    })else null,
+                    useDirection=if(brief.isBlank())({text:String->brief=text})else null,
                     useScore={old->
                         if(brief.isBlank()&&score.isBlank()){
                             brief=old.brief;score=old.parts;tempo=old.bpm.toString()
@@ -61,7 +88,17 @@ class NexusArrangementActivity:ComponentActivity(){
                             status="Score and timing copied into this draft. Choose the seed and any approved Knowledge yourself."
                         }else status="Your current draft is not blank. It was kept."
                     },allowScopedSound=true,soundBusyChanged={retaking=it})
-                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief · up to 94 UTF-8 bytes")})
+                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief")})
+                snapshot?.layout?.let{layout->
+                    val used=NexusCorpusProtocol.utf8(brief.trim()).size
+                    val floor=layout.briefFloor
+                    val help=when{
+                        floor==null->"Brief: $used UTF-8 bytes. The edition checks the full text."
+                        !layout.merges->"Brief: $used of $floor UTF-8 bytes."
+                        else->"Brief: $used UTF-8 bytes. Above $floor, fit depends on this edition’s tokenizer."
+                    }
+                    Text("$help Each score choice: up to ${layout.phraseBytes} UTF-8 bytes.",style=MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(score,{score=it},enabled=idle,minLines=3,label={Text("Score sections")})
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     OutlinedTextField(tempo,{tempo=it},Modifier.weight(1f),enabled=idle,label={Text("BPM")})
@@ -69,6 +106,7 @@ class NexusArrangementActivity:ComponentActivity(){
                     OutlinedTextField(bars,{bars=it},Modifier.weight(1f),enabled=idle,label={Text("Bars each")})
                 }
                 OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
+                if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
                 for(a in artists)Row{
                     Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
                     Text(NexusVisualKnowledge.label(a))
@@ -82,15 +120,23 @@ class NexusArrangementActivity:ComponentActivity(){
                     Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
                 }
                 OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
-                Text("Repeat identical settings to resume. Allow space for two copies, the window journal and recovery reserve. Audio uses the acquired sample rate and channel count with 24-bit PCM.")
                 val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
-                if(approved!=null)Text("Up to ${approved*2} MiB for both copies before journal space.")
-                if(idle)Button(enabled=approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
+                val plan=remember(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit){
+                    NexusSoundEstimate.preview(snapshot,brief,score,tempo,beats,bars,approved,barMemory,permit!=null)
+                }
+                if(inspecting)Text("Reading this edition’s clock and limits…")
+                if(notice.isNotEmpty())Text(notice)
+                if(plan.summary.isNotEmpty())Text(plan.summary)
+                plan.problem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                Text("Keep all settings, including the WAV limit, unchanged to resume. Available space is checked again before writing.",
+                    style=MaterialTheme.typography.bodySmall)
+                if(!inspecting&&idle)TextButton(onClick={inspection++}){Text("Refresh limits and free space")}
+                if(idle)Button(enabled=!inspecting&&plan.problem==null&&approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
                     val signal=CancellationSignal()
                     job=signal;completed=null;status="Opening the acquired Sound edition"
                     scope.launch{
                         try{
-                            val lines=score.lines().filter{it.isNotBlank()}
+                            val lines=NexusSoundEstimate.lines(score)
                             val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
                             val saved=withContext(Dispatchers.IO){
                                 NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project"),permit=permit,barMemory=barMemory){step->
@@ -100,7 +146,7 @@ class NexusArrangementActivity:ComponentActivity(){
                             completed=saved
                             status="Saved ${saved.name} · ${saved.bytes} bytes"
                         }catch(e:CancellationException){throw e}
-                        catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Arrangement incomplete"}
+                        catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else NexusAudioReadiness.advice(e)?:e.message?:"Arrangement incomplete"}
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{job=null}
                     }

@@ -508,6 +508,67 @@ internal object NexusIntegratedResults {
         if(!File(root(c),id).exists())return null
         return readSequenceCapture(c,pin,take,plan,id).also{verify(it.file,it.saved,signal)}
     }
+    /** A process can die before receipt.json exists. Resume only from
+     * the authenticated E04 handoff, never from a loose output by name.
+     * The owner has re-entered this exact take under the phone lease. */
+    fun resumeSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,
+                              seal:NexusAnimationPublication.Seal,signal:CancellationSignal,
+                              authorize:(NexusAnimationResult)->Unit):String{
+        val record=seal.record
+        val plan=record.getString("plan")
+        val extent=seal.extent
+        val sha=record.getString("encodedApngSha256")
+        val ceiling=grant(c,pin)
+        val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
+        val base=NexusAnimationTakes.base(c,pin)
+        val work=File(base,"work/$plan.apng")
+        val stage=File(root(c),"pending-$id")
+        val output=File(stage,"output-0.apng")
+        val waiting=File(stage,"receipt.pending")
+        require(p.sha.matches(plan)&&p.sha.matches(sha)&&plan==p.digest(take.json())&&
+            record.getString("executable")==pin.sha&&record.getString("revision")==pin.revision&&
+            record.getLong("maximumApngBytes")<=ceiling&&extent in 1..streamLimit("E04","image/apng",record)&&
+            !File(root(c),id).exists()&&stage.canonicalFile==stage&&work.canonicalFile==work)
+        if(take.cues.isNotEmpty())require(record.getJSONObject("movie").getLong("bytes") in 1..(ceiling-extent))
+        if(stage.exists()){
+            require(stage.isDirectory&&stage.list()?.all{it=="output-0.apng"||it=="receipt.pending"}==true)
+            require(!waiting.exists()||waiting.canonicalFile==waiting&&waiting.isFile&&Os.stat(waiting.path).st_nlink.toLong()==1L)
+            require(!output.exists()||output.canonicalFile==output&&output.isFile&&output.length()<=extent)
+        }
+        val staged=output.isFile&&output.length()==extent
+        val source=if(staged)output else work
+        require(source.isFile&&source.length()==extent){"The complete Animation picture could not be reopened."}
+        val saved=Saved(id,"E04",take.name,"image/apng",output.name,extent,sha,0,
+            take.project,pin.namespace,pin.revision,pin.sha)
+        verify(source,saved,signal)
+        val result=NexusAnimationResult(take,saved,source,record)
+        var next=0L
+        result.codec.readback(source,result.digest){
+            signal.throwIfCanceled()
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(now>=next){NexusPhoneBudget.ready(c,signal);next=now+750L}
+        }
+        val anchor=record.getString("identityReference")
+        require(p.sha.matches(anchor))
+        val identity=File(base,"anchors/"+anchor)
+        require(identity.canonicalFile==identity&&identity.isFile&&identity.length()==result.codec.stride.toLong()&&
+            NexusAnimationSequence.sha(identity.readBytes())==identity.name){"The saved Animation appearance changed."}
+        authorize(result)
+        signal.throwIfCanceled()
+        if(staged){
+            publishStreamReceipt(c,pin,stage,id,output,record,take.name,saved.mime,sha,take.project)
+        }else{
+            // Only a private partial copy may be retired, and only after
+            // verifying the full original and current release authority.
+            if(stage.exists()){
+                require(!output.exists()||output.length()<extent&&Os.stat(output.path).st_nlink.toLong()==1L&&output.delete())
+                require(!waiting.exists()||waiting.delete())
+                require(stage.delete())
+            }
+            require(retainSequence(c,pin,work,take.name,record,signal)==id)
+        }
+        return id
+    }
     private fun readSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,
                                     plan:String,id:String):NexusAnimationResult{
         val directory=File(root(c),id)

@@ -60,7 +60,8 @@ internal class NexusCreatorForeground private constructor(
             return Review(owner,sheet,media,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
         }
 
-        fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal): Review {
+        fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal,
+                    unorderedMedia: Boolean = false): Review {
             require(files.size == 4 && files.distinct().size == 4 && files.all { NexusCreatorWriting.local(c, it) })
             signal.throwIfCanceled()
             val sheet = files.first()
@@ -71,12 +72,23 @@ internal class NexusCreatorForeground private constructor(
                 signal.throwIfCanceled()
                 NexusRetainedRead.retain(c, uri)
             }
-            val sources = read(c, media, permission, signal)
+            val ordered = if (unorderedMedia) {
+                val limit = NexusCreatorIntake.media.indices.maxOf { NexusCreatorIntake.bytes(it) }
+                val inputs = media.map { uri ->
+                    signal.throwIfCanceled()
+                    require(permission.current(System.currentTimeMillis()))
+                    NexusCreatorIntake.Source(uri.toString(), bytes(c, uri, signal, limit))
+                }
+                NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+            } else media
+            // Re-read through the ordinary per-role limits and live hash
+            // checks. A change during matching can never sign another job.
+            val sources = read(c, ordered, permission, signal)
             val pin = NexusCreatorIntake.inspect(sources, permission)
             NexusCreatorSpans.review(c,"E09",pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
-            return Review(owner, sheet, media, permission, pin)
+            return Review(owner, sheet, ordered, permission, pin)
         }
     }
 

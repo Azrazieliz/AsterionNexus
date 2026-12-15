@@ -42,12 +42,7 @@ internal object NexusArrangement {
             seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
-        require(bpm in 30..300&&beats in 1..16&&bars in 1..128&&lines.size in 1..128)
-        val sections=lines.map{line->
-            line.split('|').map{it.trim()}.distinct().also{options->
-                require(options.size in 1..4&&options.all{it.isNotBlank()}){"Use 1–4 nonempty alternatives per section"}
-            }
-        }
+        val sections=NexusSoundEstimate.sections(lines,bpm,beats,bars)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
         require(!barMemory||(permit==null&&route==null&&bars>=2)){
@@ -96,13 +91,13 @@ internal object NexusArrangement {
                 return response
             }
             val layout=invoke(JSONObject().put("mode","inspect"))
-            val rate=layout.getInt("sampleRate");val channels=layout.getInt("channels")
-            val window=layout.getInt("frames");val prefixFrames=layout.getInt("prefix")
-            val scoreCapacity=layout.getInt("scoreCapacity");val formCapacity=layout.getInt("formCapacity")
-            require(rate>0&&channels in 1..(Short.MAX_VALUE/3)&&window>prefixFrames&&prefixFrames>1&&scoreCapacity>2&&formCapacity>1)
-            require(sections.flatten().all{p.utf8(it).size<=scoreCapacity-2&&p.utf8(it).size<formCapacity}){
-                "A section exceeds this producer's admitted musical context; select a larger acquired architecture or shorten the section"
-            }
+            val edition=NexusSoundEstimate.edition(layout,pin.revision)
+            val rate=edition.rate;val channels=edition.channels
+            val window=edition.window;val prefixFrames=edition.prefix
+            val formCapacity=edition.form
+            edition.checkText(brief,sections)
+            val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
+            val allowance=NexusSoundEstimate.space(edition,sections.size,bpm,beats,bars,barMemory,oneCopy)
             val grid=invoke(JSONObject().put("mode","grid").put("bpm",bpm).put("beats",beats)
                 .put("bars",bars).put("sections",sections.size))
             require(grid.getString("policy")==POLICY)
@@ -113,21 +108,17 @@ internal object NexusArrangement {
             if(measured!=null)require(rate==16000&&channels==2&&frames==measured.frames&&frames>window){
                 "Reviewed arrangements require stereo 16 kHz and must extend beyond one native window."
             }
-            require(frames in 1..minOf(Int.MAX_VALUE.toLong(),(0xffff_ffffL-36)/stride)){
-                "The arrangement exceeds this RIFF data field. Shorten it or reduce the channel count."
-            }
+            require(frames==allowance.frames){"Studio and native Sound clocks disagree"}
             val codes=grid.getJSONArray("header")
             require(codes.length()==44)
             val waveHeader=ByteArray(44){i->codes.getInt(i).also{require(it in 0..255)}.toByte()}
             require(waveHeader.contentEquals(header(frames.toInt(),rate,channels))){"Studio and native Sound clocks disagree"}
-            val waveBytes=44L+frames*stride
-            require(waveBytes<=maximumWave){"Allow at least ${(waveBytes+1048575) shr 20} MiB per WAV"}
-            val minWindow=(window-prefixFrames-minOf(prefixFrames/4,(window-prefixFrames-2)/2)).coerceAtLeast(1)
+            val waveBytes=allowance.wave
+            require(waveBytes<=maximumWave){"Allow at least ${allowance.minimumMiB} MiB per WAV"}
             val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
-            val recordBytes=if(barMemory)NexusSoundPulse.RECORD_BYTES else 36L
-            val records=(frames+minWindow-1)/minWindow+(if(barMemory)count else sections.size)
-            val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-            val peak=NexusPhoneBudget.privateAudioPeak(waveBytes,recordBytes*records+NexusIntegratedResults.PUBLICATION_RESERVE,oneCopy)
+            val recordBytes=allowance.recordBytes
+            val records=allowance.records
+            val peak=allowance.peak
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             if(maximumWave!=(256L shl 20))record.put("maximumWaveBytes",maximumWave)
             NexusPhoneBudget.ready(c,signal)

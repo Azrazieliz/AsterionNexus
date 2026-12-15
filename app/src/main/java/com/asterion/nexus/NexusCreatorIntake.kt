@@ -25,6 +25,20 @@ internal object NexusCreatorIntake {
     fun bytes(i: Int) = 4 * size(shapes[i])
     fun hash(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
     data class Source(val reference: String, val raw: ByteArray)
+
+    /** Resolve an explicitly unordered selection by the signed content, never
+     * the provider's listing order, extension or filename. The ordered URI
+     * vector must be identical to manual intake for the same three files. */
+    internal fun mediaOrder(inputs: List<Source>, roots: Map<String, String>): List<Int> {
+        require(inputs.size == media.size && inputs.map { it.reference }.distinct().size == media.size)
+        val byDigest = inputs.indices.associateBy { hash(inputs[it].raw) }
+        require(byDigest.size == media.size)
+        return media.mapIndexed { i, role ->
+            val index = requireNotNull(byDigest[roots.getValue(role)]) { "No exact signed $role original in the selection" }
+            require(inputs[index].raw.size == bytes(i)) { "Wrong signed $role extent" }
+            index
+        }.also { require(it.distinct().size == inputs.size) }
+    }
     data class Pin(val job: String, val binding: String, val derivative: String)
     private data class Bank(val pin: Pin, val pages: JSONArray, val assets: JSONObject, val roots: JSONArray)
 

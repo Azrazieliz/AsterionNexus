@@ -108,6 +108,23 @@ internal object NexusIntegratedLearning {
         }
     }
 
+    /** Keep paths, grant material and low-level exception text out of the
+     * persistent status. A refusal never authorizes a different execution path. */
+    internal fun preparationProblem(failure:Throwable):String =
+        when (NexusResidentBudget.refusal(failure)) {
+            NexusResidentBudget.Refusal.MEMORY -> "Close other memory-heavy apps and retry preparation."
+            NexusResidentBudget.Refusal.HEAT -> "Let the phone cool, then retry preparation."
+            NexusResidentBudget.Refusal.POWER -> "Charge the phone, then retry preparation."
+            NexusResidentBudget.Refusal.BUSY -> "Wait for the other local operation to finish, then retry."
+            NexusResidentBudget.Refusal.CANCELLED -> "Preparation stopped. Reopen to continue."
+            NexusResidentBudget.Refusal.UNAVAILABLE -> "Install a compatible Nexus build with its licensed native runtime."
+            NexusResidentBudget.Refusal.REVIEW, null ->
+                if (failure is NexusCreatorSpans.StorageUnavailable ||
+                    failure.message in setOf("Candidate reserve changed", "Could not release the previous source pack"))
+                    "Free local storage, then review the retained checkpoint’s preparation limits."
+                else "Check the approved originals, access and preparation limits in Learning. Retained results have not been replaced by an unverified edition."
+        }
+
     /** Called only after the training runner has released its draft lease.
      * Replaying this handoff never performs another optimizer step. */
     fun completed(c: Context, profile: String, signal: CancellationSignal) {
@@ -120,7 +137,7 @@ internal object NexusIntegratedLearning {
         } catch(cancel:android.os.OperationCanceledException){throw cancel}
         catch(failure:Exception){
             checkpoint(c,profile)?.let { NexusIntegratedExecutables.learning(c,profile,it.getString("job"),"learned",
-                "Learned checkpoint retained; automatic state preparation is pending: "+(failure.message?:"runtime unavailable"),it) }
+                "Learning checkpoint retained. "+preparationProblem(failure),it) }
         } catch(_:LinkageError){
             checkpoint(c,profile)?.let { NexusIntegratedExecutables.learning(c,profile,it.getString("job"),"learned",
                 "Learned checkpoint retained; the native serialization runtime is unavailable",it) }

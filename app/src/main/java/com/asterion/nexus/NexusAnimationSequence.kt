@@ -118,7 +118,10 @@ internal object NexusAnimationSequence {
         val base=store.base(c,pin)
         val key=store.save(base,take)
         onSaved(key)
-        if(draft!=null)require(!store.published(base,key)){"This exact sequence is complete. Play its saved shot instead."}
+        if(draft!=null){
+            require(!store.published(base,key)){"This exact sequence is complete. Play its saved shot instead."}
+            require(!NexusAnimationPublication.pending(base,key)){"Resume the completed sequence before requesting another picture draft."}
+        }
         // A plain cut has no dependency on the optional Knowledge shelf.
         // An explicitly selected revision is still mandatory, never skipped.
         val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal)
@@ -138,9 +141,13 @@ internal object NexusAnimationSequence {
                 "The continuous shot clock requires an explicitly chosen Motion revision in the general Director."
             }
         }
+        fun current(){
+            NexusPhoneBudget.ready(c,signal)
+            NexusControlAnimation.validateClosure(c,take,pin,closure,signal)
+            if(route!=null)route.check(c) else NexusMeasuredProduction.current(c,pin,null)
+        }
         if(draft==null){
-            val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
-            if(recovered!=null){
+            fun authorize(recovered:NexusAnimationResult){
                 val record=recovered.record
                 require(p.same(recovered.take.json(),take.json())&&
                     p.canonical(record.getJSONArray("knowledge"))==p.canonical(closure)){
@@ -148,14 +155,31 @@ internal object NexusAnimationSequence {
                 }
                 val reviewed=record.optJSONObject("measuredProduction")
                 if(route!=null){
-                    route.check(c)
                     require(reviewed?.optString("certificate")==route.certificate&&
                         reviewed?.optString("general")==route.general){"The retained cut belongs to distinct review authority."}
                 }else require(reviewed==null){"Reopen this cut with its exact reviewed authority."}
                 if(take.cues.isNotEmpty())NexusAnimationMovie.verified(base,recovered,signal)
+                current()
                 signal.throwIfCanceled()
+            }
+            val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
+            if(recovered!=null){
+                authorize(recovered)
                 store.write(File(store.directory(base,"published"),key),p.utf8(recovered.saved.id))
+                NexusAnimationPublication.complete(base,key,recovered.saved,signal)
                 report("Reopened the exact completed take without generating new frames.")
+                return@exclusive key
+            }
+            require(!store.published(base,key)){"The retained result is missing. Keep its saved plan and make a new revision."}
+            val sealed=NexusAnimationPublication.open(base,pin,take,key)
+            if(sealed!=null){
+                report("Checking the finished pictures and sound before completing publication")
+                val id=NexusIntegratedResults.resumeSequenceCapture(c,pin,take,sealed,signal,::authorize)
+                val finished=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
+                require(finished!=null&&finished.saved.id==id&&p.same(finished.record,sealed.record))
+                store.write(File(store.directory(base,"published"),key),p.utf8(id))
+                NexusAnimationPublication.complete(base,key,finished.saved,signal)
+                report("Recovered the exact finished take without rendering it again.")
                 return@exclusive key
             }
         }
@@ -417,11 +441,13 @@ internal object NexusAnimationSequence {
                     else->"perspective-z0-plane/1"
                 })
                 .put("identityReference",sha(checkNotNull(identity)))
+            current()
+            NexusAnimationPublication.seal(base,pin,take,key,animation,record,signal)
             signal.throwIfCanceled()
-            route?.check(c)
             val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
             animation.delete()
+            NexusAnimationPublication.complete(base,key)
             if(unseen>0)report("$unseen projected samples fell outside the scene before any protected pixels were restored.")
         }
         key

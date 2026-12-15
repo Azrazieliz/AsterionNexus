@@ -278,6 +278,15 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             }){Text("Review K07 authority")}
                         }
                         if(row.optBoolean("workingK07"))return@items
+                        if (!machine && row.optBoolean("visual") && row.has("manifestChunk")) {
+                            OutlinedButton(enabled = !busy && pending == null, onClick = {
+                                try {
+                                    startActivity(NexusKnowledgeCreationActivity.review(this@NexusExecutableResultsActivity, row))
+                                } catch (_: Exception) {
+                                    message = "Could not open this comparison. Refresh to check the retained revision."
+                                }
+                            }) { Text("Review signed comparison") }
+                        }
                         if(row.getBoolean("selected"))Text(if(machine)"Selected reference · not an authority grant"
                             else "Selected · quality pending review")
                         else{

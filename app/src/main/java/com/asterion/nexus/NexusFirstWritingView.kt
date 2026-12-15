@@ -39,7 +39,8 @@ private data class WritingReview(val selection: NexusCreatorWriting.Selection, v
  * A fresh inspection of the same four originals deterministically finds the
  * same enrolled job without a UI copy of the receipt, text or permissions. */
 @Composable
-internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJobs.Candidate?) -> Unit) {
+internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean = false,
+                                   exit: (NexusGenesisJobs.Candidate?) -> Unit) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -176,7 +177,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                 Text("E07   /   WRITING", Modifier.weight(1f), color = MaterialTheme.colorScheme.primary,
                     style = type.labelLarge)
                 TextButton(onClick = ::back) {
-                    Text(if (active != null) "Stop at boundary" else if (viewed == null) "Saved runs" else "Edit inputs")
+                    Text(if (active != null) "Stop at boundary" else if (viewed != null) "Edit inputs"
+                        else if (integrated) "Learning" else "Saved runs")
                 }
             }
             Text(when {
@@ -194,8 +196,6 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                     Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                 }
                 if (viewed == null) {
-                    item { Column { NexusEntailmentUi() } }
-                    item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
                     item {
                         Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
                         Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
@@ -234,6 +234,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                             Text("Review inspection")
                         }
                     }
+                    item { Column { NexusEntailmentUi() } }
+                    item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
                 } else {
                     item {
                         Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of 28",
@@ -244,7 +246,9 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, exit: (NexusGenesisJo
                             else -> "Training finished. Check Results for preparation and trial status. A saved checkpoint does not establish independent qualification."
                         }, style = type.bodyMedium)
                         if (progress?.complete == true)
-                            Button(enabled = idle, onClick = { exit(progress.candidate()) }) { Text("Check saved E07 runs") }
+                            Button(enabled = idle, onClick = { exit(progress.candidate()) }) {
+                                Text(if (integrated) "Check Writing preparation and output" else "Check saved E07 runs")
+                            }
                     }
                     item {
                         Text("Aligned examples per task · " + viewed.source.records, style = type.titleMedium)

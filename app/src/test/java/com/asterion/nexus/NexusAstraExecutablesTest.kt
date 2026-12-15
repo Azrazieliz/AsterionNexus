@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAstraExecutablesTest {
+    @Test fun firstUseCoversRealSpecialistsWithoutOfferingKnowledgeAsAnotherProducer() {
+        val guides = NexusExecutableStream.roles.map(NexusFirstUse::guide)
+        assertEquals(9, guides.map { it.inputs }.distinct().size)
+        assertEquals(9, guides.map { it.output }.distinct().size)
+        assertTrue(guides.all { it.inputs.isNotBlank() && it.output.isNotBlank() })
+        assertTrue(runCatching { NexusFirstUse.guide("K07") }.isFailure)
+    }
+
+    @Test fun savedLearningAndIndependentReviewAreNotProductionAuthorization() {
+        val fresh = NexusFirstUse.State(false, false, null, false, needsWriting = true)
+        assertFalse(fresh.pending)
+        val stopped = fresh.copy(learning = "interrupted")
+        assertTrue(stopped.interrupted)
+        assertFalse(stopped.pending)
+        val sealed = fresh.copy(learning = "learned", checkpoint = true)
+        assertTrue(sealed.pending)
+        assertTrue(sealed.summary.contains("Writing"))
+        assertTrue(sealed.copy(needsWriting = false).pending)
+        val improving = sealed.copy(edition = true, trial = true, needsWriting = false)
+        assertFalse(improving.pending)
+        assertTrue(improving.summary.contains("prior general edition"))
+        assertFalse(improving.copy(trial = false, learning = null).pending)
+    }
+
     @Test fun executableWorkspacesMatchAllNineSignedPackRoles() {
         val modes = NexusAstraProfiles.modes("Executables")
         assertEquals(NexusExecutableStream.roles, modes.map { it.profile })

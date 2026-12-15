@@ -33,7 +33,10 @@ import java.util.Date
  * The detached signature is read only after explicit foreground consent. */
 @Composable
 internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit) {
-    if (!NexusCreatorTraining.fullAvailable(profile)) return
+    if (!NexusFirstUse.canLearn(profile)) {
+        Text("Image learning requires a compatible local projection runtime. Restore it before selecting originals.")
+        return
+    }
     val mode = Profile.entries.singleOrNull { it.code == profile } ?: return
     var show by remember(mode) { mutableStateOf(false) }
     Button(onClick = { show = true }, modifier = Modifier.fillMaxWidth()) {

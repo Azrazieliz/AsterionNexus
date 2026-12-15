@@ -203,21 +203,32 @@ internal object NexusAstraProfiles {
                     if(rows.isEmpty())Text(if(retainedProjectFiles.isEmpty())"No inspected native files retained for this project yet." else "No matching retained references.")
                 }
                 items(rows,key={NexusAstraRecents.historyKey(it.uri.toString(),it.specialist,it.mode,it.project,it.namespace,it.revision)}){entry->
-                    TextButton(onClick={
-                        try{
-                            NexusAstraRecents.activateProjectFile(activity,entry)
-                            // Use the exact native revision; never substitute provider latest.
-                            showProjectFiles=false;failure=""
-                            if(entry.specialist!=specialist){
-                                // Reuse the existing Astra destination and its
-                                // exact stored restoration marker, not a second renderer.
-                                onSpecialist(entry.specialist)
-                            }else{
-                                if(entry.mode==mode.id){selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++}
-                                else modeId=entry.mode
-                                prefs.edit().remove("restoreSpecialist").remove("restoreMode").remove("restoreProject").remove("restoreFile").apply()
-                            }
-                        }catch(e:Exception){failure=e.message?:"Retained file no longer available";showProjectFiles=false}
+                    TextButton(enabled=!loading&&pendingWorkspace==null,onClick={
+                        val requested=workspace
+                        loading=true
+                        scope.launch{
+                            try{
+                                val openApproved=withContext(Dispatchers.IO){
+                                    NexusAstraRecents.approveProjectOpen(activity,entry)
+                                }
+                                if(activeWorkspace==requested){
+                                    openApproved()
+                                    // Never let a delayed provider grant overwrite
+                                    // a different project the owner opened meanwhile.
+                                    showProjectFiles=false;failure=""
+                                    if(entry.specialist!=specialist)onSpecialist(entry.specialist)
+                                    else{
+                                        if(entry.mode==mode.id){
+                                            selectedUri=entry.uri.toString();selectedRevision=entry.revision;selectionVersion++
+                                        }else modeId=entry.mode
+                                        prefs.edit().remove("restoreSpecialist").remove("restoreMode")
+                                            .remove("restoreProject").remove("restoreFile").apply()
+                                    }
+                                }
+                            }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                            catch(e:Exception){if(activeWorkspace==requested)failure=e.message?:"Retained file no longer available"}
+                            finally{loading=false}
+                        }
                     }){
                         Column(Modifier.fillMaxWidth()){
                             Text(entry.namespace)

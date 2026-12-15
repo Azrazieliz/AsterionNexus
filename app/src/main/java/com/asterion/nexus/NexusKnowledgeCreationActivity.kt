@@ -19,6 +19,13 @@ import kotlinx.coroutines.withContext
 class NexusKnowledgeCreationActivity:ComponentActivity(){
     companion object{
         private const val TYPE="nexus.knowledge-type"
+        private const val REVIEW="nexus.knowledge-study-review"
+        internal fun review(c: Context, row: org.json.JSONObject): Intent {
+            val pin = NexusKnowledgeFiles.binding(row)
+            require(row.getBoolean("visual") && pin.kind == "knowledge" && pin.profile != "K07")
+            return intent(c, pin.profile).setData(NexusPrivateReviewSource.uri(c, pin))
+                .putExtra(REVIEW, row.getString("manifestChunk")).putExtra("project", row.opt("project") as? String)
+        }
         fun intent(c:Context,type:String):Intent{
             require(type in NexusAstraExecutables.knowledge&&type!="K07")
             return Intent(c,NexusKnowledgeCreationActivity::class.java).putExtra(TYPE,type)
@@ -27,6 +34,21 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val requested=intent.getStringExtra(TYPE)
+        if (intent.hasExtra(REVIEW)) {
+            val pin = runCatching { NexusPrivateReviewSource.parse(this, checkNotNull(intent.data)) }.getOrNull()
+            val manifest = intent.getStringExtra(REVIEW)
+            if (pin == null || pin.kind != "knowledge" || pin.profile != requested ||
+                pin.profile !in NexusAstraExecutables.knowledge || pin.profile == "K07" ||
+                manifest == null || !NexusCorpusProtocol.sha.matches(manifest) ||
+                intent.hasExtra(NexusMeasuredProduction.EXTRA)) {
+                finish()
+                return
+            }
+            setContent { NexusSkin {
+                NexusKnowledgeStudyReview(pin, manifest, intent.getStringExtra("project")) { finish() }
+            } }
+            return
+        }
         if(requested==null){
             setContent{NexusSkin{NexusKnowledgeChoices(this,intent.getStringExtra("project")){finish()}}}
             return
