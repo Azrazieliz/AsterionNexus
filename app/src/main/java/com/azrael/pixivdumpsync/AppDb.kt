@@ -31,7 +31,7 @@ data class ArtistProgress(
 }
 
 class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccount:String?=null) :
-    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 8) {
+    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 9) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -68,6 +68,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
         createPublicationAuthorization(db)
         createFollowingImport(db)
         createAccountArtists(db)
+        createArtistIndices(db)
         PixivBackfillPlan.schema(db)
     }
 
@@ -112,6 +113,20 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             // historical data; neither authorizes a different account.
         }
         if(oldVersion<8)PixivBackfillPlan.schema(db)
+        if(oldVersion in 6..8){
+            for(column in listOf("public_count","private_count","unique_count"))
+                db.execSQL("ALTER TABLE pixiv_follow_runs ADD COLUMN "+column+" INTEGER NOT NULL DEFAULT 0")
+            // One indexed migration, never repeated on every imported page.
+            db.execSQL("""UPDATE pixiv_follow_runs SET
+                public_count=(SELECT COUNT(*) FROM pixiv_follow_seen s WHERE s.run_id=pixiv_follow_runs.run_id AND visibility='show'),
+                private_count=(SELECT COUNT(*) FROM pixiv_follow_seen s WHERE s.run_id=pixiv_follow_runs.run_id AND visibility='hide'),
+                unique_count=(SELECT COUNT(DISTINCT user_id) FROM pixiv_follow_seen s WHERE s.run_id=pixiv_follow_runs.run_id)""")
+        }
+        if(oldVersion<9)createArtistIndices(db)
+    }
+    private fun createArtistIndices(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_artists_order ON pixiv_account_artists(owner,enabled,COALESCE(label,user_id) COLLATE NOCASE,user_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_works_progress ON works(artist_id,state)")
     }
     private fun createAccountArtists(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_account_artists(
@@ -173,7 +188,9 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             visibility TEXT NOT NULL, next_offset INTEGER NOT NULL,
             declared_total INTEGER NOT NULL, last_offset INTEGER NOT NULL,
             last_digest TEXT NOT NULL, public_verified INTEGER NOT NULL,
-            added INTEGER NOT NULL, updated INTEGER NOT NULL)""")
+            added INTEGER NOT NULL, updated INTEGER NOT NULL,
+            public_count INTEGER NOT NULL DEFAULT 0,private_count INTEGER NOT NULL DEFAULT 0,
+            unique_count INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_follow_runs_owner ON pixiv_follow_runs(owner,updated DESC)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_follow_seen(
             run_id TEXT NOT NULL, visibility TEXT NOT NULL, user_id TEXT NOT NULL,
@@ -184,17 +201,17 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
     internal data class FollowRun(val id:String,val owner:String,val state:String,
         val visibility:String,val offset:Int,val total:Int,val lastOffset:Int,
         val lastDigest:String,val publicVerified:Boolean,val added:Int,val observed:Int,
-        val publicChanged:Boolean=false)
+        val publicChanged:Boolean=false,val currentSeen:Int=0)
 
     private fun followRun(db:SQLiteDatabase,id:String):FollowRun=
         db.rawQuery("""SELECT run_id,owner,state,visibility,next_offset,declared_total,
             last_offset,last_digest,public_verified,added,
-            (SELECT COUNT(DISTINCT user_id) FROM pixiv_follow_seen WHERE run_id=r.run_id)
+            unique_count,CASE visibility WHEN 'show' THEN public_count ELSE private_count END
             FROM pixiv_follow_runs r WHERE run_id=?""",arrayOf(id)).use{c->
             check(c.moveToFirst()){"Following import receipt missing"}
             FollowRun(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                 c.getInt(4),c.getInt(5),c.getInt(6),c.getString(7),
-                c.getInt(8)==1,c.getInt(9),c.getInt(10),c.getInt(8)<0)
+                c.getInt(8)==1,c.getInt(9),c.getInt(10),c.getInt(8)<0,c.getInt(11))
         }
 
     internal fun beginFollowImport(owner:String):FollowRun{
@@ -206,7 +223,8 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             val retained=db.rawQuery("SELECT run_id FROM pixiv_follow_runs WHERE owner=? AND state='active' ORDER BY updated DESC LIMIT 1",arrayOf(owner))
                 .use{if(it.moveToFirst())it.getString(0)else null}
             val id=retained?:java.util.UUID.randomUUID().toString().also{
-                db.execSQL("INSERT INTO pixiv_follow_runs VALUES(?,?,'active','show',0,-1,-1,'',0,0,?)",
+                db.execSQL("""INSERT INTO pixiv_follow_runs(run_id,owner,state,visibility,next_offset,declared_total,
+                    last_offset,last_digest,public_verified,added,updated) VALUES(?,?,'active','show',0,-1,-1,'',0,0,?)""",
                     arrayOf(it,owner,System.currentTimeMillis()))
             }
             val run=followRun(db,id)
@@ -235,13 +253,19 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
     /** Metadata observations are not authorization for new downloads. Existing
      * selected/live flags, cursors, and owner-removed records are preserved. */
     private fun mergeObservedFollow(db:SQLiteDatabase,owner:String,artist:PixivApi.UserProfile):Boolean{
-        val removed=db.rawQuery("SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?",arrayOf(artist.userId,owner)).use{it.moveToFirst()}
-        if(removed)return false
+        // This is a WITHOUT ROWID table. Android insert()'s last rowid
+        // does not prove insertion; inspect identity inside the same writer.
+        val inserted=db.rawQuery("""SELECT
+            EXISTS(SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?),
+            EXISTS(SELECT 1 FROM pixiv_account_artists WHERE owner=? AND user_id=?)""",
+            arrayOf(artist.userId,owner,owner,artist.userId)).use{r->
+            check(r.moveToFirst())
+            if(r.getInt(0)!=0)return false
+            r.getInt(1)==0
+        }
         val preview=artist.previews.takeIf{it.isNotEmpty()}?.let(ArtworkPreviewCodec::encode)
-        requireCurrentOwner(owner)
-        val inserted=db.insertWithOnConflict("pixiv_account_artists",null,ContentValues().apply{
-            put("owner",owner);put("user_id",artist.userId);put("enabled",1);put("selected",0);put("live_enabled",0)
-        },SQLiteDatabase.CONFLICT_IGNORE)>=0
+        if(inserted)db.execSQL("""INSERT INTO pixiv_account_artists(owner,user_id,enabled,selected,live_enabled)
+            VALUES(?,?,1,0,0)""",arrayOf(owner,artist.userId))
         val presentation=ContentValues().apply{
             if(artist.name.isNotBlank())put("label",artist.name)
             if(!artist.imageUrl.isNullOrBlank())put("avatar_url",artist.imageUrl)
@@ -260,20 +284,35 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             check(followRun(db,run.id)==run&&run.state=="active"){"Following import checkpoint changed"}
             var added=run.added
             var newIds=0
-            for(artist in page.profiles.distinctBy{it.userId}){
+            var observed=run.observed
+            val artists=page.profiles.distinctBy{it.userId}
+            for((i,artist) in artists.withIndex()){
                 require(artist.userId.matches(Regex("[0-9]+"))){"Invalid followed account"}
-                guard()
-                val seen=db.rawQuery("SELECT 1 FROM pixiv_follow_seen WHERE run_id=? AND visibility=? AND user_id=?",
-                    arrayOf(run.id,run.visibility,artist.userId)).use{it.moveToFirst()}
-                if(seen)continue
+                if(i%8==0)guard()
+                val membership=db.rawQuery("SELECT visibility FROM pixiv_follow_seen WHERE run_id=? AND user_id=?",
+                    arrayOf(run.id,artist.userId)).use{rows->buildSet{while(rows.moveToNext())add(rows.getString(0))}}
+                if(run.visibility in membership)continue
+                if(membership.isEmpty())observed=Math.addExact(observed,1)
                 newIds++
                 db.execSQL("INSERT INTO pixiv_follow_seen VALUES(?,?,?)",arrayOf(run.id,run.visibility,artist.userId))
                 if(mergeObservedFollow(db,run.owner,artist))added=Math.addExact(added,1)
             }
-            val unique=android.database.DatabaseUtils.longForQuery(db,
-                "SELECT COUNT(*) FROM pixiv_follow_seen WHERE run_id=? AND visibility=?",
-                arrayOf(run.id,run.visibility)).toInt()
+            val unique=Math.addExact(run.currentSeen,newIds)
+            val column=if(run.visibility=="show")"public_count" else "private_count"
+            check(db.update("pixiv_follow_runs",ContentValues().apply{
+                put(column,unique);put("unique_count",observed)
+            },"run_id=? AND owner=? AND state='active'",arrayOf(run.id,run.owner))==1)
             val step=PixivFollowImport.step(run.offset,run.total,page.total,page.profiles.size,newIds,unique)
+            if(step.terminal){
+                // Verify actual membership at each boundary. Counted
+                // cursors alone never establish a complete import.
+                db.rawQuery("""SELECT COUNT(DISTINCT user_id),
+                    COALESCE(SUM(CASE WHEN visibility=? THEN 1 ELSE 0 END),0)
+                    FROM pixiv_follow_seen WHERE run_id=?""",arrayOf(run.visibility,run.id)).use{evidence->
+                    check(evidence.moveToFirst()&&evidence.getLong(0)==observed.toLong()&&
+                        evidence.getLong(1)==unique.toLong()){"Following receipt extent changed"}
+                }
+            }
             val next=step.next
             val total=step.total
             if(step.terminal&&run.visibility=="show"){
@@ -300,6 +339,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
                     arrayOf(state,next,total,run.offset,PixivFollowImport.digest(page),added,System.currentTimeMillis(),run.id))
             }
             guard()
+            requireCurrentOwner(run.owner)
             val result=followRun(db,run.id)
             db.setTransactionSuccessful()
             return result
@@ -407,6 +447,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             val owner=artistOwner
             requireCurrentOwner(owner)
             page.forEach{artist->mergeObservedFollow(db,owner,artist)}
+            requireCurrentOwner(owner)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

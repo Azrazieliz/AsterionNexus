@@ -74,13 +74,21 @@ internal object PixivPublicationSimulation {
                 val initial=pixiv.beginFollowImport("777")
                 val firstPage=pixiv.commitFollowingObservation(initial,follows(6,"888","101")){}
                 check(pixiv.beginFollowImport("777")==firstPage)
+                check(firstPage.currentSeen==2&&firstPage.added==1)
+                var guardCalls=0
+                check(runCatching{
+                    pixiv.commitFollowingObservation(firstPage,follows(6,"111","112")){
+                        guardCalls++;check(guardCalls<3)
+                    }
+                }.isFailure)
+                check(pixiv.beginFollowImport("777")==firstPage&&pixiv.artist("111")==null)
                 val secondPage=pixiv.commitFollowingObservation(firstPage,follows(6,"101","102")){}
                 check(secondPage.offset==4&&secondPage.observed==3&&pixiv.artist("102")?.selected==false)
                 check(pixiv.artist("101")?.liveEnabled==false&&pixiv.artist("888")?.selected==true)
                 check(runCatching{pixiv.commitFollowingObservation(firstPage,follows(6,"105")){}}.isFailure)
                 pixiv.removeArtist("101")
                 val privatePage=pixiv.commitFollowingObservation(secondPage,follows(6,"103","104")){}
-                check(privatePage.visibility=="hide"&&privatePage.publicChanged)
+                check(privatePage.visibility=="hide"&&privatePage.publicChanged&&privatePage.currentSeen==0)
                 val changed=pixiv.commitFollowingObservation(privatePage,follows(1,"106")){}
                 check(changed.state=="changed"&&pixiv.artist("106")?.liveEnabled==false)
                 val fresh=pixiv.beginFollowImport("777")
@@ -88,7 +96,7 @@ internal object PixivPublicationSimulation {
                 val hidden=pixiv.commitFollowingObservation(fresh,follows(3,"888","101","102")){}
                 check(pixiv.artist("101")==null)
                 val complete=pixiv.commitFollowingObservation(hidden,follows(1,"106")){}
-                check(complete.state=="complete"&&complete.observed==4)
+                check(complete.state=="complete"&&complete.observed==4&&complete.currentSeen==1&&complete.added==0)
                 check(pixiv.latestFollowImport("777")==complete)
                 val moved=pixiv.commitFollowingObservation(pixiv.beginFollowImport("777"),follows(1,"102")){}
                 check(pixiv.commitFollowingObservation(moved,follows(1,"102")){}.state=="changed")
