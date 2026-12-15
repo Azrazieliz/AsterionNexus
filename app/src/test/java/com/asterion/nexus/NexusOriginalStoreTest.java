@@ -26,6 +26,18 @@ public class NexusOriginalStoreTest {
         }catch(IOException expected){}
         assertEquals(0,new File(root,"staging").list().length);
     }
+    @Test public void lateCleanupRevocationPreservesVerifiedOriginal() throws Exception {
+        File root=Files.createTempDirectory("nexus-retain-test").toFile();
+        byte[] bytes=new byte[]{9,2,3,7};
+        NexusOriginalStore.VerifiedFile original=NexusOriginalStore.ingest(
+            new ByteArrayInputStream(bytes),root,bytes.length,null);
+        try{
+            NexusOriginalStore.evictVerified(root,original.length,original.sha256,()->false);
+            fail("Revoked cleanup removed an original");
+        }catch(InterruptedIOException held){
+            assertTrue(NexusOriginalStore.matches(original.file,original.length,original.sha256));
+        }
+    }
     @Test public void distinctContentNeverSharesIdentity() throws Exception {
         File root=Files.createTempDirectory("nexus-identity-test").toFile();
         NexusOriginalStore.VerifiedFile first=NexusOriginalStore.ingest(

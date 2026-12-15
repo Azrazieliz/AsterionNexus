@@ -32,7 +32,7 @@ internal object NexusScopedCoexistence {
         val role=if(profile=="E09")NexusCreatorReview.ROLE else NexusJointActivation.operation(profile)
         if(!one(contract,role,false)||!NexusMeasuredProduction.restricted(profile,contract))return false
         val cap=contract.getJSONObject("capabilities").getJSONObject(role)
-        val checks=set(cap.getJSONArray("exactChecks"))
+        val checks=set(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
         val conditions=set(cap.getJSONArray("conditions"))
         if(set(cap.getJSONArray("metrics"))!=setOf(expected.metric))return false
         val extended=when(profile){

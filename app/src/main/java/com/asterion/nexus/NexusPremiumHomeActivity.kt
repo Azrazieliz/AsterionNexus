@@ -1263,6 +1263,7 @@ private fun NexusHome(
                             contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
                             listItems(visible,key={it.locationId.toString()+":"+it.sha256}){item->
                                 NexusCompactFileRow(item.displayName,item.mime,item.length,0L,
+                                    png=if(NexusCardMarker.possible(item.mime,item.displayName))NexusLibraryProvider.uriForItem(activity,item) else null,
                                     audioKey=if(item.mime.startsWith("audio/"))
                                         NexusObservedAudio.registered(item.locationId,item.sha256) else null,
                                     selected=registeredVersion(item) in selectionLookup,
@@ -1495,6 +1496,8 @@ private fun NexusContentCard(
                     Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
                         overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
                 }
+                if(!selected&&cellSize!=null&&NexusCardMarker.possible(item.mime,item.displayName))
+                    NexusCardMarker.badge(NexusLibraryProvider.uriForItem(context,item),Modifier.align(Alignment.BottomStart).padding(4.dp))
                 if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
                     shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
                     Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)

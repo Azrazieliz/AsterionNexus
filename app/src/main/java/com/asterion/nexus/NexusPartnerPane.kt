@@ -123,6 +123,12 @@ internal fun NexusPartnerPane(){
 object NexusPartnerActions{
     private val worker=Executors.newSingleThreadExecutor()
     fun show(activity:Activity,uri:Uri,title:String,mime:String){
+        if(NexusLibraryProvider.retainedPin(activity,uri)){
+            NativeAlertDialog.Builder(activity).setTitle("Offline copy selected")
+                .setMessage("Specialists need the connected original. Open it from the Library to review sharing; this offline selection will not request cloud access.")
+                .setPositiveButton("Close",null).show()
+            return
+        }
         val context=activity.applicationContext
         val stop=java.util.concurrent.atomic.AtomicBoolean()
         val progress=NativeAlertDialog.Builder(activity).setTitle("Preparing asset access")

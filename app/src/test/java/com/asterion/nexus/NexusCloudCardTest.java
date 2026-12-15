@@ -52,6 +52,30 @@ public final class NexusCloudCardTest {
         assertFalse(inspect(png(new byte[24]), new AtomicInteger()));
     }
 
+    @Test public void markerAcrossTrailerBufferKeepsAbsoluteOffset() throws Exception {
+        byte[] second = "KoikatsuChara".getBytes(StandardCharsets.US_ASCII);
+        byte[] tail = new byte[8190 + second.length];
+        System.arraycopy(second, 0, tail, 8190, second.length);
+        byte[] card = png(tail);
+        KoikatsuCards.Evidence evidence = KoikatsuCards.inspect(card.length,
+            (start, count) -> Arrays.copyOfRange(card, (int)start, (int)start + count));
+        assertNotNull(evidence);
+        assertEquals("KoikatsuChara", evidence.marker);
+        assertEquals(card.length - tail.length, evidence.pngBytes);
+        assertEquals(evidence.pngBytes + 8190L, evidence.markerOffset);
+    }
+
+    @Test public void damagedPngBoundaryCannotBeDeclaredArtworkOrCard() throws Exception {
+        byte[] card = png(marker);
+        card[card.length - marker.length - 1] ^= 1;
+        assertThrows(java.io.IOException.class, () -> inspect(card, new AtomicInteger()));
+    }
+
+    @Test public void uninspectedTrailerIsNotANegative() throws Exception {
+        byte[] card = png(new byte[256 * 1024 + 1]);
+        assertThrows(java.io.IOException.class, () -> inspect(card, new AtomicInteger()));
+    }
+
     @Test public void partialResponseLeavesTypeUnresolved() {
         assertThrows(EOFException.class, () -> KoikatsuCards.isCharacterCard(128,
             (start, count) -> new byte[count - 1]));

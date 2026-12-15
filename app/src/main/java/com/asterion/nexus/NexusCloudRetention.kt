@@ -41,10 +41,17 @@ object NexusCloudRetention{
     private fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean,interrupted:Boolean):Proof{
         val registry=NexusRegistry(context)
         val item=registry.find(sha)?:error("Original not registered")
-        val choices=if(interrupted&&!registry.localPresent(item))listOfNotNull(registry.evictedLocation(item)) else candidates(context,sha)
-        val remote=choices.singleOrNull{it.account==account&&it.fsId==fsId}
-            ?:error("No authorized cleanup candidate")
-        if(!interrupted||registry.localPresent(item))check(registry.verifyOriginal(item)){"Local original changed"}
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification cancelled")
+        check(FgTeraboxClient.scopeActive(context,account)&&FgTeraboxClient.accounts(context).any{it.scope==account}){
+            "Original account unavailable"
+        }
+        val missing=!registry.localPresent(item)
+        val remote=if(interrupted&&missing)
+            checkNotNull(registry.evictedLocation(item)?.takeIf{it.account==account&&it.fsId==fsId})
+        else{
+            check(!missing&&registry.verifyOriginal(item)){"Local original changed"}
+            checkNotNull(registry.cleanupCandidate(sha,account,fsId)){"No authorized cleanup candidate"}
+        }
         val client=requireRemote(context,remote)
         val digest=MessageDigest.getInstance("SHA-256")
         val md5=MessageDigest.getInstance("MD5")
@@ -53,7 +60,7 @@ object NexusCloudRetention{
             val buffer=ByteArray(262144)
             while(true){
                 if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification cancelled")
-                val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                val n=input.read(buffer);if(n<0)break;if(n==0)throw IOException("No cloud readback progress")
                 if(n>remote.length-count)throw IOException("Cloud stream exceeded expected length")
                 digest.update(buffer,0,n);md5.update(buffer,0,n);count+=n
                 client.requireScope(remote.account)
@@ -66,14 +73,18 @@ object NexusCloudRetention{
     }
     fun evict(context:Context,proof:Proof)=evict(context,proof,false)
 
-    private fun evict(context:Context,proof:Proof,stagingOnly:Boolean){
+    private fun evict(context:Context,proof:Proof,stagingOnly:Boolean,stop:()->Boolean={false}){
         val registry=NexusRegistry(context)
         val item=registry.find(proof.sha)?:error("Original not registered")
-        val candidate=candidates(context,proof.sha).singleOrNull{it.account==proof.remote.account&&it.fsId==proof.remote.fsId}
+        check(registry.localPresent(item)&&FgTeraboxClient.scopeActive(context,proof.remote.account)&&
+            FgTeraboxClient.accounts(context).any{it.scope==proof.remote.account})
+        val candidate=registry.cleanupCandidate(proof.sha,proof.remote.account,proof.remote.fsId)
             ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
         requireRemote(context,candidate)
-        registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly)
+        registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly,BooleanSupplier{
+            !stop()&&FgTeraboxClient.scopeActive(context,candidate.account)
+        })
     }
     internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean,canRelease:()->Boolean={true}){
         if(stop()||!NexusRegistry(context).isPublicationStaging(location.sha256))return
@@ -84,7 +95,7 @@ object NexusCloudRetention{
         NexusCloudPublication.withArtworkIntakeLock(context){
             if(!stop()&&canRelease()){
                 if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt)
-                else evict(context,proof,true)
+                else evict(context,proof,true,stop)
             }
         }
     }

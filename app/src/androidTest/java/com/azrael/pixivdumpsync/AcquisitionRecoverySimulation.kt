@@ -110,6 +110,10 @@ internal object AcquisitionRecoverySimulation {
             check(queue.command(other,NduCloudQueue.PublicationAction.PAUSE))
             check(queue.command(checkNotNull(queue.publication(other.ledgerId)),NduCloudQueue.PublicationAction.RESUME))
             check(queue.nextBatchScoped(scope,10,true).isEmpty())
+            val start=checkNotNull(queue.sweep(NduCloudQueue.RecoveryKind.STAGING,scope){50L})
+            val cursor=queue.advance(start,32L)
+            check(runCatching{queue.advance(start,48L)}.isFailure)
+            check(runCatching{queue.advance(cursor,51L)}.isFailure)
             val db=queue.writableDatabase
             db.beginTransactionNonExclusive()
             try{
@@ -120,6 +124,12 @@ internal object AcquisitionRecoverySimulation {
             }finally{db.endTransaction()}
         }
         NduCloudQueue(context).use{queue->
+            val retained=checkNotNull(queue.sweep(NduCloudQueue.RecoveryKind.STAGING,scope){error("Lost continuation")})
+            check(retained.visited==32L&&retained.ceiling==50L)
+            queue.finish(queue.advance(retained,50L))
+            val next=checkNotNull(queue.sweep(NduCloudQueue.RecoveryKind.STAGING,scope){60L})
+            check(next.visited==0L&&next.ceiling==60L&&next.run!=retained.run)
+            check(runCatching{queue.finish(retained)}.isFailure)
             check(queue.publicationPage("CANCELLED",null,"History-500.png").rows.single().name=="History-500.png")
             check(queue.publicationPage("CANCELLED",null,"History-%.png").rows.isEmpty())
             val newest=queue.publicationPage("CANCELLED",null)

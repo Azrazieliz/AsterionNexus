@@ -30,14 +30,17 @@ import java.util.Locale
 internal fun NexusCompactFileRow(
     name:String,mime:String,length:Long,modified:Long,folder:Boolean=false,
     account:String?=null,selected:Boolean=false,onOpen:()->Unit,
-    onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null,audioKey:String?=null
+    onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null,audioKey:String?=null,
+    png:android.net.Uri?=null,observed:NexusObservedDeviceImage?=null
 ){
     val audio=if(!folder&&mime.startsWith("audio/"))NexusObservedAudio.current(audioKey) else null
     val artwork=audio?.artwork()?.takeUnless{it.isRecycled}
     val extension=name.substringAfterLast('.',"").take(12).uppercase(Locale.ROOT)
-    val kind=remember(folder,name,mime){
+    val hasCard=if(png!=null&&!folder)NexusCardMarker.present(png,observed) else false
+    val kind=remember(folder,name,mime,hasCard){
         when{
             folder->"Folder"
+            hasCard->"Character card marker"
             NexusAsterionPackage.supports(name,mime)->"Asterion file"
             NexusGltfActivity.supports(mime,name)->if(extension in setOf("PMX","PMD"))"MMD model" else "3D scene"
             NexusMesh.supported(mime,name)->"Geometry"

@@ -916,6 +916,15 @@ public final class NexusRegistry {
         }finally{helper.close();}
         return rows;
     }
+    public int cleanupOutstanding(String account){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT count(*) FROM staging_cleanup c JOIN publication_staging s ON c.sha256=s.sha256 "+
+            "WHERE c.account=? AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=c.sha256 AND e.state='EVICTED')",
+            new String[]{account})){
+            return c.moveToFirst()?c.getInt(0):0;
+        }finally{helper.close();}
+    }
     public long cleanupRetryAt(String sha){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT retry_after FROM staging_cleanup WHERE sha256=?",new String[]{sha})){
@@ -1267,17 +1276,32 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }
     }
-    public List<RemoteLocation> stagedLocations(String account,int limit){
-        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged location limit");
+    public long stagingCeiling(String account){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT max(fs_id) FROM remote_locations WHERE account=?",new String[]{account})){
+            return c.moveToFirst()?c.getLong(0):0L;
+        }finally{helper.close();}
+    }
+    /** Only exact readback-bound copies are candidates. A prepared unlink
+     * reopens on its original object, never a different equal-hash copy. */
+    public List<RemoteLocation> stagedLocations(String account,long after,long ceiling,int limit){
+        if(after<0||ceiling<after||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged location range");
         ArrayList<RemoteLocation> rows=new ArrayList<>();
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
             "FROM remote_locations r JOIN publication_staging s ON r.sha256=s.sha256 JOIN originals o ON o.sha256=r.sha256 "+
-            "WHERE r.account=? AND r.pinned=0 AND length(r.remote_md5)=32 "+
+            "JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 "+
+            "AND p.bytes=r.bytes AND p.md5=r.remote_md5 AND p.verified_at>0 "+
+            "WHERE r.account=? AND r.fs_id>? AND r.fs_id<=? AND r.pinned=0 AND length(r.remote_md5)=32 AND o.byte_length=r.bytes "+
+            "AND NOT EXISTS (SELECT 1 FROM remote_locations pin WHERE pin.sha256=r.sha256 AND pin.pinned=1) "+
+            "AND NOT EXISTS (SELECT 1 FROM staging_cleanup c WHERE c.sha256=r.sha256 AND c.retry_after>?) "+
             "AND NOT EXISTS (SELECT 1 FROM locations l JOIN gallery_route_outbox q ON l.id=q.location_id WHERE l.sha256=r.sha256 AND q.queued_at=0) "+
-            "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.state='EVICTED') "+
-            "ORDER BY r.verified_at ASC LIMIT ?",new String[]{account,Integer.toString(limit)})){
+            "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND "+
+            "(e.state<>'PREPARED' OR e.account<>r.account OR e.fs_id<>r.fs_id OR e.bytes<>r.bytes OR e.remote_md5<>r.remote_md5)) "+
+            "ORDER BY r.fs_id ASC LIMIT ?",new String[]{account,Long.toString(after),Long.toString(ceiling),
+                Long.toString(System.currentTimeMillis()),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(new RemoteLocation(c));
         }finally{helper.close();}
         return rows;
@@ -1294,6 +1318,20 @@ public final class NexusRegistry {
         try(Cursor c=db.rawQuery("SELECT 1 FROM remote_locations WHERE sha256=? AND pinned=1 LIMIT 1",new String[]{sha})){
             return !c.moveToFirst();
         }
+    }
+    /** Exact recheck is independent of the size/order of the chooser. */
+    RemoteLocation cleanupCandidate(String sha,String account,long fsId){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            if(!eligibleForEviction(db,sha))return null;
+            try(Cursor c=db.rawQuery("SELECT account,fs_id,path,bytes,remote_md5,sha256,pinned,verified_at "+
+                "FROM remote_locations WHERE account=? AND fs_id=? AND sha256=? AND pinned=0 AND length(remote_md5)=32",
+                new String[]{account,Long.toString(fsId),sha})){
+                return c.moveToFirst()?new RemoteLocation(c):null;
+            }
+        }finally{helper.close();}
     }
     public List<RemoteLocation> cleanupCandidates(String sha){
         requireRatingIdentity(sha);
@@ -1331,6 +1369,10 @@ public final class NexusRegistry {
     }
 
     void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly)throws IOException{
+        evictAfterReadback(item,remote,verifiedAt,stagingOnly,()->true);
+    }
+    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly,
+                            java.util.function.BooleanSupplier authorized)throws IOException{
         if(item==null||remote==null||!item.sha256.equals(remote.sha256)||remote.length!=item.length||
             !remote.md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
@@ -1352,7 +1394,9 @@ public final class NexusRegistry {
             try{
                 if(stagingOnly&&!isPublicationStaging(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
-                if(!NexusOriginalStore.evictVerified(privateRoot,item.length,item.sha256))throw new IOException("Local original disappeared");
+                if(!NexusOriginalStore.evictVerified(privateRoot,item.length,item.sha256,
+                    ()->Math.abs(System.currentTimeMillis()-verifiedAt)<=300000L&&authorized.getAsBoolean()))
+                    throw new IOException("Local original disappeared");
                 db.execSQL("UPDATE local_evictions SET state='EVICTED' WHERE sha256=? AND account=? AND fs_id=?",new Object[]{item.sha256,remote.account,remote.fsId});
                 db.delete("staging_cleanup","sha256=?",new String[]{item.sha256});
                 db.setTransactionSuccessful();

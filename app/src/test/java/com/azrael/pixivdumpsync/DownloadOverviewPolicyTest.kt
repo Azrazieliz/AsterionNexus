@@ -5,6 +5,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadOverviewPolicyTest {
+    @Test fun activeReadbackKeepsItsWakeAndAnOldCallbackCannotRetireTheNext(){
+        val wakes=SavingWakeOrder()
+        val first=checkNotNull(wakes.start(9322,0L))
+        assertTrue(wakes.offer(300L))
+        assertTrue(wakes.offer(40L))
+        assertTrue(wakes.start(9321,60L)==null)
+        assertTrue(wakes.finish(first,200L)==40L)
+        val second=checkNotNull(wakes.start(9323,500L))
+        wakes.retire(first)
+        assertFalse(second.stopped.get())
+        assertTrue(wakes.offer(730L))
+        assertTrue(wakes.finish(first,0L)==null)
+        assertTrue(wakes.finish(second,700L)==700L)
+        val third=checkNotNull(wakes.start(9322,800L))
+        wakes.revoke()
+        assertTrue(third.stopped.get()&&wakes.finish(third,820L)==null)
+    }
+
     @Test fun publicationFeedbackKeepsActualFailureFamilyButNeverPrintsPrivateDetails(){
         val rejected=NexusPublicationIssue.explain("Upload rejected by TeraBox (code -21) /private/file.ext")
         assertTrue(rejected.contains("-21"))

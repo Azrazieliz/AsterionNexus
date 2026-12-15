@@ -94,7 +94,7 @@ object NexusFileDetails {
         group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
-        group(if(embedded)"Related" else "Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
+        group(if(embedded)"Related" else "Related files and integrations",setOf(NexusCardMarker.ACTION,"Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
         group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original","Restore native preview"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
     }
@@ -253,8 +253,9 @@ object NexusFileDetails {
         fun dispose(){val stop=cleanup;cleanup=null;stop?.invoke()}
         fun close(){if(visible){dispose();onClose()}}
     }
-    internal fun show(activity:Activity,uri:Uri,mime:String,title:String,panel:ViewerPanel):android.view.View =
-        checkNotNull(showInternal(activity,uri,mime,title,null,panel.rating,panel))
+    internal fun show(activity:Activity,uri:Uri,mime:String,title:String,panel:ViewerPanel,
+                      observed:NexusObservedDeviceImage?=null):android.view.View =
+        checkNotNull(showInternal(activity,uri,mime,title,null,panel.rating,panel,observed))
 
     @JvmStatic fun show(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null)
@@ -291,7 +292,7 @@ object NexusFileDetails {
             .joinToString(" · ")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
-                             ratingOnly:Boolean=false,panel:ViewerPanel?=null):android.view.View?{
+                             ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null):android.view.View?{
         val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
         lateinit var dialog:AlertDialog
         fun visible()=panel?.visible?:dialog.isShowing
@@ -337,6 +338,10 @@ object NexusFileDetails {
         }
         if(!ratingOnly){
         if(panel==null)section(body,"File actions")
+        if(NexusCardMarker.possible(type,title.orEmpty()))body.addView(android.widget.Button(activity).apply{
+            text=NexusCardMarker.ACTION
+            setOnClickListener{NexusCardMarker.show(activity,uri,title?:"PNG original",observed)}
+        })
         if(NexusPreviewRestoration.supported(uri,type,title.orEmpty())){
             body.addView(android.widget.Button(activity).apply{
                 text="Restore native preview"

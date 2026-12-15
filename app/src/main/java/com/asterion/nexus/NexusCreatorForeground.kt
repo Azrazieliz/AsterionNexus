@@ -15,6 +15,7 @@ internal class NexusCreatorForeground private constructor(
     override val job = reviewed.pin.job
     override val binding = reviewed.pin.binding
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(reviewed.sheet)+reviewed.media,reviewed.owner)
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val media: List<Uri>,
@@ -50,6 +51,14 @@ internal class NexusCreatorForeground private constructor(
                     NexusCreatorIntake.hash(raw) == permission.roots.getValue(NexusCreatorIntake.media[i]))
                 NexusCreatorIntake.Source(uri.toString(), raw)
             }
+
+        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusCreatorForeground{
+            require(refs.size==4)
+            val sheet=refs.first();val media=refs.drop(1)
+            val permission=permit(c,sheet,owner,signal)
+            val originals=read(c,media,permission,signal)
+            return Review(owner,sheet,media,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
+        }
 
         fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal): Review {
             require(files.size == 4 && files.distinct().size == 4 && files.all { NexusCreatorWriting.local(c, it) })

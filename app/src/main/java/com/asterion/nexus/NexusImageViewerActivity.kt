@@ -17,7 +17,9 @@ class NexusImageViewerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val source=intent.data?:run{finish();return}
-        val item=NexusGalleryItem(source.toString(),source,intent.type?:"image/*",intent.getStringExtra("title")?:"Image")
+        val observed=if(intent.hasExtra("observed_bytes")&&intent.hasExtra("observed_modified"))
+            NexusObservedDeviceImage(intent.getLongExtra("observed_bytes",-1L),intent.getLongExtra("observed_modified",0L)) else null
+        val item=NexusGalleryItem(source.toString(),source,intent.type?:"image/*",intent.getStringExtra("title")?:"Image",deviceImage=observed)
         configureNexusViewerWindow(window)
         setContent{
             NexusSkin{

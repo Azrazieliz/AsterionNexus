@@ -56,6 +56,9 @@ class NduCloudQueue(context: Context) :
      * owner interrupts or redirects a running obligation. No observed state
      * or rowid alone authorizes a command. */
     private fun installHistory(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE publication_sweeps(
+            kind TEXT NOT NULL, owner TEXT NOT NULL, run TEXT NOT NULL, visited INTEGER NOT NULL,
+            ceiling INTEGER NOT NULL CHECK(visited>=0 AND visited<=ceiling), PRIMARY KEY(kind,owner))""")
         db.execSQL("ALTER TABLE jobs ADD COLUMN ledger_id INTEGER")
         db.execSQL("ALTER TABLE jobs ADD COLUMN row_revision INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE jobs ADD COLUMN authority_generation INTEGER NOT NULL DEFAULT 1")
@@ -514,6 +517,47 @@ class NduCloudQueue(context: Context) :
             db.setTransactionSuccessful()
             return true
         }finally{db.endTransaction()}
+    }
+    /** Continuations are scan positions, never proof of eligibility, cleanup
+     * or receipt delivery. Bound each pass so a moving tail cannot starve
+     * changes behind the cursor. The next pass revisits every retained row. */
+    internal enum class RecoveryKind {STAGING,ACQUISITION,GALLERY}
+    internal data class Sweep(val kind:RecoveryKind,val owner:String,val run:String,val visited:Long,val ceiling:Long)
+    internal fun sweep(kind:RecoveryKind,owner:String,ceiling:()->Long):Sweep?{
+        require(owner.isNotBlank())
+        fun retained()=readableDatabase.rawQuery("SELECT run,visited,ceiling FROM publication_sweeps WHERE kind=? AND owner=?",
+            arrayOf(kind.name,owner)).use{c->
+                if(c.moveToFirst())Sweep(kind,owner,c.getString(0),c.getLong(1),c.getLong(2)) else null
+            }
+        retained()?.let{return it}
+        val last=ceiling()
+        if(last<=0L)return null
+        writableDatabase.insertWithOnConflict("publication_sweeps",null,ContentValues().apply{
+            put("kind",kind.name);put("owner",owner);put("run",java.util.UUID.randomUUID().toString())
+            put("visited",0L);put("ceiling",last)
+        },SQLiteDatabase.CONFLICT_IGNORE)
+        return checkNotNull(retained())
+    }
+    private fun Sweep.binding()=arrayOf(kind.name,owner,run,visited.toString(),ceiling.toString())
+    private val sweepWhere="kind=? AND owner=? AND run=? AND visited=? AND ceiling=?"
+    internal fun advance(sweep:Sweep,id:Long):Sweep{
+        require(id>sweep.visited&&id<=sweep.ceiling)
+        check(writableDatabase.update("publication_sweeps",ContentValues().apply{put("visited",id)},
+            sweepWhere,sweep.binding())==1){"Recovery position changed"}
+        return sweep.copy(visited=id)
+    }
+    internal fun finish(sweep:Sweep){
+        check(writableDatabase.delete("publication_sweeps",sweepWhere,sweep.binding())==1){"Recovery pass changed"}
+    }
+    /** Multiple destinations can share one library URI. Cleanup must name
+     * the actual remote object in a valid readback receipt for this scope. */
+    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation):Boolean{
+        if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
+            uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
+        return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
+            " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
+            " AND NOT ("+invalidReceipt("")+") LIMIT 1",
+            arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,

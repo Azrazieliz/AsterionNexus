@@ -15,6 +15,7 @@ internal class NexusVoiceForeground private constructor(
     override val job = reviewed.pin.job
     override val binding = reviewed.pin.binding
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(reviewed.sheet,reviewed.speech,reviewed.singing),reviewed.owner)
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val speech: Uri, val singing: Uri,
@@ -48,6 +49,14 @@ internal class NexusVoiceForeground private constructor(
                 require(NexusVoiceIntake.hash(wave) == if (i == 0) permission.speech else permission.singing)
                 NexusVoiceIntake.Source(uri.toString(), wave)
             }
+
+        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusVoiceForeground{
+            require(refs.size==3)
+            val (sheet,speech,singing)=refs
+            val permission=permit(c,sheet,owner,signal)
+            val sources=read(c,speech,singing,permission,signal)
+            return Review(owner,sheet,speech,singing,permission,NexusVoiceIntake.inspect(sources,permission)).start(signal)
+        }
 
         fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal): Review {
             val files = listOf(sheet, speech, singing)

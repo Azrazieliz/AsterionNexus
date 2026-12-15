@@ -20,7 +20,7 @@ object NduUploadEngine {
         }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred",it) }
     }
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
-                      val connectionError:String?=null)
+                      val connectionError:String?=null,val continuation:Boolean=false)
 
     fun drain(context:Context, maximum:Int, durationMs:Long,
               stop:()->Boolean={false}, report:(String)->Unit={},
@@ -28,7 +28,7 @@ object NduUploadEngine {
         if(!manual && !AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
         if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
         if(!inProgress.compareAndSet(false,true))
-            return Result(0,0,0,"Another direct upload is active")
+            return Result(0,0,0,"Another direct upload is active",continuation=true)
         try {
             if(nexusOnly||scopedAll||context.packageName.startsWith("com.asterion.nexus"))
                 return drainScopedNexus(context,maximum,durationMs,stop,report,nexusOnly&&!scopedAll)
@@ -227,31 +227,52 @@ object NduUploadEngine {
                 if(!advanced)break
             }
             val registry=com.asterion.nexus.NexusRegistry(context)
+            var continuation=false
             for(account in accounts){
-                if(cancelled())break
+                if(cancelled()){continuation=true;break}
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
-                for(location in registry.stagedLocations(account.browserScope,32)){
-                    if(stopped())break
+                if(stopped())continue
+                var sweep=queue.sweep(NduCloudQueue.RecoveryKind.STAGING,account.browserScope){
+                    registry.stagingCeiling(account.browserScope)
+                }?:continue
+                val page=registry.stagedLocations(account.browserScope,sweep.visited,sweep.ceiling,33)
+                var interrupted=false
+                val inspected=hashSetOf<String>()
+                for(location in page.take(32)){
+                    if(stopped()){interrupted=true;break}
+                    // Reserve only an inspection position, not a cleanup
+                    // decision. A large or interrupted readback cannot starve
+                    // later originals; this one is reconsidered on the next pass.
+                    sweep=queue.advance(sweep,location.fsId)
                     if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
                     fun allReceiptsVerified():Boolean =
-                        !queue.hasPendingPublication(uri) && queue.hasAnyPublication(uri) &&
+                        location.account==account.browserScope&&NduSettings.browserForReceipt(context,account.scope)==location.account&&
+                            queue.exactStagingReceipt(uri,account.scope,location)&&!queue.hasPendingPublication(uri)&&
                             registry.recordedPublicationAccounts(location.sha256).all{scope->
-                                queue.receiptForScoped(uri,scope)?.size==location.length
+                                val receipt=queue.receiptForScoped(uri,scope)
+                                receipt!=null&&receipt.fullReadbackVerified&&receipt.size==location.length&&
+                                    receipt.readbackSha256==location.sha256
                             }
-                    if(!allReceiptsVerified())continue
-                    runCatching{
+                    if(location.sha256 in inspected||!allReceiptsVerified())continue
+                    inspected+=location.sha256
+                    try{
                         videos.markPublished(uri,account.scope)
                         com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
-                    }.onFailure{failure->
-                        error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
+                    }catch(failure:Exception){
+                        if(stopped()||failure is InterruptedException||Thread.currentThread().isInterrupted){
+                            interrupted=true;break
+                        }
+                        val notice="TeraBox verified; temporary cleanup pending"
+                        error=notice
                         registry.cleanupFailed(location,failure.message?:failure.javaClass.simpleName)
-                        report(error.orEmpty())
+                        report(notice)
                     }
                 }
+                if(interrupted||page.size>32)continuation=true else queue.finish(sweep)
             }
-            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}+registry.cleanupFailures().size
-            return Result(uploaded,attempted,pending,error)
+            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)+registry.cleanupOutstanding(it.browserScope)}
+            return Result(uploaded,attempted,pending,error,continuation)
         }
         }
         }

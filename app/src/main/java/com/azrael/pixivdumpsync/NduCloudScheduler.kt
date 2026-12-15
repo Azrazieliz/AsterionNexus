@@ -6,37 +6,90 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Periodic network-only retry for a durable upload queue. */
+/** A wake is not a second work queue. The existing outbox and import
+ * database always decide what can run. Keep an earlier wake when later
+ * events arrive and never replace the job currently doing a readback. */
+internal class SavingWakeOrder {
+    class Lease(val id:Int){
+        val stopped=AtomicBoolean()
+        internal var requestedAt:Long?=null
+    }
+    private var active:Lease?=null
+    fun start(id:Int,now:Long):Lease?{
+        if(offer(now))return null
+        return Lease(id).also{active=it}
+    }
+    fun offer(at:Long):Boolean{
+        val current=active?:return false
+        if(current.stopped.get())return false
+        current.requestedAt=minOf(current.requestedAt?:at,at)
+        return true
+    }
+    fun finish(lease:Lease,nextAt:Long?):Long?{
+        if(active!==lease)return null
+        active=null
+        if(lease.stopped.get())return null
+        return listOfNotNull(lease.requestedAt,nextAt).minOrNull()
+    }
+    fun retire(lease:Lease){
+        lease.stopped.set(true)
+        if(active===lease)active=null
+    }
+    fun revoke(){active?.let(::retire)}
+}
+
 object NduCloudScheduler {
     private const val JOB_ID=9321
     private const val NOW_ID=9322
-    /** Wake the genuine cloud transfer worker now, not at the next
-     * 15-minute periodic upload. The platform may defer the job. */
-    fun requestImmediate(ctx:Context):Boolean = requestAfter(ctx,1_000L)
-    fun requestAfter(ctx:Context,delayMs:Long):Boolean {
-        if(!NduSettings.cloudOnly(ctx) || !NduSettings.enabled(ctx) ||
-            !AppPower.enabled(ctx))return false
-        val delay=delayMs.coerceIn(1_000L,60L*60_000L)
-        val job=JobInfo.Builder(NOW_ID,
-            ComponentName(ctx,NduCloudJobService::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setMinimumLatency(delay)
-            .setOverrideDeadline(delay+30_000L)
-            .build()
-        return ctx.getSystemService(JobScheduler::class.java)
-            .schedule(job)==JobScheduler.RESULT_SUCCESS
+    private const val CONTINUE_ID=9323
+    private const val DUE="saving-wake-at"
+    private val wakes=SavingWakeOrder()
+    internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&NduSettings.enabled(ctx)&&AppPower.enabled(ctx)
+    fun requestImmediate(ctx:Context):Boolean=requestAfter(ctx,1_000L)
+    @Synchronized fun requestAfter(ctx:Context,delayMs:Long):Boolean{
+        if(!allowed(ctx))return false
+        val due=System.currentTimeMillis()+delayMs.coerceIn(1_000L,60L*60_000L)
+        return wakes.offer(due)||schedule(ctx,due,-1)
     }
-    fun configure(ctx:Context, enabled:Boolean) {
+    private fun schedule(ctx:Context,due:Long,active:Int):Boolean{
         val scheduler=ctx.getSystemService(JobScheduler::class.java)
-        if(!enabled || !NduSettings.cloudOnly(ctx) ||
-            !AppPower.enabled(ctx)) {
-            scheduler.cancel(JOB_ID)
-            scheduler.cancel(NOW_ID)
+        val ids=listOf(NOW_ID,CONTINUE_ID).filter{it!=active}
+        val pending=ids.mapNotNull{scheduler.getPendingJob(it)}
+        if(pending.any{it.extras.getLong(DUE,0L) in 1..due})return true
+        val target=pending.firstOrNull()?.id?:ids.first()
+        val delay=(due-System.currentTimeMillis()).coerceIn(1_000L,60L*60_000L)
+        val job=JobInfo.Builder(target,ComponentName(ctx,NduCloudJobService::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setExtras(PersistableBundle().apply{putLong(DUE,due)})
+            .setMinimumLatency(delay)
+            .setPersisted(true)
+            .build()
+        return scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS
+    }
+    @Synchronized internal fun start(ctx:Context,id:Int):SavingWakeOrder.Lease?{
+        if(!allowed(ctx))return null
+        return wakes.start(id,System.currentTimeMillis()+1_000L)
+    }
+    @Synchronized internal fun finish(ctx:Context,lease:SavingWakeOrder.Lease,nextDelay:Long?):Boolean{
+        val due=wakes.finish(lease,nextDelay?.let{System.currentTimeMillis()+it.coerceIn(30_000L,60L*60_000L)})
+        return due==null||!allowed(ctx)||schedule(ctx,due,lease.id)
+    }
+    @Synchronized internal fun retire(lease:SavingWakeOrder.Lease)=wakes.retire(lease)
+    @Synchronized fun configure(ctx:Context,enabled:Boolean){
+        val scheduler=ctx.getSystemService(JobScheduler::class.java)
+        if(!enabled||!allowed(ctx)){
+            wakes.revoke()
+            for(id in listOf(JOB_ID,NOW_ID,CONTINUE_ID))scheduler.cancel(id)
             return
         }
+        if(scheduler.getPendingJob(JOB_ID)!=null)return
         val info=JobInfo.Builder(JOB_ID,ComponentName(ctx,NduCloudJobService::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPeriodic(15*60_000L)
@@ -48,50 +101,60 @@ object NduCloudScheduler {
 
 class NduCloudJobService : JobService() {
     private val executor=Executors.newSingleThreadExecutor()
-    private var running:Future<*>?=null
-    override fun onStartJob(params:JobParameters):Boolean {
-        if(!NduSettings.cloudOnly(this) ||
-            !NduSettings.enabled(this))return false
-        running=executor.submit {
-            var nextRemoteDue:Long?=null
-            try {
-                runCatching{
+    private val main=Handler(Looper.getMainLooper())
+    // JobService callbacks and final delivery run on main. A periodic wake
+    // arriving during an immediate run cannot steal that run's Future.
+    private class Run(val lease:SavingWakeOrder.Lease){
+        var future:Future<*>?=null
+    }
+    private var active:Run?=null
+    override fun onStartJob(params:JobParameters):Boolean{
+        val lease=NduCloudScheduler.start(this,params.jobId)?:return false
+        val run=Run(lease)
+        active=run
+        run.future=executor.submit{
+            var next:Long?=null
+            fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!NduCloudScheduler.allowed(this)
+            fun sooner(delay:Long){next=minOf(next?:delay,delay)}
+            try{
+                if(!stopped())try{
                     TeraBoxRemoteQueue(this).use{queue->
-                        queue.drain(this,24){
-                            Thread.currentThread().isInterrupted ||
-                                !AppPower.enabled(this)
-                        }
-                        nextRemoteDue=queue.nextDueDelayMs()
+                        queue.drain(this,24,::stopped)
+                        if(!stopped())queue.nextDueDelayMs()?.let(::sooner)
                     }
-                }.onFailure{
-                    // A failed connection does not consume a queued cloud
-                    // original. Retry from the existing encrypted ledger.
-                    nextRemoteDue=120_000L
+                }catch(_:Exception){if(!stopped())sooner(120_000L)}
+                if(!stopped()&&NduSettings.uploadAccounts(this).isNotEmpty()){
+                    val staged=NduUploadEngine.drain(this,8,8*60_000L,stop=::stopped,scopedAll=true)
+                    if(staged.continuation)sooner(30_000L)
+                    else if(staged.pending>0)sooner(120_000L)
+                    if(!stopped())runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
+                    if(!stopped())runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
                 }
-                // All authorized donor and Nexus jobs share one account-scoped uploader.
-                if(NduSettings.uploadAccounts(this).isNotEmpty()){
-                    val staged=NduUploadEngine.drain(this,8,8*60_000L,
-                        stop={Thread.currentThread().isInterrupted||!AppPower.enabled(this)},scopedAll=true)
-                    if(staged.pending>0)nextRemoteDue=minOf(nextRemoteDue?:120_000L,120_000L)
-                    runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
-                    runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
+            }catch(_:Exception){if(!stopped())sooner(120_000L)}
+            finally{
+                main.post{
+                    if(active===run){
+                        active=null
+                        val scheduled=runCatching{NduCloudScheduler.finish(this,lease,next)}.getOrDefault(false)
+                        if(!lease.stopped.get())jobFinished(params,!scheduled&&NduCloudScheduler.allowed(this))
+                    }
                 }
-            } finally {
-                if(!Thread.currentThread().isInterrupted &&
-                    AppPower.enabled(this))nextRemoteDue?.let{
-                    NduCloudScheduler.requestAfter(this,it.coerceAtLeast(30_000L))
-                }
-                jobFinished(params,false)
             }
         }
         return true
     }
-    override fun onStopJob(params:JobParameters):Boolean {
-        running?.cancel(true)
-        return true
+    private fun stop(run:Run){
+        if(active===run)active=null
+        NduCloudScheduler.retire(run.lease)
+        run.future?.cancel(true)
     }
-    override fun onDestroy() {
-        running?.cancel(true)
+    override fun onStopJob(params:JobParameters):Boolean{
+        val run=active?.takeIf{it.lease.id==params.jobId}?:return false
+        stop(run)
+        return NduCloudScheduler.allowed(this)
+    }
+    override fun onDestroy(){
+        active?.let(::stop)
         executor.shutdownNow()
         super.onDestroy()
     }

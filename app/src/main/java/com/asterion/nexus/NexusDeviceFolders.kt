@@ -540,6 +540,8 @@ internal fun NexusDeviceFolders(
                     LazyColumn(state=list,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=4.dp)){
                         items(shown,key=::version){row->
                             NexusCompactFileRow(row.name,row.resolved,row.size,row.modified,row.folder,
+                                png=if(!row.folder&&NexusCardMarker.possible(row.resolved,row.name))row.uri else null,
+                                observed=NexusObservedDeviceImage(row.size,row.modified),
                                 audioKey=if(row.resolved.startsWith("audio/"))remember(row.version){
                                     NexusObservedAudio.device(row.uri,row.size,row.modified)
                                 }else null,
@@ -701,6 +703,8 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRati
             }
             if(state?.loading==true)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp))
         }
+        if(!row.folder&&!selected&&NexusCardMarker.possible(row.resolved,row.name))
+            NexusCardMarker.badge(row.uri,Modifier.align(Alignment.BottomStart).padding(4.dp),NexusObservedDeviceImage(row.size,row.modified))
         if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
             color=NexusVisual.raisedPanel,shape=RoundedCornerShape(12.dp)){
             Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)

@@ -20,7 +20,8 @@ internal object NexusIndependentImpact {
 
     data class Scope(val operation:String,val conditions:Int,val status:String,val previouslyQualifiedLoss:Boolean)
     data class Effect(val metric:String,val cases:Int,val producer:Double,val dependencies:Double,
-                      val joint:Double,val interaction:Double,val mixed:Boolean)
+                      val joint:Double,val interaction:Double,val mixed:Boolean,
+                      val families:Int=0,val veto:Int=0)
     data class Summary(val baseline:String,val candidate:String,val attempted:Int,val completed:Int,
                        val complete:Boolean,val resources:Boolean,val scopes:List<Scope>,
                        val changed:Map<String,Int>,val effects:List<Effect>)
@@ -106,6 +107,9 @@ internal object NexusIndependentImpact {
         }
         require((comparison==null)==changed.isEmpty())
         val effects=sortedMapOf<String,Mean>()
+        val matrix=observed.optJSONObject("productionMatrix")
+        if(matrix!=null)NexusProductionMatrix.verify(matrix,verified.getString("contractDigest"),changed.isNotEmpty(),total)
+        val balanced=mutableListOf<Effect>()
         if(complete&&suitable&&comparison!=null){
             val rows=comparison.getJSONArray("effects")
             val original=observed.getJSONArray("interactions")
@@ -114,8 +118,30 @@ internal object NexusIndependentImpact {
                 cancel()
                 val row=rows.getJSONObject(i)
                 require(p.same(row,original.getJSONObject(i)))
-                effects.getOrPut(row.getString("metric")){Mean()}.add(row)
+                if(matrix==null){
+                    effects.getOrPut(row.getString("metric")){Mean()}.add(row)
+                    continue
+                }
+                require(row.getString("schema")=="asterion.crossed-family-effects/1"&&
+                    row.get("statisticalClaim")==false&&row.get("standaloneActivation")==false&&!row.has("case"))
+                val count=row.getInt("cases")
+                val families=row.getInt("families")
+                val veto=row.getInt("jointWorseThanEither")
+                require(count in 12..total&&families in 12..count&&veto in 0..count)
+                val producer=row.getDouble("producerEffect")
+                val dependencies=row.getDouble("dependencyEffect")
+                val joint=row.getDouble("jointEffect")
+                val interaction=row.getDouble("interaction")
+                require(abs(joint-producer-dependencies-interaction)<=1e-9&&
+                    abs(joint-dependencies-row.getDouble("producerAtChangedDependencies"))<=1e-9&&
+                    abs(joint-producer-row.getDouble("dependenciesAtChangedProducer"))<=1e-9)
+                val condition=label(row.getString("condition"),"Condition "+(i+1))
+                val metric=label(row.getString("metric"),"Independent measure")
+                balanced+=Effect(metric+" · "+condition,count,producer,dependencies,joint,interaction,
+                    row.getBoolean("mixed"),families,veto)
             }
+            if(matrix!=null)require(balanced.sumOf{it.cases.toLong()}==total.toLong()&&
+                balanced.map{it.metric}.distinct().size==balanced.size)
         }
         val display=effects.mapNotNull{(metric,values)->
             require(values.cases.size<=total)
@@ -123,7 +149,7 @@ internal object NexusIndependentImpact {
             if(values.cases.size<2)null else values.finish(label(metric,"Independent measure"))
         }
         return Summary(verified.getString("baselineSha256"),verified.getString("candidateSha256"),total,
-            done,complete,suitable,scopes,changed,display)
+            done,complete,suitable,scopes,changed,display+balanced)
     }
 
     fun read(c:Context,profile:String,sha:String,signal:CancellationSignal):Summary?{
@@ -199,7 +225,17 @@ internal fun NexusIndependentImpactUi(profile:String,sha:String,idle:Boolean){
                     for(row in data.effects.drop(page*4).take(4)){
                         fun number(value:Double)=String.format(Locale.ROOT,"%+.4g",value)
                         Text(row.metric+" · "+row.cases+" matched cases")
-                        Text("Producer "+number(row.producer)+" · dependencies "+number(row.dependencies)+
+                        if(row.families>0){
+                            Text(row.families.toString()+" equally weighted families. Neither change is independently approved.")
+                            Text("Producer with prior dependencies "+number(row.producer)+
+                                "; with proposed dependencies "+number(row.joint-row.dependencies)+
+                                "\nDependencies with prior producer "+number(row.dependencies)+
+                                "; with proposed producer "+number(row.joint-row.producer)+
+                                "\nTogether "+number(row.joint)+" · interaction "+number(row.interaction)+
+                                (if(row.veto>0)"\nThe combined loss exceeded an isolated alternative in "+row.veto+" cases." else "")+
+                                (if(row.mixed)"\nSome families improved while others worsened." else ""),
+                                style=MaterialTheme.typography.bodySmall)
+                        }else Text("Producer "+number(row.producer)+" · dependencies "+number(row.dependencies)+
                             "\nTogether "+number(row.joint)+" · interaction "+number(row.interaction)+
                             if(row.mixed)"\nSome cases improved while others worsened." else "",
                             style=MaterialTheme.typography.bodySmall)

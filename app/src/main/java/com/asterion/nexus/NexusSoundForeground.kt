@@ -14,6 +14,7 @@ internal class NexusSoundForeground private constructor(private val selected: Re
     override val job = selected.pin.job
     override val binding = selected.pin.binding
     override val maximumStorageBytes = selected.permission.maximumStorageBytes
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(selected.sheet)+selected.recordings,selected.owner)
     private val active = AtomicBoolean(true)
     fun stop() { active.set(false) }
 
@@ -45,6 +46,15 @@ internal class NexusSoundForeground private constructor(private val selected: Re
             permit.ordered(recordings.map {
                 NexusSoundApproval.Source(it.toString(), bytes(c, it, signal, NexusSoundIntake.WAVE_BYTES))
             })
+
+        internal fun restore(c:Context,refs:List<Uri>,owner:String,signal:CancellationSignal):NexusSoundForeground{
+            require(refs.size==7)
+            val sheet=refs.first();val recordings=refs.drop(1)
+            val permit=permission(c,sheet,owner,signal)
+            val sources=studies(c,recordings,permit,signal)
+            val pin=NexusSoundIntake.inspect(sources,permit.boundaries,permit.heldOut,permit.scopeSha,permit.maximumStorageBytes)
+            return Review(owner,sheet,recordings,sources.map{it.reference},permit,pin).start()
+        }
 
         fun inspect(c: Context, sheet: Uri, owner: String, originals: List<Uri>, signal: CancellationSignal): Review {
             val selected = originals.toList()

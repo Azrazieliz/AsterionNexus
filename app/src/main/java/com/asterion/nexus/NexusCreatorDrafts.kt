@@ -78,6 +78,14 @@ internal class NexusCreatorDrafts(c: Context, private val id: String) {
         return fresh
     }
 
+    /** Background reopen cannot create input authority or add another source. */
+    fun requireOpening(binding:String,count:Int):JSONObject{
+        require(p.sha.matches(binding)&&count in 1..16)
+        return JSONObject(checkNotNull(read("work.json"))).also{
+            require(it.getString("binding")==binding&&it.getString("id")==id&&it.getJSONArray("sources").length()==count)
+        }
+    }
+
     fun pin(work: JSONObject, index: Int, source: JSONObject) {
         val rows = work.getJSONArray("sources")
         if (index < rows.length()) {

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * No document paths, reference labels, evaluator keys or training examples live
  * here. The operator signs control state; it is never evidence of competence.
  * Only intake can start an acquisition. An additional opt-in can reopen an
- * already signed visual intake while charging, under its unchanged grants.
+ * already signed construction intake while charging, under its unchanged grants.
  * Only the evaluator can release qualification.
  */
 internal object NexusImprovementCampaign {
@@ -171,8 +171,8 @@ internal object NexusImprovementCampaign {
     }
     fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal,
               background:Boolean=false,preparationLimit:Long?=null,maximumTrials:Int=if(follow)2 else 1,
-              continueVisual:Boolean=false):String {
-        require(!continueVisual||background&&profile in setOf("E01","E02"))
+              continueRetained:Boolean=false):String {
+        require(!continueRetained||background&&profile in NexusRetainedTrainingIntake.supported)
         require(if(follow)maximumTrials in 2..MAX_TRIALS else maximumTrials==1)
         preparationLimit?.let{NexusCreatorSpans.range(it)}
         var nextId=""
@@ -191,7 +191,7 @@ internal object NexusImprovementCampaign {
                     .put("follow",follow).put("maximumTrials",maximumTrials).put("round",1)
                     .put("maximumMeasureBytes",NexusCampaignMeasures.MAX)
                     .put("background",background)
-                if(continueVisual)state.put("continueVisual",true)
+                if(continueRetained)state.put("continueRetained",true)
                 if(preparationLimit!=null)state.put("preparationPeakBytes",preparationLimit)
                 nextId=state.getString("id")
                 signal.throwIfCanceled()
@@ -353,57 +353,99 @@ internal object NexusImprovementCampaign {
     }
     /** Held by the learning owner only after the exact sample request,
      * its separate construction permit and campaign authorization are signed. */
-    internal fun retainVisual(c:Context,source:NexusVisualForeground,request:String,signal:CancellationSignal){
-        transaction(c,source.profile){file,row->
+    private fun mayReopen(state:JSONObject,profile:String):Boolean=
+        profile in NexusRetainedTrainingIntake.supported&&(state.optBoolean("continueRetained")||
+            (profile in setOf("E01","E02")&&state.optBoolean("continueVisual")))
+
+    internal fun retainTrainingSource(c:Context,source:NexusForegroundIntake,request:String,signal:CancellationSignal)=
+        retainTrainingSource(c,source.continuation(),request,signal)
+
+    internal fun retainTrainingSource(c:Context,source:JSONObject,request:String,signal:CancellationSignal){
+        val profile=source.getString("profile")
+        val job=source.getString("job")
+        transaction(c,profile){file,row->
             val s=current(row)?:return@transaction
-            if(!s.optBoolean("continueVisual"))return@transaction
+            if(!mayReopen(s,profile))return@transaction
             live(s)
-            require(s.getString("phase")=="learning"&&s.getString("job")==source.job&&
-                s.getString("approval")==source.binding&&s.getString("request")==request&&s.getLong("storage")==source.maximumStorageBytes)
-            val pinned=source.continuation().put("campaign",s.getString("id")).put("request",request)
+            require(s.getString("phase")=="learning"&&s.getString("job")==job&&
+                s.getString("approval")==source.getString("binding")&&s.getString("request")==request&&
+                s.getLong("storage")==source.getLong("maximum"))
+            val pinned=p.copy(source).put("campaign",s.getString("id")).put("request",request)
             val digest=p.digest(pinned)
-            val locator=opening(c,source.job)
+            val locator=opening(c,job)
             signal.throwIfCanceled()
             val old=NexusPhoneReview.load(locator)
             if(old==null)NexusPhoneReview.save(locator,pinned)else require(p.same(old,pinned))
             require(p.same(checkNotNull(NexusPhoneReview.load(locator)),pinned))
             if(!s.has("visualLocator"))save(file,s.put("visualLocator",digest),"learning",
-                "Approved image learning can resume one signed slice at a time while charging.")
+                "The approved construction job can resume one signed slice at a time while charging.")
             else require(s.getString("visualLocator")==digest)
         }
     }
 
-    internal fun matchesVisualRun(state:JSONObject,id:String,profile:String,job:String,request:String,
+    internal fun matchesRetainedRun(state:JSONObject,id:String,profile:String,job:String,request:String,
                                   binding:String,storage:Long,digest:String):Boolean=
-        profile in setOf("E01","E02")&&state.optString("profile")==profile&&state.optString("id")==id&&
-        state.optString("phase")=="learning"&&state.optBoolean("background")&&state.optBoolean("continueVisual")&&
+        mayReopen(state,profile)&&state.optString("profile")==profile&&state.optString("id")==id&&
+        state.optString("phase")=="learning"&&state.optBoolean("background")&&
         state.optString("job")==job&&state.optString("request")==request&&state.optString("approval")==binding&&
         state.optLong("storage")==storage&&state.optString("visualLocator")==digest
 
-    internal fun checkVisualWorker(c:Context,source:NexusVisualForeground,id:String,request:String,signal:CancellationSignal){
+    internal fun checkTrainingWorker(c:Context,source:NexusForegroundIntake,id:String,request:String,signal:CancellationSignal)=
+        checkTrainingWorker(c,source.continuation(),id,request,signal)
+
+    internal fun checkTrainingWorker(c:Context,source:JSONObject,id:String,request:String,signal:CancellationSignal){
         signal.throwIfCanceled()
         if(c.getSystemService(android.os.BatteryManager::class.java)?.isCharging!=true)
             throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.POWER)
-        transaction(c,source.profile){_,row->
+        val profile=source.getString("profile")
+        transaction(c,profile){_,row->
             val s=checkNotNull(current(row))
             live(s)
-            val locator=p.digest(source.continuation().put("campaign",id).put("request",request))
-            require(matchesVisualRun(s,id,source.profile,source.job,request,source.binding,source.maximumStorageBytes,locator)){
+            val locator=p.digest(p.copy(source).put("campaign",id).put("request",request))
+            require(matchesRetainedRun(s,id,profile,source.getString("job"),request,source.getString("binding"),
+                source.getLong("maximum"),locator)){
                 "Charging learning permission changed. The last committed checkpoint was kept."
             }
         }
         signal.throwIfCanceled()
     }
 
-    private fun reopenVisual(c:Context,profile:String,id:String,s:JSONObject,signal:CancellationSignal):NexusVisualForeground{
-        require(profile in setOf("E01","E02")&&s.optBoolean("continueVisual")&&s.optBoolean("background"))
+    private fun reopenTraining(c:Context,profile:String,id:String,s:JSONObject,signal:CancellationSignal):JSONObject{
+        require(mayReopen(s,profile)&&s.optBoolean("background"))
         val pinned=checkNotNull(NexusPhoneReview.load(opening(c,s.getString("job"))))
         require(p.digest(pinned)==s.getString("visualLocator")&&pinned.getString("campaign")==id&&
             pinned.getString("request")==s.getString("request")&&pinned.getString("profile")==profile&&
             pinned.getString("job")==s.getString("job")&&pinned.getString("binding")==s.getString("approval"))
         pinned.remove("campaign");pinned.remove("request")
-        return NexusVisualForeground.restore(c,pinned,signal).also{
-            checkVisualWorker(c,it,id,s.getString("request"),signal)
+        checkTrainingWorker(c,pinned,id,s.getString("request"),signal)
+        return pinned
+    }
+
+    /** The real completed native slice, not a worker timer, updates the
+     * visible campaign. This monotonic record is not an activation witness. */
+    internal fun checkpointProgress(c:Context,profile:String,learned:JSONObject,signal:CancellationSignal){
+        transaction(c,profile){file,row->
+            val state=current(row)?:return@transaction
+            if(state.getString("phase")!="learning"||state.optString("job")!=learned.optString("job"))return@transaction
+            require(state.getString("request")==learned.getString("requestSha256")&&
+                state.getString("approval")==learned.getString("approvalBinding")&&
+                state.getLong("storage")==learned.getLong("maximumStorageBytes")&&
+                state.getString("comparison")==learned.getString("comparison")&&
+                state.getJSONObject("origin").getString("parent")==learned.getString("parentCheckpoint"))
+            val steps=learned.getInt("steps");val done=learned.getInt("step")
+            val digest=learned.getString("checkpointSha256")
+            require(done in 1..steps&&p.sha.matches(digest)&&learned.getBoolean("complete")== (done==steps))
+            state.optJSONObject("lastSlice")?.let{prior->
+                require(prior.getInt("steps")==steps&&done>=prior.getInt("step"))
+                if(done==prior.getInt("step")){
+                    require(digest==prior.getString("checkpoint"))
+                    return@transaction
+                }
+            }
+            signal.throwIfCanceled()
+            state.put("lastSlice",JSONObject().put("step",done).put("steps",steps).put("checkpoint",digest))
+            save(file,state,"learning",if(done==steps)"All $steps learning steps are signed. Preparing the exact checkpoint for review."
+                else "Signed learning progress: $done of $steps. Resume the same approved originals.")
         }
     }
 
@@ -506,6 +548,7 @@ internal object NexusImprovementCampaign {
             .put("origin",next).put("round",nextRound)
         s.remove("originals");s.remove("storage")
         val retired=s.remove("visualLocator")!=null
+        s.remove("lastSlice")
         val message=save(f,s,"ready","Controlled intervention selected from the unchanged parent. Freeze a fresh workload and approve new originals for trial $nextRound.")
         if(retired)opening(c,prior.getString("job")).delete()
         return message
@@ -593,7 +636,7 @@ internal object NexusImprovementCampaign {
         }
 
     /** A completed journal is recovered before considering a new slice.
-     * The ordinary handoff cannot perform learning. An opt-in visual worker
+     * The ordinary handoff cannot perform learning. An opted-in charging worker
      * reopens exactly the signed intake only with all current original grants. */
     fun resume(c:Context,profile:String,id:String,signal:CancellationSignal,background:Boolean=false):String {
         val s=transaction(c,profile){_,row->
@@ -632,11 +675,18 @@ internal object NexusImprovementCampaign {
                     NexusIntegratedLearning.reconcile(c,profile,signal,expectedCheckpoint=ready.getString("checkpointSha256"))
                 }
             }
-            if(!terminal&&background&&s.optBoolean("continueVisual")&&s.has("visualLocator")){
-                val intake=reopenVisual(c,profile,id,s,signal)
-                val progress=NexusCreatorTraining.runFull(c,intake,signal,backgroundCampaign=id,backgroundRequest=s.getString("request")) {}
-                return if(progress.optBoolean("complete"))"Learning finished. The exact candidate can proceed to independent review."
-                    else "One approved image learning slice was retained. The next charging window can resume this exact job."
+            if(!terminal&&background&&mayReopen(s,profile)&&s.has("visualLocator")){
+                val locator=reopenTraining(c,profile,id,s,signal)
+                val request=s.getString("request")
+                val progress=if(profile=="E07"){
+                    val writing=NexusCreatorWriting.restore(c,locator,signal)
+                    NexusCreatorWriting.run(c,writing,signal,backgroundCampaign=id,backgroundRequest=request){}
+                }else{
+                    val intake=NexusRetainedTrainingIntake.restore(c,locator,signal)
+                    NexusCreatorTraining.runFull(c,intake,signal,backgroundCampaign=id,backgroundRequest=request){}
+                }
+                return if(progress.optBoolean("complete"))resume(c,profile,id,signal,background=true)
+                    else "One approved learning slice was retained. The next charging window can resume this exact job."
             }
         }
         val pin=if(s.has("trial"))store.retainedBinding(c,profile,s.getString("trial"))
@@ -669,7 +719,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
     var follow by remember(profile){mutableStateOf(false)}
     var trials by remember(profile){mutableStateOf("2")}
     var background by remember(profile){mutableStateOf(false)}
-    var continueVisual by remember(profile){mutableStateOf(false)}
+    var continueRetained by remember(profile){mutableStateOf(false)}
     var prepMiB by remember(profile){mutableStateOf("")}
     var expanded by remember(profile){mutableStateOf(false)}
     var operation by remember(profile){mutableStateOf<CancellationSignal?>(null)}
@@ -717,11 +767,11 @@ internal fun NexusImprovementCampaignUi(profile:String){
         Text("Select a follow-up only if the independent diagnosis uniquely supports one controlled intervention. Require new teaching originals and a fresh review each round. Matrix checks, work increases and optimizer grants apply to one learning job only.")
         if(follow)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
             supportingText={Text("Choose 2–${NexusImprovementCampaign.MAX_TRIALS}. This never approves another teaching dataset or independent review.")})
-        Switch(checked=background,onCheckedChange={background=it;if(!it)continueVisual=false})
+        Switch(checked=background,onCheckedChange={background=it;if(!it)continueRetained=false})
         Text("Continue signed preparation, comparison and monitoring while charging. Nexus will never choose originals or act as your independent reviewer.")
-        if(background&&profile in setOf("E01","E02")){
-            Switch(checked=continueVisual,onCheckedChange={continueVisual=it})
-            Text("Resume approved image learning while charging. Only an already started signed job can continue. Nexus rechecks the same original read access, exact bytes, permit, comparison and budget before each further slice. Opt out or end the campaign to stop it.")
+        if(background&&profile in NexusRetainedTrainingIntake.supported){
+            Switch(checked=continueRetained,onCheckedChange={continueRetained=it})
+            Text("Resume approved learning while charging. Only an already started signed job can continue. Nexus rechecks the same original read access, exact bytes, permit, comparison and budget before each further slice. Opt out or end the campaign to stop it.")
         }
         OutlinedTextField(prepMiB,{prepMiB=it.take(10)},label={Text("Optional edition preparation limit (MiB)")},
             supportingText={Text("Authorize this campaign to estimate and prepare one candidate at a time within this storage limit. Learned bytes, the current edition and Writing are checked again before use. Leave blank for standard preparation.")})
@@ -731,7 +781,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
             val options=NexusLearningExperiment.campaignSettings(profile)
             val retry=follow
             val unattended=background
-            val resumeApproved=unattended&&continueVisual
+            val resumeApproved=unattended&&continueRetained
             run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved)}
         }){Text("Authorize bounded campaign")}
     }

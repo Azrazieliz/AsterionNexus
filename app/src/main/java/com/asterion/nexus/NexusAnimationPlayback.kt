@@ -18,7 +18,8 @@ import kotlinx.coroutines.*
 /** Only displays retained, owner-selected E04 output. Do not rely on the
  * platform PNG decoder to play an APNG, or re-run synthesis for comparison. */
 @Composable internal fun AnimationPlayback(pin:NexusPrivateReviewSource.Binding,plan:String,shot:Int,enabled:Boolean,
-        draft:NexusAnimationDraft.Saved?=null,onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
+        draft:NexusAnimationDraft.Saved?=null,repeatCut:NexusAnimationLoop.Artifact?=null,
+        onVerifiedShot:((NexusAnimationEditorial.View)->Unit)?=null){
     val app=LocalContext.current.applicationContext
     var playback by remember(plan){mutableIntStateOf(0)}
     var running by remember(plan){mutableStateOf(false)}
@@ -39,8 +40,12 @@ import kotlinx.coroutines.*
         val signal=CancellationSignal()
         try{
             message="Verifying the retained animation…"
+            val loop=repeatCut?.let{selected->withContext(Dispatchers.IO){
+                require(selected.edit.plan==plan&&draft==null&&onVerifiedShot==null)
+                NexusAnimationLoop.open(app,pin,selected.edit,signal).also{require(it.sha==selected.sha)}
+            }}
             val saved=withContext(Dispatchers.IO){
-                if(draft==null){
+                if(loop!=null)null else if(draft==null){
                     val result=NexusIntegratedResults.sequence(app,pin,plan)
                     NexusIntegratedResults.verify(result.file,result.saved,signal)
                     result
@@ -51,9 +56,10 @@ import kotlinx.coroutines.*
                 }
             }
             val target=if(saved==null)null else onlyShot
-            val clock=saved?.codec?:checkNotNull(draft).codec
-            val file=saved?.file?:checkNotNull(draft).file
-            val proof=saved?.digest?:checkNotNull(draft).digest()
+            val clock=saved?.codec?:loop?.codec?:checkNotNull(draft).codec
+            val file=saved?.file?:loop?.file?:checkNotNull(draft).file
+            val proof=saved?.digest?:loop?.digest?:checkNotNull(draft).digest()
+            val passes=if(loop==null)1 else 2
             val start=if(target==null)0 else checkNotNull(saved).take.shots.take(target).sumOf{it.frames}
             val end=if(target==null)clock.count else start+checkNotNull(saved).take.shots[target].frames
             val movie=if(saved==null||saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
@@ -62,7 +68,7 @@ import kotlinx.coroutines.*
             val rate=saved?.take?.mixRate?:48000
             val begin=if(movie==null)0L else E04Cue.tick(start,clock.fps,rate)
             val stop=if(movie==null)0L else E04Cue.tick(end,clock.fps,rate)
-            var shown=0
+            var shown=0L
             withContext(Dispatchers.Default){
                 val audio=movie?.let{
                     require(stop>begin){"Choose a longer section for sound playback"}
@@ -71,17 +77,17 @@ import kotlinx.coroutines.*
                 }
                 audio.use{mix->
                   coroutineScope{
-                    clock.open(file,proof).use{reader->
                     var origin=0L
+                    for(pass in 0 until passes)clock.open(file,proof).use{reader->
                     repeat(clock.count){n->
                         ensureActive()
                         val rgba=reader.next()
                         if(n<start||n>=end)return@repeat
-                        if(n==start){
+                        if(n==start&&pass==0){
                             origin=SystemClock.elapsedRealtime()
                             if(mix!=null){mix.play();launch{mix.stream()}}
                         }
-                        val due=origin+(n-start)*1000L/clock.fps
+                        val due=origin+(pass.toLong()*clock.count+n-start)*1000L/clock.fps
                         val now=SystemClock.elapsedRealtime()
                         // Drop presentation frames only. Every stored frame
                         // is still decoded and verified, including the tail.
@@ -109,9 +115,10 @@ import kotlinx.coroutines.*
                 }
             }
             if(saved!=null&&target!=null&&shown>0)onVerifiedShot?.invoke(NexusAnimationEditorial.View(
-                target,end-start,shown,saved.saved.sha,movie!=null))
+                target,end-start,Math.toIntExact(shown),saved.saved.sha,movie!=null))
             message=buildString{
-                append("Checked all ${clock.count} frames · displayed $shown of ${end-start} · ")
+                append("Checked all ${clock.count} frames · displayed $shown of ${(end-start).toLong()*passes} · ")
+                if(loop!=null)append("two passes · ")
                 append(if(movie==null)"no audio" else "timed stereo")
                 if(draft!=null)append(" · private shot draft · "+draft.gaps+" uncovered samples")
                 if(target!=null&&saved!=null){
@@ -157,6 +164,7 @@ import kotlinx.coroutines.*
     }
     Row{
         if(running)TextButton(onClick={running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
+        else if(repeatCut!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play two loops")}
         else if(draft!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play picture draft")}
         else {
             TextButton(enabled=enabled,onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}

@@ -61,4 +61,35 @@ class NexusIndependentImpactTest {
         rejected{verified,_->verified.getJSONArray("findings").getJSONObject(0).put("causalClaim",true)}
         rejected{verified,_->verified.put("contractDigest","f".repeat(64))}
     }
+
+    @Test fun everyCrossedReceiptAndPairedFamilyAggregateIsBound(){
+        val (verified,observed)=fixture()
+        val role="produce/animation"
+        val arms=JSONObject()
+        val names=observed.getJSONArray("matchedCombinations")
+        repeat(4){arms.put(names.getString(it),(it+1).toString().repeat(64))}
+        val matrix=JSONObject().put("schema","asterion.closed-production-matrix/1").put("allocation","f".repeat(64))
+            .put("arms",arms).put("contractDigest",verified.getString("contractDigest")).put("role",role)
+            .put("crossed",true).put("attempted",19).put("protected",true)
+            .put("statisticalClaimForIsolatedEffects",false).put("standaloneActivation",false)
+        observed.put("productionMatrix",matrix).put("attempted",19).put("completed",19)
+        val effect=JSONObject().put("schema","asterion.crossed-family-effects/1").put("metric","trajectory-loss")
+            .put("condition","camera").put("cases",19).put("families",12).put("mixed",false).put("jointWorseThanEither",0)
+            .put("producerEffect",-0.25).put("dependencyEffect",0.125).put("jointEffect",-0.5).put("interaction",-0.375)
+            .put("producerAtChangedDependencies",-0.625).put("dependenciesAtChangedProducer",-0.25)
+            .put("standaloneActivation",false).put("statisticalClaim",false)
+        val rows=JSONArray().put(effect)
+        observed.put("interactions",rows)
+        verified.getJSONArray("findings").getJSONObject(0).put("effects",rows)
+        verified.put("productionMatrix",matrix).put("capabilities",JSONObject().put(role,JSONObject()
+            .put("exactChecks",JSONArray().put(NexusProductionMatrix.CHECK))))
+        val result=NexusIndependentImpact.summarize(verified,observed)
+        assertEquals(12,result.effects.single().families)
+        NexusProductionMatrix.requirePair(verified,role,true)
+        assertTrue(runCatching{NexusProductionMatrix.requirePair(verified,role,false)}.isFailure)
+        effect.put("condition","camera").put("families",1)
+        assertTrue(runCatching{NexusIndependentImpact.summarize(verified,observed)}.isFailure)
+        arms.remove("candidate/previous")
+        assertTrue(runCatching{NexusProductionMatrix.requirePair(verified,role,true)}.isFailure)
+    }
 }

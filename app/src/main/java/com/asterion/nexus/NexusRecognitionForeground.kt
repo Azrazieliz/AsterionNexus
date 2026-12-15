@@ -15,6 +15,7 @@ internal class NexusRecognitionForeground private constructor(
     override val job = review.pin.job
     override val binding = review.pin.binding
     override val maximumStorageBytes = review.pin.maximumStorageBytes
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(review.image,review.observations),review.limits)
 
     class Review internal constructor(
         val image: Uri, val observations: Uri, val limits: String, val pin: NexusRecognitionIntake.Pin
@@ -46,6 +47,14 @@ internal class NexusRecognitionForeground private constructor(
             NexusCreatorSpans.review(c,"E08",pin.job,maximumStorageBytes,signal)
             signal.throwIfCanceled()
             return Review(image, observations, limits, pin)
+        }
+
+        internal fun restore(c:Context,refs:List<Uri>,limits:String,maximum:Long,signal:CancellationSignal):NexusRecognitionForeground{
+            require(refs.size==2)
+            val (image,observations)=refs
+            val raw=read(c,image,observations,signal)
+            val pin=NexusRecognitionIntake.inspect(refs.map(Uri::toString),raw,limits,NexusCreatorSpans.range(maximum))
+            return approve(Review(image,observations,limits,pin),signal)
         }
 
         fun approve(review: Review, signal: CancellationSignal) = NexusRecognitionForeground(review, signal)

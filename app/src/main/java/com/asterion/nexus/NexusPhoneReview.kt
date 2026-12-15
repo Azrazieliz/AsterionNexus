@@ -392,7 +392,7 @@ internal object NexusPhoneReview {
             .put("candidateFile",store.file(c,pin).path).put("baselineFile",store.file(c,base).path)
         val arms=if(whole){
             val pair=NexusJointActivation.experiment(c,pin,base,signal)
-            q.put("edition",pair)
+            q.put("edition",pair).put("productionMatrix",NexusProductionMatrix.MODE)
             if(p.same(pair.getJSONObject("baseline").getJSONObject("dependencies"),pair.getJSONObject("candidate").getJSONObject("dependencies")))2 else 4
         }else 2
         NexusReviewIntake.admit(text,signal,memory,arms)
@@ -1189,6 +1189,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Switch(checked=monitorProduction,onCheckedChange={monitorProduction=it},enabled=active==null)
         Text("Each separately authorized workload replay can compare the accepted edition with one retired production case, in order, at most once per case. The original step limits apply. No fresh qualification, training, new Knowledge or background permission. A measured regression can restore the previous edition. Stop these checks in the comparison panel.")
     }
+    if(whole)Text("When dependencies change, all four combinations run. Each condition gives every independent family equal weight. Only the complete pair can qualify. A loss against either isolated change blocks it.")
     if(whole&&profile=="E09")Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")
     if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete plan, including every carried section. Optional carried revisions need 12 more independent families and at least two later sections each. "+NexusWritingConsequences.FORMAT+" Give only the format to Writing, not the held answers. All sections must fit the signed context and private storage allowance.")
     if(whole&&profile in setOf("E01","E02"))Text("Canvas limits scale by the frame area and signed window count. Reserve private space for the original raster pair and streamed refinement.")

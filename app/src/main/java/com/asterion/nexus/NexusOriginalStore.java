@@ -319,12 +319,17 @@ public final class NexusOriginalStore {
     /** Caller must have independently verified and durably recorded a
      * surviving remote copy. Never remove modified or non-regular bytes. */
     static boolean evictVerified(File root,long length,String sha)throws IOException{
+        return evictVerified(root,length,sha,()->true);
+    }
+    static boolean evictVerified(File root,long length,String sha,java.util.function.BooleanSupplier authorized)throws IOException{
         if(root==null||length<=0||sha==null||!sha.matches("[0-9a-f]{64}"))
             throw new IllegalArgumentException("Invalid eviction identity");
         return locked(root,sha,()->{
             File target=new File(new File(root,"originals"),sha);
             if(!Files.exists(target.toPath(),LinkOption.NOFOLLOW_LINKS))return false;
             if(!matches(target,length,sha))throw new IOException("Local original changed; cleanup refused");
+            if(Thread.currentThread().isInterrupted()||!authorized.getAsBoolean())
+                throw new InterruptedIOException("Cleanup authorization interrupted; original kept");
             Files.delete(target.toPath());
             return true;
         });

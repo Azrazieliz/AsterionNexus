@@ -6,7 +6,7 @@ import android.os.CancellationSignal
 import org.json.JSONObject
 import java.io.DataInputStream
 
-/** No service or background entry. Reopen local documents by the selected
+/** Reopen local documents by the selected
  * retained SAF grants. Only immutable hashes and route identity survive a read. */
 internal class NexusSpatialForeground private constructor(
     private val documents: List<Uri>, val reviewed: NexusSpatialIntake.Pin
@@ -15,6 +15,7 @@ internal class NexusSpatialForeground private constructor(
     override val job = reviewed.job
     override val binding = reviewed.binding
     override val maximumStorageBytes = reviewed.maximumStorageBytes
+    override fun continuation()=NexusRetainedTrainingIntake.locator(this,documents,reviewed.owner)
 
     companion object {
         private val s = NexusSpatialIntake
@@ -24,10 +25,16 @@ internal class NexusSpatialForeground private constructor(
             return roles.mapIndexed { index, role ->
                 signal.throwIfCanceled()
                 val uri = documents[index]
-                require(NexusCreatorWriting.local(c,uri))
+                require(NexusCreatorWriting.local(c,uri)&&NexusRetainedRead.has(c,uri))
                 role.role to requireNotNull(NexusCreatorEvidence.read(c,uri,signal,motion=false,
                     remaining=role.limit.toLong(),acquire=true).sample)
             }.toMap()
+        }
+
+        internal fun restore(c:Context,profile:String,documents:List<Uri>,owner:String,signal:CancellationSignal):NexusSpatialForeground{
+            val raw=read(c,profile,documents,signal)
+            val pin=s.inspect(profile,documents.map(Uri::toString),raw,owner,System.currentTimeMillis())
+            return NexusSpatialForeground(documents,pin)
         }
 
         /** Explicit local inspection only; no journal, key or native call. */

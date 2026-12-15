@@ -157,6 +157,7 @@ internal object NexusJointActivation {
             left.remove("E07");right.remove("E07")
         }
         matched(profile,selection,left,right)
+        NexusProductionMatrix.requirePair(verified,role,!p.same(left,right))
         for((side,actual) in listOf("Before" to left,"After" to right)){
             require(p.same(actual,verified.getJSONObject("dependencies$side"))){
                 "Qualification does not bind the exact embedded interpreter and approved Knowledge closure"

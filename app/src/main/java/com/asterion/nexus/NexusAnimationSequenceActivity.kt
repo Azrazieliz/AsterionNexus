@@ -137,6 +137,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         original==NexusCorpusProtocol.digest(take.json()))
                     if(original==NexusCorpusProtocol.digest(take.json())){
                         AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
+                        if(permit==null&&take.brief==null&&shot.frames>=3)key(pin,original,shot.id){
+                            AnimationLoopEditor(pin,checkNotNull(original),shot,selected,take.fps,idle)
+                        }
                         shot.surface?.skin?.let{rig->
                             if(shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle,rig.morph!=null)
                         }

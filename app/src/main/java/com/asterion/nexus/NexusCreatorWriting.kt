@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
 
@@ -22,6 +23,9 @@ internal object NexusCreatorWriting {
         val binding = inspected.binding
         val maximumStorageBytes = inspected.maximumStorageBytes
         internal val pin = inspected.copy(hashes = hashes)
+        internal fun continuation()=JSONObject().put("schema","nexus.writing-continuation/1")
+            .put("profile","E07").put("job",job).put("binding",binding).put("maximum",maximumStorageBytes)
+            .put("references",JSONArray(originals.map{it.toString()})).put("boundaries",boundaries)
     }
 
     private const val STORAGE = "com.android.externalstorage.documents"
@@ -71,6 +75,17 @@ internal object NexusCreatorWriting {
         return Selection(selected, boundaries, pin)
     }
 
+    internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):Selection{
+        require(row.get("schema")=="nexus.writing-continuation/1"&&row.get("profile")=="E07")
+        val originals=NexusRetainedTrainingIntake.documents(c,row,signal)
+        val maximum=NexusCreatorSpans.range(row.getLong("maximum"))
+        val boundaries=row.getString("boundaries")
+        val raw=read(c,originals,signal).map{checkNotNull(it.sample)}
+        val pin=NexusWritingIntake.inspect(originals.map(Uri::toString),raw,boundaries,maximum)
+        require(originals.all{NexusRetainedRead.has(c,it)})
+        return Selection(originals,boundaries,pin).also{require(NexusCorpusProtocol.same(it.continuation(),row))}
+    }
+
     private fun graphs(c: Context): ByteArray = c.assets.open(NexusWritingIntake.ASSET).use { input ->
         val bytes = ByteArray(206752)
         java.io.DataInputStream(input).readFully(bytes)
@@ -80,44 +95,64 @@ internal object NexusCreatorWriting {
 
     /** Explicit confirmation only. Input access, content and native lineage
      * all remain distinct from separate first-file signing authority. */
-    fun run(c: Context, selection: Selection, signal: CancellationSignal, progress: (String) -> Unit): JSONObject {
+    fun run(c: Context, selection: Selection, signal: CancellationSignal, backgroundCampaign:String?=null,
+            backgroundRequest:String?=null,progress: (String) -> Unit): JSONObject {
+        require((backgroundCampaign==null)==(backgroundRequest==null))
+        fun checkCampaign(){
+            if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,selection.continuation(),
+                backgroundCampaign,checkNotNull(backgroundRequest),signal)
+        }
         return NexusIntegratedExecutables.learningLease(c,"E07") {
+            checkCampaign()
             NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
             try {
-                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,progress)}
+                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,::checkCampaign,progress)}
                 NexusIntegratedExecutables.learning(c,"E07",selection.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
-                if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,"E07",signal)
+                NexusImprovementCampaign.checkpointProgress(c,"E07",result,signal)
+                if(result.getBoolean("complete")&&backgroundCampaign==null)NexusIntegratedLearning.completed(c,"E07",signal)
                 result
             } catch(failure:Throwable) {
+                val reason=NexusResidentBudget.refusal(failure)
                 runCatching { NexusIntegratedExecutables.learning(c,"E07",selection.job,
-                    if(signal.isCanceled)"interrupted" else "failed","Writing learning stopped; last usable state preserved") }
+                    if(signal.isCanceled||reason!=null&&reason!=NexusResidentBudget.Refusal.REVIEW&&
+                        reason!=NexusResidentBudget.Refusal.UNAVAILABLE)"interrupted" else "failed",
+                    "Writing learning stopped; last usable state preserved") }
                 throw failure
             }
         }
     }
 
-    private fun advance(c: Context, selection: Selection, signal: CancellationSignal, progress: (String) -> Unit): JSONObject {
+    private fun advance(c: Context, selection: Selection, signal: CancellationSignal, backgroundRequest:String?,
+                        checkCampaign:()->Unit,progress: (String) -> Unit): JSONObject {
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullWritingAvailable())
         val drafts = NexusCreatorDrafts(c, selection.job)
         return drafts.exclusive {
             progress("Reopening all four Writing originals")
+            checkCampaign()
+            if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
             val sources = read(c, selection.originals, signal)
             val request = NexusWritingIntake.request(graphs(c), selection.originals.map { it.toString() },
                 sources.map { checkNotNull(it.sample) }, selection.boundaries, selection.pin)
             signal.throwIfCanceled()
-            val work = drafts.open(selection.binding)
+            val work = if(backgroundRequest==null)drafts.open(selection.binding)
+                else drafts.requireOpening(selection.binding,selection.originals.size)
             sources.forEachIndexed { index, source -> drafts.pin(work, index, source.evidence) }
             signal.throwIfCanceled()
             NexusNativeHost.initialize(c)
             NexusCreatorTraining.runFullWriting(c, request, signal, {
                 // URI permission alone is insufficient: a retained URI may
                 // now point at different bytes. Check each sample source.
+                checkCampaign()
+                if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
                 val current = read(c, selection.originals, signal).map { checkNotNull(it.sample) }
                 NexusWritingIntake.requireSame(selection.pin, current)
+                if(backgroundRequest!=null)require(selection.originals.all{NexusRetainedRead.has(c,it)})
                 signal.throwIfCanceled()
+            }, backgroundRequest, {approved->
+                NexusImprovementCampaign.retainTrainingSource(c,selection.continuation(),approved,signal)
             }, progress)
         }
     }

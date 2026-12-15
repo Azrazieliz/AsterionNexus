@@ -130,3 +130,22 @@ An opt-in, charging-only WorkManager job resumes the signed improvement campaign
   rights expiry, revoked and replaced original, altered baseline, stale
   work token, lost locator, pause before commit and complete-after-restart
   on the owner-authorized Android phase; none has been run.
+
+The same separately opted-in charging continuation now also reopens the
+existing E03/E04 spatial, E05 Sound, E06 Voice, E08 Identification and E09
+Creator construction intakes. Each restores through its own content, license
+or purpose authority and exact original read path, without reacquiring a URI
+permission or borrowing another acceptance contract. The resumable slice is
+bounded by that profile's signed curriculum. Older image-only approvals are
+not enlarged by the added profiles. Existing E07 foreground limitations at
+this checkpoint and every independent evaluation obligation remain separate.
+
+E07 additionally joins the charging continuation through its own Writing
+journal and exact four-original grant. It checks the signed prior request,
+and cannot create a draft, add a source, retain a new URI grant, or change
+the learned Writing boundary. Previously authorized background preparation
+without the separate continuation switch still cannot train. This completes
+source entry coverage for a resumed slice across E01–E09; it does not
+launch a new intake or claim that any of those jobs have run. The worker
+can prepare a verified completed checkpoint in the same wake, within its
+existing independent evaluation and resource permissions.

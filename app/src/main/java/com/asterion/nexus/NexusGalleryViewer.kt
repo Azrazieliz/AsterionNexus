@@ -427,7 +427,7 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
                             color=NexusVisual.text,fontSize=14.sp)
                         TextButton(onClick=onClose){Text("Close")}
                     }
-                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host)},
+                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host,item.deviceImage)},
                         modifier=Modifier.fillMaxWidth().weight(1f))
                 }
             }

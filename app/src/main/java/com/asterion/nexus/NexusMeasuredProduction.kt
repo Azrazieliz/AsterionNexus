@@ -48,7 +48,7 @@ internal object NexusMeasuredProduction {
         val role=if(composition)NexusCreatorReview.ROLE else NexusJointActivation.operation(profile)
         require(contract.getString("profile")==profile&&contract.getString("activation")=="whole_revision")
         val cap=contract.getJSONObject("capabilities").getJSONObject(role)
-        val checks=values(cap.getJSONArray("exactChecks"))
+        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
         if(NexusCreatorReview.STRUCTURE in checks){
@@ -87,7 +87,7 @@ internal object NexusMeasuredProduction {
         val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E07"))?:return false
         val expected=checkNotNull(domain("E07"))
         val conditions=values(cap.getJSONArray("conditions"))
-        val checks=values(cap.getJSONArray("exactChecks"))
+        val checks=values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
         return conditions==expected.conditions+NexusWritingConsequences.CONDITION&&
             checks.containsAll(setOf(expected.check,NexusWritingConsequences.CHECK))&&
             values(cap.getJSONArray("metrics"))==setOf(expected.metric)
@@ -99,7 +99,7 @@ internal object NexusMeasuredProduction {
         val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E04"))?:return false
         val expected=checkNotNull(domain("E04"))
         return values(cap.getJSONArray("conditions"))==expected.conditions+NexusAnimationReview.BRACKET&&
-            values(cap.getJSONArray("exactChecks"))==setOf(expected.check,NexusAnimationReview.CHECK)&&
+            (values(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK)==setOf(expected.check,NexusAnimationReview.CHECK)&&
             values(cap.getJSONArray("metrics"))==setOf(expected.metric)
     }
 

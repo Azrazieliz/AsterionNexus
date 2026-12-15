@@ -14,6 +14,7 @@ internal sealed interface NexusForegroundIntake {
     val job: String
     val binding: String
     val maximumStorageBytes: Long
+    fun continuation():JSONObject
     fun prepare(c: Context, signal: CancellationSignal): JSONObject
     fun recheck(c: Context, signal: CancellationSignal)
 }

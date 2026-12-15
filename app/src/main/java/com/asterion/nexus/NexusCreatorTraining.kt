@@ -774,9 +774,11 @@ internal object NexusCreatorTraining {
     }
 
     /** Caller holds the exact Creator draft lease and freshly rechecks the
-     * selected originals in authorize(). Never schedule a continuation. */
+     * selected originals in authorize(). A worker must supply a signed
+     * existing request and may advance only its next approved slice. */
     fun runFullWriting(c: Context, request: JSONObject, signal: CancellationSignal,
-                       authorize: () -> Unit, progress: (String) -> Unit): JSONObject {
+                       authorize: () -> Unit,backgroundRequest:String?,
+                       retainAuthorization:(String)->Unit,progress: (String) -> Unit): JSONObject {
         fun approve() {
             signal.throwIfCanceled()
             authorize()
@@ -792,7 +794,11 @@ internal object NexusCreatorTraining {
         val journal = Journal(c, id, fullWriting = true,signal=signal)
         val recovered=journal.recover(c,"E07",maximum,signal)
         NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
-        val signed=journal.staged(0)?.json()
+        val staged=journal.staged(0)
+        if(backgroundRequest!=null)require(journal.head()!=null&&staged!=null&&sha(staged.raw)==backgroundRequest){
+            "A charging worker cannot open a new Writing request."
+        }
+        val signed=staged?.json()
         val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
         NexusLearningExperiment.bind(reviewed,signed,campaign)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
@@ -833,7 +839,10 @@ internal object NexusCreatorTraining {
         val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
         val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
             parent?.checkpointSha,journal.frozenComparison(),signal)
-        while (step < NexusGenesisWriting.STEPS && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
+        if(backgroundRequest!=null)require(window!=null&&requestSha==backgroundRequest&&step<NexusGenesisWriting.STEPS)
+        else if(window!=null){approve();retainAuthorization(requestSha)}
+        val until=if(backgroundRequest==null)NexusGenesisWriting.STEPS else minOf(NexusGenesisWriting.STEPS,step+NexusGenesisWriting.SLICE)
+        while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
             progress("Private Writing curriculum · step " + step + "/" + NexusGenesisWriting.STEPS)
             approve()
             val next = step + NexusGenesisWriting.SLICE
@@ -949,7 +958,7 @@ internal object NexusCreatorTraining {
                 progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
-            if(backgroundCampaign!=null)NexusImprovementCampaign.checkVisualWorker(c,intake as NexusVisualForeground,
+            if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,intake,
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
             try {
@@ -959,6 +968,7 @@ internal object NexusCreatorTraining {
                 NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
+                NexusImprovementCampaign.checkpointProgress(c,intake.profile,result,signal)
                 if(result.getBoolean("complete")&&backgroundCampaign==null)
                     NexusIntegratedLearning.completed(c,intake.profile,signal)
                 result
@@ -984,7 +994,7 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
             require(intake.profile == route.profile && intake.job == id && intake.binding == binding&&
                 intake.maximumStorageBytes==maximum)
-            if(backgroundCampaign!=null)NexusImprovementCampaign.checkVisualWorker(c,intake as NexusVisualForeground,
+            if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,intake,
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
             intake.recheck(c, signal)
             signal.throwIfCanceled()
@@ -1060,9 +1070,9 @@ internal object NexusCreatorTraining {
             val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
                 parent?.checkpointSha,journal.frozenComparison(),signal)
             if(backgroundCampaign!=null)require(window!=null&&requestSha==backgroundRequest&&head.step<route.steps)
-            else if(intake is NexusVisualForeground&&window!=null){
+            else if(window!=null){
                 authorize()
-                NexusImprovementCampaign.retainVisual(c,intake,requestSha,signal)
+                NexusImprovementCampaign.retainTrainingSource(c,intake,requestSha,signal)
             }
             val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {

@@ -13,10 +13,24 @@ public final class KoikatsuCards {
     private static final byte[] PNG_SIGNATURE = {(byte)137,80,78,71,13,10,26,10};
     private static final byte[] PNG_END = {0,0,0,0,73,69,78,68,(byte)174,66,96,(byte)130};
     private KoikatsuCards(){}
+    /** A donor-format marker is recognition evidence, not proof of a
+     * decodable rig, safe executable content, game compatibility or identity. */
+    public static final class Evidence {
+        public final long pngBytes,markerOffset;
+        public final String marker;
+        private Evidence(long pngBytes,long markerOffset,String marker){
+            this.pngBytes=pngBytes;this.markerOffset=markerOffset;this.marker=marker;
+        }
+    }
     public static boolean isCharacterCard(Context context,Uri uri){
-        try(InputStream in=new BufferedInputStream(context.getContentResolver().openInputStream(uri),32*1024)){
-            return isCharacterCard(in);
-        }catch(Exception ignored){return false;}
+        try{return inspect(context,uri)!=null;}catch(IOException|RuntimeException unavailable){return false;}
+    }
+    public static Evidence inspect(Context context,Uri uri)throws IOException{
+        InputStream source=context.getContentResolver().openInputStream(uri);
+        if(source==null)throw new IOException("Original unavailable");
+        try(InputStream in=new BufferedInputStream(source,32*1024)){
+            return inspect(in);
+        }
     }
 
     @FunctionalInterface public interface OriginalRange {
@@ -25,8 +39,12 @@ public final class KoikatsuCards {
 
     /** Classify the selected original from exact ranges, skipping compressed PNG pixels. */
     public static boolean isCharacterCard(long length,OriginalRange original)throws IOException{
-        if(length<PNG_SIGNATURE.length+PNG_END.length)return false;
-        if(Arrays.equals(PNG_END,readRange(original,length-PNG_END.length,PNG_END.length)))return false;
+        return inspect(length,original)!=null;
+    }
+    public static Evidence inspect(long length,OriginalRange original)throws IOException{
+        if(length<0)throw new IOException("Original size unavailable");
+        if(length<PNG_SIGNATURE.length+PNG_END.length)return null;
+        if(Arrays.equals(PNG_END,readRange(original,length-PNG_END.length,PNG_END.length)))return null;
         try(InputStream input=new InputStream(){
             private long position;
             private long windowStart=-1;
@@ -59,7 +77,7 @@ public final class KoikatsuCards {
                 position+=take;
                 return take;
             }
-        }){return isCharacterCard(input);}
+        }){return inspect(input);}
     }
 
     private static byte[] readRange(OriginalRange original,long offset,int count)throws IOException{
@@ -72,50 +90,68 @@ public final class KoikatsuCards {
         catch(Exception failure){throw new IOException("Could not inspect original PNG",failure);}
     }
 
-    private static boolean isCharacterCard(InputStream in)throws IOException{
+    private static void active()throws IOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("PNG card inspection cancelled");
+    }
+    private static Evidence inspect(InputStream in)throws IOException{
         byte[] header=new byte[8];
-        if(!exact(in,header)||!Arrays.equals(header,PNG_SIGNATURE))return false;
+        if(!exact(in,header)||!Arrays.equals(header,PNG_SIGNATURE))return null;
         long consumed=8;
         byte[] chunk=new byte[8];
-        while(consumed<512L*1024*1024&&exact(in,chunk)){
+        while(consumed<512L*1024*1024){
+            active();
+            if(!exact(in,chunk))throw new EOFException("PNG has no complete end chunk");
             long length=((chunk[0]&255L)<<24)|((chunk[1]&255L)<<16)|((chunk[2]&255L)<<8)|(chunk[3]&255L);
-            if(length>40L*1024*1024)return false;
+            if(length>40L*1024*1024)throw new IOException("PNG chunk exceeds inspection window");
             if(chunk[4]=='I'&&chunk[5]=='E'&&chunk[6]=='N'&&chunk[7]=='D'){
                 byte[] expectedCrc=Arrays.copyOfRange(PNG_END,8,PNG_END.length);
                 byte[] crc=new byte[expectedCrc.length];
-                return length==0&&exact(in,crc)&&Arrays.equals(crc,expectedCrc)&&hasCharacterTrailer(in);
+                if(length!=0||!exact(in,crc)||!Arrays.equals(crc,expectedCrc))
+                    throw new IOException("Invalid PNG end chunk");
+                return characterTrailer(in,consumed+12);
             }
             skip(in,length+4);
             consumed+=12+length;
         }
-        return false;
+        throw new IOException("PNG exceeds inspection window");
     }
 
-    private static boolean hasCharacterTrailer(InputStream in)throws IOException{
+    private static Evidence characterTrailer(InputStream in,long pngBytes)throws IOException{
         // Creator metadata can precede the donor's serialized character payload.
         byte[] trailer=new byte[8192];
         int remaining=256*1024, carry=0;
+        long scanned=0;
         while(remaining>0){
+            active();
             int n=in.read(trailer,carry,Math.min(trailer.length-carry,remaining));
-            if(n<0)break;
+            if(n<0)return null;
+            if(n==0)throw new EOFException("PNG trailer read stalled");
             remaining-=n;
             int size=carry+n;
             String fragment=new String(trailer,0,size,StandardCharsets.ISO_8859_1);
-            if(fragment.contains("KoiKatuChara")||fragment.contains("KoikatsuChara"))return true;
+            int first=fragment.indexOf("KoiKatuChara"),second=fragment.indexOf("KoikatsuChara");
+            if(first>=0||second>=0){
+                boolean primary=first>=0&&(second<0||first<second);
+                return new Evidence(pngBytes,pngBytes+scanned-carry+(primary?first:second),
+                    primary?"KoiKatuChara":"KoikatsuChara");
+            }
+            scanned+=n;
             carry=Math.min(32,size);
             System.arraycopy(trailer,size-carry,trailer,0,carry);
         }
-        return false;
+        if(in.read()!=-1)throw new IOException("Character trailer exceeds inspection window");
+        return null;
     }
     private static boolean exact(InputStream in,byte[] bytes)throws IOException{
         int at=0;while(at<bytes.length){
             int n=in.read(bytes,at,bytes.length-at);
-            if(n<0)return false;at+=n;
+            if(n<0)return false;if(n==0)throw new EOFException("PNG read stalled");at+=n;
         }return true;
     }
     private static void skip(InputStream in,long count)throws IOException{
         long left=count;
         while(left>0){
+            active();
             long n=in.skip(left);
             if(n>0){left-=n;continue;}
             if(in.read()<0)throw new EOFException("Truncated PNG");

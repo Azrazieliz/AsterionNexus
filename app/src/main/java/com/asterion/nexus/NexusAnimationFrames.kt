@@ -8,8 +8,10 @@ import java.util.zip.Inflater
 
 /** E04's streaming publication codec. One full straight-alpha RGBA picture
  * per control, absolute clock 1/fps; no timing quantization, endpoint
- * duplication, accumulated blend, or promise of an authored loop. */
-internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:Int) {
+ * duplication or accumulated blend. Only an explicit owner export has
+ * infinite play count; an ordinary project take must always play once. */
+internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:Int,val repeating:Boolean=false) {
+    private val plays=if(repeating)0 else 1
     val stride=Math.multiplyExact(Math.multiplyExact(w,h),4)
     private val raw=Math.addExact(stride,h)
     // Includes zlib worst-case overhead even for incompressible filtered rows.
@@ -32,23 +34,53 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
         fun frame(bytes:ByteArray)=append(bytes)
     }
 
-    fun write(file:File,admit:(Long)->Unit={},render:(Writer)->Unit):ByteArray {
+    fun write(file:File,admit:(Long)->Unit={},render:(Writer)->Unit):ByteArray =
+        emit(file,admit,null,render)
+
+    /** An unpublished repeat derivative can resume at an authenticated
+     * whole-chunk boundary. The caller owns the private unlinked stage and
+     * signs a rolling picture hash only after the supplied sync completes. */
+    class Resume(val through:Int,val extent:Long,val observe:(ByteArray)->Unit,
+                 val verify:()->Unit,val checkpoint:(Int,Long,()->Unit)->Unit)
+    fun resume(file:File,admit:(Long)->Unit,prior:Resume,render:(Writer)->Unit):ByteArray{
+        require(repeating&&prior.through in 0..count&&prior.extent in 0..limit&&
+            (prior.through==0)==(prior.extent==0L))
+        return emit(file,admit,prior,render)
+    }
+    private fun emit(file:File,admit:(Long)->Unit,prior:Resume?,render:(Writer)->Unit):ByteArray {
         val digest=MessageDigest.getInstance("SHA-256")
-        admit(signature.size.toLong())
-        FileOutputStream(file).use{fd->
+        var frame=prior?.through?:0
+        if(prior!=null&&frame>0){
+            require(file.length()==prior.extent)
+            DataInputStream(BufferedInputStream(file.inputStream())).use{input->
+                Reader(input,ByteArray(32)).use{prefix->
+                    repeat(frame){
+                        val rgba=prefix.next()
+                        digest.update(rgba)
+                        prior.observe(rgba)
+                    }
+                    require(input.read()==-1){"The last repeat frame did not end on a full chunk"}
+                    prior.verify()
+                }
+            }
+        }
+        val begin=if(frame==0)signature.size.toLong() else checkNotNull(prior).extent
+        admit(begin)
+        FileOutputStream(file,frame>0).use{fd->
             val output=DataOutputStream(BufferedOutputStream(fd))
-            var encoded=signature.size.toLong()
+            var encoded=begin
             fun chunk(type:String,body:ByteArray){
                 encoded=Math.addExact(encoded,body.size.toLong()+12L)
                 admit(encoded)
                 val tag=type.toByteArray(Charsets.US_ASCII)
                 output.writeInt(body.size);output.write(tag);output.write(body);output.writeInt(checksum(tag,body))
             }
-            output.write(signature)
-            chunk("IHDR",block{writeInt(w);writeInt(h);writeByte(8);writeByte(6);repeat(3){writeByte(0)}})
-            chunk("acTL",block{writeInt(count);writeInt(1)})
-            var ordinal=0L
-            var frame=0
+            if(frame==0){
+                output.write(signature)
+                chunk("IHDR",block{writeInt(w);writeInt(h);writeByte(8);writeByte(6);repeat(3){writeByte(0)}})
+                chunk("acTL",block{writeInt(count);writeInt(plays)})
+            }
+            var ordinal=if(frame==0)0L else 2L*frame-1L
             render(Writer{bytes->
                 require(frame<count&&bytes.size==stride)
                 chunk("fcTL",block{
@@ -63,6 +95,10 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
                 require(data.size()<=bound+4)
                 chunk(if(frame==0)"IDAT" else "fdAT",data.toByteArray())
                 digest.update(bytes);frame++
+                if(prior!=null){
+                    prior.observe(bytes)
+                    prior.checkpoint(frame,encoded){output.flush();fd.fd.sync()}
+                }
             })
             require(frame==count){"Animation stopped before the final frame"}
             chunk("IEND",byteArrayOf())
@@ -108,7 +144,7 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
                 require(readInt()==w&&readInt()==h&&readUnsignedByte()==8&&readUnsignedByte()==6)
                 repeat(3){require(readByte().toInt()==0)}
             }
-            fields("acTL",8).run{require(readInt()==count&&readInt()==1)}
+            fields("acTL",8).run{require(readInt()==count&&readInt()==plays)}
         }
         fun next(png:((ByteArray)->Unit)?=null):ByteArray {
             require(frame<count)

@@ -7,7 +7,6 @@ import android.provider.OpenableColumns
 import com.ailm.android.runtime.StandaloneRuntime
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
-import com.openlocal.office.core.KoikatsuCards
 import java.util.concurrent.Executors
 
 /** Analyse the selected original using Core's native multi-stage Fusion workflow. */
@@ -64,16 +63,12 @@ internal object NexusArtworkAnalysis {
             val file = FgTeraboxDocumentsProvider.scopedFile(uri)
             val client = FgTeraboxClient.forScope(context, file.scope)
             client.requireScope(file.scope)
-            if (mime == "image/png" && KoikatsuCards.isCharacterCard(file.size) { offset, count ->
-                    ensureActive()
-                    client.readRange(file.path, offset, count,file.size,FgTeraboxDocumentsProvider.revisionForUri(uri))
-                }) throw IllegalArgumentException("Koikatsu character card. Find its specialist actions in Assets/Files.")
+            if(NexusCardMarker.possible(mime,name))NexusCardMarker.requireArtwork(context,uri,remote)
             require(NexusFolderPolicy.visible("Gallery", file.path, mime, false)) { "This file belongs in Assets/Files." }
             val parent = file.path.substringBeforeLast('/').ifEmpty { "/" }
             FgTeraboxDocumentsProvider.folderUriForAccount(file.scope, parent).toString() to file.size
         } else {
-            if (mime == "image/png" && KoikatsuCards.isCharacterCard(context, uri))
-                throw IllegalArgumentException("Koikatsu character card. Find its specialist actions in Assets/Files.")
+            if(NexusCardMarker.possible(mime,name))NexusCardMarker.requireArtwork(context,uri,null)
             val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
                 if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L
             } ?: 0L
