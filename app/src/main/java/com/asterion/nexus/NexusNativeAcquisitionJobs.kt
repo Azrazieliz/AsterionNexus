@@ -56,16 +56,37 @@ internal object NexusNativeAcquisitionJobs {
         try{out.write(bytes);target.finishWrite(out)}catch(e:Throwable){target.failWrite(out);throw e}
         runCatching{c.contentResolver.notifyChange(changes(c),null)}
     }
-    @Synchronized fun records(c:Context):List<JSONObject> = root(c).listFiles().orEmpty()
+    private fun rows(c:Context,display:Boolean):Sequence<JSONObject> {
+        val directory=root(c).listFiles()
+        if(display)check(directory!=null){"Could not read retained operations"}
+        return directory.orEmpty().asSequence()
         .map{it.name.removeSuffix(".bak").removeSuffix(".new").removeSuffix(".json")}
         .filter{ids.matches(it)}.distinct().mapNotNull{id->
-            try{read(c,id)}catch(e:Exception){
+            if(display&&Thread.currentThread().isInterrupted)throw InterruptedException()
+            try{read(c,id)?.also{row->
+                if(display){
+                    // A broken host record must never paint controls bound to
+                    // a different file's ID. Leave the journal untouched.
+                    require(row.opt("id")==id&&row.opt("state") is String&&
+                        row.opt("namespace") is String&&row.opt("kind") is String&&
+                        row.opt("family") is String){"Retained job identity or status unavailable"}
+                    if(row.optString("kind")=="collection")require(ids.matches(row.optString("parentResearchId"))){
+                        "Retained research reference unavailable"
+                    }
+                }
+            }}catch(e:Exception){
                 // One damaged host record must not hide independent jobs or
                 // acquire enough authority to replace its signed native state.
                 JSONObject().put("id",id).put("family",id).put("kind","Retained job").put("namespace","Unavailable")
                     .put("state","blocked").put("unreadable",true).put("error",e.message?:"Host record unavailable; original bytes retained")
             }
-        }.sortedByDescending{it.optLong("updated")}
+        }
+    }
+    @Synchronized fun records(c:Context):List<JSONObject> = rows(c,false).toList().sortedByDescending{it.optLong("updated")}
+    @Synchronized fun displayRecords(c:Context):List<JSONObject> = rows(c,true).toList().sortedByDescending{it.optLong("updated")}
+    // Each AtomicFile read holds its normal lock. Do not retain that lock
+    // while selecting labels or checking a research summary for Home.
+    fun homeWork(c:Context)=NexusNativeJobPresentation.shelf(rows(c,true))
 
     /** Includes every admitted resource and authority field; changing a public
      * document after authorization never retargets a retained continuation. */

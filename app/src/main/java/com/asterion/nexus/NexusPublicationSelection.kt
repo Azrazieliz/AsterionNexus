@@ -23,7 +23,12 @@ internal object NexusPublicationSelection {
         check(row.state=="VERIFIED"&&row.receiptValid)
         val checksum=checkNotNull(row.md5).lowercase(Locale.ROOT)
         check(checksum.matches(Regex("[0-9a-f]{32}"))&&details.optString("md5").lowercase(Locale.ROOT)==checksum)
-        return NexusSearchSelection.pin(checkNotNull(row.path),row.size,checkNotNull(row.fsId).toString(),0L){details}
+        val selected=NexusSearchSelection.pin(checkNotNull(row.path),row.size,checkNotNull(row.fsId).toString(),0L){details}
+        // Keep the receipt checksum through deferred reader/player opens,
+        // not just this one details request. An unchanged path, id, length
+        // and timestamp alone cannot stand in for the saved revision.
+        return FgCloudRevision.Selection(selected.path,selected.objectId,selected.size,selected.modified,checksum)
+            .also{it.requireDetails(details)}
     }
 
     private fun resolve(activity:Activity,row:NduCloudQueue.NexusPublication,browser:String):Uri{
@@ -43,7 +48,9 @@ internal object NexusPublicationSelection {
         val pin=pin(row,client.fileDetails(path))
         client.requireScope(browser)
         bound()
-        val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(browser,pin.path,pin.size,pin.objectId.toString(),pin.modified)
+        val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(browser,pin)
+        val scoped=FgTeraboxDocumentsProvider.scopedFile(uri)
+        check(scoped.scope==browser&&scoped.path==pin.path&&scoped.size==pin.size)
         check(FgTeraboxDocumentsProvider.revisionForUri(uri)?.suffix()==pin.suffix())
         return uri
     }

@@ -26,18 +26,26 @@ import org.json.JSONObject
         Text("Native signed construction queue retained; Character construction and independent admission remain separate.")
     if(actual.optString("protocol")=="asterion.nexus-acquisition-index-frontier/1"){
         Text("Preparing native source index — acquisition has not advanced")
-        val rows=actual.getJSONArray("indexes")
-        for(i in 0 until rows.length()){
-            val row=rows.getJSONObject(i)
-            val count=row.getLong("count");val next=row.getLong("nextOrdinal")
-            Text(row.getString("corpus")+" · "+next+" / "+count+" indexed locations")
+        val rows=actual.optJSONArray("indexes")
+        if(rows==null)Text("Index progress unavailable. Reopen the journal.")
+        else for(i in 0 until rows.length()){
+            val row=rows.optJSONObject(i)
+            val count=row?.optLong("count",-1L)?:-1L
+            val next=row?.optLong("nextOrdinal",-1L)?:-1L
+            val name=row?.opt("corpus") as? String
+            if(name.isNullOrBlank()||next<0||next>count){
+                Text("Index "+(i+1)+" · progress unavailable")
+                continue
+            }
+            Text(name+" · "+next+" / "+count+" indexed locations")
             if(count>0)LinearProgressIndicator(progress={ (next.toDouble()/count).toFloat().coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
         }
     }
     val audit=actual.optJSONObject("hostPartitionAudit")
     audit?.optJSONObject("locationCounts")?.let{counts->
         for(role in listOf("construction","development","sealed"))
-            if(counts.has(role))Text(NexusNativeReviewPresentation.label(role)+" · "+counts.getLong(role)+" admitted locations")
+            if(counts.has(role))Text(NexusNativeReviewPresentation.label(role)+" · "+
+                (counts.optLong(role,-1L).takeIf{it>=0}?.let{"$it admitted locations"}?:"count unavailable"))
         Text("Partition separation is not evaluation or competence.")
     }
     for(field in listOf("candidateReady","candidateMaterialized","accepted","qualityVerified","canonicalWrite","published","publicationReadbackVerified","evaluationExecuted")){

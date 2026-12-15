@@ -7,19 +7,30 @@ import android.content.Context
  * OFF prevents scheduled and manual background networking, preserving all queues. */
 object AppPower {
     private const val NAME="asterion_master_power"
+    // Serialize only background effects. OFF is still stored immediately;
+    // an old cancelAll cannot race a later ON rebuilding the same jobs.
+    private val changes=PowerChanges(java.util.concurrent.Executors.newSingleThreadExecutor{task->
+        Thread(task,"asterion-power-effects").apply{isDaemon=true}
+    })
     fun enabled(context:Context):Boolean =
         context.getSharedPreferences(NAME,Context.MODE_PRIVATE).getBoolean("enabled",true)
+    internal fun ticket():Any=changes.ticket()
+    internal fun current(context:Context,ticket:Any):Boolean=changes.active(ticket)&&enabled(context)
 
-    fun set(context:Context,value:Boolean) {
+    @Synchronized fun set(context:Context,value:Boolean) {
         context.getSharedPreferences(NAME,Context.MODE_PRIVATE).edit()
             .putBoolean("enabled",value).commit()
+        val request=changes.replace()
         if(value){
             BackfillStatusNotification.show(context)
             // Scheduling and database initialization must never run on the UI
             // thread when the user resumes a large existing library.
             val app=context.applicationContext
-            kotlin.concurrent.thread(name="asterion-resume-schedulers"){
-                if(!enabled(app))return@thread
+            changes.dispatch(request) resume@{
+                if(!current(app,request))return@resume
+                fun step(action:()->Unit){
+                    if(current(app,request))runCatching(action)
+                }
                 android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 // On paused startup these operations are skipped. Resume
@@ -29,23 +40,23 @@ object AppPower {
                         it.seedCatalogOnce(app)
                     }
                 }
-                if(enabled(app))runCatching{AlohaDefaults.ensure(app)}
-                if(enabled(app))runCatching{CreatorNames.seed(app)}
-                if(!enabled(app))return@thread
-                runCatching{Scheduler.ensure(app)}
-                runCatching{XPhotoScheduler.ensure(app)}
-                runCatching{com.azrael.galleryflow.Scheduler.ensure(app)}
-                runCatching{com.asterion.videoflow.Scheduling.ensure(app)}
-                runCatching{SourceIndex.ensure(app)}
-                runCatching{SiteRunControl.scheduleIfPending(app)}
-                runCatching{CreatorArchiveScheduler.ensure(app)}
-                runCatching{KoikatsuFollowing.ensure(app)}
-                runCatching{RounderDispatch.ensure(app)}
-                runCatching{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
-                runCatching{Mp4SeriesSync.ensure(app)}
-                runCatching{TorrentSourceBackfill.ensure(app)}
-                runCatching{DirectDownloadRetry.ensure(app)}
-                runCatching{AsterionDownloadWorker.ensure(app)}
+                step{AlohaDefaults.ensure(app)}
+                step{CreatorNames.seed(app)}
+                step{Scheduler.ensure(app)}
+                step{XPhotoScheduler.ensure(app)}
+                step{com.azrael.galleryflow.Scheduler.ensure(app)}
+                step{com.asterion.videoflow.Scheduling.ensure(app)}
+                step{SourceIndex.ensure(app)}
+                step{SiteRunControl.scheduleIfPending(app)}
+                step{CreatorArchiveScheduler.ensure(app)}
+                step{KoikatsuFollowing.ensure(app)}
+                step{RounderDispatch.ensure(app)}
+                step{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
+                step{Mp4SeriesSync.ensure(app)}
+                step{TorrentSourceBackfill.ensure(app)}
+                step{DirectDownloadRetry.ensure(app)}
+                step{AsterionDownloadWorker.ensure(app)}
+                if(!current(app,request))return@resume
                 runCatching{NovelEpubService.ensure(app)}
                 runCatching{ChapterRecovery.ensure(app)}
                 runCatching{NduCloudScheduler.configure(app,NduSettings.enabled(app))}
@@ -62,12 +73,17 @@ object AppPower {
             com.azrael.galleryflow.SyncControl.stop()
             SyncControl.stop()
             val app=context.applicationContext
-            kotlin.concurrent.thread(name="asterion-emergency-stop",isDaemon=true){
-                if(enabled(app))return@thread
+            changes.dispatch(request) stop@{
+                fun superseded()=!changes.active(request)||enabled(app)
+                if(superseded())return@stop
                 runCatching{Scheduler.cancel(app)}
+                if(superseded())return@stop
                 runCatching{XPhotoScheduler.cancel(app)}
+                if(superseded())return@stop
                 runCatching{com.azrael.galleryflow.Scheduler.cancel(app)}
+                if(superseded())return@stop
                 runCatching{com.asterion.videoflow.Scheduling.cancel(app)}
+                if(superseded())return@stop
                 runCatching{
                     app.startService(android.content.Intent(app,NduUploadService::class.java)
                         .setAction(NduUploadService.ACTION_STOP))
@@ -79,6 +95,7 @@ object AppPower {
                     ChapterArchiveService::class.java,
                     NduUploadService::class.java
                 )){
+                    if(superseded())return@stop
                     runCatching{app.stopService(android.content.Intent(app,service))}
                 }
                 if(!enabled(app))runCatching{app.getSystemService(JobScheduler::class.java)?.cancelAll()}

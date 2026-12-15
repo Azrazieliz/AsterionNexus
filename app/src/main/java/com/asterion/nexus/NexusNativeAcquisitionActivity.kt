@@ -41,6 +41,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     }
     override fun onStop(){running?.cancel();super.onStop()}
     override fun onDestroy(){running?.cancel();super.onDestroy()}
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable private fun AcquisitionPane(){
         val scope=rememberCoroutineScope()
         val researchOnly=intent.getBooleanExtra(EXTRA_RESEARCH_ONLY,false)
@@ -347,7 +348,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             if(!screenStarted)return@LaunchedEffect
             while(true){
                 try{
-                    backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
+                    backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.displayRecords(applicationContext)}
                     if(!researchOnly&&!jobsLoaded&&backgroundJobs.isEmpty()&&grant==null&&focusedJob==null)pane="configure"
                     jobsLoaded=true;jobReadError=""
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -495,13 +496,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         }
         val scroll=rememberScrollState()
         LaunchedEffect(pane){scroll.scrollTo(0)}
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 Text("Native work",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
                 TextButton(onClick={finish()}){Text("Done")}
             }
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(selected=pane=="jobs",onClick={pane="jobs"},label={Text("Jobs ("+backgroundJobs.count{!researchOnly||it.optString("kind") in setOf("research","collection")}+")")})
                 if(!researchOnly)FilterChip(selected=pane=="configure",onClick={pane="configure"},label={Text("Configure")})
             }
@@ -523,10 +524,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     }
                 }
                 fun matches(filter:String,job:JSONObject)=NexusNativeJobPresentation.matches(filter,job.optString("state"),
-                    job.optBoolean("unreadable"),job.optString("state")=="boundary"&&observations[job]?.let{
-                        it.opt("reviewReady")==true||NexusNativeResearchContinuation.reviewedAction(it)!=null||
-                            it.optBoolean("constructionQueueRetained")&&it.optString("phase")=="admitted"
-                    }==true)
+                    job.optBoolean("unreadable"),job.optString("state")=="boundary"&&
+                        NexusNativeJobPresentation.followUp(observations[job])!=null)
                 val focus=focusedJob
                 val filtered=visibleJobs.filter{if(focus!=null)it.optString("id")==focus else matches(jobFilter,it)}
                 if(focus!=null){
@@ -535,7 +534,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     TextButton(onClick={focusedJob=null;jobFilter=NexusNativeJobPresentation.ALL;jobLimit=12}){Text("All operations")}
                 }
                 if(researchOnly&&jobsLoaded&&visibleJobs.isEmpty())Text("No retained research investigations.")
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     for(filter in NexusNativeJobPresentation.filters){
                         val count=visibleJobs.count{matches(filter,it)}
                         FilterChip(selected=focus==null&&jobFilter==filter,onClick={focusedJob=null;jobFilter=filter;jobLimit=12},
@@ -550,7 +549,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     selected.map{it.optString("family")}.distinct().size==selected.size
                 val pauseSelected=selected.isNotEmpty()&&selected.size==batchSelection.size&&
                     selected.all{NexusNativeAcquisitionJobs.batchEligible(it,"pause")}
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     TextButton(enabled=!foregroundBusy&&!batchBusy&&resumeSelected,onClick={batchConfirm="resume"}){Text("Resume selected ("+selected.size+")")}
                     TextButton(enabled=!foregroundBusy&&!batchBusy&&pauseSelected,onClick={batchConfirm="pause"}){Text("Pause selected")}
                     if(batchSelection.isNotEmpty())TextButton(enabled=!batchBusy,onClick={batchSelection=emptySet()}){Text("Clear")}
@@ -569,7 +568,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     scope.launch{
                         try{
                             val failures=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.recover(applicationContext)}
-                            backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(applicationContext)}
+                            backgroundJobs=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.displayRecords(applicationContext)}
                             error=failures.joinToString("\n")
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
                         catch(e:Exception){error=e.message?:"Continuation scheduling recovery unavailable"}
@@ -585,7 +584,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                         batchSelection=if(it)batchSelection+id else batchSelection-id
                                     })
                                 Column(Modifier.weight(1f)){
-                                    Text(when(job.optString("kind")){"creator"->"Construction";"research"->"Research";"collection"->"Character construction";"production"->"Production";else->"Acquisition"},style=MaterialTheme.typography.titleMedium)
+                                    Text(NexusNativeJobPresentation.title(job),style=MaterialTheme.typography.titleMedium)
                                     Text(job.optString("targetNamespace").ifBlank{job.getString("namespace")})
                                     job.optString("targetDerivative").takeIf{it.isNotBlank()}?.let{Text(it+" · exact retained target")}
                                     job.optJSONObject("evidenceSummary")?.let{evidence->
@@ -608,7 +607,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                 "Last observation: roster ready for review. Reopen signed state before deciding."
                                 else "Reached the native stage boundary. No new publication or acceptance is implied.")
                             job.optString("error").takeIf{it.isNotBlank()}?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                            if(!job.optBoolean("unreadable")&&!batchBusy)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            if(!job.optBoolean("unreadable")&&!batchBusy)FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                                 if(state in setOf("queued","running","waiting"))
                                     TextButton(enabled=!foregroundBusy,onClick={changeJob{NexusNativeAcquisitionJobs.pause(applicationContext,id)}}){Text("Pause")}
                                 if(state in setOf("paused","blocked","waiting"))
@@ -642,9 +641,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                                             else "Approved subset not yet independently verified")
                                         result.optJSONObject("entryPage")?.optJSONArray("entries")?.let{entries->
                                             for(i in 0 until entries.length()){
-                                                val item=entries.getJSONObject(i)
-                                                val identity=item.getString("identity")
-                                                val itemState=item.getString("status")
+                                                val item=entries.optJSONObject(i)
+                                                val identity=item?.opt("identity") as? String
+                                                val itemState=item?.opt("status") as? String
+                                                if(item==null||identity.isNullOrBlank()||itemState.isNullOrBlank()){
+                                                    Text("Entry "+(i+1)+" is unavailable. Reopen the retained journal.")
+                                                    continue
+                                                }
                                                 if(itemState !in setOf("associated","unchanged","retired")){
                                                     Text(identity+" · "+itemState)
                                                     item.optString("reason").takeIf{it.isNotBlank()&&it!="null"}?.let{Text(it)}

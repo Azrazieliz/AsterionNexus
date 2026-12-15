@@ -25,12 +25,14 @@ class NexusNativeResearchContinuationTest {
             .put("namespace",scope.namespace).put("revision",scope.revision).put("researchObjective",objective.json())
             .put("receipt",NexusNativeResearchContinuation.summary(original))
         assertTrue(NexusResearchReviewNotice.ready(job))
+        assertEquals(job.getString("id"),NexusNativeJobPresentation.shelf(sequenceOf(job)).entries.single().id)
         fun copy()=JSONObject(job.toString())
         for((field,value) in listOf("run" to "different","producerRevision" to "d".repeat(64),
             "producer" to "elsewhere","phase" to "submitted","sequence" to "4","reviewReady" to "true",
             "authoritativeLiveState" to true,"submissionPin" to "c".repeat(64))){
             val other=copy();other.getJSONObject("receipt").put(field,value)
             assertFalse(field,NexusResearchReviewNotice.ready(other))
+            assertEquals(field,0,NexusNativeJobPresentation.shelf(sequenceOf(other)).count)
         }
         assertFalse(NexusResearchReviewNotice.ready(copy().put("state","running")))
         assertFalse(NexusResearchReviewNotice.ready(copy().put("grantPin","f".repeat(64))))

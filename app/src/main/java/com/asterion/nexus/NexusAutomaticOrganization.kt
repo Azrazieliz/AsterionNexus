@@ -135,8 +135,12 @@ object NexusAutomaticOrganization {
         check(settings.edit().putString(key,rows.toString()).commit()){"Organization cursor not saved"}
     }
     fun run(c:Context,account:String,stop:()->Boolean):Cycle=run(c,account,false,stop)
-    @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle=
-        runChecked(c,account,continuation){stop()||Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.enabled(c)}
+    @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
+        val power=com.azrael.pixivdumpsync.AppPower.ticket()
+        return runChecked(c,account,continuation){
+            stop()||Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.current(c,power)
+        }
+    }
     private fun runChecked(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
         if(stop())return Cycle(0,0,0,0,"Organization paused · progress retained")
         var scanned=0;var moved=0;var review=0;var deferred=0

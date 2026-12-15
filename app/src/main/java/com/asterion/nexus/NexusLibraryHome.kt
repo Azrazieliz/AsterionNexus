@@ -245,27 +245,44 @@ internal fun NexusLibraryHome(
         value=if(refresh&&showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
     }
     var nativeWorkUnavailable by remember{mutableStateOf(false)}
-    val nativeWork by produceState(emptyList<org.json.JSONObject>(),activity,refresh,resumeEpoch,showNativeWork){
+    val nativeWork by produceState(NexusNativeJobPresentation.Shelf(),activity,refresh,resumeEpoch,showNativeWork,lifecycle){
         nativeWorkUnavailable=false
-        if(!refresh||!showNativeWork){value=emptyList();return@produceState}
-        val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
-            override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
-        }
-        try{
-            activity.contentResolver.registerContentObserver(NexusNativeAcquisitionJobs.changes(activity),false,observer)
-            updates.trySend(Unit)
-            for(update in updates){
-                try{
-                    value=withContext(Dispatchers.IO){NexusNativeAcquisitionJobs.records(activity).filter{
-                        it.getString("state") in setOf("queued","running","waiting","paused","blocked")
-                    }};nativeWorkUnavailable=false
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){nativeWorkUnavailable=true}
+        value=NexusNativeJobPresentation.Shelf()
+        if(!refresh||!showNativeWork)return@produceState
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
+            val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
+                override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
             }
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){nativeWorkUnavailable=true}
-        finally{updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}}
+            val observing=runCatching{
+                activity.contentResolver.registerContentObserver(NexusNativeAcquisitionJobs.changes(activity),false,observer)
+            }.isSuccess
+            try{
+                while(true){
+                    try{
+                        value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusNativeAcquisitionJobs.homeWork(activity)}
+                        nativeWorkUnavailable=false
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){value=NexusNativeJobPresentation.Shelf();nativeWorkUnavailable=true}
+                    // Coalesce bursts of native checkpoints. A missed or
+                    // denied subscription cannot leave stale jobs forever.
+                    kotlinx.coroutines.withTimeoutOrNull(if(observing)60_000L else 15_000L){updates.receive()}
+                    kotlinx.coroutines.delay(750L)
+                }
+            }finally{
+                updates.close()
+                if(observing)runCatching{activity.contentResolver.unregisterContentObserver(observer)}
+            }
+        }
+    }
+    fun openNativeWork(id:String?=null){
+        homeHandoff.cancel()
+        try{
+            activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java).apply{
+                if(id!=null)putExtra(NexusNativeAcquisitionActivity.EXTRA_FOCUS_JOB,id)
+            })
+        }catch(_:Exception){android.widget.Toast.makeText(activity,"Could not open retained operations.",
+            android.widget.Toast.LENGTH_SHORT).show()}
     }
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
         value=if(!refresh||!showRecommendations)emptyList() else try{
@@ -503,7 +520,7 @@ internal fun NexusLibraryHome(
     val localReady=refresh && (
         reading.isNotEmpty() || watching.isNotEmpty() || cloudHome.isNotEmpty() ||
         recentMedia?.values?.any{it.isNotEmpty()}==true || locations.isNotEmpty() ||
-        creative.isNotEmpty() || nativeWork.isNotEmpty() ||
+        creative.isNotEmpty() || nativeWork.count>0 ||
         ((!showRecent||recentMedia!=null||localMediaFailed)&&!readingState.loading&&!watchingState.loading)
     )
     androidx.compose.runtime.LaunchedEffect(localReady){if(localReady)onLocalHomeReady()}
@@ -879,23 +896,24 @@ internal fun NexusLibraryHome(
         val active=downloadActivity.values.sumOf{it.active.toLong()}
         val queued=downloadActivity.values.sumOf{it.queued.toLong()}
         val paused=downloadActivity.values.sumOf{it.paused.toLong()+it.held}
-        if(nativeWorkUnavailable)item(key="native-work-unavailable"){
-            TextButton(onClick={activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java))}){
+        if(showNativeWork&&refresh&&nativeWorkUnavailable)item(key="native-work-unavailable"){
+            TextButton(onClick={openNativeWork()}){
                 Text("Native work status unavailable — open retained jobs")
             }
         }
-        if(nativeWork.isNotEmpty())item(key="native-work"){
-            Surface(Modifier.fillMaxWidth().clickable{
-                activity.startActivity(android.content.Intent(activity,NexusNativeAcquisitionActivity::class.java))
-            },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
-                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                    Text("Native work",fontWeight=FontWeight.Medium)
-                    nativeWork.take(3).forEach{job->
-                        val phase=job.optJSONObject("receipt")?.optString("phase").orEmpty()
-                        Text(job.getString("kind")+" · "+job.getString("state")+
-                            phase.takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty(),fontSize=12.sp,color=NexusVisual.muted)
+        val operations=nativeWork
+        if(showNativeWork&&refresh&&operations.count>0)item(key="native-work"){
+            Column{
+                HomeShelfHeader("Native work · "+operations.count,"All jobs"){openNativeWork()}
+                operations.entries.forEach{job->
+                    key(job.id){
+                        Column(Modifier.fillMaxWidth().heightIn(min=52.dp)
+                            .clickable(role=Role.Button,onClickLabel="Inspect operation"){openNativeWork(job.id)}
+                            .padding(horizontal=8.dp,vertical=6.dp)){
+                            Text(job.title,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(job.detail,fontSize=12.sp,color=NexusVisual.muted)
+                        }
                     }
-                    Text("Open progress and controls",fontSize=12.sp,color=NexusVisual.silver)
                 }
             }
         }
