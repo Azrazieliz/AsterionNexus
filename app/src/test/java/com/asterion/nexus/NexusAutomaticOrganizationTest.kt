@@ -18,4 +18,16 @@ class NexusAutomaticOrganizationTest {
         assertFalse("show2" in stems)
         assertFalse("unrelated" in stems)
     }
+    @Test fun nonLatinAndLateCompanionsRetainOnlyThisPagesCandidates(){
+        val protection=NexusAutomaticOrganization.Companions(listOf("Épisode 07.mkv","Film.mp4","Song.flac","Song2.flac"))
+        repeat(15000){protection.observe("Unrelated $it.srt")}
+        protection.observe("Ｅ\u0301pisode ０７ [English].ass")
+        protection.observe("Film_en.forced.srt")
+        protection.observe("SONG - lyrics.lrc")
+        assertTrue(protection.protects("Épisode 07.mkv"))
+        assertTrue(protection.protects("Film.mp4"))
+        assertTrue(protection.protects("Song.flac"))
+        assertFalse(protection.protects("Song2.flac"))
+        assertFalse(protection.protects("Unrelated 123.mp4"))
+    }
 }

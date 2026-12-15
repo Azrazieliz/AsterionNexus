@@ -18,19 +18,36 @@ public final class FgCloudRevision {
     public static final class Selection {
         public final String path;
         public final long objectId,size,modified;
+        /** Optional checksum already observed for this exact revision, not an
+         * authorization or a claim that the returned stream has been hashed. */
+        public final String md5;
         public Selection(String path,long objectId,long size,long modified){
-            if(path==null||!path.startsWith("/")||objectId<=0||size<0||modified<=0)
+            this(path,objectId,size,modified,null);
+        }
+        public Selection(String path,long objectId,long size,long modified,String md5){
+            if(path==null||!path.startsWith("/")||objectId<=0||size<0||modified<=0||
+                (md5!=null&&!md5.matches("[0-9a-f]{32}")))
                 throw new IllegalArgumentException("Invalid cloud revision");
             this.path=path;this.objectId=objectId;this.size=size;this.modified=canonicalMillis(modified);
+            this.md5=md5;
         }
         public boolean matches(String actualPath,long actualObject,long actualSize,long actualSeconds){
             return path.equals(actualPath)&&objectId==actualObject&&size==actualSize&&
                 actualSeconds>0&&modified==fromProviderSeconds(actualSeconds);
         }
+        public boolean matchesChecksum(String actual){
+            return md5==null||actual!=null&&md5.equalsIgnoreCase(actual);
+        }
+        private static long integer(org.json.JSONObject details,String name){
+            try{return Long.parseLong(details.optString(name,""));}
+            catch(NumberFormatException malformed){return -1L;}
+        }
         public void requireDetails(org.json.JSONObject details)throws java.io.IOException{
-            if(details.optInt("isdir",-1)!=0||
-                !matches(details.optString("path"),details.optLong("fs_id",-1),
-                    details.optLong("size",-1),details.optLong("server_mtime",-1)))
+            Object checksum=details.opt("md5");
+            if(integer(details,"isdir")!=0||
+                !matches(details.optString("path"),integer(details,"fs_id"),
+                    integer(details,"size"),integer(details,"server_mtime"))||
+                !matchesChecksum(checksum instanceof String?(String)checksum:null))
                 throw new java.io.IOException("Selected cloud original changed or cannot be verified; reopen the folder");
         }
         /** Some CDNs cap an open-ended range. A correctly described prefix
@@ -42,7 +59,7 @@ public final class FgCloudRevision {
             if(offset==0L&&first==0L&&last>=0L&&size>0L&&total==size&&last<size-1L&&
                (declared<0L||declared==last+1L))throw new IncompleteInitialRange();
         }
-        public String suffix(){return size+"~"+objectId+"~"+modified;}
+        public String suffix(){return size+"~"+objectId+"~"+modified+(md5==null?"":"~"+md5);}
     }
 
     /** Legacy documents contain length only. Missing observed version fields
@@ -50,16 +67,18 @@ public final class FgCloudRevision {
     public static Selection parseSelection(String path,String extent){
         String[] parts=extent.split("~",-1);
         if(parts.length==1)return null;
-        if(parts.length!=3)throw new IllegalArgumentException("Invalid cloud revision suffix");
-        return new Selection(path,Long.parseLong(parts[1]),Long.parseLong(parts[0]),Long.parseLong(parts[2]));
+        if(parts.length!=3&&parts.length!=4)throw new IllegalArgumentException("Invalid cloud revision suffix");
+        return new Selection(path,Long.parseLong(parts[1]),Long.parseLong(parts[0]),Long.parseLong(parts[2]),
+            parts.length==4?parts[3]:null);
     }
     public static long parseLength(String extent){
         String[] parts=extent.split("~",-1);
-        if(parts.length!=1&&parts.length!=3)throw new IllegalArgumentException("Invalid cloud extent");
-        if(parts.length==3&&(Long.parseLong(parts[1])<=0||Long.parseLong(parts[2])<=0))
+        if(parts.length!=1&&parts.length!=3&&parts.length!=4)throw new IllegalArgumentException("Invalid cloud extent");
+        if(parts.length>=3&&(Long.parseLong(parts[1])<=0||Long.parseLong(parts[2])<=0||
+            parts.length==4&&!parts[3].matches("[0-9a-f]{32}")))
             throw new IllegalArgumentException("Invalid cloud revision");
         long length=Long.parseLong(parts[0]);
-        if(parts.length==3&&length<0)throw new IllegalArgumentException("Invalid cloud revision length");
+        if(parts.length>=3&&length<0)throw new IllegalArgumentException("Invalid cloud revision length");
         return length;
     }
     public static long fromProviderSeconds(long seconds){

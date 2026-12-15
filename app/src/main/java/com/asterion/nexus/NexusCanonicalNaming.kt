@@ -39,14 +39,52 @@ internal object NexusCanonicalNaming{
             else->name.substringAfterLast('.',"").also{require(it.matches(Regex("[A-Za-z0-9]{1,12}"))){"Original extension unavailable"}}
         }
     }
-    fun candidate(i:Identity,name:String,siblings:List<String>,sameDirectory:Boolean=true):String{
-        val stem=prefix(i);val ext=extension(name)
-        val matching=Regex("^"+Regex.escape(stem)+" ([1-9][0-9]*)\\."+Regex.escape(ext)+"$",RegexOption.IGNORE_CASE)
-        // Do not renumber an already canonical, collision-free filename.
-        if(sameDirectory&&matching.matches(name)&&siblings.count{it.equals(name,true)}==1)return name
-        val next=siblings.mapNotNull{matching.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()}.maxOrNull()?:0
-        check(next<Int.MAX_VALUE){"Canonical sequence exhausted"}
-        return (stem+" "+(next+1)+"."+ext).also{require(it.toByteArray(Charsets.UTF_8).size<=255){"Filename too long"}}
+    /** Reduce the complete destination listing without retaining every name.
+     * An already exhausted or oversized numeric suffix must never wrap to 1. */
+    internal class Numbering(val stem:String,val ext:String,artwork:Boolean=false){
+        private val pattern=Regex("^"+Regex.escape(stem)+
+            (if(artwork)"\\s+(\\d+)" else " ([1-9][0-9]*)")+
+            (if(ext.isEmpty())"" else "\\."+Regex.escape(ext))+"$",RegexOption.IGNORE_CASE)
+        private var highest=0
+        fun accept(name:String){
+            val digits=pattern.matchEntire(name)?.groupValues?.get(1)?:return
+            highest=maxOf(highest,digits.toIntOrNull()?:Int.MAX_VALUE)
+        }
+        fun matches(name:String)=pattern.matches(name)
+        fun next():Int{
+            check(highest<Int.MAX_VALUE){"Canonical sequence exhausted"}
+            return highest+1
+        }
+    }
+    private fun reduce(i:Identity,name:String,sameDirectory:Boolean,scan:((String)->Unit)->Unit):String{
+        val sequence=Numbering(prefix(i),extension(name))
+        var equal=0
+        scan{candidate->
+            sequence.accept(candidate)
+            if(sameDirectory&&candidate.equals(name,true))equal++
+        }
+        if(sameDirectory&&equal==1&&sequence.matches(name))return name
+        return (sequence.stem+" "+sequence.next()+"."+sequence.ext).also{
+            require(it.toByteArray(Charsets.UTF_8).size<=255){"Filename too long"}
+        }
+    }
+    fun candidate(i:Identity,name:String,siblings:List<String>,sameDirectory:Boolean=true):String=
+        reduce(i,name,sameDirectory){accept->siblings.forEach(accept)}
+
+    internal fun cloudCandidate(c:Context,cloud:FgTeraboxClient,remote:NexusCloudOperations.Remote,
+                               folder:String,i:Identity,stop:()->Boolean):String{
+        val same=remote.path.substringBeforeLast('/').ifEmpty{"/"}==folder
+        var sawSource=false
+        return reduce(i,remote.path.substringAfterLast('/'),same){accept->
+            NexusOrganizationListing.walk(c,cloud,remote.account,folder,stop){_,row->
+                if(row.path==remote.path){
+                    check(!row.folder&&row.id==remote.fsId){"Source changed during naming"}
+                    sawSource=true
+                }
+                accept(row.name)
+            }
+            check(!same||sawSource){"Original not found during naming"}
+        }
     }
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_confirmed_media_identity_v1",Context.MODE_PRIVATE)
     private fun record(c:Context,sha:String,i:Identity){
@@ -103,18 +141,7 @@ internal object NexusCanonicalNaming{
         check(remote.bytes==item.length&&NexusCloudIdentity.known(c,uri)==item.sha256){"Cloud identity changed"}
         val folder=remote.path.substringBeforeLast('/').ifEmpty{"/"}
         val cloud=FgTeraboxClient.forScope(c,f.scope)
-        val names=mutableListOf<String>()
-        var complete=false
-        for(page in 1..100){
-            val rows=cloud.listPage(folder,page)
-            for(k in 0 until rows.length()){
-                val row=rows.getJSONObject(k)
-                names.add(row.getString("path").substringAfterLast('/'))
-            }
-            if(rows.length()<FgTeraboxClient.pageSize()){complete=true;break}
-        }
-        check(complete){"Destination listing incomplete"}
-        val desired=candidate(i,remote.path.substringAfterLast('/'),names)
+        val desired=cloudCandidate(c,cloud,remote,folder,i){Thread.currentThread().isInterrupted}
         if(desired==remote.path.substringAfterLast('/'))return desired+" · identity saved"
         val receipt=NexusCloudOperations.move(c,remote,folder,desired,true)
         check(receipt.state=="MOVED"){"Name requires reconciliation: "+receipt.state}

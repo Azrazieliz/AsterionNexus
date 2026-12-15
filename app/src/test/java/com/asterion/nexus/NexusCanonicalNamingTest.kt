@@ -19,4 +19,12 @@ class NexusCanonicalNamingTest{
         val i=NexusCanonicalNaming.Identity("object_model",objectName="Object")
         assertEquals("Object 2.stl",NexusCanonicalNaming.candidate(i,"Object 1.stl",listOf("Object 1.stl"),false))
     }
+    @Test fun completeCounterDoesNotResetOnLongListingsOrOverflow(){
+        val sequence=NexusCanonicalNaming.Numbering("Episode","jpg",true)
+        repeat(23_000){sequence.accept("Episode "+(it+1)+".jpg")}
+        sequence.accept("Episode 80000.mp4")
+        assertEquals(23_001,sequence.next())
+        sequence.accept("EPISODE 999999999999999999.JPG")
+        assertTrue(runCatching{sequence.next()}.isFailure)
+    }
 }

@@ -160,8 +160,12 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         long id;
         try{id=Long.parseLong(objectId);}catch(Exception unknown){id=0;}
         if(id<=0||modified<=0)return uriForAccount(scope,path,size);
-        FgCloudRevision.Selection revision=new FgCloudRevision.Selection(path,id,size,modified);
-        String unversioned=scopedId(scope,path,size);
+        return uriForAccountSelection(scope,new FgCloudRevision.Selection(path,id,size,modified));
+    }
+    /** Carry the retained checksum as well as the object revision into a
+     * deferred reader. The private document ID never contains a CDN link. */
+    public static Uri uriForAccountSelection(String scope,FgCloudRevision.Selection revision){
+        String unversioned=scopedId(scope,revision.path,revision.size);
         return DocumentsContract.buildDocumentUri(AUTHORITY,
             unversioned.substring(0,unversioned.lastIndexOf('.')+1)+revision.suffix());
     }

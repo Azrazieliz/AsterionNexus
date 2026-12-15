@@ -44,33 +44,20 @@ object NexusArtworkOrganization{
         StandaloneRuntime.installNexusCloudArtworkMover{request->route(app,request)}
     }
     internal fun sequence(names:List<String>,prefix:String,extension:String):Int{
-        val suffix=if(extension.isEmpty())"" else "\\."+Regex.escape(extension)
-        val pattern=Regex("^"+Regex.escape(prefix)+"\\s+(\\d+)"+suffix+"$",RegexOption.IGNORE_CASE)
-        val max=names.mapNotNull{pattern.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()}.maxOrNull()?:0
-        check(max<Int.MAX_VALUE){"Artwork filename sequence exhausted"}
-        return max+1
+        val counter=NexusCanonicalNaming.Numbering(prefix,extension,true)
+        names.forEach(counter::accept)
+        return counter.next()
     }
-    private fun children(cloud:FgTeraboxClient,parent:String,stop:()->Boolean):List<Pair<String,Boolean>>{
-        val result=ArrayList<Pair<String,Boolean>>()
-        for(page in 1..100){
-            if(stop())throw InterruptedIOException("Artwork organization paused")
-            val rows=cloud.listPage(parent,page)
-            for(i in 0 until rows.length()){
-                val row=rows.getJSONObject(i)
-                val path=row.getString("path")
-                if(path.substringBeforeLast('/').ifEmpty{"/"}==parent)
-                    result.add(path.substringAfterLast('/') to (row.optInt("isdir",0)==1))
-            }
-            if(rows.length()<FgTeraboxClient.pageSize())return result
-        }
-        throw IOException("Complete destination listing unavailable")
-    }
-    private fun existingFolder(cloud:FgTeraboxClient,parent:String,segment:String,stop:()->Boolean):String?{
+    private fun existingFolder(c:Context,cloud:FgTeraboxClient,scope:String,parent:String,segment:String,stop:()->Boolean):String?{
         require(segment.isNotBlank()&&segment.length<=96&&!segment.contains('/')&&!segment.contains('\\')&&segment!="."&&segment!="..")
-        val matches=children(cloud,parent,stop).filter{it.first.equals(segment,true)}
-        if(matches.size==1&&matches[0].second)return parent+"/"+matches[0].first
-        check(matches.isEmpty()){"Destination folder conflicts with existing content"}
-        return null
+        var found:String?=null
+        NexusOrganizationListing.walk(c,cloud,scope,parent,stop){_,row->
+            if(row.name.equals(segment,true)){
+                check(found==null&&row.folder){"Destination folder conflicts with existing content"}
+                found=row.path
+            }
+        }
+        return found
     }
     private fun shaAndMd5(cloud:FgTeraboxClient,remote:NexusCloudOperations.Remote,stop:()->Boolean):Pair<String,String>{
         val sha=MessageDigest.getInstance("SHA-256");val md5=MessageDigest.getInstance("MD5")
@@ -113,7 +100,7 @@ object NexusArtworkOrganization{
             }
             var target=config.destination
             for((index,segment) in r.folders.withIndex()){
-                val existing=existingFolder(cloud,target,segment,::stop)
+                val existing=existingFolder(c,cloud,selected.scope,target,segment,::stop)
                 if(existing==null){
                     val proposed=r.folders.drop(index).fold(target,NexusCloudOperations::target)
                     return mapOf("ok" to true,"status" to "destination_missing","folder" to proposed,
@@ -139,8 +126,9 @@ object NexusArtworkOrganization{
                 return mapOf("ok" to true,"status" to "already_organized","move_id" to id,"uri" to r.sourceUri,
                     "filename" to name,"sequence" to counter,"folder" to r.folders.joinToString("/"),"source_cleanup_pending" to false)
             }
-            val names=children(cloud,target,::stop).map{it.first}
-            val counter=sequence(names,r.prefix,r.extension)
+            val sequence=NexusCanonicalNaming.Numbering(r.prefix,r.extension,true)
+            NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stop){_,row->sequence.accept(row.name)}
+            val counter=sequence.next()
             val filename=r.prefix+" "+counter+"."+r.extension
             check(filename.length<=255&&filename.toByteArray(Charsets.UTF_8).size<=255){"Canonical filename exceeds provider limit"}
             val targetPath=NexusCloudOperations.target(target,filename)

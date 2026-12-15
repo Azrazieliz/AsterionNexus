@@ -66,16 +66,29 @@ object NexusAutomaticOrganization {
     internal fun standalone(name:String):Boolean{
         return FgRounderSources.classify(name) in sourceKinds
     }
-    private val companionExtensions=setOf("srt","ass","ssa","vtt","sub","idx","nfo","cue","m3u","m3u8","lrc","xmp","json","sup","smi","sami","ttml","dfxp","sbv","usf","chapters")
-    /** Dot-delimited language, hearing-impaired and forced-track qualifiers
-     * need not come from a fixed locale list. Keep the entire ambiguous
-     * group in place for review, never guess which video owns a sidecar. */
-    internal fun companionStems(names:Collection<String>):Set<String> = buildSet {
-        for(name in names){
-            if(name.substringAfterLast('.',"").lowercase(Locale.ROOT) !in companionExtensions)continue
-            val lower=name.lowercase(Locale.ROOT)
-            for(i in lower.indices)if(i>0&&lower[i]=='.')add(lower.substring(0,i))
+    private val companionExtensions=setOf("srt","ass","ssa","vtt","sub","idx","nfo","cue","m3u","m3u8","lrc","xmp","json","sup","smi","sami","ttml","dfxp","sbv","usf","chapters","edl","xml","sfv","md5","sha256","mtl")
+    private fun folded(value:String)=com.openlocal.office.core.FgFilenameSearch.fold(value)
+    private fun candidateStem(name:String)=folded(name).substringBeforeLast('.').trimEnd()
+    /** Language, accessibility and forced-track qualifiers are not limited to
+     * known locale codes. Related tracks need the owner, not a guessed split. */
+    private fun stems(name:String,emit:(String)->Unit){
+        val lower=folded(name)
+        if(lower.substringAfterLast('.',"") !in companionExtensions)return
+        for(i in lower.indices)if(i>0&&lower[i] in "._- [("){
+            val stem=lower.substring(0,i).trimEnd()
+            if(stem.isNotEmpty())emit(stem)
         }
+    }
+    internal fun companionStems(names:Collection<String>):Set<String> = buildSet {
+        for(name in names)stems(name){add(it)}
+    }
+    /** Keep only decisions for this source page even if the associated tracks
+     * occur many thousands of pages later. */
+    internal class Companions(names:Collection<String>){
+        private val watched=names.mapTo(HashSet()){candidateStem(it)}
+        private val blocked=HashSet<String>()
+        fun observe(name:String){stems(name){stem->if(stem in watched)blocked.add(stem)}}
+        fun protects(name:String)=candidateStem(name) in blocked
     }
     // Persist a depth-first traversal, one folder page per scheduled cycle.
     // The parent is retained until its children finish; no giant in-memory
@@ -134,40 +147,48 @@ object NexusAutomaticOrganization {
                 val folder=frame.folder
                 val page=frame.page
                 try{
+                    fun canProceed()=!stop()&&!Thread.currentThread().isInterrupted&&settings.getBoolean(base+":enabled",false)
+                    val epoch=client.directoryObservationEpoch(account,folder)
                     val rows=client.listPage(folder,page)
+                    check(rows.length()<=FgTeraboxClient.pageSize()&&client.directoryObservationEpoch(account,folder)==epoch){
+                        "Source folder changed during listing"
+                    }
+                    val entries=List(rows.length()){NexusOrganizationListing.child(folder,rows.getJSONObject(it))}
+                    check(entries.distinctBy{it.id}.size==entries.size&&entries.distinctBy{it.path}.size==entries.size){
+                        "Repeated source entry"
+                    }
                     var changed=false
                     var completed=true
-                    // A partial page cannot prove that a companion subtitle,
-                    // cue or manifest does not exist on another page. Inspect
-                    // all direct siblings within a bounded snapshot before
-                    // routing sidecar-sensitive media; otherwise leave them.
-                    val names=mutableSetOf<String>()
-                    var listingValid=true
-                    var completeSiblings=false
-                    if(!frame.filesDone)for(p in 1..10){
-                        if(stop()){completed=false;break}
-                        val list=if(p==page)rows else client.listPage(folder,p)
-                        for(k in 0 until list.length()){
-                            val candidate=list.optJSONObject(k)?.optString("path").orEmpty()
-                            val filename=candidate.substringAfterLast('/')
-                            if(candidate.substringBeforeLast('/').ifEmpty{"/"}!=folder||
-                                filename.isBlank()||!names.add(filename))listingValid=false
+                    val sidecars=Companions(entries.map{it.name})
+                    if(!frame.filesDone&&entries.any{!it.folder}){
+                        if(page==1&&entries.size<FgTeraboxClient.pageSize()){
+                            entries.forEach{sidecars.observe(it.name)}
+                        }else{
+                            var observed=0
+                            NexusOrganizationListing.walk(c,client,account,folder,{!canProceed()}){p,row->
+                                sidecars.observe(row.name)
+                                if(p==page){
+                                    val expected=entries.getOrNull(observed++)
+                                    check(expected!=null&&row.id==expected.id&&row.path==expected.path&&row.folder==expected.folder){
+                                        "Source page changed during companion checks"
+                                    }
+                                }
+                            }
+                            check(observed==entries.size){"Source page incomplete"}
                         }
-                        if(list.length()<FgTeraboxClient.pageSize()){completeSiblings=listingValid;break}
                     }
-                    val sidecarStems=companionStems(names)
-                    fun canProceed()=!stop()&&!Thread.currentThread().isInterrupted&&settings.getBoolean(base+":enabled",false)
-                    if(!frame.filesDone)for(i in 0 until rows.length()){
-                        if(stop()||!settings.getBoolean(base+":enabled",false)||moved>=12){completed=false;break}
-                        val item=rows.optJSONObject(i)?:continue
-                        if(item.optInt("isdir",0)!=0)continue
-                        val path=item.optString("path")
-                        if(path.substringBeforeLast('/')!=folder)continue
+                    check(client.directoryObservationEpoch(account,folder)==epoch){"Source folder changed during companion checks"}
+                    var admittedEpoch=epoch
+                    if(!frame.filesDone)for(entry in entries){
+                        if(!canProceed()||moved>=12){completed=false;break}
+                        if(entry.folder)continue
+                        val item=entry.raw
+                        val path=entry.path
                         scanned++
-                        val name=path.substringAfterLast('/')
+                        val name=entry.name
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
-                        val fsId=item.optLong("fs_id",0)
+                        val fsId=entry.id
                         val bytes=item.optLong("size",-1)
                         fun needsReview(reason:String,folder:String=""){
                             review++
@@ -184,15 +205,11 @@ object NexusAutomaticOrganization {
                         if(route==null||route.source!=id){
                             needsReview("No established destination");continue
                         }
-                        if((folder!=root&&ext !in independentContainers)||
-                            name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){
+                        if((folder!=root&&ext !in independentContainers)||sidecars.protects(name)){
                             needsReview("Related files or package structure need verification",route.destination);continue
                         }
                         if(kind !in sourceKinds&&!identityAsset){
                             needsReview("File type or dependency classification unresolved",route.destination);continue
-                        }
-                        if((!completeSiblings||name !in names)&&ext !in independentContainers){
-                            needsReview("Complete related-file listing unavailable",route.destination);continue
                         }
                         try{
                             val current=NexusCloudOperations.inspect(c,account,path)
@@ -219,25 +236,20 @@ object NexusAutomaticOrganization {
                                     needsReview("Canonical identity needs confirmation",route.destination);continue
                                 }
                                 NexusCanonicalNaming.independentlyNamed(c,uri,name,identity)
-                                val siblings=mutableListOf<String>()
-                                var complete=false
-                                for(p in 1..100){
-                                    if(stop())break
-                                    val entries=client.listPage(route.destination,p)
-                                    for(k in 0 until entries.length())siblings.add(entries.getJSONObject(k).getString("path").substringAfterLast('/'))
-                                    if(entries.length()<FgTeraboxClient.pageSize()){complete=true;break}
-                                }
-                                if(!complete){needsReview("Destination naming sequence unavailable",route.destination);continue}
-                                outputName=NexusCanonicalNaming.candidate(identity,name,siblings,false)
+                                outputName=NexusCanonicalNaming.cloudCandidate(c,client,current,route.destination,identity){!canProceed()}
                             }
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
-                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::canProceed)
+                            fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
+                                sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
+                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}
                             blocked.add(current.fsId)
                             if(receipt.state=="MOVED"){
                                 registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
+                                admittedEpoch=client.directoryObservationEpoch(account,folder)
                             }else{
                                 needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)
+                                completed=false;break
                             }
                         }catch(e:Exception){
                             if(!canProceed()){completed=false;break}
@@ -249,7 +261,13 @@ object NexusAutomaticOrganization {
                     // after successful moves; otherwise advance bounded pages.
                     var passDone=false
                     if(!recursive){
-                        val next=when{changed->1;!completed->page;rows.length()<FgTeraboxClient.pageSize()->1;else->if(page==100000)1 else page+1}
+                        val next=when{
+                            changed->1
+                            !completed->page
+                            rows.length()<FgTeraboxClient.pageSize()->1
+                            page==100000->error("Source listing incomplete")
+                            else->page+1
+                        }
                         passDone=!changed&&completed&&next==1
                         check(settings.edit().putInt(base+":page",next).putBoolean(base+":pass_done",passDone).commit())
                     }else{
@@ -266,7 +284,8 @@ object NexusAutomaticOrganization {
                                 if(child!=null){
                                     frame.afterChild=child
                                     stack.add(Frame(child))
-                                }else if(rows.length()>=FgTeraboxClient.pageSize()&&frame.page<100000){
+                                }else if(rows.length()>=FgTeraboxClient.pageSize()){
+                                    check(frame.page<100000){"Source listing incomplete"}
                                     frame.page++;frame.afterChild="";frame.filesDone=false
                                 }else{
                                     stack.removeAt(stack.lastIndex)

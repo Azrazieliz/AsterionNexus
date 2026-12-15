@@ -59,11 +59,11 @@ object NexusCloudRetention{
             client.requireScope(remote.account)
             val bound=pin.bind(remote.account,remote.path,remote.length,requested,row)
             bound.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
-            return bound.revision
+            val observed=bound.revision
+            return FgCloudRevision.Selection(observed.path,observed.objectId,observed.size,observed.modified,bound.md5)
         }
         val revision=confirm()
-        fun uri():Uri=FgTeraboxDocumentsProvider.uriForAccountVersion(remote.account,remote.path,
-            revision.size,revision.objectId.toString(),revision.modified)
+        fun uri():Uri=FgTeraboxDocumentsProvider.uriForAccountSelection(remote.account,revision)
         fun checkPrefix(){
             val count=minOf(4096L,revision.size).toInt()
             check(client.readRange(remote.path,0,count,revision.size,revision).size==count){
