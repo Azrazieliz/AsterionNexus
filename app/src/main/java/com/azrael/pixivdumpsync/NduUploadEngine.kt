@@ -26,7 +26,22 @@ object NduUploadEngine {
         }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred ("+it.javaClass.simpleName+")") }
     }
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
-                      val connectionError:String?=null,val continuation:Boolean=false)
+                      val connectionError:String?=null,val continuation:Boolean=false,
+                      val nextDueAt:Long?=null){
+        /** Continue a productive batch promptly. Empty, interrupted or
+         * failing batches do not enter a tight wake loop. */
+        internal fun followUpMs(now:Long=System.currentTimeMillis()):Long?{
+            val due=nextDueAt?.let{at->
+                if(at<=now&&uploaded>0)1_000L else (at.coerceAtLeast(now)-now).coerceAtLeast(30_000L)
+            }
+            return when{
+                continuation->minOf(due?:30_000L,30_000L)
+                due!=null->due
+                pending>0->120_000L
+                else->null
+            }
+        }
+    }
 
     fun drain(context:Context, maximum:Int, durationMs:Long,
               stop:()->Boolean={false}, report:(String)->Unit={},
@@ -165,7 +180,7 @@ object NduUploadEngine {
                 }
             }
             val clients=mutableMapOf<String,NduTeraboxClient>()
-            val failedAccounts=mutableSetOf<String>()
+            val failedAccounts=mutableMapOf<String,Long>()
             while(attempted<maximum&&!cancelled()&&!expired()){
                 var advanced=false
                 for(account in accounts){
@@ -277,12 +292,14 @@ object NduUploadEngine {
                         val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
                         queue.failed(job,reason,throttle?:0L)
                         if(throttle!=null||!clients.containsKey(account.scope)||NexusPublicationIssue.needsReconnect(reason))
-                            failedAccounts.add(account.scope)
+                            failedAccounts[account.scope]=throttle?:System.currentTimeMillis()+120_000L
                     }
                 }
                 if(!advanced)break
             }
             val registry=com.asterion.nexus.NexusRegistry(context)
+            var nextDueAt:Long?=null
+            fun reconsiderAt(time:Long){nextDueAt=minOf(time,nextDueAt?:time)}
             for(account in accounts){
                 if(cancelled()||expired()){continuation=true;break}
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
@@ -322,14 +339,18 @@ object NduUploadEngine {
                         val notice="TeraBox verified; temporary cleanup pending"
                         error=notice
                         registry.cleanupFailed(location,NexusPublicationIssue.storable(failure.message.orEmpty()))
+                        reconsiderAt(registry.cleanupRetryAt(location.sha256))
                         report(notice)
                     }
                 }
                 if(interrupted||page.size>32)continuation=true else queue.finish(sweep)
             }
-            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly,oneOff)+
-                (if(oneOff==0L)registry.cleanupOutstanding(it.browserScope) else 0)}
-            return Result(uploaded,attempted,pending,error,continuation)
+            val pending=accounts.sumOf{account->
+                val waiting=queue.waitingScoped(account.scope,nexusOnly,oneOff)
+                waiting.dueAt?.let{at->reconsiderAt(maxOf(at,failedAccounts[account.scope]?:0L))}
+                waiting.count+(if(oneOff==0L)registry.cleanupOutstanding(account.browserScope) else 0)
+            }
+            return Result(uploaded,attempted,pending,error,continuation,nextDueAt)
         }
         }
         }

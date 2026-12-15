@@ -24,6 +24,7 @@ internal object AcquisitionRecoverySimulation {
         var battery:Intent?=null
         override fun getApplicationContext():Context=this
         override fun getFilesDir():File=File(root,"files").also{check(it.isDirectory||it.mkdirs())}
+        override fun getNoBackupFilesDir():File=File(root,"private").also{check(it.isDirectory||it.mkdirs())}
         override fun getDatabasePath(name:String):File=File(root,name)
         override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase=
             SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name),factory)
@@ -223,12 +224,15 @@ internal object AcquisitionRecoverySimulation {
             check(permitted.name==name&&permitted.category=="phone-upload"&&permitted.destinationFolderId==40L)
             check(queue.nextBatchScoped(other,10,true,epoch).isEmpty())
             check(queue.pendingScoped(scope,true,epoch)==1&&queue.pendingScoped(scope,true)==2)
+            check(queue.waitingScoped(scope,true,epoch).dueAt==0L)
+            check(queue.waitingScoped(other,true,epoch).dueAt==null)
             fun shown()=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))
             val first=shown()
             val siblingBefore=checkNotNull(queue.phonePublication(uri.toString(),scope,name,41L))
             val position=queue.transferPositions(listOf(first,siblingBefore))
             check(position.keys==setOf(first.ledgerId)&&position.getValue(first.ledgerId).bytes==3L)
             check(first.oneOffEpoch==epoch&&queue.command(first,NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.waitingScoped(scope,true,epoch).dueAt==null)
             check(!queue.observeTransfer(permitted,epoch,NduCloudQueue.TransferPhase.FINAL,7L,7L))
             check(queue.transferPositions(listOf(first)).isEmpty())
             check(queue.transferPositions(listOf(shown()))==position)
@@ -245,6 +249,7 @@ internal object AcquisitionRecoverySimulation {
                 .putLong("publication-epoch",epoch+1).remove("confirmed-phone-wake").commit())
             check(!NduSettings.allowsPass(context,epoch))
             check(queue.nextBatchScoped(scope,10,true,epoch+1).isEmpty())
+            check(queue.waitingScoped(scope,true,epoch+1).dueAt==null)
             check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty()&&!queue.isRunnable(restarted))
             // Turning automatic saving back on revives ordinary obligations,
             // never a revoked direct upload, even one with the same SHA.
@@ -360,6 +365,23 @@ internal object AcquisitionRecoverySimulation {
             check(failed.seen==com.asterion.videoflow.DirectTransferIndex.Seen(40L,90L,"Page 2 of 7"))
             check(!failed.receiving&&failed.received==-1L)
             check(index.retainedPage("DONE",null).rows.all{it.publication==null})
+            val controls=com.asterion.videoflow.DirectTransferControl
+            val candidates=List(38){n->
+                val id=UUID.randomUUID()
+                index.offer(id,id,100L+n,"Power fixture $n",null,publication=false)
+                if(n!=0)controls.retain(context,id,id,"neutral")
+                index.writableDatabase.execSQL("UPDATE attempts SET listed=1,phase='QUEUED' WHERE job=?",arrayOf(id.toString()))
+                id
+            }
+            controls.pause(context,candidates[1])
+            controls.markSourceWait(context,candidates[2],true)
+            index.offer(UUID.randomUUID(),candidates[3],500L,"Unconfirmed successor",candidates[3])
+            val observed=mutableListOf<UUID>()
+            index.wakeCandidates({true}){observed+=it.id}
+            check(observed==candidates.drop(4))
+            var switchedOff=false
+            index.wakeCandidates({!switchedOff}){check(!switchedOff);switchedOff=true}
+            check(switchedOff)
         }
     }
     private fun missingVideoEvidence(context:IsolatedContext){

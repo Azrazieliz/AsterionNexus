@@ -143,6 +143,31 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     }
     fun pending(root:UUID)=DatabaseUtils.longForQuery(readableDatabase,
         "SELECT COUNT(*) FROM attempts WHERE root=? AND listed=0",arrayOf(root.toString()))!=0L
+
+    /** Bounded candidate reads only. The caller must consult WorkManager
+     * and current grants; this projection is not a scheduling authority. */
+    internal fun wakeCandidates(allowed:()->Boolean,visit:(Record)->Unit){
+        val tail=DatabaseUtils.longForQuery(readableDatabase,"SELECT COALESCE(MAX(seq),0) FROM attempts",null)
+        var after=0L
+        while(after<tail&&allowed()){
+            val page=readableDatabase.rawQuery("""SELECT $columns,seq FROM attempts a
+                WHERE listed=1 AND finished=0 AND phase IN ('ACTIVE','QUEUED') AND seq>? AND seq<=?
+                AND NOT EXISTS (SELECT 1 FROM attempts b WHERE b.root=a.root AND b.listed=0)
+                ORDER BY seq LIMIT 32""",arrayOf(after.toString(),tail.toString())).use{c->
+                buildList{while(c.moveToNext()){
+                    after=c.getLong(c.columnCount-1)
+                    add(row(c))
+                }}
+            }
+            if(page.isEmpty())return
+            for(item in page){
+                if(!allowed())return
+                if(item.canPause&&!DirectTransferControl.hidden(app,item.root)&&
+                    !DirectTransferControl.stopped(app,item.id)&&!DirectTransferControl.waitingForSource(app,item.id))
+                    visit(item)
+            }
+        }
+    }
     fun exact(job:UUID):Record?=readableDatabase.rawQuery(
         "SELECT $columns FROM attempts WHERE job=? AND listed=1",arrayOf(job.toString())).use{
         if(it.moveToFirst())row(it).takeUnless{r->DirectTransferControl.hidden(app,r.root)}else null

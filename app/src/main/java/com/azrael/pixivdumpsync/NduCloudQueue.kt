@@ -762,11 +762,16 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(scope,category))
     }
-    internal fun pendingScoped(scope:String,nexusOnly:Boolean,oneOff:Long=0L):Int=readableDatabase.rawQuery(
-        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+phoneFilter(oneOff)+
+    internal data class Waiting(val count:Int,val dueAt:Long?)
+    /** A single aggregate, using the same scope and persisted eligibility as
+     * nextBatchScoped. Neither a pause nor a revoked sibling warrants a wake. */
+    internal fun waitingScoped(scope:String,nexusOnly:Boolean,oneOff:Long=0L):Waiting=readableDatabase.rawQuery(
+        "SELECT COUNT(*),MIN(CASE WHEN provider_hold>retry_after THEN provider_hold ELSE retry_after END) "+
+            "FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+phoneFilter(oneOff)+
             if(nexusOnly)" AND content_uri LIKE ?" else "",
         if(nexusOnly)arrayOf(scope,"content://"+app.packageName+".library/original/%") else arrayOf(scope)
-    ).use{if(it.moveToFirst())it.getInt(0)else 0}
+    ).use{check(it.moveToFirst());Waiting(it.getInt(0),if(it.isNull(1))null else it.getLong(1))}
+    internal fun pendingScoped(scope:String,nexusOnly:Boolean,oneOff:Long=0L):Int=waitingScoped(scope,nexusOnly,oneOff).count
     internal fun pendingNexus(scope:String):Int=pendingScoped(scope,true)
 
     internal fun relocateVerified(scope:String,fsId:Long,oldPath:String,newPath:String,size:Long){

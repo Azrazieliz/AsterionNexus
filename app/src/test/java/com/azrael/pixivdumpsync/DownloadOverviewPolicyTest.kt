@@ -5,6 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadOverviewPolicyTest {
+    @Test fun uploadWakeRespectsLongProviderHoldsWithoutDelayingAProductiveBatch(){
+        val now=1_000_000L
+        val waiting=NduUploadEngine.Result(0,1,1,nextDueAt=now+900_000L)
+        assertTrue(waiting.followUpMs(now)==900_000L)
+        val due=waiting.copy(nextDueAt=0L)
+        assertTrue(due.followUpMs(now)==30_000L)
+        assertTrue(due.copy(uploaded=1).followUpMs(now)==1_000L)
+        assertTrue(due.copy(pending=0,nextDueAt=null).followUpMs(now)==null)
+        assertTrue(waiting.copy(continuation=true).followUpMs(now)==30_000L)
+    }
+
     @Test fun activeReadbackKeepsItsWakeAndAnOldCallbackCannotRetireTheNext(){
         val wakes=SavingWakeOrder()
         val first=checkNotNull(wakes.start(9322,0L))

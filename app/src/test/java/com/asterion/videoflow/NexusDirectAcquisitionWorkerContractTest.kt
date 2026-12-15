@@ -50,6 +50,20 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.RUNNING,"opaque","opaque"))
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.SUCCEEDED,"opaque","opaque"))
     }
+    @Test fun powerOnCannotBorrowAnotherAttemptOrAlterTheSealedInput(){
+        val job=UUID.randomUUID()
+        val root=UUID.randomUUID()
+        val sealed="opaquePRIVATE"
+        fun tag(id:UUID,owner:UUID,stamp:Long,cipher:String)=
+            NexusDirectAcquisitionWorker.inputTag(id,owner,stamp,cipher)
+        val expected=tag(job,root,13L,sealed)
+        assertEquals(expected,tag(job,root,13L,sealed))
+        assertFalse(expected.contains(sealed))
+        assertNotEquals(expected,tag(root,root,13L,sealed))
+        assertNotEquals(expected,tag(job,job,13L,sealed))
+        assertNotEquals(expected,tag(job,root,14L,sealed))
+        assertNotEquals(expected,tag(job,root,13L,sealed+"changed"))
+    }
     @Test fun providerAndLocalInterruptionsUseSeparatePrivateRemedies(){
         val secret="https://publisher.example/secret?token=PRIVATE"
         fun safe(e:Exception)=NexusDirectAcquisitionWorker.safeFailure(e)

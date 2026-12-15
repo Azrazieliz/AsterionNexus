@@ -79,7 +79,7 @@ object NduCloudScheduler {
         return wakes.start(id,System.currentTimeMillis()+1_000L)
     }
     @Synchronized internal fun finish(ctx:Context,lease:SavingWakeOrder.Lease,nextDelay:Long?):Boolean{
-        val due=wakes.finish(lease,nextDelay?.let{System.currentTimeMillis()+it.coerceIn(30_000L,60L*60_000L)})
+        val due=wakes.finish(lease,nextDelay?.let{System.currentTimeMillis()+it.coerceIn(1_000L,60L*60_000L)})
         return due==null||!allowed(ctx)||schedule(ctx,due,lease.id)
     }
     @Synchronized internal fun retire(lease:SavingWakeOrder.Lease)=wakes.retire(lease)
@@ -128,13 +128,12 @@ class NduCloudJobService : JobService() {
                 if(oneOff==0L&&!stopped())try{
                     TeraBoxRemoteQueue(this).use{queue->
                         queue.drain(this,24,::stopped)
-                        if(!stopped())queue.nextDueDelayMs()?.let(::sooner)
+                        if(!stopped())queue.nextDueDelayMs()?.let{sooner(it.coerceAtLeast(30_000L))}
                     }
                 }catch(_:Exception){if(!stopped())sooner(120_000L)}
                 if(!stopped()&&NduSettings.uploadAccounts(this).isNotEmpty()){
                     val staged=NduUploadEngine.drain(this,8,8*60_000L,stop=::stopped,scopedAll=true,oneOff=oneOff)
-                    if(staged.continuation)sooner(30_000L)
-                    else if(staged.pending>0)sooner(120_000L)
+                    if(!stopped())staged.followUpMs()?.let(::sooner)
                     if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
                     if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
                 }

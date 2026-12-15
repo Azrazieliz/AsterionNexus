@@ -23,6 +23,7 @@ import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.CrossSourceDedup
 import com.azrael.pixivdumpsync.CreatorTransferGrant
+import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.galleryflow.CreatorAttachment
 import com.azrael.galleryflow.SelectedPageTransfer
 import java.net.URI
@@ -200,6 +201,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
         private const val ROOT="nexus-direct-root:"
+        private const val INPUT="nexus-direct-bound:"
         internal fun transferProgress(received:Long,expected:Long?,receiving:Boolean,unit:String?=null):Data =
             Data.Builder().putBoolean("receiving",receiving).apply {
                 unit?.let{putString("selectionUnit",it)}
@@ -424,15 +426,75 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     NexusDirectAcquisition.releasePartial(context,origin(root,value),value)
             }
         }
-        @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
-                                          publication:Boolean,previousOrder:Long=0L,previous:UUID?=null):UUID{
-            val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
-            val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
+        internal fun inputTag(job:UUID,root:UUID,stamp:Long,sealed:String)=
+            INPUT+DirectRangeJournal.digest("direct/1\n$job\n$root\n$stamp\n$sealed")
+        private fun buildDirect(address:String,sealed:String,job:UUID,root:UUID,stamp:Long)=
+            OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
                 .setInputData(workDataOf("sealedAddress" to sealed,"originalJob" to root.toString()))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .addTag(TAG).addTag(NAME+title(address)).addTag(TIME+stamp)
-                .addTag(ROOT+root)
+                .addTag(ROOT+root).addTag(inputTag(job,root,stamp,sealed))
                 .keepResultsForAtLeast(30,TimeUnit.DAYS).build()
+
+        /** The emergency stop cancels OS jobs, including Android's wake
+         * for still-enqueued WorkManager rows. On deliberate power-on,
+         * renew the identical request in place. Never enqueue a replacement,
+         * unpause a row, or infer a legacy request from its display name. */
+        internal fun restoreQueuedAfterPowerOn(context:Context){
+            val app=context.applicationContext
+            fun enabled()=!Thread.currentThread().isInterrupted&&com.azrael.pixivdumpsync.AppPower.enabled(app)
+            val work=WorkManager.getInstance(app)
+            DirectTransferIndex(app).use{index->
+                index.wakeCandidates(::enabled){row->
+                    try{
+                        val job=row.id
+                        val root=row.root
+                        fun allowed()=enabled()&&!DirectTransferControl.hidden(app,root)&&
+                            !DirectTransferControl.stopped(app,job)&&!DirectTransferControl.waitingForSource(app,job)
+                        if(!allowed())return@wakeCandidates
+                        val attempts=attemptsFor(app,root)
+                        if(attempts.firstOrNull()?.id!=job)return@wakeCandidates
+                        val current=attempts.singleOrNull{!it.state.isFinished}?:return@wakeCandidates
+                        if(current.id!=job||current.state!=WorkInfo.State.ENQUEUED||TAG !in current.tags||
+                            current.tags.singleOrNull{it.startsWith(ROOT)}!=ROOT+root||
+                            order(current)!=row.stamp||title(current)!=row.name)return@wakeCandidates
+                        val sealed=DirectTransferControl.read(app,job,root)
+                        if(current.tags.singleOrNull{it.startsWith(INPUT)}!=inputTag(job,root,row.stamp,sealed))
+                            return@wakeCandidates
+                        val encoded=DirectRetryVault.reveal(sealed)
+                        val plan=DirectSubmission.decode(root,encoded)
+                        if(plan.encode()!=encoded||title(plan.address)!=row.name)return@wakeCandidates
+                        val selected=SelectedPageTransfer.parse(plan.address)
+                        if(selected==null&&NexusDirectAcquisition.admissionProblem(plan.address)!=null)return@wakeCandidates
+                        val destination=selected?.account?:plan.destination
+                        if(row.publication!=(destination!=null))return@wakeCandidates
+                        if(destination!=null){
+                            val account=NduSettings.uploadAccounts(app).singleOrNull{it.scope==destination}?:return@wakeCandidates
+                            if(!NduSettings.enabled(app)||!NduSettings.cloudOnly(app)||
+                                !NduSettings.stillAuthorized(app,account))return@wakeCandidates
+                        }
+                        selected?.creator?.let{entry->
+                            val claim=CrossSourceDedup(app).use{it.claim(selected.address)}
+                            if(claim==null||claim.worker!=root||claim.state!="active")return@wakeCandidates
+                            if(VideoDb(app).use{CreatorTransferGrant.state(it,entry.grant,entry.creator)}!=
+                                CreatorTransferGrant.State.ACTIVE)return@wakeCandidates
+                        }
+                        if(!allowed()||index.pending(root)||index.exact(job)?.finished!=false)return@wakeCandidates
+                        // updateWork cannot revive cancelled or finished work;
+                        // a racing active run is not stopped or replaced.
+                        val updated=work.updateWork(buildDirect(plan.address,sealed,job,root,row.stamp))
+                            .get(8,TimeUnit.SECONDS)
+                        if(updated!=WorkManager.UpdateResult.NOT_APPLIED)index.changed(job)
+                    }catch(_:InterruptedException){Thread.currentThread().interrupt()}
+                    catch(_:Exception){/* Leave the original request intact. No retry grant was created. */}
+                }
+            }
+        }
+
+        @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
+                                          publication:Boolean,previousOrder:Long=0L,previous:UUID?=null):UUID{
+            val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
+            val request=buildDirect(address,sealed,job,root,stamp)
             val work=WorkManager.getInstance(context)
             DirectTransferControl.retain(context,job,root,sealed)
             try{
