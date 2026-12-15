@@ -391,7 +391,8 @@ internal object NexusSealedCases {
      * one of the study examples supplied to File Creator. */
     fun compositions(c:Context,pin:NexusPrivateReviewSource.Binding,text:String,files:List<Uri>,signal:CancellationSignal,
                      chosen:Map<String,String>?):JSONArray{
-        require(pin.profile=="E09"&&p.utf8(text).size<=MIB)
+        require(pin.profile=="E09")
+        NexusReviewIntake.admit(text,signal)
         val byName=mutableMapOf<String,Uri>()
         for(uri in files){
             signal.throwIfCanceled()
@@ -449,7 +450,7 @@ internal object NexusSealedCases {
 
     fun originals(c: Context, profile: String, text: String, files: List<Uri>, signal: CancellationSignal, whole: Boolean = false,
                   chosen:Map<String,String>?=null,observationMaximum:Long?=null,vocalRate:Int?=null): JSONArray {
-        require(p.utf8(text).size <= MIB)
+        NexusReviewIntake.admit(text,signal)
         val filesByName = mutableMapOf<String, Uri>()
         val canvas = whole && profile in setOf("E01","E02")
         val needsMedia = profile in withMedia || (whole && profile in setOf("E03","E04"))

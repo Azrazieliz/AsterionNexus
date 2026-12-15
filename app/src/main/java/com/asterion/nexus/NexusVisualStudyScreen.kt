@@ -85,6 +85,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
                 label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
             else if(type!="K01")Text("Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair.")
+            if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
             else TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             for(row in available.filter{it.getString("profile")==type}){
@@ -301,6 +302,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         Text("${bank.getJSONArray("nearDuplicates").length()} redundant observations · ${bank.getJSONArray("conflicts").length()} conflicting groups")
                         Text(if(bank.optBoolean("rejectedOnPreservation"))"Regional correction withheld after comparison" else
                             "${bank.getInt("supported")} supported detail relationships")
+                        bank.optJSONObject("illumination")?.let{light->
+                            key(visible?.optString("sha256")){IlluminationComparison(type,light)}
+                        }
                         bank.optJSONObject("induction")?.let{program->
                             Text("Conditional detail · "+program.getString("decision"))
                             program.optJSONArray("selection")?.let{items->
@@ -693,5 +697,51 @@ private fun MeshOrder(items:List<Uri>,retained:Int,enabled:Boolean,artist:Boolea
     if(items.size>8)Row{
         TextButton(enabled=start>0,onClick={offset=start-8}){Text("Previous files")}
         TextButton(enabled=end<items.size,onClick={offset=end}){Text("Next files")}
+    }
+}
+
+@Composable
+private fun IlluminationComparison(type:String,light:JSONObject){
+    fun family(terms:Int)=when(terms){
+        1->"light and dark"
+        4->if(type=="K03")"direction and opposing regions" else "shade and texture"
+        6->if(type=="K03")"direction and local contrast" else "texture under changing light"
+        else->"no active adjustment"
+    }
+    val status=when(light.optString("decision")){
+        "updated"->"Selected: "+family(light.optInt("terms"))
+        "retained"->"Kept the earlier response: "+family(light.optInt("terms"))
+        "withheld"->"No response improved both comparisons enough. No extra tint applied."
+        else->"Not enough complete views yet. Four teach this relationship and two check it."
+    }
+    Text(if(type=="K03")"Theme · light across the scene" else "Art Style · light and surface colour",
+        style=MaterialTheme.typography.titleSmall)
+    Text(status)
+    val count=light.optInt("groups")
+    val incomplete=light.optInt("incomplete")
+    Text("$count teaching views"+if(incomplete==0)"" else " · $incomplete without full regional coverage")
+    val alternatives=light.optJSONArray("alternatives")?:return
+    if(alternatives.length()==0)return
+    var details by remember{mutableStateOf(false)}
+    TextButton(onClick={details=!details}){Text(if(details)"Hide light comparisons" else "Compare responses")}
+    if(!details)return
+    Text("Squared colour error across 16 regions, lower is better. Each view checks the response against no tint, the same tint layout on every work and your earlier response. This checks one relationship, not independent quality.")
+    for(i in 0 until alternatives.length()){
+        val row=alternatives.getJSONObject(i)
+        Text(family(row.getInt("terms")).replaceFirstChar{it.uppercase()}+
+            if(row.optBoolean("admissible"))" · eligible" else " · withheld",
+            style=MaterialTheme.typography.labelLarge)
+        val controls=row.getJSONArray("observations")
+        for(j in 0 until controls.length()){
+            val observation=controls.getJSONObject(j)
+            fun error(name:String):Double{
+                val pair=observation.getJSONArray(name)
+                return pair.getDouble(0)+pair.getDouble(1)
+            }
+            Text("View "+observation.getString("source").take(10)+
+                " · "+observation.getInt("supportedCells")+" of 16 regions in range")
+            Text(String.format("No tint %.6f · fixed %.6f\nEarlier %.6f · proposed %.6f",
+                error("neutral"),error("fixedLayout"),error("prior"),error("candidate")))
+        }
     }
 }

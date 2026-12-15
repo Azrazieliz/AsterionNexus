@@ -24,8 +24,11 @@ import java.security.MessageDigest
  * encrypted preparation restores only completed labels and fingerprints. */
 internal class NexusReviewDraft : ViewModel(){
     data class Source(val name:String,val uri:Uri,val sha:String)
-    data class Case(val mode:String,val answers:Map<String,String>,val sources:Map<String,Source>,val row:String)
-    data class Submission(val text:String,val files:List<Uri>,val digests:Map<String,String>)
+    data class Case(val mode:String,val answers:Map<String,String>,val sources:Map<String,Source>,val row:String){
+        val bytes=NexusReviewIntake.bytes(row)
+        val columns=row.count{it=='\t'}.toLong()
+    }
+    data class Submission(val cases:List<Case>,val files:List<Uri>,val digests:Map<String,String>)
     var edition by mutableStateOf(false)
     var expanded by mutableStateOf(false)
     var bulk by mutableStateOf(false)
@@ -43,7 +46,7 @@ internal class NexusReviewDraft : ViewModel(){
     val missing get()=cases.flatMap{it.sources.values}.filter{it.uri==Uri.EMPTY}
     fun submission():Submission{
         val media=cases.flatMap{it.sources.values}
-        return Submission(cases.joinToString("\n"){it.row},media.filter{it.uri!=Uri.EMPTY}.map{it.uri},media.associate{it.name to it.sha})
+        return Submission(cases,media.filter{it.uri!=Uri.EMPTY}.map{it.uri},media.associate{it.name to it.sha})
     }
     fun open(snapshot:NexusReviewDraftVault.Saved){
         require(!changing&&cases.isEmpty()&&!bulk)
@@ -79,7 +82,7 @@ internal class NexusReviewDraft : ViewModel(){
             "Use distinct references with unique filenames for every case."
         }
         require(copy.distinctBy{it.row}.size==copy.size){"This case is already listed."}
-        require(NexusCorpusProtocol.utf8(copy.joinToString("\n"){it.row}).size<=1048576){"Case descriptions exceed the private intake allowance."}
+        NexusReviewIntake.check(copy.sumOf{it.bytes}+copy.size-1,copy.sumOf{it.columns},copy.size.toLong())
         cases=copy;page=index;reset()
         notice="Case "+(index+1)+" saved to this draft. Nothing is frozen yet."
     }

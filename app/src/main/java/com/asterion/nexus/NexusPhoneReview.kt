@@ -50,7 +50,7 @@ internal object NexusPhoneReview {
         return key
     }
     private fun originals(text:String):JSONArray{
-        require(p.utf8(text).size<=MIB)
+        NexusReviewIntake.admit(text)
         val rows=JSONArray()
         val families=mutableSetOf<String>()
         val labels=mutableSetOf<Int>()
@@ -347,6 +347,7 @@ internal object NexusPhoneReview {
             q.put("edition",pair)
             if(p.same(pair.getJSONObject("baseline").getJSONObject("dependencies"),pair.getJSONObject("candidate").getJSONObject("dependencies")))2 else 4
         }else 2
+        NexusReviewIntake.admit(text,signal,memory,arms)
         val writing=whole&&pin.profile=="E07"
         // At most one private draft exists at a time. Bound by the actual
         // number of sections, native per-section workspace and disk headroom;
@@ -754,7 +755,7 @@ internal object NexusPhoneReview {
                     "Resolve any existing review before reserving a new independent set."
                 }
                 val selected=reservation.cases.flatMap{it.sources.values}
-                require(reservation.cases.joinToString("\n"){it.row}==text&&selected.map{it.uri}==files&&
+                require(NexusReviewIntake.matches(reservation.cases,text,signal)&&selected.map{it.uri}==files&&
                     selected.associate{it.name to it.sha}==chosen&&selected.none{it.uri==Uri.EMPTY}){
                     "The independent labels or references changed. Check the complete draft."
                 }
@@ -907,27 +908,19 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
             scope.launch{
                 try{
                     bulkText=withContext(Dispatchers.IO){
-                        val out=java.io.ByteArrayOutputStream()
                         checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
-                            val block=ByteArray(8192)
-                            while(true){
-                                signal.throwIfCanceled()
-                                val n=input.read(block)
-                                if(n<0)break
-                                require(out.size()+n<=1048576){"Choose a reference list up to one MiB"}
-                                out.write(block,0,n)
-                            }
+                            NexusReviewIntake.read(input,signal)
                         }
-                        NexusGenesisInput.exact(out.toByteArray(),1048576).removePrefix("\uFEFF")
                     }
                 }catch(e:Exception){message=e.message?:"Could not read the selected list"}
                 finally{active=null}
             }
         }
     }
-    val text=if(draft.bulk)bulkText else batch.text
+    val bulkInput=if(draft.bulk)bulkText else null
+    val hasInput=if(bulkInput!=null)remember(bulkInput){bulkInput.isNotBlank()}else batch.cases.isNotEmpty()
     val references=if(draft.bulk)bulkFiles else batch.files
-    val canSwitch=active==null&&!draft.changing&&text.isBlank()&&references.isEmpty()
+    val canSwitch=active==null&&!draft.changing&&!hasInput&&references.isEmpty()
     fun clearDraft(){bulkText="";bulkFiles=emptyList();draft.wipe()}
     var confirmDiscard by remember(pin.sha){mutableStateOf(false)}
     fun prepare(action:String){
@@ -961,7 +954,6 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     fun launch(enroll:Boolean,resume:Boolean=false,control:String?=null,reserve:Boolean=false){
         val signal=CancellationSignal()
         active=signal
-        val input=if(resume)null else text
         val enqueue=background
         val edition=whole
         val allowRoute=route&&!edition
@@ -979,6 +971,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                     }
                     else if(enroll)"Independent evaluator "+NexusPhoneReview.enroll(c,profile)
                     else{
+                        val input=if(resume)null else bulkInput?:NexusReviewIntake.materialize(batch.cases,signal)
                         val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant,edition,queue=enqueue,chosen=chosen,productionMonitor=checkAfterActivation,
                             reservation=snapshot,startReserved=resume,onFrozen={android.os.Handler(android.os.Looper.getMainLooper()).post{clearDraft()}}){update->
                             scope.launch{if(active===signal)message=update}
@@ -1072,52 +1065,30 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     OutlinedButton(enabled=active==null,onClick={sheet.launch(arrayOf("text/*","application/octet-stream"))}){
         Text("Choose case list")
     }
-    OutlinedTextField(bulkText,{if(it.length<=1048576)bulkText=it},enabled=active==null,maxLines=6,label={Text("Independent originals")})
+    // A loaded file can span many screens. Do not lay out every character
+    // in a single editable Compose paragraph on every keystroke.
+    if(bulkText.length>16384){
+        Text("Long private list loaded · "+bulkText.length+" characters. Choose a revised list to replace it.")
+        TextButton(enabled=active==null,onClick={bulkText=""}){Text("Clear case list")}
+    }else OutlinedTextField(bulkText,{if(it.length<=NexusReviewIntake.window())bulkText=it
+        else message="Not enough available memory for that list."},enabled=active==null,maxLines=6,label={Text("Independent originals")})
     if(media)OutlinedButton(enabled=active==null,onClick={
         picker.launch(if(profile=="E03")arrayOf("model/gltf-binary","application/octet-stream")else if(profile=="E04")arrayOf("image/*","application/octet-stream")else if(profile=="E05"||profile=="E06")arrayOf("audio/*","application/octet-stream")else arrayOf("image/*"))
     }){Text("Choose matching references · "+references.size+" selected")}
     if(bulkFiles.isNotEmpty())TextButton(enabled=active==null,onClick={bulkFiles=emptyList()}){Text("Clear file selection")}
     }
-    val projection=remember(text,profile,whole){
-        if(text.isBlank())null else{
-            val rows=text.lineSequence().filter{it.isNotBlank()}.map{it.split('\t')}.toList()
-            val counts=rows.groupBy{parts->when(profile){
-                "E01","E02"->if(whole)when(parts.size){5->NexusVisualReview.create;8->NexusVisualReview.edit;else->"check row"}else "independent-family"
-                "E07"->if(!whole)"independent-family" else if(parts.getOrNull(5)?.trim()=="keep")NexusWritingReview.report else NexusWritingReview.revision
-                "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
-                    .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
-                "E08"->if(whole)parts.getOrNull(3)?.trim().orEmpty() else when{
-                    parts.getOrNull(2)?.trim()=="absent"->"absent-object"
-                    parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
-                    else->"rectangle"
-                }
-                "E05"->if(whole)runCatching{NexusSoundReview.plan(parts[3].trim(),parts[4].trim()).condition}
-                    .getOrDefault("invalid sound schedule") else "families"
-                "E06"->if(whole&&parts.getOrNull(3).isNullOrBlank())"automatic-speech" else if(parts.getOrNull(if(whole)4 else 3).isNullOrBlank())"speech" else "singing"
-                "E09"->parts.getOrNull(if(whole)3 else 2)?.trim().orEmpty()
-                else->"families"
-            }}.mapValues{(_,cases)->cases.map{it.first().trim().lowercase().replace(Regex("\\s+")," ")}.distinct().size}.toMutableMap()
-            if(profile in setOf("E01","E02")&&whole)NexusVisualReview.conditions.forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E09"&&whole)NexusCreatorReview.conditions.forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E08"&&whole)NexusIdentificationReview.conditions.forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E07"&&whole)listOf(NexusWritingReview.report,NexusWritingReview.revision).forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}
-            if(profile=="E06"){
-                counts.putIfAbsent("speech",0)
-                counts.putIfAbsent("singing",0)
-                if(whole)counts.putIfAbsent("automatic-speech",0)
+    val projection by produceState<String?>(null,bulkInput,batch.cases,whole,profile){
+        value=null
+        if(hasInput)try{
+            value=withContext(Dispatchers.Default){
+                val lines=bulkInput?.lineSequence()?:batch.cases.asSequence().map{it.row}
+                NexusReviewIntake.coverage(lines,profile,whole)
             }
-            val least=counts.values.minOrNull()?:0
-            if(least==0)"Missing "+counts.filterValues{it==0}.keys.joinToString()+" cases" else{
-                val lower=0.01+kotlin.math.sqrt(2.0*kotlin.math.ln(80.0*counts.size)/least)
-                counts.entries.joinToString{it.key+": "+it.value}+" · first-trial gain needed in the smallest group: at least "+
-                    String.format(java.util.Locale.ROOT,"%.3f",lower)+". Later trials require more."
-            }
-        }
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){value="Check the private case list before freezing."}
     }
     Text("At least 12 independent families per condition. This is an intake minimum, not a pass. Complete pairs, all preservation guards and ≥0.01 confidence-adjusted gain are required. Family error budget 5%.")
-    if(projection!=null)Text(projection)
+    projection?.let{Text(it)}
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
     if(whole&&profile=="E03")Text("Geometry adds one read of all held GLBs per step, plus 512 work units per GLB byte and 65,536 per cell of the largest square review grid. No resolution is reduced to fit.")
@@ -1139,7 +1110,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     Switch(checked=background,onCheckedChange={background=it},enabled=active==null)
     Text("Continue this exact sealed review while charging for up to seven days. Android may defer work. Existing campaign comparison and monitoring permissions still apply. No new learning or evidence is authorized.")
     if(!draft.bulk&&draft.changing)Text("Save or cancel the current entry before freezing the complete set.")
-    val ready=active==null&&!draft.changing&&(draft.bulk||draft.missing.isEmpty())&&text.isNotBlank()&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0
+    val ready=active==null&&!draft.changing&&(draft.bulk||draft.missing.isEmpty())&&hasInput&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0
     if(!draft.bulk&&!background&&draft.cases.isNotEmpty()){
         Text("Reserve without running: save or replace the encrypted draft, verify and freeze the cases, then stop before either trial runs. One statistical attempt is spent even if you withdraw. Only you can start a reserved review.")
         OutlinedButton(enabled=ready,onClick={launch(false,reserve=true)}){Text("Reserve only · keep draft for correction")}
