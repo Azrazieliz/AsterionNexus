@@ -44,6 +44,10 @@ data class AppUiState(
     val collectionTotal: Int = 0,
     val collectionLoading: Boolean = false,
     val collectionError: String? = null,
+    val galleryWindow:ArtworkWindow?=null,
+    val folderWindow:ArtworkWindow?=null,
+    val filteredWindow:ArtworkWindow?=null,
+    val filteredRequest:Map<String,Any> = emptyMap(),
     val galleryLoadingMore: Boolean = false,
     val galleryHasMore: Boolean = false,
     val galleryPagingError: String? = null,
@@ -187,7 +191,6 @@ class AppViewModel : ViewModel() {
     private val aiSnapshotPending = java.util.concurrent.atomic.AtomicBoolean(false)
     private val dashboardRefreshActive = java.util.concurrent.atomic.AtomicBoolean(false)
     private val dashboardRefreshPending = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var galleryPage = 1
     private var galleryGeneration = 0
     private var collectionGeneration = 0
     @Volatile private var searchGeneration = 0
@@ -322,7 +325,6 @@ class AppViewModel : ViewModel() {
         // Invalidate page requests issued before the current catalog refresh.
         // A stale cloud page must never reappear after a rescan or a deletion.
         val generation = ++galleryGeneration
-        galleryPage = 1
         viewModelScope.launch(Dispatchers.IO) {
             try {
             withContext(Dispatchers.Main) {
@@ -333,21 +335,23 @@ class AppViewModel : ViewModel() {
             }
 
             try {
-                val images = StandaloneRuntime.getLibraryImages(page = 1, pageSize = 200)
+                val first=artworkSlice(null,1,null,emptyList())
+                val images=first.rows
                 withContext(Dispatchers.Main) {
                     if (generation != galleryGeneration) return@withContext
                     val current = _uiState.value
                     val selectedImageId = current.selectedImage?.resolvedImageIdOrZero() ?: 0
-                    val search=if(current.appliedArtworkSearch.isNotEmpty())current.searchResults
+                    val search=if(current.appliedArtworkSearch.isNotEmpty()||current.filteredWindow!=null)current.searchResults
                         else reconcileSearchResults(current.images,current.searchResults,images)
                     _uiState.value = current.copy(
                         loading = false,
                         images = images,
+                        galleryWindow=first.bounds,
                         galleryLoadingMore = false,
-                        galleryHasMore = images.size >= 200,
+                        galleryHasMore = first.bounds.hasLater,
                         galleryPagingError = null,
                         searchResults = search,
-                        totalResults=if(current.appliedArtworkSearch.isNotEmpty())current.totalResults else search.size,
+                        totalResults=if(current.appliedArtworkSearch.isNotEmpty()||current.filteredWindow!=null)current.totalResults else search.size,
                         selectedImage = images.firstOrNull { it.resolvedImageIdOrZero() == selectedImageId }
                             ?: current.selectedImage,
                     )
@@ -376,8 +380,7 @@ class AppViewModel : ViewModel() {
                         collectionTotal = current.collectionTotal,
                         collectionLoading = current.collectionLoading,
                         collectionError = current.collectionError,
-                        galleryHasMore = current.galleryHasMore &&
-                            current.images.size < ((stats["total_images"] as? Number)?.toInt() ?: Int.MAX_VALUE),
+                        galleryHasMore = current.galleryWindow?.hasLater==true,
                         collections = collections,
                         libraryFolders = folders,
                         scanRuns = scanRuns,
@@ -429,54 +432,43 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    /**
-     * Incremental gallery paging. Never materialize the full 300K+ image
-     * catalog in memory, nor reload taxonomy/models while scrolling.
-     */
-    fun loadMoreGallery() {
-        val existing = _uiState.value
-        if (existing.galleryLoadingMore || !existing.galleryHasMore || existing.images.isEmpty()) return
-        val generation = galleryGeneration
-        val page = galleryPage + 1
-        _uiState.value = existing.copy(galleryLoadingMore = true, galleryPagingError = null)
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                StandaloneRuntime.getLibraryImages(page = page, pageSize = 200)
-            }
-            withContext(Dispatchers.Main) {
-                if (generation != galleryGeneration) return@withContext
-                val current = _uiState.value
-                result.fold(
-                    onSuccess = { rows ->
-                        val seenIds = current.images.mapNotNull {
-                            (it["image_id"] as? Number)?.toInt()
-                        }.toHashSet()
-                        val additional = rows.filter { row ->
-                            val id = (row["image_id"] as? Number)?.toInt()
-                            id == null || seenIds.add(id)
-                        }
-                        val updated = current.images + additional
-                        val count = (current.stats["total_images"] as? Number)?.toInt()
-                            ?: Int.MAX_VALUE
-                        galleryPage = page
-                        _uiState.value = current.copy(
-                            images = updated,
-                            galleryLoadingMore = false,
-                            galleryHasMore = rows.size >= 200 && updated.size < count,
-                            galleryPagingError = null,
-                        )
-                    },
-                    onFailure = { error ->
-                        // Preserve the loaded page and make failure retryable.
-                        // No automatic retry loop against an unavailable SAF tree.
-                        _uiState.value = current.copy(
-                            galleryLoadingMore = false,
-                            galleryPagingError = error.message
-                                ?.takeIf(String::isNotBlank)
-                                ?: "Unable to load more artwork.",
-                        )
-                    },
-                )
+    /** A pinned page of real rows, shared by Dashboard and connected
+     * folder grids. Do not append all pages to a process-lifetime list. */
+    private fun artworkSlice(folder:String?,page:Int,window:ArtworkWindow?,
+                             existing:List<Map<String,Any>>):ArtworkWindow.Slice{
+        val request=buildMap<String,Any>{
+            put("sort_by","import_order");put("sort_direction","desc")
+            put("page",page);put("page_size",200)
+            if(folder==null)put("include_hidden",true) else put("collection",folder)
+            if(window!=null)put("view_stamp",window.stamp)
+        }
+        val result=StandaloneRuntime.readArtworkPage(request,android.os.CancellationSignal(),
+            {!Thread.currentThread().isInterrupted},window?.total){_,_->}
+        return ArtworkWindow.read(page,200,result,window,existing)
+    }
+
+    fun loadMoreGallery(page:Int) {
+        val existing=_uiState.value
+        val prior=existing.galleryWindow?:return
+        if(existing.galleryLoadingMore||!prior.adjacent(page)||existing.images.isEmpty())return
+        val generation=galleryGeneration
+        _uiState.value=existing.copy(galleryLoadingMore=true,galleryPagingError=null)
+        viewModelScope.launch(Dispatchers.IO){
+            val result=runCatching{artworkSlice(null,page,prior,existing.images)}
+            val retained=result.isSuccess||runCatching{StandaloneRuntime.artworkViewStamp()==prior.stamp}.getOrDefault(false)
+            withContext(Dispatchers.Main){
+                if(generation!=galleryGeneration)return@withContext
+                val current=_uiState.value
+                if(current.galleryWindow!=prior)return@withContext
+                result.fold(onSuccess={slice->
+                    _uiState.value=current.copy(images=slice.rows,galleryWindow=slice.bounds,
+                        galleryLoadingMore=false,galleryHasMore=slice.bounds.hasLater,galleryPagingError=null)
+                },onFailure={error->
+                    _uiState.value=current.copy(images=if(retained)current.images else emptyList(),
+                        galleryWindow=if(retained)prior else null,galleryLoadingMore=false,
+                        galleryPagingError=error.message?.takeIf(String::isNotBlank)?.take(180)
+                            ?:"Unable to read this artwork window. Refresh the gallery.")
+                })
             }
         }
     }
@@ -576,11 +568,12 @@ class AppViewModel : ViewModel() {
         val append = payload["append"] == true
         val navigate=payload["artwork_navigate"]==true
         val continuing=append||navigate
+        val stream=payload["library_stream"]==true
         val page=(payload["page"] as? Number)?.toInt()?:1
         val request=payload-"page"-"append"-"artwork_navigate"-"view_stamp"
         if(continuing){
             if(previous.searchLoadingMore||previous.artworkViewStamp==null||activeSearchRequest!=request)return
-            if(append&&(page!=previous.artworkPage+1||request.containsKey("artwork_route")))return
+            if(append&&(!stream||previous.filteredWindow?.adjacent(page)!=true||request.containsKey("artwork_route")))return
             if(navigate&&(page<1||request["artwork_route"]=="semantic"||
                 previous.appliedArtworkSearch!=request||kotlin.math.abs(previous.artworkPage-page)!=1))return
         }
@@ -593,6 +586,8 @@ class AppViewModel : ViewModel() {
         searchCancellation=signal
         _uiState.value = previous.copy(
             appliedArtworkSearch=if(payload.containsKey("artwork_route"))request else emptyMap(),
+            filteredWindow=if(stream&&append)previous.filteredWindow else null,
+            filteredRequest=if(stream)request else emptyMap(),
             artworkCoverage=if(continuing)previous.artworkCoverage else emptyMap(),
             artworkPage=if(continuing)previous.artworkPage else 0,
             artworkViewStamp=if(continuing)previous.artworkViewStamp else null,
@@ -606,13 +601,20 @@ class AppViewModel : ViewModel() {
         runIoAction {
             val job = kotlinx.coroutines.currentCoroutineContext()
             val result = runCatching {
-                StandaloneRuntime.advancedSearch(input,signal,{ generation==searchGeneration && job.isActive }) { done,total ->
+                val count=if(continuing)previous.filteredWindow?.total?:previous.totalResults else null
+                val response=StandaloneRuntime.readArtworkPage(input,signal,
+                    { generation==searchGeneration && job.isActive },count) { done,total ->
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation==searchGeneration && _uiState.value.searchLoadingMore) {
                             _uiState.value=_uiState.value.copy(artworkCoverage=mapOf("compared" to done,"candidates" to total))
                         }
                     }
                 }
+                if(stream){
+                    val slice=ArtworkWindow.read(page,200,response,
+                        if(append)previous.filteredWindow else null,previous.searchResults)
+                    response+mapOf("items" to slice.rows,"bounds" to slice.bounds)
+                }else response
             }
             withContext(Dispatchers.Main) {
                 if (generation != searchGeneration) return@withContext
@@ -621,15 +623,6 @@ class AppViewModel : ViewModel() {
                     onSuccess = { response ->
                         @Suppress("UNCHECKED_CAST")
                         val batch = response["items"] as? List<Map<String, Any>> ?: emptyList()
-                        val merged = if (append) {
-                            val ids = current.searchResults.mapNotNull {
-                                (it["image_id"] as? Number)?.toLong()
-                            }.toHashSet()
-                            current.searchResults + batch.filter { row ->
-                                val id = (row["image_id"] as? Number)?.toLong()
-                                id == null || ids.add(id)
-                            }
-                        } else batch
                         @Suppress("UNCHECKED_CAST")
                         val coverage=response["coverage"] as? Map<String,Int>?:emptyMap()
                         _uiState.value = current.copy(
@@ -637,7 +630,8 @@ class AppViewModel : ViewModel() {
                             artworkViewStamp=response["view_stamp"] as? String,
                             artworkAnchorId=null,artworkAnchorOffset=0,
                             artworkCoverage=if(continuing)current.artworkCoverage else coverage,
-                            searchResults = merged,
+                            filteredWindow=response["bounds"] as? ArtworkWindow,
+                            searchResults = batch,
                             totalResults = response["count"].asIntOrZero(),
                             searchLoadingMore = false,
                             searchPagingError = null,
@@ -649,6 +643,7 @@ class AppViewModel : ViewModel() {
                             searchLoadingMore = false,
                             // A failed read cannot certify its preceding window.
                             artworkViewStamp=null,artworkPage=0,artworkAnchorId=null,artworkAnchorOffset=0,
+                            filteredWindow=null,
                             searchResults=emptyList(),totalResults=0,
                             searchPagingError=when{
                                 error is android.database.sqlite.SQLiteException&&payload.containsKey("full_text")->
@@ -677,6 +672,7 @@ class AppViewModel : ViewModel() {
         if(!live){
             _uiState.value=state.copy(searchResults=emptyList(),totalResults=0,artworkPage=0,
                 artworkViewStamp=null,artworkAnchorId=null,artworkAnchorOffset=0,artworkCoverage=emptyMap(),
+                filteredWindow=null,
                 searchPagingError="Artwork index or access changed. Refresh your search.")
             return false
         }
@@ -692,61 +688,34 @@ class AppViewModel : ViewModel() {
      * results caused a selected folder to show unrelated artwork whenever the
      * user visited Search and returned to Collections.
      */
-    fun browseCollection(folderUri: String, page: Int = 1) {
-        val uri = folderUri.trim()
-        if (uri.isBlank()) return
-        val existing = _uiState.value
-        val append = page > 1 && existing.collectionUri == uri && existing.collectionItems.isNotEmpty()
-        if (append && (existing.collectionLoading ||
-                existing.collectionItems.size >= existing.collectionTotal)) return
-        val generation = ++collectionGeneration
-        _uiState.value = existing.copy(
-            collectionUri = uri,
-            collectionLoading = true,
-            collectionError = null,
-            // Preserve previous artwork while fetching the next bounded page.
-            collectionItems = if (append) existing.collectionItems else emptyList(),
-        )
+    fun browseCollection(folderUri:String,page:Int=0){
+        val uri=folderUri.trim()
+        if(uri.isBlank())return
+        val existing=_uiState.value
+        // A row tap or explicit refresh starts at zero. Page one can also
+        // be reached by reverse scrolling from a later retained window.
+        if(existing.collectionLoading&&existing.collectionUri==uri)return
+        val prior=existing.folderWindow?.takeIf{page>0&&existing.collectionUri==uri}
+        if(prior!=null&&!prior.adjacent(page))return
+        val generation=++collectionGeneration
+        _uiState.value=existing.copy(collectionUri=uri,collectionLoading=true,collectionError=null,
+            folderWindow=prior,collectionTotal=prior?.total?:0,
+            collectionItems=if(prior==null)emptyList() else existing.collectionItems)
         runIoAction {
-            val result = runCatching {
-                StandaloneRuntime.advancedSearch(
-                    mapOf(
-                        "collection" to uri,
-                        "sort_by" to "date_added",
-                        "sort_direction" to "desc",
-                        "page" to page.coerceAtLeast(1),
-                        "page_size" to 200,
-                    ),
-                )
-            }
-            withContext(Dispatchers.Main) {
-                if (generation != collectionGeneration) return@withContext
-                val current = _uiState.value
-                result.fold(
-                    onSuccess = { response ->
-                        @Suppress("UNCHECKED_CAST")
-                        val items = response["items"] as? List<Map<String, Any>> ?: emptyList()
-                        val accumulated = if (append) current.collectionItems + items else items
-                        val distinctItems = accumulated.distinctBy { item ->
-                            item["image_id"]?.toString()?.takeIf(String::isNotBlank)
-                                ?: item["file_url"]?.toString()
-                                ?: item["uri"]?.toString()
-                                ?: item.hashCode().toString()
-                        }
-                        _uiState.value = current.copy(
-                            collectionItems = distinctItems,
-                            collectionTotal = (response["count"] as? Number)?.toInt() ?: distinctItems.size,
-                            collectionLoading = false,
-                            collectionError = null,
-                        )
-                    },
-                    onFailure = { error ->
-                        _uiState.value = current.copy(
-                            collectionLoading = false,
-                            collectionError = error.message ?: "Unable to open collection.",
-                        )
-                    },
-                )
+            val result=runCatching{artworkSlice(uri,if(prior==null)1 else page,prior,existing.collectionItems)}
+            val retained=prior!=null&&(result.isSuccess||
+                runCatching{StandaloneRuntime.artworkViewStamp()==prior.stamp}.getOrDefault(false))
+            withContext(Dispatchers.Main){
+                if(generation!=collectionGeneration)return@withContext
+                val current=_uiState.value
+                result.fold(onSuccess={slice->
+                    _uiState.value=current.copy(collectionItems=slice.rows,folderWindow=slice.bounds,
+                        collectionTotal=slice.bounds.total,collectionLoading=false,collectionError=null)
+                },onFailure={error->
+                    _uiState.value=current.copy(collectionItems=if(retained)current.collectionItems else emptyList(),
+                        folderWindow=if(retained)prior else null,collectionTotal=if(retained)current.collectionTotal else 0,
+                        collectionLoading=false,collectionError=error.message?.take(180)?:"Unable to open collection.")
+                })
             }
         }
     }
@@ -762,6 +731,7 @@ class AppViewModel : ViewModel() {
         searchCancellation=null
         activeSearchRequest=emptyMap()
         _uiState.value=_uiState.value.copy(appliedArtworkSearch=emptyMap(),artworkCoverage=emptyMap(),
+            filteredRequest=emptyMap(),filteredWindow=null,
             artworkPage=0,artworkViewStamp=null,artworkAnchorId=null,artworkAnchorOffset=0,searchLoadingMore=false,searchPagingError=null,
             searchResults=emptyList(),totalResults=0)
     }

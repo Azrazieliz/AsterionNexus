@@ -342,7 +342,8 @@ internal object NexusPhoneReview {
         val source=store.retained(c,pin)
         val old=store.retained(c,base)
         require(source.candidate&&p.same(source.admission.trust,old.admission.trust))
-        val prior=store.qualification(c,base)?.getJSONObject("verification")?.getString("certificateDigest")
+        val priorRecord=store.qualification(c,base)
+        val prior=priorRecord?.getJSONObject("verification")?.getString("certificateDigest")
         val q=p.copy(source.admission.trust)
         require(!q.getJSONObject("trustedKeys").has(issuer(key)))
         q.getJSONObject("trustedKeys").put(issuer(key),JSONArray().put(key))
@@ -376,6 +377,12 @@ internal object NexusPhoneReview {
         val rows=if(composition!=null)NexusSealedCases.compositions(c,pin,text,files,signal,chosen)
             else if(writing)NexusWritingReview.originals(text,textLimit)
             else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum,voice?.first?.getInt("sampleRate"))
+        if(writing&&priorRecord!=null&&NexusMeasuredProduction.carriedWriting(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().any{it.getJSONObject("writing").has("carryDigests")}){
+                "Keep the previously reviewed consequence condition. Add fresh cases that carry a revision through the conclusion."
+            }
+        }
         if(voice!=null)NexusVoiceReview.verify(rows,voice.first,voice.second)
         if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
         protectCases(pin.profile,rows,history,true)
@@ -1004,7 +1011,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Text(if(draft.bulk)"Use guided case entry" else "Import an existing case sheet instead")
     }
     if(draft.bulk)Text("Paste or choose one tab-separated row per case. "+
-        if(whole&&profile=="E07")NexusWritingReview.guide
+        if(whole&&profile=="E07")NexusWritingReview.guide+" "+NexusWritingConsequences.GUIDE
         else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")NexusGeometryReview.guide
@@ -1106,7 +1113,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Text("Each separately authorized workload replay can compare the accepted edition with one retired production case, in order, at most once per case. The original step limits apply. No fresh qualification, training, new Knowledge or background permission. A measured regression can restore the previous edition. Stop these checks in the comparison panel.")
     }
     if(whole&&profile=="E09")Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")
-    if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete section plan and reserves one private draft, bounded by both grants, free disk and the review workspace.")
+    if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete plan, including every carried section. Optional carried revisions need 12 more independent families and at least two later sections each. "+NexusWritingConsequences.FORMAT+" Give only the format to Writing, not the held answers. All sections must fit the signed context and private storage allowance.")
     if(whole&&profile in setOf("E01","E02"))Text("Canvas limits scale by the frame area and signed window count. Reserve private space for the original raster pair and streamed refinement.")
     if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of the sealed APNGs. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
     if(whole&&profile=="E05")Text("For the priority Sound review, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")

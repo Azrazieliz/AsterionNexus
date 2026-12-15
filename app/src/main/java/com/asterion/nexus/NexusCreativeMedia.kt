@@ -274,13 +274,15 @@ internal object NexusCreativeMedia {
                         require(facts.getString("id")==mesh.id&&facts.getString("sha256")==mesh.sha)
                         val geometry=facts.getJSONObject("geometry")
                         val surface=mesh.json(publicView=true)
-                        // The E03 receipt covers a GLB with a newly redacted JSON chunk.
-                        // Join the three invariant binary spans, not private GLB bytes.
-                        surface.remove("sha256");surface.remove("bytes")
-                        for(field in listOf("vertexSha256","indexSha256","pngSha256")){
-                            val hash=geometry.getString(field);require(p.sha.matches(hash))
-                            surface.put(field,hash)
-                        }
+                        if(mesh.skin==null){
+                            // Stereo exports redact the private GLB JSON.
+                            // Join the three invariant binary spans instead.
+                            surface.remove("sha256");surface.remove("bytes")
+                            for(field in listOf("vertexSha256","indexSha256","pngSha256")){
+                                val hash=geometry.getString(field);require(p.sha.matches(hash))
+                                surface.put(field,hash)
+                            }
+                        }else surface.put("skinEvidence",mesh.skin.publication(facts))
                         for(field in listOf("texturePlate","depthWindowsDigest")){
                             val hash=facts.getString(field);require(p.sha.matches(hash))
                             surface.put(field,hash)
@@ -290,7 +292,7 @@ internal object NexusCreativeMedia {
                         surface.put("sampled",sampled).put("unblocked",visible)
                             .put("sourceSpace","E03 meters, +Y up, -Z view").put("shotSpace","X right, Y down, +Z view")
                             .put("placement","center XYZ, diagonal span, pitch yaw roll degrees; rotate X then Y then Z")
-                        cut.put("projection",NexusAnimationSurface.SCHEMA).put("surface",surface)
+                        cut.put("projection",mesh.projection).put("surface",surface)
                     }
                     cuts.put(cut)
                 }

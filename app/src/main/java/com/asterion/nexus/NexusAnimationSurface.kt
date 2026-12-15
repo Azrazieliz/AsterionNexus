@@ -41,7 +41,8 @@ internal data class E04SurfaceKey(val frame:Int,val pose:List<Double>) {
  * Poses: center XYZ, world-space bounding diagonal, pitch, yaw, roll. */
 internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
-    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false
+    val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,
+    val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null
 ){
     init{
         val p=NexusCorpusProtocol
@@ -50,9 +51,12 @@ internal data class E04Surface(
         require(!supportPlane||planted)
         require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
     }
-    fun sameSource(other:E04Surface)=copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,supportPlane=other.supportPlane)==other
+    val projection get()=if(skin==null)NexusAnimationSurface.SCHEMA else E04Rig.PROJECTION
+    fun sameSource(other:E04Surface)=(skin?.let{a->other.skin?.let{a.matches(it)}==true}?: (other.skin==null))&&
+        copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,supportPlane=other.supportPlane,skin=other.skin)==other
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
+        require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
         for(key in listOf(from,to)+keys.map{it.pose}){
             require(key.size==7&&key.all{it.isFinite()})
             val center=key[2];val radius=key[3]/2
@@ -84,6 +88,7 @@ internal data class E04Surface(
             if(keys.isNotEmpty())put("keys",JSONArray(keys.map{it.json()}))
             if(planted)put("plantLowPoint",true)
             if(supportPlane)put("checkSupport",true)
+            if(skin!=null)put("skin",skin.json())
             if(!publicView){put("result",result);put("file",file)}
         }
     companion object{
@@ -98,7 +103,8 @@ internal data class E04Surface(
                 row.getString("namespace"),row.getString("producer"),row.getString("revision"),row.getString("id"),
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONArray("keys")?.let{keys->List(keys.length()){E04SurfaceKey.read(keys.getJSONObject(it))}}?:emptyList(),
-                exactFlag(row,"plantLowPoint"),exactFlag(row,"checkSupport"))
+                exactFlag(row,"plantLowPoint"),exactFlag(row,"checkSupport"),
+                if(row.has("skin"))E04Rig.read(row.getJSONObject("skin"))else null)
         }
         private fun exactFlag(row:JSONObject,field:String):Boolean{
             val value=row.opt(field)?:return false
@@ -126,8 +132,10 @@ internal class NexusAnimationSurface private constructor(
     private val area=width.toLong()*height
     private val vertices=facts.getInt("vertices")
     private val triangles=facts.getInt("triangles")
-    private val indexOffset=facts.getLong("pngOffset")-triangles*12L
-    private val vertexOffset=indexOffset-vertices*20L
+    private val indexOffset=if(mesh.skin==null)facts.getLong("pngOffset")-triangles*12L else facts.getLong("indexOffset")
+    private val vertexOffset=if(mesh.skin==null)indexOffset-vertices*20L else facts.getLong("positionOffset")
+    private val stride=20+4*(mesh.skin?.joints?:0)
+    private val poseHash=mesh.skin?.let{MessageDigest.getInstance("SHA-256")}
     private val digest=MessageDigest.getInstance("SHA-256")
     private val stamp=file.lastModified()
     private var untilFrame=0
@@ -142,30 +150,35 @@ internal class NexusAnimationSurface private constructor(
     }
 
     private inner class Geometry(private val input:RandomAccessFile){
-        private val window=2048
+        private val window=minOf(2048L,memory/(stride+16)).coerceAtLeast(1).toInt()
         private val pages=LinkedHashMap<Int,ByteArray>(16,0.75f,true)
-        private val maximum=(memory/(window*20L)).coerceAtLeast(1)
-        private fun point(index:Int,destination:ByteArray,start:Int){
+        private val maximum=(memory/(window.toLong()*stride)).coerceAtLeast(1)
+        private fun point(index:Int,destination:ByteArray,start:Int,signal:CancellationSignal){
             require(index in 0 until vertices)
             val page=index/window
-            val offset=(index%window)*20
+            val offset=(index%window)*stride
             val block=pages[page]?:run{
                 if(pages.size.toLong()>=maximum)pages.remove(pages.keys.first())
                 val first=page*window
-                input.seek(vertexOffset+first*20L)
-                ByteArray(minOf(vertices-first,window)*20).also{input.readFully(it);pages[page]=it}
+                val n=minOf(vertices-first,window)
+                val bytes=if(mesh.skin!=null)E04Rig.page(input,facts,mesh.skin.joints,first,n,signal) else{
+                    input.seek(vertexOffset+first*20L)
+                    ByteArray(n*20).also{input.readFully(it)}
+                }
+                pages[page]=bytes
+                bytes
             }
-            block.copyInto(destination,start,offset,offset+20)
+            block.copyInto(destination,start,offset,offset+stride)
         }
         fun read(first:Int,count:Int,signal:CancellationSignal):ByteArray{
             require(first>=0&&count in 1..triangles-first)
             val indices=ByteArray(Math.multiplyExact(count,12))
             input.seek(indexOffset+first*12L);input.readFully(indices)
             val words=ByteBuffer.wrap(indices).order(ByteOrder.LITTLE_ENDIAN)
-            val data=ByteArray(Math.multiplyExact(count,60))
+            val data=ByteArray(Math.multiplyExact(count,3*stride))
             repeat(3*count){i->
                 if(i%256==0)signal.throwIfCanceled()
-                point(words.int,data,20*i)
+                point(words.int,data,stride*i,signal)
             }
             return data
         }
@@ -177,7 +190,7 @@ internal class NexusAnimationSurface private constructor(
         require(camera.getInt("offset")==untilFrame)
         val count=camera.getInt("count")
         val extent=Math.toIntExact(area*8L*count)
-        val scope=p.digest(p.copy(camera).put("schema",SCHEMA).put("edition",base.name)
+        val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name)
             .put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
         val directory=NexusAnimationTakes.directory(base,"surface-windows")
         val path=File(directory,scope)
@@ -188,6 +201,8 @@ internal class NexusAnimationSurface private constructor(
         fun checked(surface:JSONObject):JSONObject{
             require(surface.getInt("total")==triangles&&surface.getInt("consumed") in 1..triangles)
             require(p.sha.matches(surface.getString("camera"))&&p.sha.matches(surface.getString("geometry")))
+            require(surface.has("skinPose")== (mesh.skin!=null))
+            if(mesh.skin!=null)require(p.sha.matches(surface.getString("skinPose")))
             if(mesh.planted&&surface.getInt("consumed")==triangles)require(surface.getBoolean("anchorObserved"))
             return surface
         }
@@ -201,8 +216,10 @@ internal class NexusAnimationSurface private constructor(
             // Bound a page by current working memory and the request's
             // metered vertex work. Fine-grained raster charges can still
             // refuse a dense page; split it without changing face order.
-            val maxByWork=maxOf(1L,work/(8192L*count))
-            var page=minOf(maxByWork,memory/1024L,triangles.toLong()).coerceAtLeast(1).toInt()
+            val maxByWork=maxOf(1L,work/((8192L+512L*(mesh.skin?.joints?:0))*count))
+            val maxByMemory=memory/maxOf(1024L,24L*stride)
+            val maxByEncoding=Int.MAX_VALUE/(6L*stride)
+            var page=minOf(maxByWork,maxByMemory,maxByEncoding,triangles.toLong()).coerceAtLeast(1).toInt()
             RandomAccessFile(file,"r").use{handle->
                 val geometry=Geometry(handle)
                 var lastSaved=android.os.SystemClock.elapsedRealtime()
@@ -247,9 +264,14 @@ internal class NexusAnimationSurface private constructor(
     }
 
     fun observe(projection:JSONObject,surface:JSONObject,count:Int){
-        require(projection.getString("projection")==SCHEMA)
+        require(projection.getString("projection")==mesh.projection)
         val actual=projection.getJSONObject("surfaceEvidence")
         require(actual.get("sha256")==surface.get("sha256"))
+        if(poseHash!=null){
+            val witness=surface.getString("skinPose")
+            require(actual.get("skinPose")==witness&&p.sha.matches(witness))
+            poseHash.update(p.utf8(witness))
+        }
         if(mesh.planted){
             require(actual.getBoolean("anchorObserved"))
             if(mesh.supportPlane)require(actual.getBoolean("supportPlaneChecked"))
@@ -270,7 +292,12 @@ internal class NexusAnimationSurface private constructor(
         sourceStillPresent()
         NexusIntegratedResults.verify(file,saved,signal)
         return JSONObject().put("id",mesh.id).put("sha256",mesh.sha)
-            .put("geometry",facts).put("placement",placement).put("sampled",covered).put("unblocked",visible)
+            .put("geometry",facts).put("placement",if(mesh.skin==null)placement else JSONObject().apply{
+                for(k in placement.keys())if(k!="skin"&&k!="anchor")put(k,placement.get(k))
+                put("skin",mesh.skin.json())
+                placement.optJSONObject("anchor")?.let{put("anchor",p.copy(it).apply{remove("weights")})}
+            }).put("sampled",covered).put("unblocked",visible)
+            .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())})
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))
             .apply{
                 if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))
@@ -280,12 +307,13 @@ internal class NexusAnimationSurface private constructor(
 
     companion object{
         const val SCHEMA="perspective-rigid-surface/1"
-        private fun texture(file:File,view:NexusCreativeSurface.Projection,w:Int,h:Int,signal:CancellationSignal):JSONObject{
+        private fun texture(file:File,format:JSONObject,detail:JSONObject,w:Int,h:Int,signal:CancellationSignal):JSONObject{
             val options=BitmapFactory.Options().apply{inScaled=false;inSampleSize=1;inPreferredConfig=Bitmap.Config.ARGB_8888}
-            val largest=maxOf(view.format.getInt("textureWidth"),view.format.getInt("textureHeight"))
+            val largest=maxOf(format.getInt("textureWidth"),format.getInt("textureHeight"))
+            val blend=detail.optJSONObject("material")?.opt("alphaMode")=="BLEND"
             while(largest/options.inSampleSize/2>=maxOf(w,h))options.inSampleSize*=2
             val image=file.inputStream().use{source->
-                source.channel.position(view.detail.getLong("pngOffset"))
+                source.channel.position(detail.getLong("pngOffset"))
                 requireNotNull(BitmapFactory.decodeStream(source,null,options))
             }
             try{
@@ -302,7 +330,8 @@ internal class NexusAnimationSurface private constructor(
                         for((x,color) in row.withIndex()){
                             val i=(w*y+x)*4
                             rgba[i]=(color ushr 16).toByte();rgba[i+1]=(color ushr 8).toByte()
-                            rgba[i+2]=color.toByte();rgba[i+3]=(-1).toByte()
+                            rgba[i+2]=color.toByte()
+                            rgba[i+3]=if(blend)(color ushr 24).toByte()else (-1).toByte()
                         }
                     }
                     return JSONObject().put("sha256",NexusAnimationSequence.sha(rgba)).put("data",NexusAnimationSequence.hex(rgba))
@@ -312,11 +341,13 @@ internal class NexusAnimationSurface private constructor(
         /** Read the actual GLB position stream (not a projected pixel).
          * A deterministic lowest point is valid only if a triangle uses it.
          * The native window also checks its coordinates against actual pages. */
-        private fun lowestVertex(file:File,detail:JSONObject,check:()->Unit):JSONObject{
+        private fun lowestVertex(file:File,detail:JSONObject,skin:E04Rig?,signal:CancellationSignal):JSONObject{
+            fun check()=signal.throwIfCanceled()
             val vertices=detail.getInt("vertices")
             val triangles=detail.getInt("triangles")
-            val indexed=detail.getLong("pngOffset")-triangles*12L
-            val offset=indexed-vertices*20L
+            val indexed=if(skin==null)detail.getLong("pngOffset")-triangles*12L else detail.getLong("indexOffset")
+            val offset=if(skin==null)indexed-vertices*20L else detail.getLong("positionOffset")
+            val stride=if(skin==null)20 else 12
             require(vertices>=3&&triangles>0&&offset>=0)
             return RandomAccessFile(file,"r").use{source->
                 source.seek(offset)
@@ -329,17 +360,18 @@ internal class NexusAnimationSurface private constructor(
                 while(first<vertices){
                     check()
                     val n=minOf(vertices-first,1024)
-                    source.readFully(data,0,n*20)
+                    source.readFully(data,0,n*stride)
                     for(i in 0 until n){
-                        val x=buffer.getFloat(i*20)
-                        val y=buffer.getFloat(i*20+4)
-                        val z=buffer.getFloat(i*20+8)
+                        val x=buffer.getFloat(i*stride)
+                        val y=buffer.getFloat(i*stride+4)
+                        val z=buffer.getFloat(i*stride+8)
                         require(x.isFinite()&&y.isFinite()&&z.isFinite())
                         if(y<min){min=y;index=first+i;point=floatArrayOf(x,y,z)}
                     }
                     first+=n
                 }
-                require(index>=0&&source.filePointer==indexed)
+                require(index>=0&&source.filePointer==offset+vertices.toLong()*stride)
+                source.seek(indexed)
                 var remaining=Math.multiplyExact(triangles.toLong(),3L)
                 var seen=false
                 while(remaining>0&&!seen){
@@ -350,7 +382,12 @@ internal class NexusAnimationSurface private constructor(
                     remaining-=n
                 }
                 require(seen){"The lowest observed point has no supporting triangle. Use free placement for this surface."}
-                JSONObject().put("vertex",index).put("local",JSONArray(point.map{it.toDouble()}))
+                JSONObject().put("vertex",index).put("local",JSONArray(point.map{it.toDouble()})).apply{
+                    if(skin!=null){
+                        val row=E04Rig.page(source,detail,skin.joints,index,1,signal)
+                        put("weights",NexusAnimationSequence.hex(row.copyOfRange(20,row.size)))
+                    }
+                }
             }
         }
 
@@ -366,9 +403,21 @@ internal class NexusAnimationSurface private constructor(
             val receipt=File(file.parentFile,"receipt.json")
             require(receipt.canonicalFile==receipt&&receipt.isFile&&receipt.length() in 1..8L*1024*1024)
             val record=JSONObject(receipt.readText()).getJSONObject("nativeResult")
-            require(record.getString("revision")==mesh.revision&&record.getString("executable")==mesh.producer)
-            val view=NexusCreativeSurface.inspect(file,mesh.sha,record,0xffff_ffffL){signal.throwIfCanceled()}
-            val low=view.detail.getJSONArray("min");val high=view.detail.getJSONArray("max")
+            val geometry:JSONObject
+            val format:JSONObject
+            val proof=if(mesh.skin==null){
+                require(record.getString("revision")==mesh.revision&&record.getString("executable")==mesh.producer)
+                val view=NexusCreativeSurface.inspect(file,mesh.sha,record,0xffff_ffffL){signal.throwIfCanceled()}
+                geometry=view.detail;format=view.format
+                null
+            }else{
+                NexusIntegratedResults.verify(file,saved,signal)
+                val direct=NexusCreativeRig.approve(record,saved)
+                require(mesh.skin.matches(E04Rig.select(direct)))
+                geometry=direct.detail.getJSONObject("surface");format=direct.format
+                direct
+            }
+            val low=geometry.getJSONArray("min");val high=geometry.getJSONArray("max")
             val center=JSONArray()
             var square=0.0
             for(k in 0..2){
@@ -379,7 +428,8 @@ internal class NexusAnimationSurface private constructor(
             val placement=JSONObject().put("center",center).put("diagonal",kotlin.math.sqrt(square))
                 .put("from",JSONArray(mesh.from)).put("to",JSONArray(mesh.to)).put("ease",mesh.ease)
                 .apply{if(mesh.keys.isNotEmpty())put("keys",JSONArray(mesh.keys.map{it.json()}))}
-            if(mesh.planted)placement.put("anchor",lowestVertex(file,view.detail){signal.throwIfCanceled()})
+            if(mesh.skin!=null)placement.put("skin",mesh.skin.placement(checkNotNull(proof)))
+            if(mesh.planted)placement.put("anchor",lowestVertex(file,geometry,mesh.skin,signal))
             if(mesh.supportPlane)placement.put("checkSupport",true)
             val grant=NexusIntegratedExecutables.retained(c,pin).admission.resources
             val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
@@ -388,8 +438,9 @@ internal class NexusAnimationSurface private constructor(
             val page=minOf(free/32,NexusNativeTaskOptions.positiveInteger(grant,"memory_bytes")/16)
             require(page>=65536L)
             val work=NexusNativeTaskOptions.positiveInteger(grant,"work")
-            val tex=texture(file,view,w,h,signal)
-            return NexusAnimationSurface(mesh,saved,file,view.detail,w,h,tex,placement,work,page)
+            require(page>=24L*(20L+4L*(mesh.skin?.joints?:0))){"Not enough safe working room for one complete rigged triangle"}
+            val tex=texture(file,format,geometry,w,h,signal)
+            return NexusAnimationSurface(mesh,saved,file,geometry,w,h,tex,placement,work,page)
         }
     }
 }

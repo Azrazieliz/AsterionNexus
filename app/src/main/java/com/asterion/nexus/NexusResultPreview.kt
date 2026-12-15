@@ -339,8 +339,9 @@ internal fun NexusResultComparison(
                     val (first,second)=ready
                     Text(if(first.sha==second.sha)"Same recorded byte digest" else "Different recorded bytes",
                         style=MaterialTheme.typography.labelLarge,color=NexusVisual.accent)
-                    Text(if(first.producer==second.producer)"Same producer edition · visual review only"
-                         else "Different producer editions · review only, not a qualification",
+                    val audio=first.mime=="audio/wav"&&second.mime=="audio/wav"&&profile in setOf("E05","E06")
+                    Text(if(first.producer==second.producer)"Same producer edition · owner review only"
+                         else "Different producer editions · owner review only, not a qualification",
                         style=MaterialTheme.typography.bodySmall)
                     if(message.isNotEmpty())Text(message,color=NexusVisual.error)
                     @Composable fun Side(label:String,file:Artifact,token:String,modifier:Modifier){
@@ -366,7 +367,14 @@ internal fun NexusResultComparison(
                         }
                     }
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)){
-                        if(maxWidth>=540.dp)Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        if(audio)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+                            NexusSoundResultReview(first,second)
+                            HorizontalDivider()
+                            Side("A",first,reference,Modifier.fillMaxWidth())
+                            HorizontalDivider()
+                            Side("B",second,other,Modifier.fillMaxWidth())
+                        }
+                        else if(maxWidth>=540.dp)Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                             horizontalArrangement=Arrangement.spacedBy(20.dp)){
                             Side("A",first,reference,Modifier.weight(1f))
                             Side("B",second,other,Modifier.weight(1f))

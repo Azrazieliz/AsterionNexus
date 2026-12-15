@@ -117,7 +117,12 @@ internal object NexusReviewIntake{
             val parts=line.split('\t',limit=13)
             val condition=when(profile){
                 "E01","E02"->if(whole)when(parts.size){5->NexusVisualReview.create;8->NexusVisualReview.edit;else->"check row"}else "independent-family"
-                "E07"->if(!whole)"independent-family" else if(parts.getOrNull(5)?.trim()=="keep")NexusWritingReview.report else NexusWritingReview.revision
+                "E07"->when{
+                    !whole->"independent-family"
+                    parts.size>12->NexusWritingConsequences.CONDITION
+                    parts.getOrNull(5)?.trim()=="keep"->NexusWritingReview.report
+                    else->NexusWritingReview.revision
+                }
                 "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
                     .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
                 "E08"->if(whole)parts.getOrNull(3)?.trim()?.takeIf{it in NexusIdentificationReview.conditions}?:"check row" else when{

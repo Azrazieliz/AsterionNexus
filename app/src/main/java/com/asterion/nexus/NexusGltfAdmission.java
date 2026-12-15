@@ -7,15 +7,17 @@ import java.io.IOException;
 
 /** Reject malformed or externally dependent GLB before passing bytes to native code. */
 final class NexusGltfAdmission {
-    static void verify(byte[] bytes)throws IOException{
+    record Document(JSONObject json,int offset,int length){}
+    static void verify(byte[] bytes)throws IOException{inspect(bytes);}
+    static Document inspect(byte[] bytes)throws IOException{
         try{
             if(bytes.length<28||bytes.length>NexusMesh.MAX_BYTES)throw new IOException("GLB size invalid");
             ByteBuffer b=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
             if(b.getInt()!=0x46546c67||b.getInt()!=2||b.getInt()!=bytes.length)throw new IOException("GLB header invalid");
             int n=b.getInt(),type=b.getInt();
             if(type!=0x4e4f534a||n<=0||n%4!=0||n>8*1024*1024||n>b.remaining()-8)throw new IOException("GLB JSON invalid");
-            byte[] json=new byte[n];b.get(json);
-            JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+            ByteBuffer metadata=b.slice();metadata.limit(n);b.position(b.position()+n);
+            JSONObject root=new JSONObject(StandardCharsets.UTF_8.newDecoder().decode(metadata).toString());
             if(!"2.0".equals(root.getJSONObject("asset").getString("version")))throw new IOException("Unsupported glTF version");
             JSONArray buffers=root.getJSONArray("buffers");
             if(buffers.length()!=1||buffers.getJSONObject(0).has("uri"))throw new IOException("External buffers unsupported");
@@ -36,6 +38,7 @@ final class NexusGltfAdmission {
                 if(v.getInt("buffer")!=0||start<0||length<=0||start>declared||length>declared-start)throw new IOException("GLB buffer view invalid");
             }
             NexusGltfStructure.verify(root,b.slice().order(ByteOrder.LITTLE_ENDIAN),declared);
+            return new Document(root,b.position(),declared);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Invalid GLB",e);}
     }
 }

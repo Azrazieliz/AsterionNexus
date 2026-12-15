@@ -11,7 +11,8 @@ import org.json.JSONObject
 internal class NexusControlStaging private constructor(
     val assets:Map<String,JSONObject>,val uses:List<JSONObject>,val timed:Boolean,val projection:String
 ){
-    data class Input(val result:NexusIntegratedResults.Saved,val technical:JSONObject,val writing:JSONObject?=null)
+    data class Input(val result:NexusIntegratedResults.Saved,val technical:JSONObject,val writing:JSONObject?=null,
+                     val paletteSha256:String?=null)
     fun constraints()=NexusControlCreativeBrief.constraints()
         .put("editable","nexus.e04-shot-list/2")
         .put("projection",projection)
@@ -37,7 +38,7 @@ internal class NexusControlStaging private constructor(
                 pin.mime==NexusCreativeMedia.picker(pin.profile)&&binding.technical.get("format")==pin.mime)
             // E03 exports replace the private GLB JSON; the public SHA
             // belongs to the prior receipt and not the local source.
-            if(pin.profile!="E03")require(pin.sha==asset.getString("sha256"))
+            if(pin.profile!="E03"||binding.technical.opt("skin")==true)require(pin.sha==asset.getString("sha256"))
             fun art()=E04Artwork(pin.profile,pin.id,pin.file,pin.bytes,pin.sha,pin.namespace,pin.producer,pin.revision)
             val kind=use.getString("kind")
             if(kind=="reference"){
@@ -79,13 +80,18 @@ internal class NexusControlStaging private constructor(
                     shot.copy(layers=shot.layers+layer)
                 }
                 "surface"->{
-                    require(binding.technical.opt("skin")!=true){"Rigged assets cannot be placed as rigid stereo surfaces"}
+                    val skinned=binding.technical.opt("skin")==true
                     require(shot.surface==null)
                     val row=p.copy(checkNotNull(params)).put("profile","E03").put("result",pin.id)
                         .put("file",pin.file).put("namespace",pin.namespace).put("sha256",pin.sha).put("bytes",pin.bytes)
                         .put("producer",pin.producer).put("revision",pin.revision)
                     val surface=E04Surface.read(row)
-                    require(p.same(row,surface.json()))
+                    require(p.same(row,surface.json())&&(surface.skin!=null)==skinned)
+                    if(surface.skin!=null){
+                        require(binding.technical.get("rig")=="e03.pivot-skin/1"&&
+                            surface.skin.joints==binding.technical.getInt("joints")&&
+                            surface.skin.palette==binding.paletteSha256){"Match the exact delivered E03 joint palette"}
+                    }
                     shot.copy(surface=surface)
                 }
                 else->error("Unsupported placement")
@@ -145,7 +151,7 @@ internal class NexusControlStaging private constructor(
                         "layer"->params.fields("id","role","origin","blend","ease","path","matte",
                             *listOf("joint","pulse").filter{params.has(it)}.toTypedArray())
                         "surface"->params.fields("id","from","to","ease",
-                            *listOf("keys","plantLowPoint","checkSupport").filter{params.has(it)}.toTypedArray())
+                            *listOf("keys","plantLowPoint","checkSupport","skin").filter{params.has(it)}.toTypedArray())
                         "cue"->params.fields("id","role","frame","start","end","gain",
                             *listOf("fadeInSamples","fadeOutSamples").filter{params.has(it)}.toTypedArray())
                     }
@@ -158,6 +164,7 @@ internal class NexusControlStaging private constructor(
                 it.get("kind")=="layer"&&it.get("shot")==cut.id&&it.getJSONObject("parameters").get("id")==cut.focus
             }==1){"A tracked subject must be a unique placed layer in the same shot"}
             val mode=when{
+                uses.any{it.get("kind")=="surface"&&it.getJSONObject("parameters").has("skin")}->E04Rig.PROJECTION
                 uses.any{it.get("kind")=="surface"}->NexusAnimationSurface.SCHEMA
                 uses.any{it.get("kind")=="layer"}->E04Stage.SCHEMA
                 else->"perspective-z0-plane/1"

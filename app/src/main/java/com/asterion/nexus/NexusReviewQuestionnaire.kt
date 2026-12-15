@@ -13,7 +13,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         "E04"->if(edition)listOf("Window","Moving camera","Cuts")else listOf("Total travel","Frame path")
         "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
         "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
-        "E07"->if(edition)listOf("Ordered report","Selected revision")else listOf("Statement")
+        "E07"->if(edition)listOf("Ordered report","Selected revision",NexusWritingConsequences.VARIANT)else listOf("Statement")
         "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects")else listOf("Rectangle","Mask","Absent")
         "E09"->if(edition)listOf("Retained composition","Unfamiliar composition")else listOf("Knowledge facts")
         else->error("No independent case editor")
@@ -105,7 +105,12 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 if(edition){
                     text("directions","Continuations · one per line, including conclusion",true)
                     text("events","Private ordered event names · one per section",true)
-                    if(mode=="Selected revision"){
+                    if(mode==NexusWritingConsequences.VARIANT){
+                        text("initialFacts","Original consequences · one subject = value per later section",true)
+                        text("updatedFacts","Changed consequences · same subjects, in the same order",true)
+                        text("keptClauses","Unchanged exact phrase · one per later section",true)
+                    }
+                    if(mode=="Selected revision"||mode==NexusWritingConsequences.VARIANT){
                         text("section","Section to revise · first is 1")
                         text("change","Revision instruction")
                         text("added","Private inserted event")
@@ -229,9 +234,11 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             "E07"->{
                 if(edition){
                     row+=listOf(lines("directions").joinToString(" / "),lines("events").joinToString(" / "))
-                    row+=if(mode=="Selected revision")listOf(v("section")+":"+v("change"),v("added"),v("keep"))else listOf("keep","-","-")
+                    row+=if(mode=="Selected revision"||mode==NexusWritingConsequences.VARIANT)listOf(v("section")+":"+v("change"),v("added"),v("keep"))else listOf("keep","-","-")
                 }
                 row+=listOf(v("premise"),v("argument"),v("statement"),v("label"))
+                if(edition&&mode==NexusWritingConsequences.VARIANT)
+                    for(field in listOf("initialFacts","updatedFacts","keptClauses"))row+=lines(field).joinToString(" / ")
                 if(edition)NexusWritingReview.row(row,1024L)
             }
             "E08"->{

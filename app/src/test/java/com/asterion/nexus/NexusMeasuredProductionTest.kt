@@ -29,6 +29,20 @@ class NexusMeasuredProductionTest {
         }
     }
 
+    @Test fun carriedWritingRequiresAnIndependentlyCheckedThirdCondition(){
+        val c=contract("E07")
+        assertFalse(NexusMeasuredProduction.carriedWriting(c))
+        val cap=c.getJSONObject("capabilities").getJSONObject("produce/document")
+        cap.getJSONArray("conditions").put(NexusWritingConsequences.CONDITION)
+        assertFalse(NexusMeasuredProduction.carriedWriting(c))
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E07",c)}.isFailure)
+        cap.getJSONArray("exactChecks").put(NexusWritingConsequences.CHECK)
+        assertTrue(NexusMeasuredProduction.carriedWriting(c))
+        assertTrue(NexusMeasuredProduction.restricted("E07",c))
+        cap.getJSONArray("conditions").put("some-other-kind-of-writing")
+        assertFalse(NexusMeasuredProduction.carriedWriting(c))
+    }
+
     @Test fun noBroadFallbackFromMissingOrSwappedConditions(){
         val c=contract("E01")
         assertTrue(runCatching{NexusMeasuredProduction.restricted("E02",c)}.isFailure)

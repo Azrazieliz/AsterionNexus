@@ -19,7 +19,7 @@ internal object NexusAnimationSurfaceCache{
     private const val PAGE=65536
     private val p=NexusCorpusProtocol
     private val alphabet="0123456789abcdef"
-    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked")
+    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked","skinPose")
 
     private fun metadata(row:JSONObject):JSONObject=JSONObject().apply{
         for(key in row.keys()){

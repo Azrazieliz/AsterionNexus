@@ -104,8 +104,14 @@ internal object NexusWritingSequence {
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
             permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
-        if(route!=null)require(plan.through==null&&plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
-            "Use at least three chronological sections, and leave the conclusion intact."
+        if(route!=null){
+            require(plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
+                "Use at least three chronological sections and revise a non-closing passage."
+            }
+            if(plan.through!=null)require(route.carriedWriting&&plan.through==plan.directions.size+1&&
+                plan.section!=null&&plan.section<plan.directions.size){
+                "This operation needs a carried-revision certificate and at least two later sections through the conclusion."
+            }
         }
         val base=location(c,pin,project)
         val selected=store.productionKnowledge(c,pin)
@@ -218,8 +224,7 @@ internal object NexusWritingSequence {
                     for(number in section+1..last){
                         progress("Rechecking continuity in section $number of ${original.length()}")
                         val before=original.getJSONObject(number-1)
-                        val direction="Carry the reviewed change forward where it affects this section. Keep unrelated wording and facts. "+
-                            "Requested change: "+plan.correction+"\nOriginal section direction: "+plan.directions[number-2]
+                        val direction=NexusWritingConsequences.direction(plan.correction,plan.directions[number-2])
                         val changed=render("revise-context",number-1,direction,literal(opening),literal(previous),
                             literal(before),literal(revision))
                         changes.put(JSONObject().put("section",number).put("result",changed)

@@ -17,7 +17,10 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
     private val performerReader=lazy{NameWatchDb(appContext)}
+    private val savedReceipts=lazy{com.azrael.pixivdumpsync.NduCloudQueue(appContext)}
+    internal fun videoReceipts()=savedReceipts.value
     override fun close(){
+        if(savedReceipts.isInitialized())savedReceipts.value.close()
         if(performerReader.isInitialized())performerReader.value.close()
         super.close()
     }
@@ -776,43 +779,36 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             return changed
         }finally{db.endTransaction()}
     }
-    /** A stale 'done' row is not an actual saved original if its saved
-     * MediaStore URI cannot be read. Repair only after a fresh device check,
-     * and never edit an accessible completed original or delete its bytes. */
+    /** Only the explicit verification path may open a saved descriptor.
+     * It must be a local original, not a transient remote proxy. */
     private fun savedFileReadable(savedUri:String?):Boolean {
         if(savedUri.isNullOrBlank())return false
         return runCatching {
             val uri=Uri.parse(savedUri)
+            if(uri.authority==appContext.packageName+".library"){
+                val registry=com.asterion.nexus.NexusRegistry(appContext)
+                val item=registry.find(uri.lastPathSegment)?:return@runCatching false
+                if(!registry.localPresent(item)||!registry.verifyOriginal(item))return@runCatching false
+            }
             when(uri.scheme){
-                "content"->appContext.contentResolver.openFileDescriptor(uri,"r")
-                    ?.use{it.statSize>0L}?:false
-                "file"->java.io.File(uri.path.orEmpty())
-                    .let{it.isFile && it.length()>0L}
+                "content"->appContext.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize>0L}?:false
+                "file"->java.io.File(uri.path.orEmpty()).let{it.isFile&&it.length()>0L}
                 else->false
             }
         }.getOrDefault(false)
     }
 
-    /** Count absent 'done' receipts without trusting a stale DB state.
-     * Called off the Android UI thread from the existing Downloads snapshot.
-     */
-    fun missingSavedCount():Int {
-        var count=0
-        readableDatabase.rawQuery(
-            "SELECT saved_uri FROM videos WHERE state='done'",null
-        ).use{rows->
-            while(rows.moveToNext()){
-                if(!savedFileReadable(rows.getString(0)))count++
-            }
-        }
-        return count
+    internal fun savedEvidence(item:Video):SavedVideoEvidence{
+        if(item.status!="done")return SavedVideoEvidence.UNAVAILABLE
+        return SavedVideoEvidence.inspect(appContext,this,item.id,item.url,item.lease,item.savedUri)
     }
+    fun missingSavedCount():Int=visitVideos("state='done'"){savedEvidence(it)==SavedVideoEvidence.MISSING}
 
     /** Manual retry of one missing saved original. A genuine existing file
      * is always protected. The former URI and job identity remain for audit
      * until a replacement selected original is genuinely completed. */
     fun retryMissingSaved(item:Video):Boolean{
-        if(item.status!="done" || savedFileReadable(item.savedUri) ||
+        if(item.status!="done" || savedEvidence(item)!=SavedVideoEvidence.MISSING ||
             com.azrael.pixivdumpsync.ProviderRetirement.isRetired(item.url))
             return false
         val cv=ContentValues().apply{
@@ -822,9 +818,16 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             putNull("error");put("lease",System.currentTimeMillis())
             put("updated",System.currentTimeMillis())
         }
-        return writableDatabase.update("videos",cv,
-            "id=? AND url=? AND lease=? AND state='done' AND COALESCE(saved_uri,'')=?",
-            arrayOf(item.id.toString(),item.url,item.lease.toString(),item.savedUri.orEmpty()))==1
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val accepted=db.update("videos",cv,
+                "id=? AND url=? AND lease=? AND state='done' AND COALESCE(saved_uri,'')=?",
+                arrayOf(item.id.toString(),item.url,item.lease.toString(),item.savedUri.orEmpty()))==1
+            if(accepted)VideoPublication.bindMissing(appContext,db,item.id)
+            db.setTransactionSuccessful()
+            return accepted
+        }finally{db.endTransaction()}
     }
 
     /** Acknowledge a broken saved receipt without touching its original
@@ -838,7 +841,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         }
         if(expected!=null&&(expected.id!=id||expected.status!="done"||expected.lease!=lease||
                 expected.url!=url||expected.savedUri!=uri))return false
-        if(savedFileReadable(uri))return false
+        if(SavedVideoEvidence.inspect(appContext,this,id,url,lease,uri)!=SavedVideoEvidence.MISSING)return false
         val cv=ContentValues().apply{
             put("state","dismissed");put("progress",0)
             put("retry_after",0L);put("lease",System.currentTimeMillis())

@@ -52,4 +52,18 @@ public class NexusGltfAdmissionTest {
         valid[valid.length-4]=1;
         assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(valid));
     }
+    @Test public void multipleInfluenceSetsArePreservedAndCannotBeMismatched()throws Exception{
+        String model=BASE+",\"accessors\":[{\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"+
+            "{\"componentType\":5123,\"count\":3,\"type\":\"VEC4\"},"+
+            "{\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"}],"+
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2,"+
+            "\"JOINTS_1\":1,\"WEIGHTS_1\":2}}]}]}";
+        byte[] bytes=glb(model);
+        NexusGltfAdmission.Document document=NexusGltfAdmission.inspect(bytes);
+        assertEquals(4,document.length());
+        assertEquals(bytes.length-4,document.offset());
+        for(String invalid:new String[]{model.replace("WEIGHTS_1","WEIGHTS_2"),model.replace("JOINTS_1","JOINTS_9"),
+            model.replace("JOINTS_1\":1","JOINTS_1\":2"),model.replace("WEIGHTS_1\":2","WEIGHTS_1\":1")})
+            assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(glb(invalid)));
+    }
 }

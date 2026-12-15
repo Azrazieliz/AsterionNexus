@@ -332,6 +332,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 else->comparison=token
                             }
                         }){Text(when(a){token->"Reference A · clear";null->"Use as comparison A";else->"Compare with A"})}
+                        if(profile in setOf("E05","E06")&&file.mime=="audio/wav")NexusSoundResultReview(file)
                         if(profile=="E06"&&file.mime=="audio/wav"&&file.name.startsWith("Voice · "))NexusVoiceReview(applicationContext,file)
                         if(profile=="E07"&&file.mime=="text/plain"){
                             WritingEvidence(applicationContext,file)

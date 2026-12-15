@@ -63,6 +63,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.runtime.rememberUpdatedState
+import com.ailm.android.ui.viewmodel.ArtworkWindow
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.material3.AssistChip
@@ -993,6 +996,72 @@ private fun FirstLaunchScreen(
     }
 }
 
+/** All three Fusion artwork grids share the same bounded neighbour
+ * policy. A pending prepend must not retrigger from the previous grid's
+ * indices; compare actual keys and wait for the matching layout instead. */
+@Composable
+private fun ArtworkWindowGrid(
+    rows:List<Map<String,Any>>,window:ArtworkWindow?,grid:LazyStaggeredGridState,
+    columns:Int,modifier:Modifier,enabled:Boolean,refresh:()->Unit,
+    load:(Int)->Unit,open:(Map<String,Any>)->Unit,
+){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val scope=rememberCoroutineScope()
+    val stamp=window?.takeIf{it.extent-it.offset==rows.size.toLong()}?.stamp
+    var verified by remember(stamp){mutableStateOf<Boolean?>(null)}
+    val visibleRows by rememberUpdatedState(rows)
+    val openNow by rememberUpdatedState(open)
+    val loadNow by rememberUpdatedState(load)
+    suspend fun current():Boolean=withContext(Dispatchers.IO){
+        stamp!=null&&runCatching{StandaloneRuntime.artworkViewStamp()==stamp}.getOrDefault(false)
+    }
+    LaunchedEffect(lifecycle,stamp){
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+            try{
+                verified=current()
+                kotlinx.coroutines.awaitCancellation()
+            }finally{verified=null}
+        }
+    }
+    fun id(row:Map<String,Any>?)=(row?.get("image_id") as? Number)?.toLong()
+    LaunchedEffect(window,grid,enabled,verified,rows.size){
+        if(window==null||!enabled||verified!=true||rows.isEmpty())return@LaunchedEffect
+        val page=snapshotFlow {
+            val layout=grid.layoutInfo
+            val head=layout.visibleItemsInfo.minByOrNull{it.index}
+            val tail=layout.visibleItemsInfo.maxByOrNull{it.index}
+            if(layout.totalItemsCount!=rows.size||head==null||tail==null||
+                id(rows.getOrNull(head.index))!=head.key||id(rows.getOrNull(tail.index))!=tail.key)null
+            else window.edge(head.index,tail.index)
+        }.first{it!=null}
+        if(page!=null)loadNow(page)
+    }
+    when(verified){
+        null -> Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator()}
+        false -> Box(modifier,contentAlignment=Alignment.Center){
+            Column(horizontalAlignment=Alignment.CenterHorizontally){
+                Text("Artwork or access changed.")
+                TextButton(onClick=refresh){Text("Refresh artwork")}
+            }
+        }
+        true -> LazyVerticalStaggeredGrid(
+            columns=StaggeredGridCells.Fixed(columns),state=grid,modifier=modifier,
+            verticalItemSpacing=0.dp,horizontalArrangement=Arrangement.spacedBy(0.dp),
+            contentPadding=PaddingValues(bottom=74.dp),
+        ){
+            staggeredItems(rows,key={requireNotNull(id(it))}){item->
+                ArtworkAspectCard(item){
+                    scope.launch{
+                        if(!current()){verified=false;return@launch}
+                        if(lifecycle.currentState==Lifecycle.State.RESUMED)
+                            visibleRows.firstOrNull{id(it)==id(item)}?.let(openNow)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun DashboardScreen(
     state: AppUiState,
@@ -1001,7 +1070,7 @@ private fun DashboardScreen(
     onPauseScan: () -> Unit,
     onResumeScan: () -> Unit,
     onCancelScan: () -> Unit,
-    onLoadMore: () -> Unit,
+    onLoadMore: (Int) -> Unit,
     onOpenRecentImage: (Map<String, Any>) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
@@ -1014,22 +1083,6 @@ private fun DashboardScreen(
     }
     var showMenu by remember { mutableStateOf(false) }
     val galleryScrollState = rememberLazyStaggeredGridState()
-
-    // A never-ending *bounded* lazy gallery: fetch only another 200 when the
-    // user scrolls near the current end. No page bar, full-library list, or
-    // repeated SAF scan. Scroll state is retained across navigation.
-    LaunchedEffect(
-        galleryScrollState, state.images.size,
-        state.galleryHasMore, state.galleryLoadingMore, state.galleryPagingError,
-    ) {
-        if (state.galleryHasMore && !state.galleryLoadingMore &&
-            state.galleryPagingError == null && state.images.isNotEmpty()) {
-            snapshotFlow {
-                galleryScrollState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            }.first { lastVisible -> lastVisible >= state.images.size - 12 }
-            onLoadMore()
-        }
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (state.images.isEmpty()) {
@@ -1071,22 +1124,9 @@ private fun DashboardScreen(
                 }
             }
         } else {
-            LazyVerticalStaggeredGrid(
-                modifier = Modifier.fillMaxSize(),
-                columns = StaggeredGridCells.Fixed(galleryColumns),
-                state = galleryScrollState,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-                verticalItemSpacing = 0.dp,
-                // The compact dock floats over the images. This final inset
-                // lets the last thumbnail scroll completely above that dock.
-                contentPadding = PaddingValues(bottom = 74.dp),
-            ) {
-                staggeredItems(state.images, key = { item ->
-                    (item["image_id"] as? Number)?.toLong() ?: item.hashCode().toLong()
-                }) { item ->
-                    ArtworkAspectCard(item) { onOpenRecentImage(item) }
-                }
-            }
+            ArtworkWindowGrid(state.images,state.galleryWindow,galleryScrollState,galleryColumns,
+                Modifier.fillMaxSize(),!state.galleryLoadingMore&&state.galleryPagingError==null,
+                onRefresh,onLoadMore,onOpenRecentImage)
         }
 
         // Samsung Gallery-style control island. No permanent title,
@@ -1173,7 +1213,7 @@ private fun DashboardScreen(
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
                     )
-                    TextButton(onClick = onLoadMore) { Text("Retry") }
+                    TextButton(onClick = onRefresh) { Text("Refresh") }
                 }
             }
         }
@@ -1332,15 +1372,29 @@ private fun LibraryBrowserScreen(
     onOpenImage: (Map<String, Any>, List<Map<String, Any>>) -> Unit,
     onNavigate: (AppDestination) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var tagsQuery by rememberSaveable { mutableStateOf("") }
-    var page by rememberSaveable { mutableStateOf(1) }
-    var sort by rememberSaveable { mutableStateOf("date_added") }
-    var organizationStatus by rememberSaveable { mutableStateOf("all") }
+    val saved=state.filteredRequest
+    var query by rememberSaveable { mutableStateOf(saved["image_id"]?.let{"#$it"}?:saved["query"]?.toString().orEmpty()) }
+    var tagsQuery by rememberSaveable { mutableStateOf((saved["tags"] as? List<*>)?.joinToString(", ").orEmpty()) }
+    var sort by rememberSaveable { mutableStateOf(saved["sort_by"]?.toString()?:"date_added") }
+    var organizationStatus by rememberSaveable { mutableStateOf(saved["organization_status"]?.toString()?:"all") }
     var showFilters by rememberSaveable { mutableStateOf(false) }
-    val pageSize = 200
-    val total = state.totalResults
-    val images = state.searchResults
+    val request=remember(query,tagsQuery,sort,organizationStatus){
+        buildMap<String,Any>{
+            put("library_stream",true)
+            val value=query.trim()
+            val numeric=value.removePrefix("#")
+            if(numeric.isNotBlank()&&numeric.all{it.isDigit()})put("image_id",numeric.toIntOrNull()?:-1)
+            else put("query",value)
+            put("sort_by",sort);put("sort_direction","desc")
+            put("organization_status",organizationStatus);put("page_size",200)
+            val tags=tagsQuery.split(',', '|').map(String::trim).filter(String::isNotBlank)
+            if(tags.isNotEmpty())put("tags",tags)
+        }
+    }
+    val matching=state.filteredRequest==request
+    val images=if(matching&&state.filteredWindow!=null)state.searchResults else emptyList()
+    val total=if(matching)state.totalResults else 0
+    fun refresh()=onAdvancedSearch(request+("page" to 1))
     val galleryContext=LocalContext.current
     val libraryGalleryPrefs=remember(galleryContext){
         galleryContext.getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE)
@@ -1350,53 +1404,8 @@ private fun LibraryBrowserScreen(
             libraryGalleryPrefs.getInt("gallery_grid_columns",2)).coerceIn(2,5))
     }
     val gridState = rememberLazyStaggeredGridState()
-    LaunchedEffect(query, tagsQuery, sort, organizationStatus) {
-        page = 1
-        delay(220)
-        val directId = query.trim().removePrefix("#")
-            .takeIf { query.trim().matches(Regex("^#?[0-9]+$")) }
-        if (directId != null) {
-            onSearchByImageId(directId)
-            return@LaunchedEffect
-        }
-        val tags = tagsQuery.split(',', '|').map(String::trim).filter(String::isNotBlank)
-        val request = mutableMapOf<String, Any>(
-            "query" to query.trim(),
-            "sort_by" to sort,
-            "sort_direction" to "desc",
-            "organization_status" to organizationStatus,
-            "page" to 1,
-            "page_size" to pageSize,
-        )
-        if (tags.isNotEmpty()) request["tags"] = tags
-        onAdvancedSearch(request)
-    }
-    // Infinite search results, not a second explicitly paged browser.
-    // Keep only bounded 200-item database requests and append when scrolling.
-    LaunchedEffect(
-        gridState, images.size, total,
-        state.searchLoadingMore, state.searchPagingError,
-        query, tagsQuery, sort, organizationStatus,
-    ) {
-        if (images.isNotEmpty() && images.size < total && !state.searchLoadingMore &&
-            state.searchPagingError == null) {
-            snapshotFlow {
-                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            }.first { lastVisible -> lastVisible >= images.size - 12 }
-            page += 1
-            val tags = tagsQuery.split(',', '|').map(String::trim).filter(String::isNotBlank)
-            val request = mutableMapOf<String, Any>(
-                "query" to query.trim(),
-                "sort_by" to sort,
-                "sort_direction" to "desc",
-                "organization_status" to organizationStatus,
-                "page" to page,
-                "page_size" to pageSize,
-                "append" to true,
-            )
-            if (tags.isNotEmpty()) request["tags"] = tags
-            onAdvancedSearch(request)
-        }
+    LaunchedEffect(request){
+        if(!matching){delay(220);refresh()}
     }
     // Keep the artwork full-bleed: search and filters are transient overlays,
     // never permanent rows that displace the first images.
@@ -1411,6 +1420,8 @@ private fun LibraryBrowserScreen(
                 ) {
                     Text(
                         when {
+                            !matching||state.searchLoadingMore -> "Searching artwork…"
+                            state.searchPagingError!=null -> "Artwork search unavailable"
                             organizationStatus == "organized" -> "No organized artwork found"
                             organizationStatus == "not_organized" -> "No unorganized artwork found"
                             query.isNotBlank() || tagsQuery.isNotBlank() -> "No matching artwork"
@@ -1424,21 +1435,10 @@ private fun LibraryBrowserScreen(
                 }
             }
         } else {
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(galleryColumns),
-                state = gridState,
-                modifier = Modifier.fillMaxSize(),
-                verticalItemSpacing = 0.dp,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-                // The last artwork must scroll above the floating navigation dock.
-                contentPadding = PaddingValues(bottom = 74.dp),
-            ) {
-                staggeredItems(images, key = { item ->
-                    (item["image_id"] as? Number)?.toLong() ?: item.hashCode().toLong()
-                }) { item ->
-                    ArtworkAspectCard(item) { onOpenImage(item, images) }
-                }
-            }
+            ArtworkWindowGrid(images,state.filteredWindow,gridState,galleryColumns,Modifier.fillMaxSize(),
+                !state.searchLoadingMore&&state.searchPagingError==null,::refresh,
+                {page->onAdvancedSearch(request+mapOf("page" to page,"append" to true))},
+                {row->onOpenImage(row,images)})
         }
 
         // Three compact actions; source is available in the options menu. No permanent search input, count
@@ -1584,7 +1584,6 @@ private fun LibraryBrowserScreen(
                             tagsQuery = ""
                             sort = "date_added"
                             organizationStatus = "all"
-                            page = 1
                         }) { Text("Clear") }
                         TextButton(onClick = { showFilters = false }) { Text("Done") }
                     }
@@ -1597,7 +1596,7 @@ private fun LibraryBrowserScreen(
                     .padding(top = 2.dp),
             )
         }
-        state.searchPagingError?.let { rawError ->
+        state.searchPagingError?.takeIf{matching}?.let { rawError ->
             // A failed page stays failed until a deliberate retry. Do not normalize
             // this to null: the auto-pagination effect uses null as its start gate.
             val error = rawError.ifBlank { "Artwork search failed. Retry this page." }
@@ -1616,19 +1615,7 @@ private fun LibraryBrowserScreen(
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 2,
                     )
-                    TextButton(onClick = {
-                        val tags = tagsQuery.split(',', '|').map(String::trim).filter(String::isNotBlank)
-                        val request = mutableMapOf<String, Any>(
-                            "query" to query.trim(), "sort_by" to sort,
-                            "sort_direction" to "desc",
-                            "organization_status" to organizationStatus,
-                            "page" to if (images.isEmpty()) 1 else page,
-                            "page_size" to pageSize, "append" to images.isNotEmpty(),
-                        )
-                        if (tags.isNotEmpty()) request["tags"] = tags
-                        if(images.isEmpty())page=1
-                        onAdvancedSearch(request)
-                    }) { Text("Retry") }
+                    TextButton(onClick=::refresh) { Text("Retry") }
                 }
             }
         }
@@ -6384,28 +6371,11 @@ private fun CollectionsScreen(
 ) {
     val collections = state.collections
     var selectedFolderUri by rememberSaveable { mutableStateOf("") }
-    var selectedPage by rememberSaveable { mutableStateOf(1) }
     val selectedName = folderLabelFromUri(selectedFolderUri)
     val collectionGridState = rememberLazyStaggeredGridState()
-
-    // Bounded database pages load as the user scrolls. Only the current
-    // collection is observed; visiting Search never replaces these results.
-    LaunchedEffect(
-        selectedFolderUri, state.collectionItems.size, state.collectionTotal,
-        state.collectionLoading, state.collectionError,
-    ) {
-        if (selectedFolderUri.isBlank() || state.collectionLoading ||
-            state.collectionError != null || state.collectionItems.isEmpty() ||
-            state.collectionItems.size >= state.collectionTotal) return@LaunchedEffect
-        snapshotFlow {
-            collectionGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        }.collect { lastVisible ->
-            if (lastVisible >= (state.collectionItems.size - 12).coerceAtLeast(0)) {
-                val nextPage = selectedPage + 1
-                selectedPage = nextPage
-                onOpenCollection(selectedFolderUri, nextPage)
-            }
-        }
+    LaunchedEffect(selectedFolderUri){
+        if(selectedFolderUri.isNotBlank()&&selectedFolderUri!=state.collectionUri)
+            onOpenCollection(selectedFolderUri,0)
     }
 
     Column(
@@ -6427,9 +6397,10 @@ private fun CollectionsScreen(
                 )
             }
             Text(
-                if (state.collectionItems.isNotEmpty())
-                    "${state.collectionItems.size} of ${state.collectionTotal} images"
-                else if (state.collectionLoading) "Opening collection" else "${state.collectionTotal} images",
+                if(state.collectionUri!=selectedFolderUri||state.collectionLoading&&state.collectionItems.isEmpty())"Opening collection"
+                else if(state.collectionItems.isNotEmpty()&&state.folderWindow!=null)
+                    "${state.folderWindow.offset+1}–${state.folderWindow.extent} of ${state.folderWindow.total} images"
+                else if(state.collectionError!=null)"Collection unavailable" else "${state.collectionTotal} images",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -6443,7 +6414,7 @@ private fun CollectionsScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(state.collectionError, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { onOpenCollection(selectedFolderUri, selectedPage) }) {
+                        TextButton(onClick = { onOpenCollection(selectedFolderUri,0) }) {
                             Text("Retry")
                         }
                     }
@@ -6453,19 +6424,9 @@ private fun CollectionsScreen(
                     Text("This collection has no visible artwork.")
                 }
             } else {
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Fixed(2),
-                    state = collectionGridState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                    verticalItemSpacing = 0.dp,
-                ) {
-                    staggeredItems(state.collectionItems, key = { item ->
-                        (item["image_id"] as? Number)?.toLong() ?: item.hashCode().toLong()
-                    }) { item ->
-                        ArtworkAspectCard(item) { onOpenArtwork(item) }
-                    }
-                }
+                ArtworkWindowGrid(state.collectionItems,state.folderWindow,collectionGridState,2,
+                    Modifier.weight(1f).fillMaxWidth(),!state.collectionLoading&&state.collectionError==null,
+                    {onOpenCollection(selectedFolderUri,0)},{page->onOpenCollection(selectedFolderUri,page)},onOpenArtwork)
             }
             if (state.collectionLoading && state.collectionItems.isNotEmpty()) {
                 Row(
@@ -6482,7 +6443,7 @@ private fun CollectionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("More artwork could not be loaded.", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { onOpenCollection(selectedFolderUri, selectedPage) }) {
+                    TextButton(onClick = { onOpenCollection(selectedFolderUri,0) }) {
                         Text("Retry")
                     }
                 }
@@ -6521,8 +6482,7 @@ private fun CollectionsScreen(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 if (uri.isNotBlank()) {
                                     selectedFolderUri = uri
-                                    selectedPage = 1
-                                    onOpenCollection(uri, 1)
+                                    onOpenCollection(uri,0)
                                 }
                             },
                         ) {

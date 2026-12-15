@@ -57,7 +57,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 val accepted=CrossSourceDedup(app).use{it.acceptWorker(selected.address,root)}
                 if(!accepted)return Result.failure(workDataOf("problem" to "Attachment request changed. Check the selected post."))
                 when(VideoDb(app).use{CreatorTransferGrant.state(it,entry.grant,entry.creator)}){
-                    CreatorTransferGrant.State.ACTIVE->Unit
+                    CreatorTransferGrant.State.ACTIVE->DirectTransferControl.markSourceWait(app,id,false)
                     CreatorTransferGrant.State.PAUSED->throw SelectedPageTransfer.SourcePaused()
                     CreatorTransferGrant.State.RETIRED->throw SelectedPageTransfer.SourceRetired()
                 }
@@ -137,6 +137,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             Result.success(workDataOf("uri" to location,"mime" to item.mime,"bytes" to item.length,"publication" to publication.take(200)))
         }catch(_:SelectedPageTransfer.SourcePaused){
             // Retain the same work ID, range journal and original account.
+            DirectTransferControl.markSourceWait(app,id,true)
             Result.retry()
         }catch(_:SelectedPageTransfer.SourceRetired){
             CrossSourceDedup(app).use{it.dismissWorker(root)}
@@ -275,6 +276,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
         internal fun phase(context:Context,info:WorkInfo)=
             if(DirectTransferControl.held(context,info))"PAUSED"
+            else if(!info.state.isFinished&&DirectTransferControl.waitingForSource(context,info.id))"HELD"
             else state(info.state,info.outputData.getBoolean("routeBlocked",false))
 
         private fun current(context:Context,job:UUID):WorkInfo{

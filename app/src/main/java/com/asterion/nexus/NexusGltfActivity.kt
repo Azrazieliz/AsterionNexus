@@ -62,6 +62,21 @@ class NexusGltfActivity : Activity() {
     private var restoredPoseWeights:FloatArray?=null
     private var restoredPoseSelection=0
     private var openingGeneration=0
+    private var reading:android.os.CancellationSignal?=null
+    private data class Loaded(val digest:String,val buffer:ByteBuffer,val survey:NexusGltfSurvey,
+                              val mmd:org.json.JSONObject?)
+    private var modelDigest:String?=null
+    private var survey:NexusGltfSurvey?=null
+    private var selectedMaterial=0
+    private var illumination=0
+    private lateinit var inspect:Button
+    private var restoredMorphWeights:FloatArray?=null
+    private var restoredMorphSelection=0
+    private var selectedMorph=0
+    private lateinit var retry:Button
+    private lateinit var clearMotion:Button
+    private lateinit var commandRow:LinearLayout
+    private lateinit var headerScroll:ScrollView
     private var opening:java.util.concurrent.Future<*>?=null
     private lateinit var chooseFolder:Button
     private lateinit var chooseMotion:Button
@@ -121,10 +136,7 @@ class NexusGltfActivity : Activity() {
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
             } catch(e:Exception) {
-                status.text="Rendering stopped: "+(e.message?:e.javaClass.simpleName)
-                renderReady=false;updateChrome()
-                Log.e("NexusGltf","Rendering stopped",e)
-                active=false
+                failOpening("The renderer stopped. Retry, or reopen the original without motion.")
             }
         }
     }
@@ -133,6 +145,11 @@ class NexusGltfActivity : Activity() {
         val uri=intent.data?:run{finish();return}
         val name=intent.getStringExtra("title")?:"Model"
         mmdStatic=intent.type in setOf("model/x-pmx","model/x-pmd")||name.lowercase(Locale.ROOT).let{it.endsWith(".pmx")||it.endsWith(".pmd")||it.endsWith(".pmx.zip")||it.endsWith(".pmd.zip")}
+        modelDigest=state?.getString("modelDigest")
+        selectedMaterial=state?.getInt("selectedMaterial",0)?:0
+        illumination=(state?.getInt("illumination",0)?:0).coerceIn(0,2)
+        restoredMorphWeights=state?.getFloatArray("morphWeights")
+        restoredMorphSelection=state?.getInt("morphSelection",0)?:0
         restoredPoseHash=state?.getString("manualPoseHash")
         restoredPoseWeights=state?.getFloatArray("manualPoseWeights")
         restoredPoseSelection=state?.getInt("manualPoseSelection",0)?:0
@@ -144,9 +161,20 @@ class NexusGltfActivity : Activity() {
         chrome=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL;setBackgroundColor(NexusViewRoles.OVERLAY)
         }
-        val header=LinearLayout(this)
-        header.addView(TextView(this).apply{text=name;setTextColor(NexusViewRoles.TEXT);textSize=16f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
-        header.addView(Button(this).apply{text="Details";setOnClickListener{NexusFileDetails.show(this@NexusGltfActivity,uri,intent.type,name)}})
+        val header=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
+        header.addView(TextView(this).apply{setPadding(NexusViewRoles.dp(this,12),0,0,0);text=name;setTextColor(NexusViewRoles.TEXT);textSize=16f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END},LinearLayout.LayoutParams(0,-2,1f))
+        inspect=Button(this).apply{
+            text="Inspect";visibility=View.GONE;NexusViewRoles.action(this)
+            setOnClickListener{
+                val report=survey?:return@setOnClickListener
+                val sha=modelDigest?:return@setOnClickListener
+                val model=viewer?:return@setOnClickListener
+                NexusModelInspector.show(this@NexusGltfActivity,report,sha,selectedMaterial,
+                    {if(viewer===model)selectedMaterial=it},{if(viewer===model)applyLight(model,it)})
+            }
+        }
+        header.addView(inspect)
+        header.addView(Button(this).apply{text="Details";NexusViewRoles.action(this);setOnClickListener{NexusFileDetails.show(this@NexusGltfActivity,uri,intent.type,name)}})
         chrome.addView(header)
         status=TextView(this).apply{text="Reading model…";setTextColor(NexusViewRoles.MUTED);val d=NexusViewRoles.dp(this,12);setPadding(d,d/2,d,d/2)}
         chrome.addView(status)
@@ -158,7 +186,14 @@ class NexusGltfActivity : Activity() {
                     .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),913)
             }
         }
-        chrome.addView(chooseFolder)
+        commandRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+        chrome.addView(HorizontalScrollView(this).apply{addView(commandRow)})
+        retry=Button(this).apply{
+            text="Retry";visibility=View.GONE
+            setOnClickListener{intent.data?.let(::openModel)}
+        }
+        commandRow.addView(retry)
+        commandRow.addView(chooseFolder)
         motionUri=state?.getString("motionUri")?.let(Uri::parse)
         chooseMotion=Button(this).apply{
             text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
@@ -170,13 +205,20 @@ class NexusGltfActivity : Activity() {
             }
             setOnLongClickListener{
                 if(motionUri==null)false else{
-                    motionUri=null;text="Open VMD motion";restoredElapsed=0f
-                    intent.data?.let(::openModel);true
+                    clearSelectedMotion();true
                 }
             }
         }
-        chrome.addView(chooseMotion)
-        root.addView(chrome,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        commandRow.addView(chooseMotion)
+        clearMotion=Button(this).apply{
+            text="Remove motion"
+            visibility=if(motionUri!=null)View.VISIBLE else View.GONE
+            setOnClickListener{clearSelectedMotion()}
+        }
+        commandRow.addView(clearMotion)
+        listOf(chooseFolder,chooseMotion,clearMotion,retry).forEach(NexusViewRoles::action)
+        headerScroll=ScrollView(this).apply{addView(chrome,FrameLayout.LayoutParams(-1,-2))}
+        root.addView(headerScroll,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
             val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
@@ -187,30 +229,82 @@ class NexusGltfActivity : Activity() {
         androidx.core.view.ViewCompat.requestApplyInsets(root)
         openModel(uri)
     }
+    private fun clearSelectedMotion(){
+        motionUri=null;chooseMotion.text="Open VMD motion"
+        restoredElapsed=0f;restoredAnimation=0
+        clearMotion.visibility=View.GONE
+        intent.data?.let(::openModel)
+    }
+
+    private fun failOpening(message:String){
+        releaseRenderer()
+        openingError=message
+        chromeVisible=true
+        status.text=message
+        retry.visibility=View.VISIBLE
+        updateChrome()
+    }
+
+    private fun failureMessage(e:Throwable):String=when{
+        e is SecurityException->"Read access expired. Choose the original and its folder again."
+        e is NexusGltfEmbedded.MissingResource->"This model uses linked resources. Select the folder containing the exact model."
+        e is OutOfMemoryError||e.message?.contains("memory",true)==true->
+            "Not enough memory for this model. Close other previews and retry."
+        e.message?.contains("budget",true)==true->
+            "These resources exceed the loaded preview budget. The original was not changed."
+        motionUri!=null->"Couldn’t open this model and motion together. Check access or remove the motion."
+        else->"Couldn’t verify the model and its resources. Check the file, folder and read access before retrying."
+    }
+
     private fun openModel(uri:Uri){
         val generation=++openingGeneration
-        opening?.cancel(true)
+        reading?.cancel();opening?.cancel(true)
+        // Do not keep the old rig live while decoding a potentially large
+        // replacement, or show old motion under the new selection.
+        releaseRenderer()
+        val signal=android.os.CancellationSignal()
+        reading=signal
         val selectedTree=resourceTree
         val selectedMotion=motionUri
         chooseFolder.visibility=View.GONE
+        clearMotion.visibility=if(selectedMotion==null)View.GONE else View.VISIBLE
+        retry.visibility=View.GONE
         openingError=null
         status.text="Reading model resources…"
         opening=worker.submit {
             val result=runCatching {
-                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion)
-                NexusGltfAdmission.verify(glb)
-                ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
+                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion,signal)
+                signal.throwIfCanceled()
+                val document=NexusGltfAdmission.inspect(glb)
+                val report=NexusGltfSurvey.read(document,glb,signal)
+                val mmd=document.json().optJSONObject("extras")?.optJSONObject("nexusMmd")
+                val digest=NexusCorpusProtocol.hex(java.security.MessageDigest.getInstance("SHA-256").digest(glb))
+                signal.throwIfCanceled()
+                Loaded(digest,ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()},report,mmd)
             }
             runOnUiThread {
-                if(isDestroyed||isFinishing||generation!=openingGeneration)return@runOnUiThread
-                opening=null
-                result.onSuccess{buffer->runCatching{showModel(buffer)}.onFailure{openingError="Model unavailable: "+it.message;status.text=openingError}}
-                    .onFailure{
-                        openingError="Model unavailable: "+it.message;status.text=openingError
-                        if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY&&
-                            (it is NexusGltfEmbedded.MissingResource||selectedTree!=null))
-                            chooseFolder.visibility=View.VISIBLE
+                if(isDestroyed||isFinishing||generation!=openingGeneration||signal.isCanceled)return@runOnUiThread
+                opening=null;reading=null
+                result.onSuccess{loaded->
+                    val digest=loaded.digest
+                    // A different folder, texture, rig or motion invalidates
+                    // every saved clip position and pose, even with the same
+                    // file name, morph count or joint names.
+                    if(modelDigest!=digest){
+                        if(modelDigest!=null)Toast.makeText(this,"Model or resources changed. View reset.",Toast.LENGTH_SHORT).show()
+                        restoredElapsed=0f;restoredAnimation=0
+                        restoredPoseWeights=null;restoredPoseHash=null;restoredPoseSelection=0
+                        restoredMorphWeights=null;restoredMorphSelection=0
+                        illumination=0;selectedMaterial=0
                     }
+                    modelDigest=digest
+                    runCatching{showModel(loaded)}.onFailure{failOpening(failureMessage(it))}
+                }.onFailure{
+                    failOpening(failureMessage(it))
+                    if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY&&
+                        (it is NexusGltfEmbedded.MissingResource||selectedTree!=null))
+                        chooseFolder.visibility=View.VISIBLE
+                }
             }
         }
     }
@@ -218,7 +312,10 @@ class NexusGltfActivity : Activity() {
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode==913&&resultCode==RESULT_OK){
-            val tree=data?.data?:return
+            val granted=data?:return
+            val tree=granted.data?:return
+            if(tree.scheme!="content"||!android.provider.DocumentsContract.isTreeUri(tree)||
+                (granted.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)==0)return
             resourceTree=tree
             intent.data?.let(::openModel)
         }
@@ -246,9 +343,10 @@ class NexusGltfActivity : Activity() {
         val morphState=if(morphAdmissionError)"morph admission or application failed" else if(manual!=null)"${manual.count()} simultaneous signed morph controls; ${manual.unapplied()} unapplied" else "${morph-groups} vertex / $groups pure vertex group morphs / $boneMorphs individual bone morph previews; $unsupported unapplied"+(if(f.has("manualPoseUnavailable"))"; exact combined pose exceeds limits" else "")
         return "MMD · $rig · $morphState$clip · MMD constraints, physics and specialist shading not applied"
     }
-    private fun showModel(buffer:ByteBuffer) {
-        releaseRenderer()
-        mmdFeatures=NexusMmdPreview.features(buffer)
+    private fun showModel(loaded:Loaded) {
+        val buffer=loaded.buffer
+        survey=loaded.survey
+        mmdFeatures=loaded.mmd
         chooseMotion.visibility=if(mmdFeatures!=null||mmdStatic)View.VISIBLE else View.GONE
         chooseMotion.text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
         val generation=openingGeneration
@@ -270,7 +368,7 @@ class NexusGltfActivity : Activity() {
                 surface.post {
                     if(isDestroyed||isFinishing||generation!=openingGeneration||renderSurface!==surface||!surface.isAttachedToWindow)return@post
                     runCatching{initializeModel(surface,buffer)}.onFailure{
-                        status.text="Model unavailable: "+(it.message?:it.javaClass.simpleName)
+                        failOpening(failureMessage(it))
                     }
                 }
             }
@@ -283,6 +381,17 @@ class NexusGltfActivity : Activity() {
         renderStage=stage
         stage.addView(surface,FrameLayout.LayoutParams(-1,-1))
         root.addView(stage,0,FrameLayout.LayoutParams(-1,-1))
+    }
+    private fun applyLight(v:ModelViewer,preset:Int){
+        val manager=v.engine.lightManager
+        val instance=manager.getInstance(v.light)
+        if(instance==0)return
+        when(preset){
+            1->manager.setDirection(instance,-.89f,-.33f,-.31f)
+            2->manager.setDirection(instance,.38f,-.2f,.9f)
+            else->manager.setDirection(instance,-.35f,-.5f,-.79f)
+        }
+        illumination=preset
     }
     private fun initializeModel(surface:SurfaceView,buffer:ByteBuffer){
         check(surface.width>0&&surface.height>0){"Invalid render viewport"}
@@ -306,12 +415,15 @@ class NexusGltfActivity : Activity() {
             Engine.create(Engine.Backend.OPENGL)
         }else runCatching{Engine.create(Engine.Backend.VULKAN)}
             .onSuccess{renderBackend="Vulkan"}
-            .getOrElse{error->
-                Log.w("NexusGltf","Vulkan unavailable; falling back to OpenGL",error)
+            .getOrElse{
+                Log.w("NexusGltf","Vulkan unavailable; falling back to OpenGL")
                 renderBackend="OpenGL"
                 Engine.create(Engine.Backend.OPENGL)
             }
-        val v=ModelViewer(surface,engine=engine)
+        val v=try{ModelViewer(surface,engine=engine)}catch(failure:Throwable){
+            runCatching{engine.destroy()}
+            throw failure
+        }
         viewer=v
         // Avoid unsupported high-cost post-process paths on feature-level-1
         // software OpenGL devices. The actual textured model is still rendered
@@ -323,8 +435,7 @@ class NexusGltfActivity : Activity() {
         Log.i("NexusGltf","Selected Filament engine backend="+renderBackend)
         // A frontal key light makes front-facing textured geometry visible;
         // the default vertical light is tangent to planar models.
-        val lightManager=v.engine.lightManager
-        lightManager.setDirection(lightManager.getInstance(v.light),-.35f,-.5f,-.79f)
+        applyLight(v,illumination)
         val gestures=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
             override fun onDown(event:android.view.MotionEvent)=true
             override fun onScroll(first:android.view.MotionEvent?,last:android.view.MotionEvent,dx:Float,dy:Float):Boolean{
@@ -353,6 +464,7 @@ class NexusGltfActivity : Activity() {
         val extent=v.asset!!.boundingBox.halfExtent
         check(extent.all{it.isFinite()&&it>=0f}&&extent.maxOrNull()!!>0f){"Invalid model bounds"}
         v.transformToUnitCube()
+        inspect.visibility=if(survey!=null)View.VISIBLE else View.GONE
         val animator=v.animator
         val count=animator?.animationCount?:0
         val combined=installManualPose(v)
@@ -368,7 +480,7 @@ class NexusGltfActivity : Activity() {
             selector.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent:android.widget.AdapterView<*>?) {}
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long) {
-                    if(animation!=position){animation=position;elapsed=0f;previous=0}
+                    if(viewer===v&&position in 0 until count&&animation!=position){animation=position;elapsed=0f;previous=0}
                 }
             }
             val density=resources.displayMetrics.density
@@ -387,7 +499,7 @@ class NexusGltfActivity : Activity() {
                     override fun onStartTrackingTouch(bar:SeekBar) {}
                     override fun onStopTrackingTouch(bar:SeekBar) {}
                     override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean) {
-                        if(fromUser&&!updatingSeek){elapsed=animator.getAnimationDuration(this@NexusGltfActivity.animation)*value/1000f;previous=0}
+                        if(viewer===v&&fromUser&&!updatingSeek){elapsed=animator.getAnimationDuration(this@NexusGltfActivity.animation)*value/1000f;previous=0}
                     }
                 })
             }
@@ -462,6 +574,7 @@ class NexusGltfActivity : Activity() {
             select.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
                 override fun onNothingSelected(parent:AdapterView<*>?){}
                 override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                    if(viewer!==v||position !in manualWeights.indices)return
                     manualSelected=position;sync()
                 }
             }
@@ -474,7 +587,7 @@ class NexusGltfActivity : Activity() {
                 override fun onStartTrackingTouch(bar:SeekBar){}
                 override fun onStopTrackingTouch(bar:SeekBar){}
                 override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
-                    if(!fromUser||changing)return
+                    if(viewer!==v||!fromUser||changing||manualSelected !in manualWeights.indices)return
                     val previous=manualWeights.clone()
                     manualWeights[manualSelected]=(value-1000)/1000f
                     try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
@@ -484,6 +597,7 @@ class NexusGltfActivity : Activity() {
             panel.addView(select,LinearLayout.LayoutParams(-1,-2))
             row.addView(slider,LinearLayout.LayoutParams(0,-2,1f));row.addView(label,LinearLayout.LayoutParams(-2,-2))
             row.addView(Button(this).apply{text="Reset all";setOnClickListener{
+                if(viewer!==v)return@setOnClickListener
                 val previous=manualWeights.clone();manualWeights.fill(0f)
                 try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
             }})
@@ -493,7 +607,7 @@ class NexusGltfActivity : Activity() {
             return true
         }catch(e:Exception){
             manualPose=null;manualWeights=FloatArray(0);morphAdmissionError=true
-            Log.w("NexusGltf","Exact combined morph admission failed",e)
+            Log.w("NexusGltf","Exact combined morph admission failed")
             return false
         }
     }
@@ -508,27 +622,41 @@ class NexusGltfActivity : Activity() {
         if(instances.isEmpty()||instances.any{manager.getMorphTargetCount(it)!=names.length()}){
             morphAdmissionError=true;status.text="MMD vertex morphs cannot be admitted by this rendering backend";return
         }
-        morphWeights=FloatArray(names.length())
+        val restored=restoredMorphWeights
+        morphWeights=if(restored!=null&&restored.size==names.length()&&restored.all{it.isFinite()&&it in 0f..1f})
+            restored.clone() else FloatArray(names.length())
+        restoredMorphWeights=null
         val panel=LinearLayout(this).apply{
             orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
             setBackgroundColor(NexusViewRoles.OVERLAY)
         }
         val select=Spinner(this)
         select.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,(0 until names.length()).map{names.getString(it)})
-        var selected=0;var changing=false
-        val slider=SeekBar(this).apply{max=1000;contentDescription="Selected vertex morph weight"}
-        fun applyWeights(){for(instance in instances)manager.setMorphWeights(instance,morphWeights,0)}
+        selectedMorph=restoredMorphSelection.coerceIn(0,names.length()-1)
+        var changing=false
+        val slider=SeekBar(this).apply{
+            max=1000;contentDescription="Selected vertex morph weight"
+            progress=(morphWeights[selectedMorph]*1000).toInt()
+        }
+        select.setSelection(selectedMorph)
+        fun applyWeights(){
+            if(viewer!==v)return
+            runCatching{for(instance in instances)manager.setMorphWeights(instance,morphWeights,0)}
+                .onFailure{morphAdmissionError=true}
+        }
+        applyWeights()
         select.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
             override fun onNothingSelected(parent:AdapterView<*>?){}
             override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
-                selected=position;changing=true;slider.progress=(morphWeights[position]*1000).toInt();changing=false
+                if(viewer!==v||position !in morphWeights.indices)return
+                selectedMorph=position;changing=true;slider.progress=(morphWeights[position]*1000).toInt();changing=false
             }
         }
         slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onStartTrackingTouch(bar:SeekBar){}
             override fun onStopTrackingTouch(bar:SeekBar){}
             override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
-                if(fromUser&&!changing){morphWeights[selected]=value/1000f;applyWeights()}
+                if(fromUser&&!changing&&viewer===v&&selectedMorph in morphWeights.indices){morphWeights[selectedMorph]=value/1000f;applyWeights()}
             }
         })
         select.minimumHeight=NexusViewRoles.dp(select,48)
@@ -536,6 +664,7 @@ class NexusGltfActivity : Activity() {
         panel.addView(select,LinearLayout.LayoutParams(0,-2,1f))
         panel.addView(slider,LinearLayout.LayoutParams(0,-2,1f))
         panel.addView(Button(this).apply{text="Reset morphs";setOnClickListener{
+            if(viewer!==v)return@setOnClickListener
             morphWeights.fill(0f);changing=true;slider.progress=0;changing=false;applyWeights()
         }})
         placeControls(panel)
@@ -554,13 +683,26 @@ class NexusGltfActivity : Activity() {
         tray.addView(control,0,LinearLayout.LayoutParams(-1,-2))
     }
     private fun updateChrome(){
-        chrome.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
+        headerScroll.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
         animationControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
         morphControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
     }
     override fun onSaveInstanceState(state:Bundle){
         super.onSaveInstanceState(state)
-        state.putInt("animation",animation);state.putFloat("elapsed",elapsed)
+        state.putInt("animation",if(viewer!=null)animation else restoredAnimation)
+        state.putFloat("elapsed",if(viewer!=null)elapsed else restoredElapsed)
+        state.putString("modelDigest",modelDigest)
+        state.putInt("selectedMaterial",selectedMaterial);state.putInt("illumination",illumination)
+        if(morphWeights.isNotEmpty()){
+            state.putFloatArray("morphWeights",morphWeights.clone())
+            state.putInt("morphSelection",selectedMorph)
+        }else if(viewer==null){
+            state.putFloatArray("morphWeights",restoredMorphWeights)
+            state.putInt("morphSelection",restoredMorphSelection)
+            state.putString("manualPoseHash",restoredPoseHash)
+            state.putFloatArray("manualPoseWeights",restoredPoseWeights)
+            state.putInt("manualPoseSelection",restoredPoseSelection)
+        }
         state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
         manualPose?.let{state.putString("manualPoseHash",it.fingerprint());state.putFloatArray("manualPoseWeights",manualWeights.clone());state.putInt("manualPoseSelection",manualSelected)}
         resourceTree?.let{state.putString("resourceTree",it.toString())}
@@ -578,6 +720,7 @@ class NexusGltfActivity : Activity() {
         }}
         // ModelViewer owns its engine and releases it on surface detach.
         viewer=null;renderSurface=null;sky=null;ambient=null
+        survey=null;mmdFeatures=null;inspect.visibility=View.GONE
         renderStage?.let{root.removeView(it)};renderStage=null
         seek=null;controlsTray=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
         manualPose=null;manualWeights=FloatArray(0);manualSelected=0
@@ -585,8 +728,8 @@ class NexusGltfActivity : Activity() {
         animation=0;elapsed=0f;lastRenderDiagnosticNs=0L;updateChrome()
     }
     override fun onDestroy(){
-        openingGeneration++;opening?.cancel(true);opening=null;worker.shutdownNow()
-        if(::root.isInitialized)releaseRenderer()
+        openingGeneration++;reading?.cancel();reading=null;opening?.cancel(true);opening=null;worker.shutdownNow()
+        if(::headerScroll.isInitialized)releaseRenderer()
         super.onDestroy()
     }
 }

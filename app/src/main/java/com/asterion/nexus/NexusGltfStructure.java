@@ -209,13 +209,30 @@ final class NexusGltfStructure {
             for(int j=0;j<primitives.length();j++){
                 JSONObject p=primitives.getJSONObject(j),attrs=p.getJSONObject("attributes");
                 long vertices=-1;
+                int jointSets=0,weightSets=0;
                 for(java.util.Iterator<String> it=attrs.keys();it.hasNext();){
-                    String key=it.next();Access a=access[ref(attrs,key,access.length)];
+                    String key=it.next();int channel=ref(attrs,key,access.length);
+                    Access a=access[channel];
+                    if(key.startsWith("JOINTS_")||key.startsWith("WEIGHTS_")){
+                        boolean normalized=rawAccess.getJSONObject(channel).optBoolean("normalized",false);
+                        boolean integer=a.type==5121||a.type==5123;
+                        require(a.shape.equals("VEC4"),"skin attributes must be vectors of four");
+                        if(key.startsWith("JOINTS_")){
+                            require(!normalized&&integer,"invalid joint index format");
+                            jointSets++;
+                        }else{
+                            require(integer&&normalized||a.type==5126&&!normalized,"invalid skin weight format");
+                            weightSets++;
+                        }
+                    }
                     if(vertices<0)vertices=a.count;
                     require(a.count==vertices,"inconsistent vertex attribute count");
                     if(key.equals("POSITION"))require(a.shape.equals("VEC3"),"position is not VEC3");
                 }
                 require(vertices>0,"empty primitive");
+                require(jointSets==weightSets,"missing paired joint/weight attributes");
+                for(int k=0;k<jointSets;k++)require(attrs.has("JOINTS_"+k)&&attrs.has("WEIGHTS_"+k),
+                    "skipped or mismatched joint/weight channels");
                 if(p.has("indices")){
                     int id=ref(p,"indices",access.length);Access a=access[id];
                     require(a.shape.equals("SCALAR")&&(a.type==5121||a.type==5123||a.type==5125),"invalid index accessor");

@@ -220,8 +220,10 @@ internal object NexusControlAnimation {
                     val stat=visible(sample,mesh.id)
                     for(field in listOf("texturePlate","depthWindowsDigest"))
                         stat.put(field,digest(sample,field))
-                    for(field in listOf("vertexSha256","indexSha256","pngSha256"))
-                        stat.put(field,digest(sample.getJSONObject("geometry"),field))
+                    if(mesh.skin==null){
+                        for(field in listOf("vertexSha256","indexSha256","pngSha256"))
+                            stat.put(field,digest(sample.getJSONObject("geometry"),field))
+                    }else stat.put("skinEvidence",mesh.skin.publication(sample)).put("sha256",mesh.sha)
                     facts.put("surface",stat)
                 }
                 put(facts)

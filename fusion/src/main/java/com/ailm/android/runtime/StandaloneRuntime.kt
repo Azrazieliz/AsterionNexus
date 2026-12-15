@@ -1077,7 +1077,13 @@ object StandaloneRuntime {
         advancedSearch(payload,android.os.CancellationSignal(),{true},{_,_->})
 
     fun advancedSearch(payload: Map<String,Any>,signal:android.os.CancellationSignal,
-                       stillCurrent: () -> Boolean, progress: (Int,Int) -> Unit): Map<String,Any> {
+                       stillCurrent: () -> Boolean, progress: (Int,Int) -> Unit): Map<String,Any> =
+        readArtworkPage(payload,signal,stillCurrent,null,progress)
+
+    // Only a caller retaining the exact same submitted request, full
+    // coverage count and checked view may reuse the count between pages.
+    internal fun readArtworkPage(payload:Map<String,Any>,signal:android.os.CancellationSignal,
+                       stillCurrent:()->Boolean,previousCount:Int?,progress:(Int,Int)->Unit):Map<String,Any>{
         ensureInitialized()
         val options = payload.toQueryOptions()
         val route=payload["artwork_route"]?.toString()
@@ -1096,7 +1102,8 @@ object StandaloneRuntime {
         checkCurrent()
         val items = repository.searchImages(options,signal)
         checkCurrent()
-        val total = repository.countImages(options,signal)
+        val total = if(expected!=null&&previousCount!=null&&previousCount>=0)previousCount
+            else repository.countImages(options,signal)
         checkCurrent()
         return mapOf(
             "ok" to true,

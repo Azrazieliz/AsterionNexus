@@ -54,8 +54,31 @@ internal object AcquisitionRecoverySimulation {
             attachmentClaims(context)
             selectedQueues(context)
             episodeQueue(context)
+            missingVideoEvidence(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun missingVideoEvidence(context:IsolatedContext){
+        com.asterion.videoflow.VideoDb(context).use{db->
+            val denied="content://unavailable.example/opaque/99"
+            val missing=android.net.Uri.fromFile(context.getDatabasePath("absent-source.mp4")).toString()
+            val kept=context.getDatabasePath("kept-source.mp4").apply{writeBytes(byteArrayOf(1,2,3))}
+            val local=android.net.Uri.fromFile(kept).toString()
+            for((i,uri) in listOf(denied,missing,local).withIndex()){
+                db.writableDatabase.execSQL("""INSERT INTO videos(url,title,state,saved_uri,lease,updated)
+                    VALUES(?,'Neutral evidence','done',?,10,999)""",
+                    arrayOf("https://example.org/receipt/$i.mp4",uri))
+            }
+            val rows=db.listVideos().filter{it.title=="Neutral evidence"}.associateBy{it.savedUri}
+            val uncertain=rows.getValue(denied)
+            check(db.savedEvidence(uncertain)==com.asterion.videoflow.SavedVideoEvidence.UNAVAILABLE)
+            check(!db.retryMissingSaved(uncertain)&&!db.acknowledgeMissingSaved(uncertain.id,uncertain))
+            check(db.savedEvidence(rows.getValue(missing))==com.asterion.videoflow.SavedVideoEvidence.MISSING)
+            check(db.savedEvidence(rows.getValue(local))==com.asterion.videoflow.SavedVideoEvidence.ON_DEVICE)
+            check(db.missingSavedCount()==1&&db.acknowledgeAllMissingSaved()==1)
+            check(db.missingSavedCount()==0&&kept.length()==3L)
+            check(db.listVideos().any{it.savedUri==denied&&it.status=="done"})
+        }
     }
     private fun episodeQueue(context:IsolatedContext){
         val watch="https://example.org/catalog"

@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-/** A rigid observation, not a free-view reconstructed body. Closing transforms
+/** A stereo observation or an explicitly prepared direct rig. Closing transforms
  * are authored independently of the camera. Carrying a previous ending pose
  * never rescales it to make a new lens appear valid. */
 @Composable private fun AnimationSurfaceEditor(take:E04Take,selected:Int,enabled:Boolean,update:(E04Shot)->Unit){
@@ -37,17 +37,32 @@ import kotlinx.coroutines.*
         Text(if(expanded)"Hide 3D placement" else if(mesh==null)"Place a 3D surface" else "3D surface · "+mesh.id.take(6))
     }
     if(!expanded)return
-    Text("One observed surface per shot. Animation moves the actual triangles, their baked texture and the camera. The unseen back stays open. This does not rig or relight the subject.")
+    Text("One model per shot. A Stereo observation stays open at the back. A prepared Geometry rig keeps its pivot order and all skin weights. Inspect the cut before use; camera review does not qualify these poses.")
     if(mesh==null){
         val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.filterNot{it.planted}.distinctBy{it.id}
         for(previous in earlier)TextButton(enabled=enabled,onClick={
-            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList())))
+            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry())))
         }){Text("Keep ending pose · "+previous.id.take(6))}
-        Text("Choose a Stereo surface from this project.",style=MaterialTheme.typography.labelLarge)
-        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled,take.project){source->
-            val next=try{E04Surface.select(source,distance)}catch(_:Exception){null}
-            if(next==null)error="This result has no supported Stereo surface receipt."
-            else update(shot.copy(surface=next))
+        Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
+        val app=LocalContext.current.applicationContext
+        var choice by remember(shot,take.project){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+        CreativeResultPicker(listOf("E03"),"model/gltf-binary",enabled&&choice==null,take.project){source->
+            error=null;choice=source
+        }
+        choice?.let{source->
+            Text("Checking the project model and its exact receipt…")
+            val signal=remember(source,enabled){CancellationSignal()}
+            DisposableEffect(signal){onDispose{signal.cancel()}}
+            LaunchedEffect(signal){
+                if(!enabled){choice=null;return@LaunchedEffect}
+                try{
+                    val next=withContext(Dispatchers.IO){E04Rig.open(app,source,take.project,distance,signal)}
+                    choice=null
+                    update(shot.copy(surface=next))
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){error="Choose a verified Stereo result or a direct Geometry rig prepared for project use.";choice=null}
+            }
+            TextButton(onClick={signal.cancel();choice=null}){Text("Cancel")}
         }
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
         return
@@ -94,9 +109,12 @@ import kotlinx.coroutines.*
                 }
             }
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
+    mesh.skin?.let{skin->
+        E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it}){put(mesh.copy(skin=it))}
+    }
     Row(verticalAlignment=Alignment.CenterVertically){
         Checkbox(mesh.planted,{put(mesh.copy(planted=it,supportPlane=it&&mesh.supportPlane))},enabled=enabled)
-        Text("Pin the lowest observed mesh point")
+        Text(if(mesh.skin==null)"Pin the lowest observed mesh point" else "Pin the lowest rest vertex through the joint motion")
     }
     if(mesh.planted){
         Text("The opening pose sets the anchor. Later poses turn or scale around that same point.")

@@ -12,6 +12,14 @@ import java.util.UUID
 internal object DirectTransferControl {
     private fun prefs(c:Context)=c.getSharedPreferences("nexus-direct-controls",Context.MODE_PRIVATE)
     private fun file(c:Context,id:UUID)=File(c.noBackupFilesDir,"direct-controls/$id.request")
+    private fun source(id:UUID)="source-wait:$id"
+    fun waitingForSource(c:Context,id:UUID)=prefs(c).getBoolean(source(id),false)
+    fun markSourceWait(c:Context,id:UUID,waiting:Boolean){
+        if(waiting==waitingForSource(c,id))return
+        val edit=prefs(c).edit()
+        if(waiting)edit.putBoolean(source(id),true)else edit.remove(source(id))
+        edit.apply()
+    }
     private fun paused(id:UUID)="pause:$id"
     private fun hidden(root:UUID)="hidden:$root"
     fun stopped(c:Context,id:UUID)=prefs(c).getBoolean(paused(id),false)
@@ -45,7 +53,7 @@ internal object DirectTransferControl {
     fun pause(c:Context,id:UUID){check(prefs(c).edit().putBoolean(paused(id),true).commit())}
     fun release(c:Context,id:UUID){
         AtomicFile(file(c,id)).delete()
-        if(stopped(c,id))prefs(c).edit().remove(paused(id)).apply()
+        if(stopped(c,id)||waitingForSource(c,id))prefs(c).edit().remove(paused(id)).remove(source(id)).apply()
     }
     fun dismiss(c:Context,root:UUID,jobs:List<UUID>){
         check(prefs(c).edit().putBoolean(hidden(root),true).commit())

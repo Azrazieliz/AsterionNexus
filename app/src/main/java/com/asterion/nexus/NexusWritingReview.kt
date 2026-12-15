@@ -14,7 +14,7 @@ internal object NexusWritingReview {
     private fun key(s:String)=normalized(s).lowercase().replace(Regex("\\s+")," ")
     fun row(fields:List<String>,maximum:Long):JSONObject {
         val f=fields.map(::normalized)
-        require(f.size==12&&f.none(String::isBlank)&&NexusCorpusProtocol.utf8(f[0]).size<=254){guide}
+        require((f.size==12||f.size==15)&&f.none(String::isBlank)&&NexusCorpusProtocol.utf8(f[0]).size<=254){guide}
         val directions=f[3].split('/').map(String::trim)
         val events=f[4].split('/').map(String::trim)
         require(directions.size>=2&&directions.none(String::isBlank)&&events.size==directions.size+1&&
@@ -34,6 +34,7 @@ internal object NexusWritingReview {
             plan.put("edit",JSONObject().put("index",number-1).put("instruction",instruction))
             truth.put("added",f[6]).put("keep",f[7])
         }
+        if(f.size==15)NexusWritingConsequences.bind(f,plan,truth,directions)
         val label=listOf("entailed","contradicted","unknown").indexOf(key(f[11]))
         require(label>=0&&maximum>=1024){"Use all three relation labels and a usable text allowance"}
         return JSONObject().put("family",f[0]).put("target",label).put("textBytes",maximum)
@@ -43,20 +44,26 @@ internal object NexusWritingReview {
     }
     fun originals(sheet:String,maximum:Long):JSONArray{
         val rows=JSONArray()
-        val groups=listOf(report,revision).associateWith{mutableSetOf<String>()}
+        val groups=listOf(report,revision).associateWith{mutableSetOf<String>()}.toMutableMap()
         val labels=mutableSetOf<Int>()
         for(line in sheet.lineSequence().filter(String::isNotBlank)){
             val sample=row(line.split('\t'),maximum)
-            val condition=if(sample.getJSONObject("writing").has("edit"))revision else report
-            groups.getValue(condition).add(key(sample.getString("family")))
+            val plan=sample.getJSONObject("writing")
+            val condition=when{
+                plan.has("carryDigests")->NexusWritingConsequences.CONDITION
+                plan.has("edit")->revision
+                else->report
+            }
+            groups.getOrPut(condition){mutableSetOf()}.add(key(sample.getString("family")))
             labels.add(sample.getInt("target"))
             rows.put(sample)
         }
-        require(groups.values.all{it.size>=12}&&labels.size==3){"Include 12 independent families each for ordered reports and revisions, and all three relation labels."}
+        require(groups.values.all{it.size>=12}&&labels.size==3){"Include 12 families each for reports and selected revisions, another 12 if carrying revisions forward, and all three relation labels."}
         return rows
     }
     fun passes(rows:JSONArray):Long=(0 until rows.length()).maxOf{
         val plan=rows.getJSONObject(it).getJSONObject("writing")
-        plan.getJSONArray("directions").length().toLong()+if(plan.has("edit"))6L else 5L
+        plan.getJSONArray("directions").length().toLong()+(plan.optJSONArray("carryDigests")?.length()?:0)+
+            if(plan.has("edit"))6L else 5L
     }
 }

@@ -51,6 +51,10 @@ internal object NexusMeasuredProduction {
         val checks=values(cap.getJSONArray("exactChecks"))
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
+        if(profile=="E07"&&(NexusWritingConsequences.CONDITION in conditions||NexusWritingConsequences.CHECK in checks)){
+            require(carriedWriting(contract)){"A carried revision needs the complete independent consequence contract."}
+            return true
+        }
         if(!composition&&expected.metric !in metrics&&expected.check !in checks&&conditions!=expected.conditions)return false
         require(expected.metric in metrics&&expected.check in checks&&conditions.containsAll(expected.conditions)){
             "A partial production contract cannot broaden or substitute a measured operation"
@@ -58,11 +62,25 @@ internal object NexusMeasuredProduction {
         return composition||conditions==expected.conditions||metrics.size==1||checks.size==1
     }
 
-    data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?){
-        val title get()=checkNotNull(domain(pin.profile)).title
+    /** Ordered-report certificates from before controlled propagation
+     * continue to authorize exactly their previous two operations. */
+    fun carriedWriting(contract:JSONObject):Boolean{
+        if(contract.optString("profile")!="E07"||contract.optString("activation")!="whole_revision")return false
+        val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E07"))?:return false
+        val expected=checkNotNull(domain("E07"))
+        val conditions=values(cap.getJSONArray("conditions"))
+        val checks=values(cap.getJSONArray("exactChecks"))
+        return conditions==expected.conditions+NexusWritingConsequences.CONDITION&&
+            checks.containsAll(setOf(expected.check,NexusWritingConsequences.CHECK))&&
+            values(cap.getJSONArray("metrics"))==setOf(expected.metric)
+    }
+
+    data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?,
+                     val carriedWriting:Boolean=false){
+        val title get()=checkNotNull(domain(pin.profile)).title+if(carriedWriting)" with controlled consequences" else ""
         fun check(c:Context){
             val actual=checkNotNull(current(c,pin,certificate))
-            require(actual.general==general&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
+            require(actual.general==general&&actual.carriedWriting==carriedWriting&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
                 "The reviewed combination changed. Reopen this workspace."
             }
         }

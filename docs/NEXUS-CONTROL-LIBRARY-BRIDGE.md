@@ -317,6 +317,30 @@ corpus or a claim that a particular consumer has imported them successfully.
 
 ### E04 rigid observed surfaces in timed movie receipts
 
+A prepared direct E03 rig also fits the existing Director surface slot.
+In the signed /2 `surface` placement, set `skin` alongside the object
+transform. Its exact fields are `schema: "e04.pivot-poses/1"`, `joints`,
+`paletteSha256` from the signed E03 surface receipt, Boolean `smooth` and
+`keys`: a flat list of [joint ordinal, shot frame, X°, Y°, Z°] in strictly
+increasing (ordinal, frame) order. Ordinals and frames are zero-based.
+Projection is `perspective-pivot-skin/1` for a sequence containing any
+such placement. The same project, control key, issuer, usage and actual GLB
+SHA must agree; a Stereo approval cannot be reused for a rig or vice versa.
+
+E04 rotates around actual glTF pivots, in local X→Y→Z order, then applies
+the parent pose. The weighted vertex uses every retained set and exact
+inverse bind **before** the object transform. A curve starts at rest unless
+keyed at frame zero, holds after its last sample and optionally uses
+smoothstep between keys. An optional plant follows the selected rest
+vertex through the deformation; the support check still uses every posed
+triangle even off-camera. The projection uses a grid-sized, double-sided,
+unlit display of the base texture and linear color factor, with ordered
+4×4 coverage for BLEND, not a PBR/engine render. The signed cut carries
+the GLB identity, stream and rest-palette digests, an observed pose-window
+digest and the exact motion curves. It does not grant the GLB, credentials
+or learned state; no retargeting, acting quality or contact between sampled
+instants is inferred.
+
 Only the owner can select a same-project retained E03 Stereo surface in Director.
 The E04 camera projects its actual observed triangles. This is separate from
 moving an image matte: perspective division, UV interpolation and per-pixel

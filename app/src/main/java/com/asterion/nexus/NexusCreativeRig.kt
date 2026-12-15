@@ -8,7 +8,7 @@ import java.io.File
  * by Files at production. A signed Control request, a GLB label or a skin
  * in a third-party document cannot authorize this route. */
 internal class NexusCreativeRig private constructor(
-    val sha:String,val bytes:Long,val format:JSONObject,val detail:JSONObject
+    val sha:String,val bytes:Long,val format:JSONObject,val detail:JSONObject,val palette:String
 ){
     companion object{
         private const val DOMAIN="nexus.private.geometry-exchange/1\n"
@@ -28,6 +28,8 @@ internal class NexusCreativeRig private constructor(
             require(p.same(shape,media.format("E03",shape))&&shape.get("skin")==true&&
                 shape.getInt("textureWidth").toLong()*shape.getInt("textureHeight")<=Int.MAX_VALUE/4)
             bounds(report.getLong("bytes"),shape,surface)
+            val palette=NexusAnimationSequence.unpack(report.getString("palette"),shape.getInt("joints")*38)
+            require(NexusAnimationSequence.sha(palette)==surface.getString("paletteSha256"))
             require(report.get("schema")=="asterion.geometry-transfer/1"&&
                 p.sha.matches(report.getString("sha256"))&&report.get("granted")==false&&
                 report.get("qualityAccepted")==false&&
@@ -102,7 +104,7 @@ internal class NexusCreativeRig private constructor(
             grantedFields(native,report,item.namespace,item.revision)
             val dependencies=JSONObject().put("producer",source).put("surface",report.getJSONObject("surface"))
                 .put("knowledge",pins(body.getJSONArray("knowledge"))).put("operationDigest",body.getString("operationDigest"))
-            return NexusCreativeRig(item.sha,item.bytes,report.getJSONObject("technical"),dependencies)
+            return NexusCreativeRig(item.sha,item.bytes,report.getJSONObject("technical"),dependencies,report.getString("palette"))
         }
 
         fun reopen(file:File,item:NexusIntegratedResults.Saved):NexusCreativeRig{

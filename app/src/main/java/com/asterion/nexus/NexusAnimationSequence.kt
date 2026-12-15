@@ -319,6 +319,7 @@ internal object NexusAnimationSequence {
             record.put("orderedRgbaSha256",p.hex(proof)).put("shotEvidence",shotEvidence)
                 .put("coverageGaps",unseen).put("exactTiming",true)
                 .put("projection",when{
+                    take.shots.any{it.surface?.skin!=null}->E04Rig.PROJECTION
                     take.shots.any{it.surface!=null}->NexusAnimationSurface.SCHEMA
                     take.shots.any{it.layers.isNotEmpty()}->E04Stage.SCHEMA
                     else->"perspective-z0-plane/1"

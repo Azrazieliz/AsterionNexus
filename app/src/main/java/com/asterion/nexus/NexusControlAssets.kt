@@ -129,7 +129,9 @@ internal object NexusControlAssets {
                     "The previously exported input changed"
                 }
             }
-            NexusControlStaging.Input(pin,technical,signed.getJSONObject("dependencies").optJSONObject("writing"))
+            val deps=signed.getJSONObject("dependencies")
+            NexusControlStaging.Input(pin,technical,deps.optJSONObject("writing"),
+                if(technical.opt("skin")==true)deps.getJSONObject("surface").getString("paletteSha256")else null)
         }
     }
     fun inspect(c:Context,who:ControlPrincipal,wire:String):Offer{

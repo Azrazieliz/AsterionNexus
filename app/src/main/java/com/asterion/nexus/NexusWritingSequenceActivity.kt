@@ -28,6 +28,8 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var revise by remember{mutableStateOf("")}
         var correction by remember{mutableStateOf("")}
         var through by remember{mutableStateOf("")}
+        var allowCarry by remember{mutableStateOf(false)}
+        var carryToEnd by remember{mutableStateOf(false)}
         var status by remember{mutableStateOf("")}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var ready by remember{mutableStateOf(false)}
@@ -44,6 +46,8 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     brief=last.brief;sections=last.directions.joinToString("\n")
                     revise=last.section?.toString().orEmpty();correction=last.correction
                     through=if(permit==null)last.through?.toString().orEmpty() else ""
+                    carryToEnd=allowCarry&&last.through==last.directions.size+1&&
+                        last.section!=null&&last.section<last.directions.size
                     status=if(key==null)"Last plan restored. Matching completed sections will be reused."
                         else "Previous directions restored. Check the revision fields. Only matching sections and dependencies can be reused."
                 }
@@ -51,7 +55,13 @@ class NexusWritingSequenceActivity:ComponentActivity(){
             catch(_:Exception){status="The previous writing plan could not be verified."}
             finally{ready=true}
         }
-        LaunchedEffect(pin.sha,project){
+        LaunchedEffect(pin.sha,project,permit){
+            if(permit!=null)try{
+                allowCarry=withContext(Dispatchers.IO){
+                    NexusMeasuredProduction.current(applicationContext,pin,permit)?.carriedWriting==true
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){status="This reviewed route changed. Reopen Writing.";return@LaunchedEffect}
             if(intent.hasExtra(NexusControlAssetWork.EXTRA))ready=true else restore(null)
         }
         Surface(Modifier.fillMaxSize()){
@@ -74,8 +84,8 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 OutlinedTextField(sections,{sections=it},enabled=idle,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
                 HorizontalDivider()
                 Text("Revise a section",style=MaterialTheme.typography.titleMedium)
-                Text("The whole chosen section must fit. Leave the carry field blank to keep all other sections byte-for-byte. Clear the revision fields to save the first draft.")
-                OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank())through=""}},
+                Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
+                OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
                     enabled=idle,label={Text("Section number")},singleLine=true)
                 OutlinedTextField(correction,{correction=it},enabled=idle,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
                 if(permit==null){
@@ -83,13 +93,19 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                         label={Text("Carry into later sections through (optional)")},singleLine=true)
                     if(through.isNotBlank())Text("Writing will revisit the intervening sections using the actual revised passage. This is a new draft, not verified continuity.")
                 }
+                if(permit!=null&&allowCarry){
+                    Text("Carry the change through the conclusion · at least two later sections")
+                    Switch(checked=carryToEnd,onCheckedChange={carryToEnd=it},enabled=idle&&revise.isNotBlank())
+                    if(carryToEnd)Text(NexusWritingConsequences.FORMAT+" The result still needs your review.")
+                }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
                 else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank(),onClick={
                     val signal=CancellationSignal()
                     val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
                         if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
-                        if(permit!=null||through.isBlank())null else through.toIntOrNull()?:0)
+                        if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1
+                        else if(permit!=null||through.isBlank())null else through.toIntOrNull()?:0)
                     job=signal
                     scope.launch{
                         try{
