@@ -404,7 +404,10 @@ internal object NexusArchiveFolderExtraction {
             if(it.moveToFirst())it.getString(0)else null
         }
     }.getOrNull()?.takeIf{it.isNotBlank()}?: "Connected folder"
-    @JvmStatic fun choose(a:Activity,selection:NexusArchiveSource.Selection){
+    @JvmStatic fun choose(a:Activity,selection:NexusArchiveSource.Selection)=chooseScoped(a,selection,null)
+    @JvmStatic fun chooseMember(a:Activity,source:NexusArchiveSource.Selection,member:MemberPin)=chooseScoped(a,source,member)
+
+    private fun chooseScoped(a:Activity,selection:NexusArchiveSource.Selection,member:MemberPin?){
         task(a,"Choose extraction location",{_,_->
             NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
                 NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
@@ -416,28 +419,13 @@ internal object NexusArchiveFolderExtraction {
             if(choices.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
                 .setMessage("Connect TeraBox publication or enable organization for an existing connected device folder in Library.")
                 .setPositiveButton("Close",null).show()
-            else AlertDialog.Builder(a).setTitle("Extract to connected folder")
+            else AlertDialog.Builder(a).setTitle(if(member==null)"Extract to connected folder" else "Extract just the selected file")
                 .setItems(choices.toTypedArray()){_,which->
-                    if(cloud!=null&&which==0)NexusCloudArchiveExtraction.choose(a,selection,cloud)
+                    if(cloud!=null&&which==0)NexusCloudArchiveExtraction.choose(a,selection,cloud,member)
                     else {
                         val tree=roots[which-if(cloud!=null)1 else 0].first
-                        browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)))
+                        browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)
                     }
-                }.setNegativeButton("Cancel",null).show()
-        }
-    }
-    @JvmStatic fun chooseMember(a:Activity,source:NexusArchiveSource.Selection,member:MemberPin){
-        task(a,"Choose device extraction location",{_,_->
-            NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
-                NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
-        }){roots->
-            if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable device folder")
-                .setMessage("Connect an authorized writable device folder, or return to the whole-archive action for TeraBox.")
-                .setPositiveButton("Close",null).show()
-            else AlertDialog.Builder(a).setTitle("Extract just the selected file")
-                .setItems(roots.map{it.second}.toTypedArray()){_,which->
-                    val tree=roots[which].first
-                    browse(a,source,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)
                 }.setNegativeButton("Cancel",null).show()
         }
     }

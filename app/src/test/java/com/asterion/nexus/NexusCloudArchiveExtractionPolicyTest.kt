@@ -20,6 +20,28 @@ class NexusCloudArchiveExtractionPolicyTest {
         assertNotEquals(NexusCloudPublication.pinnedStageName(201,sha,"page.png"),
             NexusCloudPublication.pinnedStageName(202,sha,"page.png"))
     }
+    @Test fun selectedMemberCannotReuseTheWholeArchiveOrAnotherMembersPublication(){
+        val d=NexusCloudArchiveExtraction.Destination("browser","upload","Account")
+        val dst=NexusCloudArchiveExtraction.Folder("/Books",101)
+        val sha="a".repeat(64)
+        val selected=NexusArchiveSession.Member("Story/Pages/a.png",42L,71L,Any())
+        val sibling=NexusArchiveSession.Member("Story/Pages/b.png",42L,71L,Any())
+        val plan=NexusArchiveSession.Plan("ZIP",listOf(selected,sibling),
+            listOf("Story/Pages","Unrelated empty","Story"),84L)
+        val pin=NexusArchiveFolderExtraction.MemberPin("ZIP",selected.originalPath,42L,71L)
+        val partial=NexusCloudArchiveExtraction.scopedPlan(plan,pin)
+        assertSame(selected,partial.files.single())
+        assertEquals(listOf("Story","Story/Pages"),partial.directories)
+        val full=NexusCloudArchiveExtraction.scopedPlan(plan,null)
+        assertEquals(listOf(selected,sibling),full.files)
+        assertTrue("Unrelated empty" in full.directories)
+        val partialId=NexusCloudArchiveExtraction.bindingId(sha,"source",d,dst,"Pages",pin)
+        assertNotEquals(partialId,NexusCloudArchiveExtraction.bindingId(sha,"source",d,dst,"Pages"))
+        assertNotEquals(partialId,NexusCloudArchiveExtraction.bindingId(sha,"source",d,dst,"Pages",pin.copy(path=sibling.originalPath)))
+        assertNotEquals(partialId,NexusCloudArchiveExtraction.bindingId(sha,"source",d,dst,"Pages",pin.copy(crc=72L)))
+        assertTrue(runCatching{NexusCloudArchiveExtraction.scopedPlan(plan,pin.copy(bytes=41L))}.isFailure)
+        assertTrue(runCatching{NexusCloudArchiveExtraction.scopedPlan(plan,pin.copy(format="RAR"))}.isFailure)
+    }
     @Test fun exactPathSpellingAndTraversal(){
         assertEquals("/Books/日本語/Pages",NexusCloudArchiveExtraction.childPath("/Books/日本語","Pages"))
         assertEquals("/Archives",NexusCloudArchiveExtraction.childPath("/","Archives"))

@@ -165,6 +165,36 @@ class AdaptiveProviderEngineTest {
         assertTrue(parse("<button data-next-page='https://other.example/?page=2'>More</button>").blocked)
     }
 
+    @Test fun ordinaryNextLinksAndLoadMoreMarkersMustNotTruncateAnIndex(){
+        evidence.layout("grid","shots","/originals")
+        val listing=evidence.pages.getValue(root)
+        fun page(html:String):AdaptiveCatalog{
+            evidence.pages[root]=listing.replace("""<a rel="next" href="?page=2">More</a>""",html)
+            return engine.catalog(root,emptyList())
+        }
+        assertEquals(next,page("<a href='?page=2'><span>Next</span></a>").next)
+        assertEquals(root+"?after=x",page("<a href='?after=x'>Page suivante</a>").next)
+        for(incomplete in listOf("<button>Load more</button>","<div data-has-more='true'></div>",
+            "<button data-next-cursor='opaque'>More</button>","<div class='load-more-pages'></div>")){
+            val result=page(incomplete)
+            assertEquals(2,result.entries.size)
+            assertTrue(result.continuationBlocked)
+            assertNull(result.next)
+        }
+        assertEquals(next,page("<section data-has-more=1><a href='?page=2'>Next page</a></section>").next)
+        val end=page("<div data-has-more=false></div><button disabled>Load more</button>"+
+            "<li class=disabled><a href='#'>Next</a></li><aside><button>Next</button></aside>")
+        assertFalse(end.continuationBlocked)
+        assertNull(end.next)
+    }
+
+    @Test fun incompleteInteractiveAlbumCannotSaveTheVisiblePrefix(){
+        evidence.layout("grid","shots","/originals")
+        val recipe=engine.catalog(root,emptyList()).recipe
+        evidence.pages[first]=evidence.pages.getValue(first)+"<button>Load more</button>"
+        assertThrows(AdapterException::class.java){ engine.album(root,first,listOf(recipe)) }
+    }
+
     @Test fun exactProbeReuseIsLimitedToOneSelectionAndRechecksStops(){
         var running=true
         val once=AdaptiveProbePass(evidence){running}

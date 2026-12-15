@@ -795,18 +795,29 @@ internal class AdaptiveProviderEngine(
                               sameProvider:(String)->Boolean,native:Boolean=false):Continuation{
             val current=page.location()
             val accepted=linkedSetOf<String>()
+            val advertised=linkedSetOf<String>()
             var unsupported=false
-            val controls=page.select("a[rel],link[rel],a.next,a[aria-label],button[aria-label],button.next,"+
-                ".pagination a,.pager a,[data-next-url],[data-next-page]"+
-                if(native)",a[href]:matchesOwn((?i)^Next(?: page)?$)" else "")
+            var hasMore=false
+            // A plain link (including a nested text span) or JS-only load
+            // button is common on adaptive sites. Do not equate the absence
+            // of rel=next or a .pagination wrapper with complete coverage.
+            val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],"+
+                "[data-has-more],[data-next-cursor],.load-more,.load-more-pages,.load-more-chapters")
             for(control in controls){
-                if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
-                    control.hasClass("disabled"))continue
-                val rel=control.attr("rel").split(SPACE).any{it.equals("next",true)}
-                val label=control.attr("aria-label").trim().lowercase()
-                val explicit=rel || native&&control.text().trim().lowercase() in NEXT_LABELS || control.hasClass("next") || label in NEXT_LABELS ||
+                val marker=control.attr("data-has-more").trim().lowercase()
+                val more=marker=="true"||marker=="1"||control.attr("data-next-cursor").isNotBlank()||
+                    control.hasClass("load-more")||control.hasClass("load-more-pages")||
+                    control.hasClass("load-more-chapters")
+                val rel=control.hasAttr("rel")&&control.attr("rel").split(SPACE).any{it.equals("next",true)}
+                val explicit=rel || control.hasClass("next") || control.attr("aria-label").trim().lowercase() in NEXT_LABELS ||
                     control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
-                    (control.closest(".pagination,.pager")!=null && control.text().trim().lowercase() in NEXT_LABELS)
+                    ((control.normalName()=="a"||control.normalName()=="button") && control.text().trim().lowercase() in NEXT_LABELS)
+                if(!more&&!explicit)continue
+                if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
+                    control.hasClass("disabled")||control.closest("li.disabled,li[aria-disabled=true]")!=null)continue
+                if(!rel&&control.closest("aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
+                if(!rel&&(marker=="false"||marker=="0")&&!control.hasAttr("href")&&!control.hasAttr("data-next-url"))continue
+                if(more)hasMore=true
                 if(!explicit)continue
                 // Load-more controls often expose a URL in data-next-page
                 // rather than href. A lone number is not a request template.
@@ -825,6 +836,11 @@ internal class AdaptiveProviderEngine(
                 }
                 if(sameCursor(current,url))throw AdapterException("Publisher pagination repeats the current page")
                 if(paginationSibling(current,url)){
+                    // Compare *all* publisher-declared siblings before
+                    // filtering gaps. Two conflicting next links are not
+                    // made consistent by discarding one as out of sequence.
+                    advertised+=url
+                    if(advertised.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
                     val to=pageOrdinal(url)?.toLong()
                     val from=pageOrdinal(current)?.toLong()?:1L
                     if(to!=null&&to!=from+1L)unsupported=true else accepted+=url
@@ -857,7 +873,8 @@ internal class AdaptiveProviderEngine(
                 if(later&&accepted.isEmpty())unsupported=true
             }
             if(accepted.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
-            return if(unsupported)Continuation(blocked=true) else Continuation(accepted.singleOrNull())
+            return if(unsupported || hasMore&&accepted.isEmpty())Continuation(blocked=true)
+                else Continuation(accepted.singleOrNull())
         }
 
         private fun pageOrdinal(address:String):Int?{
