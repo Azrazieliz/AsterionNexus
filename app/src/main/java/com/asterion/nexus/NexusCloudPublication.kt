@@ -41,16 +41,18 @@ object NexusCloudPublication {
             NduSettings.uploadAccount(context,browser)?.scope==it}
     }
     /** Snapshot only the existing account and explicit folder choice when
-     * the owner queues a video. The transfer worker must still revalidate
+     * the owner queues a video or comic. The transfer worker must still revalidate
      * account authority and the live folder identity. */
-    @Synchronized internal fun videoDestination(context:Context):Pair<String,String?>?{
+    internal fun videoDestination(context:Context)=acquisitionDestination(context,"videos")
+    @Synchronized internal fun acquisitionDestination(context:Context,category:String):Pair<String,String?>?{
+        require(category=="videos"||category=="comics")
         if(!NduSettings.enabled(context))return null
         val selected=NduSettings.currentAccountScope(context)
         val binding=context.getSharedPreferences(PREF,0)
         val browser=binding.getString("browser",null)?.takeIf{it.isNotBlank()}?:return null
         if(!selected.matches(Regex("[0-9a-f-]{36}"))||!browser.matches(Regex("[0-9a-f-]{36}"))||
             binding.getString("upload",null)!=selected)return null
-        return selected to NexusPublicationFolders.configured(context,browser,"videos")
+        return selected to NexusPublicationFolders.configured(context,browser,category)
     }
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
@@ -158,9 +160,10 @@ object NexusCloudPublication {
                 for(item in page){
                     // A cloud location or unrelated owner import sharing these
                     // bytes is not evidence of another acquisition request.
-                    // VideoFlow owns a scoped, lease-fenced intent. A killed
+                    // Video and comic owners hold scoped, lease-fenced intents. A killed
                     // intake before that CAS is retained, not auto-published.
-                    if(item.sourceKind==com.asterion.videoflow.VideoPublication.KIND)continue
+                    if(item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
+                        item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)continue
                     if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
                             "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
                             "nexus-video-edit","nexus-derivative","nexus-translation","nexus-extraction","office-edit"))continue
@@ -194,6 +197,7 @@ object NexusCloudPublication {
     private fun category(item:NexusRegistry.Item):String=when{
         item.sourceKind=="nexus-extraction-folder"->"originals"
         item.sourceKind==com.asterion.videoflow.VideoPublication.KIND->"videos"
+        item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND->"comics"
         item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
         item.sourceKind=="nexus-comic"->"comics"
         item.sourceKind=="nexus-novel"->"books"
@@ -498,7 +502,8 @@ object NexusCloudPublication {
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local"))return null
+        if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local",
+                "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
             // A browsing reconnect or later upload selection is not a
@@ -524,7 +529,8 @@ object NexusCloudPublication {
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         if(item.sourceKind=="nexus-extraction-folder"||
-            item.sourceKind==com.asterion.videoflow.VideoPublication.KIND)return@withArtworkIntakeLock false
+            item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
+            item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)

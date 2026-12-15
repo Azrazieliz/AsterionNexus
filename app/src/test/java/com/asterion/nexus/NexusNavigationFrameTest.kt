@@ -105,6 +105,32 @@ class NexusNavigationFrameTest {
         assertEquals(frames, NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
     }
 
+    @Test fun destinationHistoryRestoresOnlyTheSelectedLedgerOrWebsiteNotTheStartCommand(){
+        val key="1".repeat(64)
+        val id="c557679a-fd39-4d1d-9d2d-d8051736aff6"
+        val module=NexusNavigationFrame("Acquire:Books","All","",true,"",false,key)
+        val board=module.copy(section="Transfers",focus="Board")
+        val job=board.copy(focus=NexusNavigationFrame.downloadTarget(id,false,null))
+        val filters=(NexusNoticeSource.entries.map{it.filter}+NexusDownloadBoardPolicy.filters)
+            .map{board.copy(focus=it)}
+        val frames=filters+listOf(module,job)
+        assertEquals(frames,NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))
+        assertEquals(id,NexusNavigationFrame.selectedJob(job.focus))
+        assertEquals(job,NexusNavigationFrame.resumeDestination(board,job))
+        assertNull(NexusNavigationFrame.explicitRoute(module,"Transfers",job).focus)
+        assertEquals(module,job.returnTarget(module){fail("Not a destination change")})
+        assertNull(module.returnTarget(null){}?.focus)
+        assertNull(NexusNavigationFrame.selectedJob(key))
+        assertNull(NexusNavigationFrame.checkedFocus("Transfers",key))
+        assertNull(NexusNavigationFrame.checkedFocus("Acquire:Books",job.focus))
+        assertNull(NexusNavigationFrame.checkedFocus("Home",key))
+        for(value in listOf("https://example.test/series?q=private","source:unknown","job:0000","Selected job")){
+            assertNull(NexusNavigationFrame.checkedFocus("Transfers",value))
+            assertNull(NexusNavigationFrame.checkedFocus("Acquire:Books",value))
+            assertFalse(module.copy(focus=value).encode().contains(value))
+        }
+    }
+
     @Test fun boundedTrailAndMalformedStateDoNotBreakLaunch() {
         val frames = (0 until 70).map { NexusNavigationFrame("Library", "Images", "query-$it", true, "account", true) }
         assertEquals(frames.takeLast(40), NexusNavigationFrame.decodeTrail(NexusNavigationFrame.encodeTrail(frames)))

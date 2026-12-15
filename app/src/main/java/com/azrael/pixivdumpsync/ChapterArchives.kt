@@ -2,9 +2,7 @@ package com.azrael.pixivdumpsync
 
 import android.app.*
 import android.content.*
-import android.net.Uri
 import android.os.*
-import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -19,14 +17,11 @@ object ChapterArchives {
     private val executor=Executors.newSingleThreadExecutor()
     private val busy=AtomicBoolean(false)
     internal fun active()=busy.get()
-    private val pauses=java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
-    fun pause(context:Context,id:Long){
-        pauses.add(id)
-        ChapterQueue(context).use{it.pause(id)}
+    fun pause(context:Context,id:Long,expected:ChapterTask?=null){
+        ChapterQueue(context).use{it.pause(id,expected)}
     }
-    fun resume(context:Context,id:Long){
-        pauses.remove(id)
-        ChapterQueue(context).use{it.retry(id)}
+    fun resume(context:Context,id:Long,expected:ChapterTask?=null){
+        if(!ChapterQueue(context).use{it.retry(id,expected)})return
         start(context)
     }
     private const val CHANNEL="asterion_chapter_transfers"
@@ -34,8 +29,8 @@ object ChapterArchives {
         if(!AppPower.enabled(context))return
         val intent=Intent(context,ChapterArchiveService::class.java)
         try{
-            if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)
-            else context.startService(intent)
+            checkNotNull(if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)
+                else context.startService(intent))
         }catch(_:Exception){
             schedule(context)
         }
@@ -51,20 +46,19 @@ object ChapterArchives {
             .setRequiredNetworkType(android.app.job.JobInfo.NETWORK_TYPE_ANY)
             .setMinimumLatency(1500L).setOverrideDeadline(15000L)
             .build()
-        return scheduler.schedule(job)>0
+        return runCatching{scheduler.schedule(job)>0}.getOrDefault(false)
     }
     fun notification(context:Context,message:String):Notification{
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL,"Chapter downloads",NotificationManager.IMPORTANCE_LOW))
-        val open=PendingIntent.getActivity(context,0,
-            Intent(context,com.asterion.nexus.NexusPremiumHomeActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open=com.asterion.nexus.NexusDownloadNotice.source(context,com.asterion.nexus.NexusNoticeSource.COMICS)
         return Notification.Builder(context,CHANNEL)
             .setContentTitle("Nexus · Comics")
             .setContentText(message.take(95))
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(open).setOngoing(true)
-            .addAction(Notification.Action.Builder(null,"STOP ALL BACKFILL",
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null,"Power off Nexus",
                 EmergencyBackfillStopReceiver.action(context)).build())
             .build()
     }
@@ -82,65 +76,73 @@ object ChapterArchives {
             val jobs=(0 until 2).map{
                 agents.submit {
                     ChapterQueue(context).use{db->
-                var completedThisPass=0
-                val deadline=android.os.SystemClock.elapsedRealtime()+5L*60_000L
-                while(AppPower.enabled(context) &&
-                    !Thread.currentThread().isInterrupted &&
-                    completedThisPass<2 &&
-                    android.os.SystemClock.elapsedRealtime()<deadline){
-                    completedThisPass++
-                    val job=db.claimNext()?:break
-                    try{
-                        val chapters=ChapterScraper.chapters(job.url,context)
-                        val signature=MessageDigest.getInstance("SHA-256")
-                            .digest(chapters.joinToString("\n"){
-                                it.url+"\t"+it.title
-                            }.toByteArray(Charsets.UTF_8))
-                            .joinToString(""){"%02x".format(it.toInt() and 255)}
-                        // Chapter-list equality cannot establish page identity.
-                        // Recheck each selected original, including same-URL changes.
-                        val prior=job.savedUri?.let{Uri.parse(it)}
-                        val archive=runCatching{
-                            if(prior==null || prior.authority!=context.packageName+".library")return@runCatching null
-                            val registry=com.asterion.nexus.NexusRegistry(context)
-                            val item=registry.find(prior.lastPathSegment?:return@runCatching null)
-                                ?:return@runCatching null
-                            if(item.sourceKind!="nexus-comic")return@runCatching null
-                            java.util.zip.ZipFile(registry.original(item))
-                        }.getOrNull()
-                        val uri=archive.use{previous->
-                            com.asterion.nexus.NexusPublicationLock.withFolderLock(
-                                context.noBackupFilesDir,"comic-owner","/${job.id}",
-                                {pauses.contains(job.id) || !db.stillWorking(job)}){
-                                build(context,job,chapters,previous,{db.stillWorking(job)}){pct->
-                                    if(!db.setProgress(job,pct))
-                                        throw java.util.concurrent.CancellationException("Archive claim changed")
-                                    onStatus("${job.title}: $pct%")
+                        var completedThisPass=0
+                        val deadline=android.os.SystemClock.elapsedRealtime()+5L*60_000L
+                        while(AppPower.enabled(context) &&
+                            !Thread.currentThread().isInterrupted &&
+                            completedThisPass<2 &&
+                            android.os.SystemClock.elapsedRealtime()<deadline){
+                            completedThisPass++
+                            val job=db.claimNext()?:break
+                            try{
+                                fun stopped()=!AppPower.enabled(context)||Thread.currentThread().isInterrupted||
+                                    !db.stillWorking(job)
+                                com.asterion.nexus.NexusPublicationLock.withFolderLock(
+                                    context.noBackupFilesDir,"comic-owner","/${job.id}",::stopped){
+                                    val edition=ChapterPublication.target(db,job)
+                                    val base=context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                        ?:error("External app storage is unavailable")
+                                    val cache=File(base,"chapter-cache/${job.id}")
+                                    // A kill after sealing the archive, or after Registry
+                                    // intake, must not cause another publisher download.
+                                    val item=ChapterPublication.retained(context,edition,File(cache,"complete.cbz.part"),::stopped)
+                                        ?:run{
+                                            val target=ChapterPublication.bindDestination(context,db,job,edition)
+                                            if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
+                                            val chapters=ChapterScraper.chapters(job.url,context)
+                                            val digest=MessageDigest.getInstance("SHA-256")
+                                            for(chapter in chapters){
+                                                for(value in listOf(chapter.url,chapter.title)){
+                                                    val raw=value.toByteArray(Charsets.UTF_8)
+                                                    digest.update(java.nio.ByteBuffer.allocate(4).putInt(raw.size).array())
+                                                    digest.update(raw)
+                                                }
+                                            }
+                                            val signature=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+                                            // Listing equality is not proof of page identity.
+                                            val archive=runCatching{
+                                                val prior=ChapterPublication.previous(context,db,job)?:return@runCatching null
+                                                java.util.zip.ZipFile(com.asterion.nexus.NexusRegistry(context).original(prior))
+                                            }.getOrNull()
+                                            archive.use{previous->
+                                                build(context,db,job,target,signature,chapters,previous,::stopped){pct->
+                                                    if(!db.setProgress(job,pct))
+                                                        throw java.util.concurrent.CancellationException("Archive claim changed")
+                                                    onStatus("${job.title}: $pct%")
+                                                }
+                                            }
+                                        }
+                                    if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
+                                    if(ChapterPublication.commit(context,db,job,item)){
+                                        // The queue now has an exact pointer into Registry.
+                                        // Retain private page evidence for future editions.
+                                        cache.listFiles()?.forEach{it.delete()}
+                                        cache.delete()
+                                        onStatus("Archive verified · check Downloads for TeraBox confirmation")
+                                    }
+                                    Unit
+                                }
+                            }catch(t:Exception){
+                                if(t is java.util.concurrent.CancellationException){
+                                    if(db.stopClaim(job,true,"Archive paused; bound pages retained"))
+                                        onStatus("Paused archive "+job.title)
+                                }else{
+                                    val reason=t.message.orEmpty().replace(Regex("""(?i)https?://\S+"""),"[source]")
+                                        .ifBlank{"Unable to verify this comic. Check access and retry."}
+                                    if(db.stopClaim(job,false,reason))onStatus("Failed "+job.title)
                                 }
                             }
                         }
-                        if(pauses.contains(job.id))
-                            throw java.util.concurrent.CancellationException("Archive paused")
-                        if(!db.completeCheck(job,uri,signature))continue
-                        val publication=runCatching{
-                            val item=com.asterion.nexus.NexusRegistry(context).find(Uri.parse(uri).lastPathSegment)
-                                ?:error("Unknown archive")
-                            com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,item)
-                            com.asterion.nexus.NexusCloudPublication.status(context,item)
-                        }.getOrDefault("Local archive verified; cloud receipt unavailable")
-                        onStatus(publication)
-                    }catch(t:Exception){
-                        if(pauses.remove(job.id) ||
-                            t is java.util.concurrent.CancellationException){
-                            if(db.stopClaim(job,true,"Archive paused; bound pages retained"))
-                                onStatus("Paused archive "+job.title)
-                        }else{
-                            val reason=t.message.orEmpty().replace(Regex("""(?i)https?://\S+"""),"[source]")
-                                .ifBlank{"Unable to verify this comic. Check access and retry."}
-                            if(db.stopClaim(job,false,reason))onStatus("Failed "+job.title)
-                        }
-                    }
-                }
                     }
                 }
             }
@@ -151,7 +153,7 @@ object ChapterArchives {
         }
     }
     private fun safeName(value:String):String=value.replace(
-        Regex("[^\\p{L}\\p{N} ._-]"),"_").take(85).ifBlank{"Archive"}
+        Regex("[^\\p{L}\\p{N} ._-]"),"_").replace(Regex("[.]{2,}"),"_").take(85).trim().trim('.').ifBlank{"Archive"}
     private fun download(context:Context,url:String,referer:String,target:File,
                          prior:ChapterPageBinding?,previous:java.util.zip.ZipFile?,
                          stop:()->Boolean):String{
@@ -272,8 +274,9 @@ object ChapterArchives {
         }
         throw cause?:IllegalStateException("Unable to retrieve image")
     }
-    private fun build(context:Context,task:ChapterTask,chapters:List<ChapterLink>,
-                      previous:java.util.zip.ZipFile?,current:()->Boolean,onProgress:(Int)->Unit):String{
+    private fun build(context:Context,db:ChapterQueue,task:ChapterTask,target:ChapterPublication.Edition,
+                      signature:String,chapters:List<ChapterLink>,previous:java.util.zip.ZipFile?,
+                      stopped:()->Boolean,onProgress:(Int)->Unit):com.asterion.nexus.NexusRegistry.Item{
         val base=context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?:error("External app storage is unavailable")
         val cache=File(base,"chapter-cache/${task.id}")
@@ -281,83 +284,87 @@ object ChapterArchives {
         require(chapters.isNotEmpty()){"No chapters discovered"}
         val evidence=File(context.noBackupFilesDir,"comic-page-bindings/${task.id}")
         check(evidence.isDirectory || evidence.mkdirs()){"Unable to retain comic page identity"}
-        fun stopped()=pauses.contains(task.id)||!AppPower.enabled(context)||
-            Thread.currentThread().isInterrupted
         val out=File(cache,"complete.cbz.part")
+        val manifest=File(cache,"manifest.json.part")
+        var isSealed=false
         try{
             var expectedPages=0
-            val chapterManifest=org.json.JSONArray()
-            ZipOutputStream(FileOutputStream(out)).use{zip->
-                for((chapterIndex,chapter) in chapters.withIndex()){
-                    if(pauses.contains(task.id))
-                        throw java.util.concurrent.CancellationException("Archive paused")
-                    val images=ChapterScraper.pageImages(chapter.url,context)
-                    require(images.isNotEmpty()){"No complete pages for "+chapter.title}
-                    val pageManifest=org.json.JSONArray()
-                    for((pageIndex,image) in images.withIndex()){
-                        if(stopped() || !current())
+            ZipOutputStream(FileOutputStream(out).buffered(128*1024)).use{zip->
+                // Write the portable index incrementally. Holding every chapter
+                // and all page JSON objects until the final entry exhausted RAM.
+                android.util.JsonWriter(manifest.bufferedWriter(Charsets.UTF_8)).use{index->
+                    index.beginObject().name("version").value(1L).name("title").value(task.title)
+                        .name("series_source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(task.url))
+                        .name("chapters").beginArray()
+                    for((chapterIndex,chapter) in chapters.withIndex()){
+                        if(stopped())
                             throw java.util.concurrent.CancellationException("Archive paused")
-                        val selected=ChapterPageBinding.selection(task.url,chapter.url,chapterIndex,image,pageIndex)
-                        val page=File(cache,"$selected.image")
-                        val receipt=File(evidence,"${chapterIndex}_${pageIndex}.page")
-                        val prior=ChapterPageBinding.read(receipt,selected)
-                        val tag=download(context,image,chapter.url,page,prior,previous,::stopped)
-                        val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        android.graphics.BitmapFactory.decodeFile(page.absolutePath,bounds)
-                        require(bounds.outWidth>0&&bounds.outHeight>0){"Invalid cached comic page"}
-                        val actualExt=when(bounds.outMimeType){
-                            "image/png"->"png";"image/jpeg"->"jpg";"image/webp"->"webp"
-                            "image/gif"->"gif";"image/avif"->"avif"
-                            else->throw IllegalStateException("Unsupported comic image format")
+                        val images=ChapterScraper.pageImages(chapter.url,context)
+                        require(images.isNotEmpty()){"No complete pages for "+chapter.title}
+                        index.beginObject().name("chapter").value(chapterIndex+1L).name("title").value(chapter.title)
+                            .name("source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(chapter.url))
+                            .name("pages").beginArray()
+                        for((pageIndex,image) in images.withIndex()){
+                            if(stopped())
+                                throw java.util.concurrent.CancellationException("Archive paused")
+                            val selected=ChapterPageBinding.selection(task.url,chapter.url,chapterIndex,image,pageIndex)
+                            val page=File(cache,"$selected.image")
+                            val receipt=File(evidence,"${chapterIndex}_${pageIndex}.page")
+                            val prior=ChapterPageBinding.read(receipt,selected)
+                            val tag=download(context,image,chapter.url,page,prior,previous,stopped)
+                            val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                            android.graphics.BitmapFactory.decodeFile(page.absolutePath,bounds)
+                            require(bounds.outWidth>0&&bounds.outHeight>0){"Invalid cached comic page"}
+                            val actualExt=when(bounds.outMimeType){
+                                "image/png"->"png";"image/jpeg"->"jpg";"image/webp"->"webp"
+                                "image/gif"->"gif";"image/avif"->"avif"
+                                else->throw IllegalStateException("Unsupported comic image format")
+                            }
+                            // Flat natural page ordering; actual image format is retained.
+                            val name="%05d_%s_%05d.%s".format(java.util.Locale.ROOT,chapterIndex+1,
+                                safeName(chapter.title),pageIndex+1,actualExt)
+                            val bytes=page.length()
+                            val digest=ChapterPageBinding.sha256(page,stopped)
+                            val binding=ChapterPageBinding(selected,name,bytes,digest,tag)
+                            if(tag.isNotEmpty())binding.save(receipt)
+                            else java.nio.file.Files.deleteIfExists(receipt.toPath())
+                            // Stable timestamps make unchanged ordered editions deduplicate.
+                            zip.putNextEntry(ZipEntry(name).apply{time=315576000000L})
+                            val copied=page.inputStream().use{ChapterPageBinding.copyDigest(it,zip,bytes,stopped)}
+                            check(copied==digest){"Comic page changed during assembly"}
+                            zip.closeEntry()
+                            expectedPages=Math.addExact(expectedPages,1)
+                            index.beginObject().name("page").value(pageIndex+1L).name("entry").value(name)
+                                .name("source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(image))
+                                .name("selection_sha256").value(selected).name("bytes").value(bytes)
+                                .name("sha256").value(digest).endObject()
                         }
-                        // Flat natural page ordering; actual image format is retained.
-                        val name="%05d_%s_%05d.%s".format(java.util.Locale.ROOT,chapterIndex+1,
-                            safeName(chapter.title),pageIndex+1,actualExt)
-                        val bytes=page.length()
-                        val digest=ChapterPageBinding.sha256(page,::stopped)
-                        val binding=ChapterPageBinding(selected,name,bytes,digest,tag)
-                        if(tag.isNotEmpty())binding.save(receipt)
-                        else java.nio.file.Files.deleteIfExists(receipt.toPath())
-                        // Stable timestamps make unchanged ordered editions deduplicate.
-                        zip.putNextEntry(ZipEntry(name).apply{time=315576000000L})
-                        val copied=page.inputStream().use{ChapterPageBinding.copyDigest(it,zip,bytes,::stopped)}
-                        check(copied==digest){"Comic page changed during assembly"}
-                        zip.closeEntry()
-                        expectedPages++
-                        pageManifest.put(org.json.JSONObject().put("page",pageIndex+1).put("entry",name)
-                            .put("source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(image))
-                            .put("selection_sha256",selected).put("bytes",bytes).put("sha256",digest))
+                        index.endArray().endObject()
+                        onProgress(((chapterIndex+1L)*90/chapters.size).toInt())
                     }
-                    chapterManifest.put(org.json.JSONObject().put("chapter",chapterIndex+1).put("title",chapter.title)
-                        .put("source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(chapter.url)).put("pages",pageManifest))
-                    onProgress((chapterIndex+1)*90/chapters.size)
+                    index.endArray().name("page_count").value(expectedPages.toLong()).endObject()
                 }
                 zip.putNextEntry(ZipEntry("nexus-comic-manifest.json").apply{time=315576000000L})
-                zip.write(org.json.JSONObject().put("version",1).put("title",task.title)
-                    .put("series_source_id",com.asterion.nexus.NexusOriginalStore.sourceKey(task.url))
-                    .put("chapters",chapterManifest).put("page_count",expectedPages).toString().toByteArray(Charsets.UTF_8))
+                manifest.inputStream().use{ChapterPageBinding.copyDigest(it,zip,manifest.length(),stopped)}
                 zip.closeEntry()
             }
+            FileOutputStream(out,true).use{it.fd.sync()}
             require(out.length()>100){"Incomplete ZIP archive"}
             out.inputStream().use{
                 ArchiveIntegrity.inspect(it,"ZIP",expectedImages=expectedPages)
             }
-            val hash=ChapterPageBinding.sha256(out,::stopped)
-            if(stopped() || !current())throw java.util.concurrent.CancellationException("Archive paused")
-            val registry=com.asterion.nexus.NexusRegistry(context)
-            val result=out.inputStream().use{input->
-                registry.ingest(input,safeName(task.title)+".cbz",
-                    "application/vnd.comicbook+zip","nexus-comic","owner",task.url,out.length(),hash)
+            val hash=ChapterPageBinding.sha256(out,stopped)
+            if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
+            val saved=ChapterPublication.seal(db,task,target,out,hash,signature,safeName(task.title)+"-"+hash.take(12)+".cbz")
+            isSealed=true
+            return checkNotNull(ChapterPublication.retained(context,saved,out,stopped)){
+                "The sealed comic edition could not be reopened"
             }
-            check(registry.verifyOriginal(result)){"The saved comic edition could not be verified"}
-            val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,result.sha256)
-            cache.listFiles()?.forEach{it.delete()}
-            cache.delete()
-            onProgress(100)
-            return uri.toString()
         }catch(t:Exception){
-            out.delete() // Complete page files survive retry and application restart.
+            if(!isSealed)out.delete() // Retain complete page files and sealed candidates.
             throw t
+        }finally{
+            manifest.delete()
         }
     }
 }
@@ -370,21 +377,31 @@ class ChapterArchiveService:Service(){
         }catch(t:RuntimeException){
             android.util.Log.e("AsterionChapters",
                 "Foreground promotion denied; chapter ZIP queue remains saved",t)
+            runCatching{ChapterArchives.schedule(applicationContext)}
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
         val running=try{
             ChapterArchives.run(applicationContext){message->
-                getSystemService(NotificationManager::class.java)
-                    .notify(25481,ChapterArchives.notification(this,message))
+                runCatching{getSystemService(NotificationManager::class.java)
+                    .notify(25481,ChapterArchives.notification(this,message))}
             }
         }catch(t:RuntimeException){
             android.util.Log.e("AsterionChapters",
                 "Archive worker could not start; saved chapters unchanged",t)
+            runCatching{ChapterArchives.schedule(applicationContext)}
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        Thread{runCatching{running.get()};stopSelfResult(startId)}.start()
+        val app=applicationContext
+        Thread({
+            try{
+                runCatching{running.get()}
+                runCatching{
+                    if(AppPower.enabled(app)&&ChapterQueue(app).use{it.next()!=null})ChapterArchives.schedule(app)
+                }
+            }finally{stopSelfResult(startId)}
+        },"nexus-comic-next-window").start()
         return START_REDELIVER_INTENT
     }
 }

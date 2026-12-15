@@ -83,7 +83,7 @@ object UnifiedDownloadsUi {
         // their persisted queues. Equally, never start a second worker for a
         // module already running a job (especially a native torrent worker).
         val queued=DownloadQueueRecoveryPolicy.eligibleSources(
-            rows.filter{it.state==State.QUEUED}.map{it.source}.toSet(),
+            rows.filter{it.state==State.QUEUED&&it.transferStage!="comic_publication_pending"}.map{it.source}.toSet(),
             rows.filter{it.state==State.ACTIVE}.map{it.source}.toSet())
         if(queued.isEmpty())return
         val now=android.os.SystemClock.elapsedRealtime()
@@ -453,34 +453,42 @@ object UnifiedDownloadsUi {
             rows.addVideoRows(a,db,tracked.values,liveLeases)
         }
         ChapterQueue(a).use{db->
-            val tracked=listOf(listOf("working"),listOf("queued","retry"),listOf("error"),listOf("paused"),listOf("done"))
+            val tracked=listOf(listOf("working"),listOf("queued","retry"),listOf("publication_pending"),
+                listOf("error"),listOf("paused"),listOf("done"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("working"))100 else 60)}
                 .distinctBy{it.id}
+            NduCloudQueue(a).use{receipts->
             for(item in tracked){
-                val present=readable(a,item.savedUri)
+                val publishing=item.state=="publication_pending"
+                val evidence=if(item.state=="done")ChapterPublication.evidence(a,db,receipts,item) else null
                 val state=when{
-                    item.state=="done" && present->State.DONE
-                    item.state=="done" || item.state=="error"->State.FAILED
+                    evidence==ChapterPublication.Evidence.UNAVAILABLE->State.HELD
+                    evidence==ChapterPublication.Evidence.MISSING||item.state=="error"->State.FAILED
+                    evidence!=null->State.DONE
                     item.state=="paused"->State.PAUSED
                     item.state=="working"->State.ACTIVE
                     else->State.QUEUED
                 }
-                rows+=Row("Comic ZIP",fileName(a,if(present)item.savedUri else null,
-                    item.title+".zip"),"Comic ZIP · "+when(state){
-                        State.DONE->"Saved on device"
-                        State.FAILED->item.error?:"Saved archive is missing"
-                        State.PAUSED->"Archive paused; cached chapter pages retained"
+                val saved=item.savedUri.takeIf{state==State.DONE}
+                val title=fileName(a,saved,item.title+".cbz")
+                val mime="application/vnd.comicbook+zip"
+                val key="comic:"+item.id+":"+item.edition.orEmpty()
+                rows+=Row("Comic ZIP",title,"Comic · "+when(state){
+                        State.DONE->if(evidence==ChapterPublication.Evidence.RECEIPT)
+                            "Verified TeraBox receipt · open to check access" else "Local archive · cloud receipt unavailable"
+                        State.FAILED->item.error?:"Archive reference missing · retry this title"
+                        State.PAUSED->item.error?:"Paused · cached pages retained"
                         State.ACTIVE->"Downloading ordered chapter images"
-                        else->"Waiting for chapter downloader"
-                    },state,if(item.state=="working")item.progress else null,item.updated,{
+                        State.HELD->"Check storage or reconnect TeraBox · original reference kept"
+                        State.QUEUED->if(publishing)"Archive verified · awaiting TeraBox confirmation" else "Waiting for chapter downloader"
+                    },state,if(item.state=="working"||publishing)item.progress else null,item.updated,{
                     when(state){
-                        State.DONE->item.savedUri?.let{open(a,it,"application/zip",item.title+".zip")}
-                        State.FAILED->{ChapterQueue(a).use{it.retry(item.id)};ChapterArchives.start(a)}
-                        State.ACTIVE,State.QUEUED->ChapterArchives.pause(a,item.id)
-                        State.PAUSED->ChapterArchives.resume(a,item.id)
-                        else->{}
+                        State.DONE->saved?.let{open(a,it,mime,title)}
+                        State.FAILED,State.PAUSED->ChapterArchives.resume(a,item.id,item)
+                        State.ACTIVE,State.QUEUED->ChapterArchives.pause(a,item.id,item)
+                        State.HELD->{}
                     }
-                },if(present)item.savedUri else null,mime="application/zip",
+                },saved,mime=mime,
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
                         State.QUEUED->"HOLD"
@@ -488,15 +496,14 @@ object UnifiedDownloadsUi {
                         State.FAILED->"RETRY"
                         else->null
                     },
-                    onRemove={
+                    onRemove=if(state==State.ACTIVE||state==State.HELD)null else ({
                         if(state==State.DONE)hideRow(a,Row(
-                            "Comic ZIP",item.title,"",state,null,0L,{},
-                            key="comic:"+item.id))
-                        else{
-                            if(state==State.ACTIVE)ChapterArchives.pause(a,item.id)
-                            ChapterQueue(a).use{it.dismiss(item.id)}
-                        }
-                    },key="comic:"+item.id)
+                            "Comic ZIP",item.title,"",state,null,0L,{},key=key))
+                        else ChapterQueue(a).use{it.dismiss(item.id,item)}
+                        Unit
+                    }),hasPrimaryAction=state!=State.HELD,key=key,
+                    transferStage=if(publishing)"comic_publication_pending" else null)
+            }
             }
         }
         NovelEpubQueue(a).use{db->
@@ -1166,7 +1173,7 @@ object UnifiedDownloadsUi {
             ChapterQueue(a).use{db->
                 val found=query(db.readableDatabase,"tasks","state")
                 counts["Comic ZIP"]=aggregate(found,setOf("done"),
-                    setOf("error"),setOf("queued","retry"),
+                    setOf("error"),setOf("queued","retry","publication_pending"),
                     setOf("working"),setOf("paused"))
             }
         }

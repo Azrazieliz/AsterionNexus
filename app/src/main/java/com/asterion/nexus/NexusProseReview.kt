@@ -106,31 +106,59 @@ internal object NexusProseReview {
             sequence=0
         }
 
-        fun passage(original:String,infer:()->String):String {
+        val paired=revision.contains(NexusProseContext.MARKER+":")
+        fun passage(original:String,infer:(NexusProseContext.Prior?)->NexusProseContext.Pick):String {
             check(part>=0)
             val scripts=NexusTranslationQueue.scriptEvidence(original)
             require(!scripts.mixed && (scripts.language==null || scripts.language==language)) {
                 "Check the language of part ${part+1} before translating."
             }
             val key=address(source,language,part,member,sequence,original)
-            val edit=db.rawQuery("""SELECT original,english FROM prose_edits
+            current()
+            val saved=retained(db,run,part,member,sequence,key,original)
+            val issue=if(paired)NexusProseWording.read(db,run,key) else null
+            fun pause(problem:NexusProseWording.Issue):Nothing{
+                check(saved==null && paired)
+                write { NexusProseWording.hold(db,problem,source,language,revision,token) }
+                throw NexusProseWording.Waiting()
+            }
+            fun request(proposal:String):Nothing {
+                val safe=proposal.takeIf{it.length<=8192 && it.none(Char::isISOControl) &&
+                    Charsets.UTF_8.newEncoder().canEncode(it)}.orEmpty()
+                pause(NexusProseWording.Issue(run,key,part,member,sequence,original,safe))
+            }
+            val edit=if(issue!=null){
+                NexusProseWording.checkOccurrence(issue,source,language,revision,part,member,sequence,original)
+                validCorrection(original,issue.answer?:pause(issue),memory.terms)
+            }else db.rawQuery("""SELECT original,english FROM prose_edits
                 WHERE source_sha=? AND language=? AND address=? ORDER BY id DESC LIMIT 1""",
                 arrayOf(source,language,key)).use { row ->
                 if(!row.moveToFirst() || row.getString(1).isEmpty())null else {
                     check(row.getString(0)==original)
-                    validCorrection(original,row.getString(1),memory.terms)
+                    try { validCorrection(original,row.getString(1),memory.terms) }
+                    catch(e:IllegalArgumentException){
+                        if(!paired || saved!=null)throw e
+                        request(row.getString(1))
+                    }
                 }
             }
-            current()
-            val saved=retained(db,run,part,member,sequence,key,original)
             check(saved==null || edit==null || saved==edit) { "Saved passage conflicts with this correction." }
             // Never perform inference (or touch series memory) for a retained
             // passage. Never hold the queue writer while running the engine.
-            val english=saved ?: edit ?: infer()
+            val prior=if(saved!=null || edit!=null || !paired)null else
+                NexusProseContext.prior(db,run,source,language,revision,part,member,sequence)
+            var compared=0
+            val english=saved ?: edit ?: try { infer(prior).also { compared=it.compared }.english }
+                catch(e:NexusProseWording.Missing){request(e.suggestion)}
             NexusLorePolicy.checked(original,english,memory.terms)
             if(saved==null) write {
                 db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english)
                     VALUES(?,?,?,?,?,?,?)""",arrayOf(run,part,sequence,member,key,original,english))
+                if(compared>0){
+                    check(prior!=null && compared in 2..4)
+                    db.execSQL("""INSERT INTO prose_context(run,address,preceding,fingerprint,compared)
+                        VALUES(?,?,?,?,?)""",arrayOf(run,key,prior.key,prior.fingerprint,compared))
+                }
                 check(retained(db,run,part,member,sequence,key,original)==english) {
                     "Passage changed while saving. No mixed edition was created."
                 }
@@ -214,6 +242,7 @@ internal object NexusProseReview {
             Triple(row.getString(0),row.getString(1),row.getInt(2))
         }
         val language=job.first
+        if(revision.contains(NexusProseContext.MARKER+":"))NexusProseWording.verifyPublication(db,key)
         val count=db.rawQuery("SELECT COUNT(*),MIN(part),MAX(part),SUM(count) FROM prose_parts WHERE run=?",
             arrayOf(key)).use { row ->
             check(row.moveToFirst() && row.getInt(0)==job.third && row.getInt(1)==0 && row.getInt(2)==job.third-1)

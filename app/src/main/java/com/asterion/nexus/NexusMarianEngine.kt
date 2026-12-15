@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import com.asterion.nexus.NexusProseContext.Candidate
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
@@ -31,6 +32,15 @@ internal class NexusMarianEngine private constructor(
     fun fitsContext(text: String): Boolean = ids(text).size in 1..224
     fun translate(text:String,stop:()->Boolean):String{
         if(text.isBlank())return text
+        val translated=completed(text,stop,all=false).first().english
+        check(translated.isNotBlank()&&translated!=text.trim()){"Empty or unchanged translation"}
+        return translated
+    }
+    private fun decode(tokens:List<Long>):String{
+        val pieces=tokens.map{reverse[it]?.toByteArray(Charsets.UTF_8)?:error("Unknown output token")}
+        return String(NexusSentencePiece.decode(target,pieces.toTypedArray()),Charsets.UTF_8).trim()
+    }
+    private fun completed(text:String,stop:()->Boolean,all:Boolean=true):List<Candidate>{
         val input=ids(text)
         require(input.isNotEmpty()&&input.size<=224){"Translation segment exceeds model input budget"}
         require(input.none{it==unknown}){"Translation would discard unknown source tokens"}
@@ -88,12 +98,73 @@ internal class NexusMarianEngine private constructor(
                         beams=candidates.sortedByDescending{it.total}.take(width)
                         if(beams.isEmpty()||(completed.size>=width&&beams.maxOf{it.rank}<=completed.last().rank))break
                     }
-                    val output=completed.firstOrNull()?.ids?:error("Model did not complete within bounded generation budget")
-                    val pieces=output.drop(targetPrefix.size).dropLast(1).map{reverse[it]?:error("Unknown output token")}
-                    check(pieces.isNotEmpty()){"Model produced no translation"}
-                    val translated=String(NexusSentencePiece.decode(target,pieces.map{it.toByteArray(Charsets.UTF_8)}.toTypedArray()),Charsets.UTF_8).trim()
-                    check(translated.isNotBlank()&&translated!=text.trim()){"Empty or unchanged translation"}
-                    return translated
+                    check(completed.isNotEmpty()){"Model did not complete within bounded generation budget"}
+                    return (if(all)completed else completed.take(1)).map { beam->
+                        val targetIds=beam.ids.drop(targetPrefix.size).dropLast(1)
+                        check(targetIds.isNotEmpty()){"Model produced no translation"}
+                        Candidate(decode(targetIds),targetIds,beam.rank)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Base generation and its admitted tokenizer, beam size and EOS policy
+     * are unchanged. Only completed standalone hypotheses can be selected. */
+    fun translatePassage(app:Context,text:String,terms:Map<String,String>,prior:NexusProseContext.Prior?,
+                         stop:()->Boolean):NexusProseContext.Pick {
+        val alternatives=completed(text,stop)
+        return NexusProseContext.select(text,terms,alternatives){ choices->
+            if(prior==null)null else compare(app,text,prior,choices,stop)
+        }
+    }
+
+    private fun compare(app:Context,text:String,prior:NexusProseContext.Prior,
+                        choices:List<Candidate>,stop:()->Boolean):List<Double>? {
+        if(stop())throw InterruptedException()
+        val pair=ids(prior.original+" "+text)
+        if(pair.size !in 1..224 || pair.any{it==unknown} ||
+            !pair.contentEquals(ids(prior.original)+ids(text)))return null
+        val preceding=NexusSentencePiece.encode(target,prior.english.toByteArray(Charsets.UTF_8))
+            .map { vocabulary[String(it,Charsets.UTF_8)]?:unknown }
+        if(preceding.isEmpty() || preceding.any{it==eos || it in suppressed} ||
+            decode(preceding)!=prior.english)return null
+        val prefix=targetPrefix+preceding
+        val tokens=sourcePrefix+pair+eos
+        val rows=prefix.size+choices.maxOf{it.tokens.size}
+        if(rows>(tokens.size*4+32).coerceIn(48,384) ||
+            choices.any{decode(preceding+it.tokens)!=prior.english+" "+it.english})return null
+
+        // One decoder at a time. Budget the complete vocabulary-time matrix
+        // and a copy plus working space; never increase the generation window.
+        val memory=android.app.ActivityManager.MemoryInfo()
+        (app.getSystemService(android.app.ActivityManager::class.java)?:return null).getMemoryInfo(memory)
+        val r=Runtime.getRuntime()
+        val room=NexusComicResources.available(r.maxMemory(),(r.totalMemory()-r.freeMemory()).coerceAtLeast(0L),
+            memory.availMem,memory.threshold)
+        if(memory.lowMemory || rows.toLong()*vocabulary.size*12L>room)return null
+        if(android.os.Build.VERSION.SDK_INT>=29 && (app.getSystemService(android.os.PowerManager::class.java)
+            ?.currentThermalStatus?:return null)>=android.os.PowerManager.THERMAL_STATUS_SEVERE)return null
+
+        OnnxTensor.createTensor(env,arrayOf(tokens)).use{input->
+            OnnxTensor.createTensor(env,arrayOf(LongArray(tokens.size){1L})).use{mask->
+                encoder.run(mapOf("input_ids" to input,"attention_mask" to mask),setOf("last_hidden_state")).use{encoded->
+                    val hidden=encoded[0] as OnnxTensor
+                    return choices.map { choice->
+                        if(stop())throw InterruptedException()
+                        val decoderIds=prefix+choice.tokens
+                        OnnxTensor.createTensor(env,arrayOf(decoderIds.toLongArray())).use{given->
+                            decoder.run(mapOf("input_ids" to given,"encoder_hidden_states" to hidden,
+                                "encoder_attention_mask" to mask),setOf("logits")).use{decoded->
+                                val tensor=decoded[0] as OnnxTensor
+                                val shape=(tensor.info as ai.onnxruntime.TensorInfo).shape
+                                if(shape.size!=3 || shape[0]!=1L || shape[1]!=decoderIds.size.toLong() ||
+                                    shape[2]!=vocabulary.size.toLong())return null
+                                NexusProseContext.score(tensor.floatBuffer,vocabulary.size,prefix.size,
+                                    choice.tokens+eos,stop)?:return null
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -459,17 +459,33 @@ internal fun NexusProbeUi(profile:String){
             finally{pending=null}
         }
     }){Text("Replay the active revision against its acceptance evidence")}
-    Text("Use independent cases outside training. For scoped activation reserve two of each kind. "+
+    Text("Use fresh development cases outside both training and independent review. For activation reserve two of each kind. "+
         when(profile){
             "E03"->"Check vertex neighborhoods for disconnected or branching sheets, binding and proportions. Hidden anatomy remains unverified."
             "E04"->"Short-range screen motion only. Contact mechanics unverified."
-            "E05"->"Compare spectral returns, timing and octave-pooled pitch patterns. Complete PCM must fit the comparison window. Long arrangements remain unverified."
-            "E06"->"Include speech and singing. Time-aligned spectral bands and timing help detect acoustic changes. Intelligibility and speaker identity remain unverified."
+            "E05"->"New cases compare delivered stereo WAV against the whole recording, one section at a time. Choose a similar duration to the production window. Long arrangements need their separate review."
+            "E06"->"Include speech and singing. New cases use the delivered stereo WAV and a complete PCM16 recording at the signed clock. Acoustic changes and note errors do not verify intelligibility or speaker identity."
             "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
             "E08"->"Annotated foreground only. Canonical decisions unchanged."
             else->"Include a cross-path assertion. Numeric dependencies can use total=@sum a b, @product or @ratio with two paths. Proposal trees only. Downstream use unverified."
         })
     NexusComparisonRoster(spec,false)
+    if(!frozen&&profile=="E06"){
+        TextButton(enabled=pending==null,onClick={
+            val signal=CancellationSignal();pending=signal
+            scope.launch{
+                try{
+                    val clock=withContext(Dispatchers.IO){
+                        val voice=checkNotNull(NexusIntegratedExecutables.current(c,profile,signal)){"Learn a baseline first"}
+                        NexusDevelopmentAudio.clock(c,voice.binding,signal)
+                    }
+                    message="Use a stereo 16-bit PCM WAV at "+clock+" Hz."
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){message=e.message?:"Voice recording format unavailable"}
+                finally{pending=null}
+            }
+        }){Text("Show the current Voice recording format")}
+    }
     if(!frozen){
         OutlinedTextField(brief,{brief=it},label={Text(if(profile=="E07")"Premise" else "Instruction")})
         if(args.first.isNotEmpty())OutlinedTextField(argument,{argument=it},label={Text(args.first)})
@@ -484,7 +500,7 @@ internal fun NexusProbeUi(profile:String){
             }
         }){Text(when(profile){
             "E05"->"Reserve 16 kHz stereo PCM WAV"
-            "E06"->"Reserve 8 kHz stereo PCM WAV"
+            "E06"->"Reserve a matching stereo WAV"
             "E08"->"Reserve an opaque image"
             else->"Reserve case"
         })}
@@ -496,7 +512,7 @@ internal fun NexusProbeUi(profile:String){
         }
         if(!frozen)Row{
             Checkbox(checked=allow,onCheckedChange={allow=it},enabled=pending==null)
-            Text("Make passing trials the active revision based on these limited measurements. Two unfamiliar wins and no measured regressions required.")
+            Text("Activate only after two unfamiliar wins, no measured regressions and independent qualification of the affected operations and dependencies.")
         }
         if(!frozen)Button(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,true,allow)}}){
             Text("Freeze and compare the next trial")

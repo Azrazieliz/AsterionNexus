@@ -253,10 +253,12 @@ internal object NexusCreativeMedia {
                             for((j,layer) in shot.layers.withIndex()){
                                 val row=evidence.getJSONObject(j)
                                 require(row.getString("id")==layer.id&&p.sha.matches(row.getString("plate")))
+                                require(row.has("swing")== (layer.joint?.swing!=null))
                                 put(JSONObject().put("id",layer.id).put("plate",row.getString("plate"))
                                     .put("joint",layer.joint?.let{link->
                                         E04JointWitness.verified(row.getJSONObject("joint"),link.parent,shot.frames)
                                     })
+                                    .put("swing",layer.joint?.swing?.verified(row,result.take.fps,shot.frames))
                                     .put("pulse",layer.pulse?.verified(row,shot.frames,result.take.cues))
                                     .put("sampled",row.getLong("sampled")).put("unblocked",row.getLong("unblocked")))
                             }

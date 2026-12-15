@@ -16,10 +16,10 @@ internal object NexusProductionComparison {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     private fun JSONArray.strings()=(0 until length()).map{getString(it)}
     private fun normalized(s:String)=s.trim().lowercase().replace(Regex("\\s+")," ")
-    // Development references stay separate from the independent evaluator.
-    // Walk the RIFF directory without buffering unrelated chunks. Transport
-    // exact interleaved S16 samples instead of a JSON object per sample.
-    internal fun wave(source:File,rate:Int,signal:CancellationSignal):JSONObject=
+    // Keep the packed path only for historical, already frozen suites.
+    // New observations carry just a descriptor. Native code authenticates
+    // and streams the original separately, never a shortened PCM window.
+    internal fun wave(source:File,rate:Int,signal:CancellationSignal,descriptor:Boolean=false):JSONObject=
         java.io.RandomAccessFile(source,"r").use { audio ->
             fun tag()=String(ByteArray(4).also{audio.readFully(it)},Charsets.US_ASCII)
             fun u32()=Integer.reverseBytes(audio.readInt()).toLong() and 0xffffffffL
@@ -46,6 +46,8 @@ internal object NexusProductionComparison {
                 audio.seek(end)
             }
             require(format&&data>=0&&bytes>=512){"Use at least 128 samples per channel"}
+            if(descriptor)return@use JSONObject().put("schema",NexusDevelopmentAudio.SCHEMA)
+                .put("bytes",length).put("frames",bytes/4).put("sampleRate",rate).put("source",source.nameWithoutExtension)
             val limit=NexusJournalWire.request
             require(bytes*2<=limit.toLong()){"The complete PCM reference exceeds the $limit byte comparison window"}
             NexusJournalWire.admit((bytes*2).toInt(),limit,8)
@@ -158,9 +160,14 @@ internal object NexusProductionComparison {
             else->error("Unsupported comparison")
         }
         if(profile in setOf("E05","E06","E08")){
-            val source=NexusRasterSurvey.capture(c,checkNotNull(uri),signal)
-            if(profile=="E08")image(c,source,signal)else wave(source,if(profile=="E05")16000 else 8000,signal)
+            val limit=if(profile=="E08")Long.MAX_VALUE else NexusDevelopmentAudio.maximum(baseline.admission.resources)
+            val source=NexusRasterSurvey.capture(c,checkNotNull(uri),signal,limit)
             row.put("source",source.nameWithoutExtension)
+            if(profile=="E08")image(c,source,signal)else{
+                val rate=NexusDevelopmentAudio.clock(c,baseline.binding,signal)
+                row.put(NexusDevelopmentAudio.FIELD,wave(source,rate,signal,descriptor=true))
+                NexusDevelopmentAudio.validate(profile,row)
+            }
         }
         row.put("caseId",NexusPairedDecision.caseId(row))
         signal.throwIfCanceled()
@@ -222,17 +229,23 @@ internal object NexusProductionComparison {
                       case:JSONObject,seed:String,signal:CancellationSignal,spec:JSONObject,knowledge:JSONArray):JSONObject{
         val request=JSONObject().put("method","nativeProductionProbe").put("expected",revision.revision)
             .put("seed",JSONArray(seed.chunked(2).map{it.toInt(16)}))
-            .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId")}).put("target",case.opt("truth"))
+            .put("case",p.copy(case).apply{remove("truth");remove("source");remove("purpose");remove("caseId");remove(NexusDevelopmentAudio.FIELD)}).put("target",case.opt("truth"))
         if(knowledge.length()>0)request.put("visualKnowledge",knowledge)
             .put("producerNamespace",revision.namespace).put("producerSha256",revision.sha)
         if(spec.has("observationPolicy"))request.put("observationPolicy",spec.getString("observationPolicy"))
-        if(case.has("source")){
+        if(case.has(NexusDevelopmentAudio.FIELD)){
+            NexusPhoneBudget.ready(c,signal)
+            NexusDevelopmentAudio.validate(revision.profile,case)
+            request.remove("target")
+            request.put("developmentWave",case.getString("caseId"))
+        }else if(case.has("source")){
             val f=NexusRasterSurvey.original(c,case.getString("source"),signal)
             if(revision.profile=="E08")request.put("image",image(c,f,signal))
             else request.put("target",wave(f,if(revision.profile=="E05")16000 else 8000,signal))
         }
         val output=JSONObject(native.request(request.toString()))
         if(knowledge.length()>0)require(output.getString("jointProducerSha256")==revision.sha)
+        if(case.has(NexusDevelopmentAudio.FIELD))NexusDevelopmentAudio.verify(revision.profile,case,output)
         require(output.getString("revision")==revision.revision&&!output.getBoolean("canonicalWrite")&&!output.getBoolean("qualityAccepted"))
         return output
     }
@@ -244,7 +257,7 @@ internal object NexusProductionComparison {
         var changed=0
         val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
         val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
-        NexusVisualKnowledge.read(c,pin,signal){native->
+        NexusVisualKnowledge.comparison(c,pin,signal,suite){native->
             for(row in replay.getJSONArray("measurements").rows()){
                 signal.throwIfCanceled()
                 val case=cases.getValue(row.getString("case"))
@@ -334,7 +347,7 @@ internal object NexusProductionComparison {
             for((name,revision) in listOf("before" to current,"after" to pin)){
                 val selected=NexusJointActivation.development(c,pin.profile,spec,name)
                 val knowledge=NexusVisualKnowledge.production(c,pin.profile,selected,signal)
-                NexusVisualKnowledge.read(c,revision,signal){native->
+                NexusVisualKnowledge.comparison(c,revision,signal,spec){native->
                     for(m in measured.rows()){
                         signal.throwIfCanceled()
                         val seed=m.getString("seed")
@@ -350,6 +363,7 @@ internal object NexusProductionComparison {
             val assessment=NexusPairedDecision.adjudicate(pin.profile,spec,report)
             report.put("assessment",assessment)
         }catch(e:OperationCanceledException){throw e}
+        catch(e:NexusPhoneBudget.NotReady){throw e}
         catch(e:Exception){return verdict("failed",e.message?.take(320)?:"Paired execution failed")}
         val result=report.getJSONObject("assessment")
         val adverse=result.getJSONArray("regressions").rows()

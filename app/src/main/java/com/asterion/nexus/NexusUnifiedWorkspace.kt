@@ -298,6 +298,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 "running"->"Translating"
                 "draft_verified"->"Independent review draft"
                 "waiting_remote"->"Waiting for original"
+                "wording_review"->"English wording needed"
                 "blocked_engine","blocked_layout","language_review","failed"->"Needs attention"
                 "paused"->"Paused"
                 else->entry.state.replace('_',' ')
@@ -1909,15 +1910,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
 private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
-    val focusedJob=(ctx as? NexusPremiumHomeActivity)?.focusedDirectDownload
-    val openVersion=(ctx as? NexusPremiumHomeActivity)?.downloadOpenVersion?:0L
-    val historyRequested=(ctx as? NexusPremiumHomeActivity)?.downloadHistoryRequested==true
-    val noticeSource=(ctx as? NexusPremiumHomeActivity)?.downloadSource
+    val host=ctx as? NexusPremiumHomeActivity
+    val focusedJob=host?.focusedDirectDownload
+    val openVersion=host?.downloadOpenVersion?:0L
     val transferList=androidx.compose.foundation.lazy.rememberLazyListState()
     var consumedOpen by rememberSaveable{mutableStateOf(0L)}
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
     // The board is the default. History is opened deliberately by status.
-    var filter by rememberSaveable{mutableStateOf("Board")}
+    var localView by rememberSaveable{mutableStateOf("Board")}
+    val filter=host?.downloadView?:localView
     var showCounts by rememberSaveable{mutableStateOf(false)}
     var readings by remember(ctx){mutableStateOf(emptyMap<String,NexusDownloadMeter.Reading>())}
     val lifecycleOwner=androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1967,7 +1968,7 @@ private fun NexusUnifiedTransfers(){
     fun currentRecord(row:UnifiedDownloadsUi.NexusQueueEntry)=ledger.takeIf{it.fresh}
         ?.rows("All")?.singleOrNull{it.sameSubject(row)}
     fun selectView(view:String){
-        filter=view
+        if(host!=null)host.showDownloadView(view) else localView=view
         scope.launch{transferList.scrollToItem(0)}
     }
     var issueDetails by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
@@ -2043,22 +2044,13 @@ private fun NexusUnifiedTransfers(){
             }
         }
     }
-    LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
-    LaunchedEffect(focusedJob,openVersion,historyRequested,noticeSource){
+    LaunchedEffect(openVersion){
         if(consumedOpen!=openVersion){
             consumedOpen=openVersion
-            // Aggregate sync and upload notices may have no row receiving
-            // original bytes. Show the real recent ledger, never a fake job.
-            filter=when{
-                focusedJob!=null->"Selected job"
-                noticeSource!=null->noticeSource.filter
-                historyRequested->"All"
-                else->"Board"
-            }
             issueDetails=null;pendingRemove=null;showCounts=false;actionError=null
             refresh()
             transferList.scrollToItem(0)
-        }else if(focusedJob==null&&filter=="Selected job")filter="Board"
+        }
     }
     val snapshot=ledger
     val latestReadOk=snapshot.fresh

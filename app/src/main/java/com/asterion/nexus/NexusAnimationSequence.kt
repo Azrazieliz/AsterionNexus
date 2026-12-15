@@ -264,7 +264,7 @@ internal object NexusAnimationSequence {
                     val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
-                        pulses.open(shot,first))
+                        take.fps,pulses.open(shot,first))
                     val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
                     val keys=NexusAnimationKeys(shot,stride,bracket){art->

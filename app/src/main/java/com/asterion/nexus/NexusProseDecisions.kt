@@ -38,7 +38,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     data class Page(
         val edition: Edition, val books: Pairing, val passage: Passage, val current: Boolean,
         val policyMatches: Boolean, val latestEvent: Long, val epoch: Long,
-        val accepted: Boolean, val reviewed: Long, val pdf:PdfSource?=null
+        val accepted: Boolean, val reviewed: Long, val pdf:PdfSource?=null,
+        val comparison:NexusProseContext.Evidence?=null, val ownerProvided:Boolean=false
     ) {
         val hasChanges get() = !edition.revision.endsWith(":passages-v1:"+edition.language+":"+epoch)
         val canReview get() = current && !accepted && policyMatches
@@ -69,12 +70,13 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     }
 
     data class SourceActions(val language: String, val state: String, val updated: Long,
-                             val epoch: Long, val hasWording: Boolean)
+                             val epoch: Long, val hasWording: Boolean,
+                             val request:NexusProseWording.Request?=null)
 
     private fun source(db: SQLiteDatabase): SourceActions? {
         val item = NexusLibraryProvider.selectedOriginal(app,selected)
         if (NexusComicEdition.supports(item.mime) || registry.hasTranslationSource(sha)) return null
-        return db.rawQuery("""SELECT language,state,updated FROM jobs WHERE sha=? AND
+        return db.rawQuery("""SELECT language,state,updated,model FROM jobs WHERE sha=? AND
             language IN ('ja','ko') AND state NOT IN ('queued','running')""",arrayOf(sha)).use { c ->
             if (!c.moveToFirst()) null else {
                 val language = c.getString(0)
@@ -83,12 +85,41 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                     t.source_sha=? AND t.language=? AND t.english<>'' AND t.id=(SELECT MAX(x.id)
                     FROM prose_edits x WHERE x.source_sha=t.source_sha AND x.language=t.language AND
                     x.address=t.address) LIMIT 1""",arrayOf(sha,language)).use { it.moveToFirst() }
-                SourceActions(language,c.getString(1),c.getLong(2),epoch,wording)
+                val request=if(c.getString(1)!="wording_review")null else {
+                    val model=checkNotNull(c.getString(3))
+                    val run=NexusProseReview.run(sha,model)
+                    val issue=checkNotNull(NexusProseWording.read(db,run)){"Missing passage evidence."}
+                    NexusProseWording.checkOccurrence(issue,sha,language,model,issue.part,issue.member,issue.sequence,issue.original)
+                    val memory=lore.snapshot(sha)
+                    if(!model.contains(":lore-v1:"+memory.policy+":") ||
+                        !model.endsWith(":passages-v1:$language:$epoch"))null else {
+                        val prior=NexusProseContext.prior(db,run,sha,language,model,issue.part,issue.member,issue.sequence)
+                        NexusProseWording.Request(issue,model,item.locationId,memory.policy,
+                            NexusLorePolicy.required(issue.original,memory.terms),prior)
+                    }
+                }
+                SourceActions(language,c.getString(1),c.getLong(2),epoch,wording,request)
             }
         }
     }
 
     fun source(): SourceActions? = useDb { source(it) }
+
+    fun answer(expected:SourceActions,english:String,stop:()->Boolean) {
+        val request=checkNotNull(expected.request)
+        val original=NexusLibraryProvider.selectedOriginal(app,selected)
+        check(original.locationId==request.location && original.sha256==sha)
+        if(stop())throw InterruptedException()
+        if(selected.getQueryParameter("localPin")=="1")check(registry.verifyOriginal(original))
+        else NexusCloudRetention.requireProcessingSource(app,original)
+        if(stop())throw InterruptedException()
+        write { db ->
+            check(source(db)==expected){"The passage, wording rules or selected original changed. Reopen it."}
+            NexusProseWording.respond(db,request,sha,expected.language,expected.updated,english,lore.snapshot(sha))
+            if(stop())throw InterruptedException()
+        }
+        NexusTranslationQueue(app).schedule()
+    }
 
     /** Explicit recovery for legacy unaligned drafts or a glossary/engine
      * change that no longer admits a correction at its original address.
@@ -307,8 +338,15 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val p = passage(db,e,old?.passage,move) ?: return null
         val last = latest(db,e)
         val count = old?.takeIf { it.edition==e && it.latestEvent==last }?.reviewed ?: reviewed(db,e)
+        val prior=NexusProseContext.prior(db,e.run,e.source,e.language,e.revision,p.part,p.member,p.sequence)
+        val evidence=NexusProseContext.evidence(db,e.run,p.key,prior)
+        val supplied=NexusProseWording.read(db,e.run,p.key)
+        if(supplied!=null){
+            NexusProseWording.checkOccurrence(supplied,e.source,e.language,e.revision,p.part,p.member,p.sequence,p.original)
+            check(supplied.answer==p.english && evidence==null)
+        }
         return Page(e,books,p,current(db,e),policy==e.policy,last,
-            NexusProseReview.epoch(db,e.source,e.language),accepted(db,e),count,extraction(db,e,p.part))
+            NexusProseReview.epoch(db,e.source,e.language),accepted(db,e),count,extraction(db,e,p.part),evidence,supplied!=null)
     }
 
     fun page(e: Edition, move: Move = Move.FIRST, old: Page? = null): Page? {
@@ -331,7 +369,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             val books = resolve(e,page.books)
             val exact = requireNotNull(load(db,e,books,memory.policy,Move.HERE,page))
             check(exact.current && exact.latestEvent==page.latestEvent && exact.epoch==page.epoch &&
-                exact.passage==page.passage && exact.pdf==page.pdf) { "Review changed. Reopen this edition before continuing." }
+                exact.passage==page.passage && exact.pdf==page.pdf && exact.comparison==page.comparison &&
+                exact.ownerProvided==page.ownerProvided) { "Review changed. Reopen this edition before continuing." }
             val p = exact.passage
             check(if (action==Action.REOPEN) exact.accepted else exact.canReview) {
                 "The review authority or terminology changed. Reopen the original."

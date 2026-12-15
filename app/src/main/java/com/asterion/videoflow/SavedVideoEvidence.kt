@@ -88,7 +88,9 @@ internal enum class SavedVideoEvidence {
                     owner.destination,owner.folder.takeIf{it>0L})
                 if(VideoPublication.accepts(receipt,sha,item.length)){
                     val proof=checkNotNull(receipt)
-                    val remote=registry.remote(scope,proof.fsId)
+                    val remote=com.azrael.pixivdumpsync.NduSettings.browserForReceipt(app,scope)?.let{
+                        registry.remote(it,proof.fsId)
+                    }
                     if(remote!=null&&remote.sha256==sha&&remote.length==item.length&&
                         remote.md5.equals(proof.remoteMd5,true))return CLOUD_RECEIPT
                 }
@@ -98,7 +100,7 @@ internal enum class SavedVideoEvidence {
             // can still have an exact retained, post-readback eviction.
             val evicted=registry.evictedLocation(item)
             if(owner.request==null&&evicted!=null&&evicted.sha256==sha&&evicted.length==item.length&&
-                (scope==null||scope==evicted.account))return CLOUD_RECEIPT
+                (scope==null||com.azrael.pixivdumpsync.NduSettings.browserForReceipt(app,scope)==evicted.account))return CLOUD_RECEIPT
             return UNAVAILABLE
         }
     }

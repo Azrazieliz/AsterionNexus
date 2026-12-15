@@ -12,10 +12,11 @@ import org.json.JSONObject
 /** Two anchors in original source-art coordinates. E04 places the child
  * at the parent's depth in world space. A local roll and height edit will
  * not detach it. Translation and depth tracks are retained for detaching. */
-internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04Point,val bindHeight:Double){
+internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04Point,val bindHeight:Double,
+                             val swing:E04Swing?=null){
     init{require(NexusCorpusProtocol.uuid.matches(parent)&&bindHeight.isFinite()&&bindHeight>0)}
     fun json()=JSONObject().put("parent",parent).put("socket",socket.json())
-        .put("pivot",pivot.json()).put("bindHeight",bindHeight)
+        .put("pivot",pivot.json()).put("bindHeight",bindHeight).put("swing",swing?.json())
     companion object{
         fun read(row:JSONObject):E04Joint{
             fun point(key:String):E04Point{
@@ -23,7 +24,8 @@ internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04
                 require(tuple.length()==2)
                 return E04Point(tuple.getDouble(0),tuple.getDouble(1))
             }
-            return E04Joint(row.getString("parent"),point("socket"),point("pivot"),row.getDouble("bindHeight"))
+            return E04Joint(row.getString("parent"),point("socket"),point("pivot"),row.getDouble("bindHeight"),
+                if(row.has("swing"))E04Swing.read(row.getJSONObject("swing"))else null)
         }
 
         /** No recursive walk, even on a long untrusted chain. */
@@ -151,7 +153,7 @@ internal class E04JointWitness(private val parent:String){
                 FilterChip(link?.parent==candidate.id,{
                     if(link?.parent!=candidate.id){
                         val center=E04Point(0.5,0.5)
-                        edit(layer.copy(joint=E04Joint(candidate.id,center,link?.pivot?:center,candidate.path.first().height)))
+                        edit(layer.copy(joint=E04Joint(candidate.id,center,link?.pivot?:center,candidate.path.first().height,link?.swing)))
                         socket=true
                     }
                 },label={Text(candidate.role+" · "+candidate.id.take(6))},enabled=enabled)
@@ -173,4 +175,5 @@ internal class E04JointWitness(private val parent:String){
         edit(layer.copy(joint=if(socket)link.copy(socket=target)else link.copy(pivot=target)))
     }
     Text("Hinge motion runs even when hidden. Roll and height remain editable. A flat hinge is not a 3D skeleton or a physical joint.")
+    AnimationSwingEditor(layer,link,enabled,edit)
 }

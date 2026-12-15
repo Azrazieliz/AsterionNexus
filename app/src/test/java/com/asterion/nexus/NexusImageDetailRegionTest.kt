@@ -30,4 +30,13 @@ class NexusImageDetailRegionTest {
             NexusImageDetailRegion.bounds(a,b,available=0L)
         }
     }
+    @Test fun localPixelDifferencesCannotBeConfusedWithQualityOrRoundedToZeroOnOneChangedChannel(){
+        val a=listOf(0xFF001010.toInt(),0xFF001010.toInt())
+        val b=listOf(0xFF001010.toInt(),0xFF001012.toInt())
+        val observation=NexusImageDetailRegion.difference(2,1,{}, {_,row->a.forEachIndexed{i,v->row[i]=v}},
+            {_,row->b.forEachIndexed{i,v->row[i]=v}})
+        assertEquals(1,observation.changed)
+        assertEquals(2,observation.pixels)
+        assertEquals(0.25,observation.meanChannelDelta,0.00001)
+    }
 }

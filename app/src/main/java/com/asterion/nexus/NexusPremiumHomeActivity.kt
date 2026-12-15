@@ -143,7 +143,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var cloudAccountScope by mutableStateOf("")
     private var showSearch by mutableStateOf(false)
     private val routeHistory=mutableStateListOf<NexusNavigationFrame>()
-    private fun frame()=NexusNavigationFrame(activeSection,category,query,cloudMedia,cloudAccountScope,showSearch)
+    private fun frame()=NexusNavigationFrame(activeSection,category,query,cloudMedia,cloudAccountScope,showSearch,
+        when{
+            activeSection=="Transfers"->downloadFocus
+            AcquisitionModule.forRoute(activeSection)!=null->websiteFocus
+            else->null
+        })
     private fun recordFrame(){
         val current=frame()
         if(routeHistory.lastOrNull()!=current)routeHistory.add(current)
@@ -151,14 +156,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private fun restore(target:NexusNavigationFrame){
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
-        if(activeSection!=target.section)websiteFocus=null
+        val checked=NexusNavigationFrame.checkedFocus(target.section,target.focus)
+        websiteFocus=checked?.takeIf{AcquisitionModule.forRoute(target.section)!=null}
+        downloadFocus=if(target.section=="Transfers")checked?:"Board" else "Board"
         activeSection=target.section
-        // The Transfers pane retains its last consumed token outside this route.
-        if(activeSection!="Transfers"){
-            focusedDirectDownload=null
-            downloadHistoryRequested=false
-            downloadSource=null
-        }
         category=target.category
         query=target.query
         // Restore the owner's single cloud library, not the obsolete local
@@ -187,12 +188,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun switchDestination(fallback:String){
         val current=frame()
         rememberDestination(current)
-        val requested=current.copy(section=fallback,query="",search=false)
+        val requested=current.copy(section=fallback,query="",search=false,focus=null)
         val saved=NexusNavigationFrame.decode(destinationContext.getString(NexusNavigationFrame.destination(fallback),"").orEmpty())
-        recordFrame();restore(NexusNavigationFrame.resumeDestination(requested,saved))
+        val target=NexusNavigationFrame.resumeDestination(requested,saved)
+        if(target!=current){recordFrame();restore(target)}
     }
     private fun changeStorage(cloud:Boolean,account:String){
-        val target=frame().copy(section="Library",cloud=true,account=account,query="",search=false)
+        val target=frame().copy(section="Library",cloud=true,account=account,query="",search=false,focus=null)
         if(target==frame())return
         recordFrame();restore(target)
     }
@@ -211,24 +213,27 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(raw.startsWith("/"))return Uri.fromFile(File(raw))
         return Uri.parse(raw).takeIf{it.scheme in setOf("content","file")}
     }
-    internal var focusedDirectDownload by mutableStateOf<String?>(null)
-        private set
+    // The host owns a single canonical drill-down. A provider tap, status
+    // filter and explicit job cannot shadow each other after Back or a restart.
+    private var downloadFocus by mutableStateOf("Board")
+    internal val focusedDirectDownload:String? get()=NexusNavigationFrame.selectedJob(downloadFocus)
+    internal val downloadView:String get()=if(focusedDirectDownload!=null)"Selected job" else downloadFocus
     internal var downloadOpenVersion by mutableStateOf(0L)
         private set
-    internal var downloadHistoryRequested by mutableStateOf(false)
-        private set
-    internal var downloadSource by mutableStateOf<NexusNoticeSource?>(null)
-        private set
+    internal fun showDownloadView(view:String){
+        if(activeSection!="Transfers")return
+        downloadFocus=NexusNavigationFrame.checkedFocus("Transfers",view)?:"Board"
+        persistNavigation()
+    }
     private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
         closeLinkDraft()
-        focusedDirectDownload=id
-        downloadHistoryRequested=id==null&&history
-        downloadSource=source.takeIf{id==null&&!history}
+        downloadFocus=NexusNavigationFrame.downloadTarget(id,history,source)
         downloadOpenVersion++
+        persistNavigation()
     }
     internal fun openDirectDownload(id:String){
-        selectDownload(id)
         navigate("Transfers")
+        selectDownload(id)
     }
     internal fun followDirectRetry(id:String){
         if(activeSection=="Transfers")selectDownload(id)
@@ -245,8 +250,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val module=AcquisitionModule.forAdaptiveArea(site.moduleArea)?:return
         if(!AdaptiveProviderActions.isRegistration(site.adapter))return
         closeLinkDraft()
+        val key=NexusWebsiteOpen.key(site.url)
+        if(module.route==activeSection && websiteFocus!=key)recordFrame()
         navigate(module.route)
-        websiteFocus=NexusWebsiteOpen.key(site.url)
+        websiteFocus=key
         websiteOpenVersion++
         persistNavigation()
     }
@@ -312,20 +319,27 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
+        // Capture the old destination before a notification changes it.
+        if(AcquisitionModule.forRoute(activeSection)!=null){
+            websiteFocus=(if(savedInstanceState!=null)savedInstanceState.getString("nexus_website_focus")
+                else navigation.getString("website_focus",null))?.takeIf(NexusWebsiteOpen::validKey)
+        }
+        if(activeSection=="Transfers"){
+            val selector=if(savedInstanceState==null)navigation.getString("download_focus",null)
+                else savedInstanceState.getString("nexus_download_focus")?:
+                    NexusNavigationFrame.downloadTarget(savedInstanceState.getString("nexus_direct_focus"),
+                        savedInstanceState.getBoolean("nexus_download_history",false),
+                        NexusNoticeSource.forAddress(savedInstanceState.getString("nexus_download_group")))
+            downloadFocus=NexusNavigationFrame.checkedFocus("Transfers",selector)?:"Board"
+        }
         if(savedInstanceState!=null){
-            // The launch Intent might still describe a previous job. Do
-            // not replay it over a later retry or deliberate navigation.
+            // Never replay an old launch Intent over a later filter or retry.
             downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
-            if(activeSection=="Transfers"){
-                focusedDirectDownload=savedInstanceState.getString("nexus_direct_focus")
-                downloadSource=NexusNoticeSource.forAddress(savedInstanceState.getString("nexus_download_group"))
-                downloadHistoryRequested=focusedDirectDownload==null&&savedInstanceState.getBoolean("nexus_download_history",false)
-            }
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")rememberDestination(frame())
             if(activeSection!="Transfers")recordFrame()
+            activeSection="Transfers";query="";showSearch=false;websiteFocus=null
             selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
-            activeSection="Transfers";query="";showSearch=false
         }
         if(savedInstanceState==null&&intent?.action==Intent.ACTION_SEND)reviewSharedLink(intent)
         if(savedInstanceState==null&&intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
@@ -336,10 +350,6 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(savedInstanceState==null&&intent?.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){
             navigate("Review")
             NexusReferenceInbox.dismissNotification(this)
-        }
-        if(AcquisitionModule.forRoute(activeSection)!=null){
-            websiteFocus=(if(savedInstanceState!=null)savedInstanceState.getString("nexus_website_focus")
-                else navigation.getString("website_focus",null))?.takeIf(NexusWebsiteOpen::validKey)
         }
         window.statusBarColor=android.graphics.Color.TRANSPARENT
         window.navigationBarColor=android.graphics.Color.TRANSPARENT
@@ -460,8 +470,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
-            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
             navigate("Transfers")
+            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
         }
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
         if(intent.action==NexusReferenceInbox.ACTION_OPEN_REVIEW){navigate("Review");NexusReferenceInbox.dismissNotification(this)}
@@ -482,6 +492,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
             .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
             .putString("website_focus",websiteFocus.takeIf{AcquisitionModule.forRoute(activeSection)!=null})
+            .putString("download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
             .putString("route_history",NexusNavigationFrame.encodeTrail(routeHistory)).apply()
     }
     override fun onStop(){
@@ -494,9 +505,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
         outState.putBoolean("nexus_direct_dialog",directDialog)
-        outState.putString("nexus_direct_focus",focusedDirectDownload)
-        outState.putString("nexus_download_group",downloadSource?.address)
-        outState.putBoolean("nexus_download_history",downloadHistoryRequested)
+        outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
         outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)
         outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))

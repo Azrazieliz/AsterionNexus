@@ -216,6 +216,15 @@ object NduSettings {
         }else check(client.sameAuthorizedSession(browser,readSession(previous)))
         check(edit.commit()){"Failed to persist renewed access"}
     }
+    /** Receipt projection needs only the saved opaque identity pairing. It
+     * cannot restore a session, obtain a credential or select an account. */
+    internal fun browserForReceipt(ctx:Context,scope:String):String?{
+        if(scope.isBlank())return null
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        return com.openlocal.office.core.FgTeraboxClient.accounts(ctx).singleOrNull{
+            vault.getString(it.scope+":scope",null)==scope
+        }?.scope
+    }
     @Synchronized internal fun uploadAccounts(ctx:Context):List<UploadAccount>{
         val authorized=com.openlocal.office.core.FgTeraboxClient.accounts(ctx).map{it.scope}.toSet()
         val accounts=authorized.mapNotNull{uploadAccount(ctx,it)}

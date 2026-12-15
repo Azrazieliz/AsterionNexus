@@ -108,8 +108,15 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
     private fun editions(before: Long = Long.MAX_VALUE) {
         runWorker({ store.history(before) to store.source() }) { (history,source) ->
             panel.removeAllViews()
+            if(before==Long.MAX_VALUE && source?.state=="wording_review"){
+                if(source.request!=null) {
+                    val issue=source.request.issue
+                    note("Your wording is needed",true)
+                    button("Continue part "+(issue.part+1)+" · Passage "+(issue.sequence+1)){supply(source)}
+                }else note("The glossary or saved corrections changed. Prepare a fresh draft to use them.")
+            }
             if (history.isEmpty()) {
-                note("No aligned passages saved. Earlier drafts remain in Library. Create a reviewable edition from the original when its translation is ready.")
+                if(source?.state!="wording_review")note("No aligned passages saved. Earlier drafts remain in Library. Create a reviewable edition from the original when its translation is ready.")
             } else {
                 note("English drafts",true)
                 note("Review only the translated text. Layout, illustrations, untranslated quotations and OCR still need separate checks.")
@@ -145,7 +152,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                         dialog.dismiss()
                     }
                 }
-                button("Prepare review draft") {
+                if(source.request==null)button("Prepare review draft") {
                     confirm("Prepare an English draft?", "Use the current glossary and saved corrections for this original. No earlier edition will be overwritten.", "Queue") { queue(false) }
                 }
                 if (source.hasWording) button("Withdraw passage corrections…") {
@@ -154,6 +161,42 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
             }
             scroll.scrollTo(0,0)
         }
+    }
+
+    private fun supply(source:NexusProseDecisions.SourceActions) {
+        val request=checkNotNull(source.request)
+        val issue=request.issue
+        panel.removeAllViews()
+        note("Finish this passage",true)
+        note(issue.member+" · Part "+(issue.part+1)+" · Passage "+(issue.sequence+1))
+        note("No usable wording matched the current rules. Earlier passages are saved.")
+        request.prior?.let{prior->
+            button("Preceding passage") {
+                AlertDialog.Builder(activity).setTitle("Earlier in this draft")
+                    .setMessage(prior.original+"\n\n"+prior.english).setPositiveButton("Close",null).show()
+            }
+        }
+        note(if(source.language=="ja")"Japanese" else "Korean",true)
+        note(issue.original)
+        if(request.required.isNotEmpty())note("Required wording: "+request.required.joinToString(" · "))
+        note(if(issue.suggestion.isBlank())"English" else "English · rejected wording, edit before continuing",true)
+        val wording=EditText(activity).apply {
+            setText(issue.suggestion);minLines=2;hint="Supply the English wording"
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        panel.addView(wording)
+        note("This wording is for this occurrence and draft only. It won’t change your glossary or accept the finished edition.")
+        button("Use wording and resume draft") {
+            val answer=wording.text.toString()
+            runWorker({ store.answer(source,answer){closed.get() || Thread.currentThread().isInterrupted} }) {
+                toast("Wording saved. Translation queued from the retained checkpoint.")
+                dialog.dismiss()
+            }
+        }
+        button("Back without saving") { editions() }
+        scroll.scrollTo(0,0)
     }
 
     private fun openTarget(target:NexusProseDecisions.ReaderTarget){
@@ -225,6 +268,15 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         p.paragraph?.let { span->
             note("Paragraph range in UTF-8 bytes\nOriginal "+span.origin.bytes+"–"+(span.sourceEnd.bytes-1)+
                 " · Draft "+span.draft.bytes+"–"+(span.draftEnd.bytes-1))
+        }
+        if(page.ownerProvided)note("You supplied this wording while preparing the draft. Review it in context.")
+        page.comparison?.let{proof->
+            button("See context · "+proof.compared+" English alternatives compared"){
+                AlertDialog.Builder(activity).setTitle("Preceding passage in this draft")
+                    .setMessage(proof.prior.original+"\n\n"+proof.prior.english+
+                        "\n\nThe offline translator compared possible wordings using this passage. This isn’t a quality check.")
+                    .setPositiveButton("Close",null).show()
+            }
         }
         note(p.original)
         note(when (p.decision) {

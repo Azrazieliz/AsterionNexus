@@ -21,7 +21,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,12){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,14){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -33,6 +33,8 @@ class NexusTranslationQueue(context:Context){
             NexusComicDialogueHistory.install(db)
             NexusComicAcceptance.install(db)
             NexusComicPageIndex.install(db)
+            NexusProseContext.install(db)
+            NexusProseWording.install(db)
         }
         private fun addReview(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE comic_review_events(id INTEGER PRIMARY KEY AUTOINCREMENT,source_sha TEXT NOT NULL,draft_sha TEXT NOT NULL,revision TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,decision TEXT NOT NULL,english TEXT NOT NULL,reviewed INTEGER NOT NULL)")
@@ -40,7 +42,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..11&&new==12){"Unsupported translation schema migration"}
+            require(old in 1..13&&new==14){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -54,7 +56,9 @@ class NexusTranslationQueue(context:Context){
             if(old<9)NexusPdfReflow.install(db)
             if(old<10)NexusComicDialogueHistory.install(db)
             if(old<11)NexusComicAcceptance.install(db)
-            NexusComicPageIndex.install(db)
+            if(old<12)NexusComicPageIndex.install(db)
+            if(old<13)NexusProseContext.install(db)
+            NexusProseWording.install(db)
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -151,7 +155,7 @@ class NexusTranslationQueue(context:Context){
         val rows=try{
             helper.readableDatabase.rawQuery("SELECT sha,language,state,next,total,error FROM jobs "+
                 "WHERE state<>'deferred_language' ORDER BY CASE WHEN state IN ('running','queued') THEN 0 "+
-                "WHEN state IN ('failed','waiting_remote','blocked_engine','language_review','blocked_layout','paused') THEN 1 ELSE 2 END,updated DESC LIMIT ?",
+                "WHEN state IN ('wording_review','failed','waiting_remote','blocked_engine','language_review','blocked_layout','paused') THEN 1 ELSE 2 END,updated DESC LIMIT ?",
                 arrayOf(limit.toString())).use{c->
                 buildList{while(c.moveToNext())add(ActivityEntry(c.getString(0),"",c.getString(1),c.getString(2),
                     c.getInt(3),c.getInt(4),c.getString(5).orEmpty()))}
@@ -171,6 +175,7 @@ class NexusTranslationQueue(context:Context){
         val helper=DB(app)
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
+            if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
             if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4) &&
@@ -416,7 +421,20 @@ class NexusTranslationQueue(context:Context){
         return NexusTranslationParagraphs.translate(text, engine::fitsContext) { passage ->
             checkStop(stop)
             fun infer()=lore.translate(memory,engine.identity+":paragraph-v2",passage){engine.translate(passage,stop)}
-            review?.passage(passage,::infer) ?: infer()
+            if(review==null)infer() else review.passage(passage){prior->
+                if(!review.paired)NexusProseContext.Pick(infer()) else {
+                    // Context-free terms remain owner-controlled. Keep a
+                    // contextual answer out of unrelated sentence caches.
+                    val memoryKey=engine.identity+NexusProseContext.MARKER+":"+(prior?.fingerprint?:"standalone")
+                    var compared=0
+                    val english=lore.translate(memory,memoryKey,passage){
+                        val pick=engine.translatePassage(app,passage,memory.terms,prior,stop)
+                        compared=pick.compared
+                        pick.english
+                    }
+                    NexusProseContext.Pick(english,compared)
+                }
+            }
         }
     }
     private fun partIdentity(p:Work,index:Int,member:String)=
@@ -746,7 +764,12 @@ class NexusTranslationQueue(context:Context){
             val revision=if(comic!=null){
                 if(epoch==0L)baseRevision else "$baseRevision:owner-order-v1:$epoch"
             }else DB(app).use{h->
-                NexusProseReview.revision(baseRevision,job.language,NexusProseReview.epoch(h.readableDatabase,job.sha,job.language))
+                val wordingEpoch=NexusProseReview.epoch(h.readableDatabase,job.sha,job.language)
+                val legacy=NexusProseReview.revision(baseRevision,job.language,wordingEpoch)
+                // Finish an already-started compatible edition exactly as
+                // recorded. Only a new run adopts contextual comparison.
+                if(job.model==legacy)legacy else NexusProseReview.revision(
+                    baseRevision+NexusProseContext.MARKER,job.language,wordingEpoch)
             }
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
@@ -825,7 +848,10 @@ class NexusTranslationQueue(context:Context){
                 NexusCloudPublication.enqueueIfConnected(app,edition)
                 work.deleteRecursively()
             }else update(job,"queued")
-        }}catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume")}
+        }}catch(e:NexusProseWording.Waiting){
+            // The hold and lease release were one transaction. Never reset
+            // a concurrently supplied answer or another worker's new token.
+        }catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume")}
         catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume")}
         catch(e:NexusCloudRetention.SourceUnavailable){update(job,"waiting_remote","Waiting for the verified TeraBox original")}
         catch(e:OutOfMemoryError){

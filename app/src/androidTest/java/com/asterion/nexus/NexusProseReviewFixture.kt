@@ -4,6 +4,30 @@ import android.database.sqlite.SQLiteDatabase
 
 /** In-memory source fixture. No provider, owner file, inference or job service. */
 internal object NexusProseReviewFixture {
+    fun checkAdjacentEvidence() {
+        SQLiteDatabase.create(null).use { db ->
+            NexusProseReview.install(db)
+            NexusProseContext.install(db)
+            val source="1".repeat(64)
+            val revision=NexusProseReview.revision("engine:utf8-ranges-v5"+NexusProseContext.MARKER,"ja",0L)
+            val run=NexusProseReview.run(source,revision)
+            val key=NexusProseReview.address(source,"ja",0,"Text paragraph",0,"朝")
+            db.execSQL("INSERT INTO prose_parts VALUES(?,0,1)",arrayOf(run))
+            db.execSQL("INSERT INTO prose_parts VALUES(?,1,0)",arrayOf(run))
+            db.execSQL("INSERT INTO prose_segments VALUES(?,0,0,'Text paragraph',?,'朝','Dawn')",arrayOf(run,key))
+            fun prior(part:Int=1,member:String="Text paragraph",seq:Int=0) =
+                NexusProseContext.prior(db,run,source,"ja",revision,part,member,seq)
+            val previous=checkNotNull(prior())
+            check(previous.english=="Dawn" && previous.original=="朝")
+            check(prior(2)==null)
+            check(runCatching { prior(0,"wrong chapter",1) }.isFailure)
+            db.execSQL("INSERT INTO prose_context VALUES(?,'next',?,?,2)",arrayOf(run,key,previous.fingerprint))
+            check(NexusProseContext.evidence(db,run,"next",previous)?.compared==2)
+            db.execSQL("UPDATE prose_segments SET english='Morning'")
+            check(runCatching { NexusProseContext.evidence(db,run,"next",prior()) }.isFailure)
+        }
+    }
+
     fun checkPublication() {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE jobs(sha TEXT,language TEXT,mime TEXT,model TEXT,run_token TEXT,state TEXT,next INTEGER,total INTEGER)")

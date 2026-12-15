@@ -519,10 +519,10 @@ public final class NexusRegistry {
                         "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
                 }
-                // A video owner can be killed after intake but before its
+                // A video or comic owner can be killed after intake but before its
                 // claim CAS installs an exact NDU obligation. Do not release
                 // shared bytes on another account or folder's receipt.
-                if(staging && kind.equals("downloader/video-selection")){
+                if(staging && (kind.equals("downloader/video-selection")||kind.equals("downloader/comic-selection"))){
                     db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
                         "SELECT id,0 FROM locations WHERE sha256=? AND source_kind=? AND account_key=? AND origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
@@ -810,11 +810,17 @@ public final class NexusRegistry {
             if(changed!=1)throw new IllegalStateException("Gallery outbox acknowledgement does not match the stored reservation");
         }finally{helper.close();}
     }
-    /** VideoFlow alone repairs these reservations. The NDU ledger must
+    /** Only the originating video or comic owner repairs these reservations. The NDU ledger must
      * have accepted this exact source before its temporary hold is lifted. */
     public void confirmVideoObligation(Item item,String request){
-        if(item==null||!"downloader/video-selection".equals(item.sourceKind)||request==null||request.isBlank())
-            throw new IllegalArgumentException("Missing verified video selection");
+        confirmSelectionObligation(item,request,"downloader/video-selection");
+    }
+    public void confirmComicObligation(Item item,String request){
+        confirmSelectionObligation(item,request,"downloader/comic-selection");
+    }
+    private void confirmSelectionObligation(Item item,String request,String kind){
+        if(item==null||!kind.equals(item.sourceKind)||request==null||request.isBlank())
+            throw new IllegalArgumentException("Missing verified selection");
         Database helper=new Database(app);
         try{
             ContentValues accepted=new ContentValues();
@@ -824,7 +830,7 @@ public final class NexusRegistry {
                 "AND source_kind=? AND account_key=? AND sha256=? AND origin_key=?)",
                 new String[]{Long.toString(item.locationId),item.sourceKind,item.accountKey,item.sha256,
                     NexusOriginalStore.sourceKey(request)});
-            if(updated!=1)throw new IllegalStateException("Video obligation changed");
+            if(updated!=1)throw new IllegalStateException("Selection obligation changed");
         }finally{helper.close();}
     }
 
@@ -836,7 +842,7 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE q.queued_at=0 AND l.source_kind<>'downloader/video-selection' AND q.location_id>? ORDER BY q.location_id LIMIT ?",
+            "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection') AND q.location_id>? ORDER BY q.location_id LIMIT ?",
             new String[]{Long.toString(afterId),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}

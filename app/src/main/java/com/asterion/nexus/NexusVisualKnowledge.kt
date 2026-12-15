@@ -101,10 +101,14 @@ internal object NexusVisualKnowledge {
     }
 
     fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=
-        readGranted(c,pin,signal,null,block)
+        readGranted(c,pin,signal,null,block=block)
+
+    fun <T> comparison(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
+                       suite:JSONObject,block:(NativePackage)->T):T=
+        readGranted(c,pin,signal,null,suite,block)
 
     private fun <T> readGranted(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,
-                                artist:NexusArtistOriginals?,block:(NativePackage)->T):T{
+                                artist:NexusArtistOriginals?,comparison:JSONObject?=null,block:(NativePackage)->T):T{
         signal.throwIfCanceled()
         NexusNativeHost.initialize(c)
         val knowledge=pin.kind=="knowledge"
@@ -115,6 +119,10 @@ internal object NexusVisualKnowledge {
             .put("revision",pin.revision).put("preservedBaselineSha256",pin.sha)
         NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         if(artist!=null)options.put("artistOriginals",artist.opening(pin))
+        if(comparison!=null){
+            require(artist==null&&!knowledge)
+            NexusDevelopmentAudio.opening(pin,comparison,admission.resources)?.let{options.put("developmentAudio",it)}
+        }
         NexusResidentBudget.requireOpening(c,options)
         return NativePackage.openEmbedded(target,options.toString(),NexusNativeHost.workspaceLibrary(c)).use{native->
             signal.setOnCancelListener(native::cancel)

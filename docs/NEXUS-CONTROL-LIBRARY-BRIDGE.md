@@ -546,6 +546,23 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   records frame count, first and last world socket and peak positional
   rounding residual, including hidden samples, before any repair mask.
   This is a planar cutout rig, not inferred anatomy, skin weights or support.
+
+  An optional `swing` **within the joint** adds editable follow-through.
+  Its exact fields are `schema:"e04.swing/1"`, `mass:[u,v]` on the original
+  child art (distinct from pivot), positive integer `periodMs`, integer
+  `damping` in thousandths of critical damping (0..1000), and integer
+  `limit` in degrees (1..180). The mass marker is a point chosen by the
+  artist, not an anatomical or physical measurement. Each cut starts at
+  rest. Socket acceleration changes angular velocity around the pivot.
+  The current roll, parent and optional cue define the new equilibrium;
+  a damped torsion spring advances one exact frame period with that target
+  held fixed. Stops limit excursion. Hinges work in parent-first order
+  even when fully hidden. Camera and compositor must agree on the entire
+  tracked chain, including across depth pages. The public swing record
+  carries settings, fps, frame count, peak excursion, frames reaching a
+  stop and the motion digest. No private continuation state is an input
+  to a signed brief or included in a public receipt. This is not mesh
+  deformation, cloth collision or an assertion of physical realism.
   An optional layer `pulse={schema:"e04.cue-energy/1",cue,channel,amount,reference}`
   links one overlapping timed cue by UUID. The channel `hinge` adds a
   signed integer turn in degrees (−180..180 except zero) to the linked

@@ -5,14 +5,15 @@ import org.json.JSONObject
 /** Full navigation snapshot; never includes session secrets or file bytes. */
 internal data class NexusNavigationFrame(
     val section:String,val category:String,val query:String,val cloud:Boolean,
-    val account:String,val search:Boolean
+    val account:String,val search:Boolean,val focus:String?=null
 ){
     fun encode():String=JSONObject().put("section",section).put("category",category)
-        .put("query",query).put("cloud",cloud).put("account",account).put("search",search).toString()
+        .put("query",query).put("cloud",cloud).put("account",account).put("search",search)
+        .apply{checkedFocus(section,focus)?.let{put("focus",it)}}.toString()
     /** Popping within a destination must not leave the popped page selected.
      * Crossing a boundary, however, must remember the exact page being left. */
     fun returnTarget(previous:NexusNavigationFrame?,rememberLeaving:(NexusNavigationFrame)->Unit):NexusNavigationFrame?{
-        val target=previous?:if(section=="Home")return null else copy(section="Home",query="",search=false)
+        val target=previous?:if(section=="Home")return null else copy(section="Home",query="",search=false,focus=null)
         if(destination(section)!=destination(target.section))rememberLeaving(this)
         return target
     }
@@ -20,6 +21,27 @@ internal data class NexusNavigationFrame(
     enum class FolderBack { CLOSE_SEARCH, UP, DEFER }
 
     companion object{
+        // These are view selectors, never a provider request, a signed URL
+        // or authority to (re)start a transfer. Unknown selectors are dropped.
+        private val website=Regex("[0-9a-f]{64}")
+        private val job=Regex("job:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+        fun checkedFocus(section:String,value:String?):String?{
+            if(value==null||value.length>64)return null
+            return when{
+                section.startsWith("Acquire:") -> value.takeIf(website::matches)
+                section=="Transfers" -> value.takeIf{it in NexusDownloadBoardPolicy.filters ||
+                    NexusNoticeSource.forFilter(it)!=null || job.matches(it)}
+                else -> null
+            }
+        }
+        fun downloadTarget(id:String?,history:Boolean,source:NexusNoticeSource?):String = when{
+            id!=null -> checkedFocus("Transfers","job:"+id)?:"Board"
+            history -> "All"
+            else -> source?.filter?:"Board"
+        }
+        fun selectedJob(focus:String?):String?=focus?.takeIf(job::matches)?.removePrefix("job:")
+
+
         // A visible empty search field still owns Back. Handle hidden legacy
         // text too, so no undismissable filter survives in a physical folder.
         fun folderBack(searchVisible:Boolean,query:String,hasParent:Boolean):FolderBack=when{
@@ -36,12 +58,12 @@ internal data class NexusNavigationFrame(
         fun explicitRoute(previous:NexusNavigationFrame,route:String,saved:NexusNavigationFrame?):NexusNavigationFrame{
             if(route=="Library"){
                 val scope=saved?.takeIf{it.cloud&&destination(it.section)=="Library"}?:previous
-                return scope.copy(section="Library",query="",search=false)
+                return scope.copy(section="Library",query="",search=false,focus=null)
             }
             val target=saved?.takeIf{it.section==route}?:previous.copy(section=route)
             // An explicit choice opens that screen, not an earlier folder
             // search. Destination switching and Back restore complete frames.
-            return target.copy(query="",search=false)
+            return target.copy(query="",search=false,focus=null)
         }
 
         // Do not mark the last top-level choice as the currently visible screen.
@@ -81,8 +103,10 @@ internal data class NexusNavigationFrame(
         }.getOrDefault(emptyList())
         fun decode(raw:String):NexusNavigationFrame?=runCatching{
             val row=JSONObject(raw)
-            NexusNavigationFrame(row.getString("section"),row.optString("category","All"),
-                row.optString("query",""),row.optBoolean("cloud",true),row.optString("account",""),row.optBoolean("search",false))
+            val section=row.getString("section")
+            NexusNavigationFrame(section,row.optString("category","All"),
+                row.optString("query",""),row.optBoolean("cloud",true),row.optString("account",""),
+                row.optBoolean("search",false),checkedFocus(section,row.optString("focus")))
         }.getOrNull()
     }
 }

@@ -44,6 +44,7 @@ internal data class E04Layer(
         require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
         require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
         path.forEach{it.check(frames,if(joint==null)nearest else Double.POSITIVE_INFINITY)}
+        if(joint?.swing!=null)require(joint.swing.mass!=joint.pivot){"Place the weight away from this part’s pivot"}
         require(pulse?.channel!="shape"){"Shape response requires a direct rig"}
         require(pulse?.channel!="hinge"||joint!=null){"Attach the part to its parent before driving a hinge"}
         require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
@@ -76,12 +77,13 @@ internal data class E04Layer(
 /** Collect the observations from the actual E04 camera. A visible sample
  * is not an assertion that a particular character is recognizable. */
 internal class E04Stage private constructor(val input:JSONArray,private val area:Long,private val focus:String?,
-                                           private val pulse:E04PulseSession?){
-    var target=if(pulse==null)E04Joint.target(focus,input)else null
+                                           private val pulse:E04PulseSession?,private val swings:Map<Int,E04SwingWindow>){
+    var target=if(pulse==null&&swings.isEmpty())E04Joint.target(focus,input)else null
         private set
     fun prepareWindow(offset:Int,count:Int){
-        if(pulse==null)return
-        pulse.attach(input,offset,count)
+        if(pulse==null&&swings.isEmpty())return
+        pulse?.attach(input,offset,count)
+        for((index,model) in swings)model.attach(input.getJSONObject(index),offset)
         target=E04Joint.target(focus,input)
     }
     private val n=input.length()
@@ -101,6 +103,8 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             val layer=input.getJSONObject(i)
             for(k in listOf("id","sha256"))require(row.getString(k)==layer.getString(k))
             if(pulse==null)require(!row.has("pulse"))else pulse.observe(row,i,start,count)
+            val swing=swings[i]
+            if(swing==null)require(!row.has("swing"))else swing.observe(row.getJSONObject("swing"),count)
             val joint=joints[i]
             if(joint==null)require(!row.has("joint"))else joint.observe(row.getJSONObject("joint"),count)
             val hit=row.getLong("sampled");val clear=row.getLong("unblocked")
@@ -123,6 +127,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
                 val layer=input.getJSONObject(i)
                 put(JSONObject().put("id",layer.getString("id")).put("plate",layer.getString("sha256"))
                     .put("joint",joints[i]?.finish(frames)).put("pulse",pulse?.evidence(i,frames))
+                    .put("swing",swings[i]?.finish(frames))
                     .put("sampled",sampled[i]).put("unblocked",unblocked[i])
                     .put("first",first[i].takeIf{it>=0}).put("last",last[i].takeIf{it>=0}))
             }
@@ -131,7 +136,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
     companion object {
         const val SCHEMA="perspective-staged-planes/1"
         fun prepare(c:Context,shot:E04Shot,project:String,w:Int,h:Int,windowBytes:Int,signal:CancellationSignal,
-                    pulse:E04PulseSession?=null):E04Stage?{
+                    fps:Int,pulse:E04PulseSession?=null):E04Stage?{
             require((pulse!=null)==shot.layers.any{it.pulse!=null})
             if(shot.layers.isEmpty())return null
             val items=JSONArray()
@@ -156,11 +161,22 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
                 val y=rect.top.toDouble()+rect.height()*point.v
                 return E04Point((x/w).coerceIn(0.0,1.0),(y/h).coerceIn(0.0,1.0))
             }
+            val swings=mutableMapOf<Int,E04SwingWindow>()
+            val p=NexusCorpusProtocol
             for((i,layer) in shot.layers.withIndex())layer.joint?.let{link->
-                val applied=link.copy(socket=fitted(link.parent,link.socket),pivot=fitted(layer.id,link.pivot))
-                items.getJSONObject(i).put("joint",applied.json())
+                val applied=link.copy(socket=fitted(link.parent,link.socket),pivot=fitted(layer.id,link.pivot),
+                    swing=link.swing?.let{it.copy(mass=fitted(layer.id,it.mass))})
+                val row=items.getJSONObject(i)
+                row.put("joint",applied.json())
+                link.swing?.let{settings->
+                    require(applied.swing?.mass!=applied.pivot){"Separate the weight and pivot on this fitted artwork"}
+                    val seed=JSONObject().put("schema",E04Swing.SCHEMA).put("shot",shot.id).put("fps",fps)
+                        .put("plate",row.getString("sha256")).put("fitted",applied.json())
+                        .put("layer",layer.json(publicView=true)).put("width",w).put("height",h)
+                    swings[i]=E04SwingWindow(settings,fps,p.digest(seed))
+                }
             }
-            return E04Stage(items,area,shot.focus,pulse)
+            return E04Stage(items,area,shot.focus,pulse,swings)
         }
     }
 }

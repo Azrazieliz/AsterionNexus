@@ -44,7 +44,7 @@ internal object NexusPairedDecision {
     private fun JSONArray.rows()=(0 until length()).map{getJSONObject(it)}
     fun caseId(row:JSONObject)=p.digest(p.copy(row).apply{
         // Targets, purpose and reference WAVs cannot influence the seed.
-        remove("caseId");remove("truth");remove("purpose");remove("source")
+        remove("caseId");remove("truth");remove("purpose");remove("source");remove(NexusDevelopmentAudio.FIELD)
     })
     fun adjudicate(profile:String,spec:JSONObject,report:JSONObject):JSONObject{
         val cases=spec.getJSONArray("cases").rows()
@@ -72,19 +72,33 @@ internal object NexusPairedDecision {
         for((i,case) in cases.withIndex()){
             val id=case.getString("caseId");val purpose=case.getString("purpose")
             require(caseId(case)==id)
+            val streamed=case.has(NexusDevelopmentAudio.FIELD)
+            val controls=if(!streamed)axes else axes.toMutableMap().apply{
+                require(spec.getString("observationPolicy")==structure)
+                val rate=NexusDevelopmentAudio.validate(profile,case).getInt("sampleRate")
+                val protect=Limit(Double.POSITIVE_INFINITY,0.0)
+                for(key in listOf("sectionDynamics","sectionRecurrence","levelError","worstSection","clippedFraction"))put(key,protect)
+                if(profile=="E06"){
+                    // Same 10 ms and 1 ms bands as the old 8 kHz controls.
+                    put("durationSamples",Limit(rate/100.0,rate/1000.0))
+                    put("unresolvedNotes",Limit(Double.POSITIVE_INFINITY,0.0,0.0))
+                    put("noteCents",protect)
+                }else for(key in listOf("pitchClassPath","onsetPath","thematicRecurrence"))put(key,protect)
+            }
             val group=measured.subList(i*repeats,(i+1)*repeats)
             for((j,row) in group.withIndex()){
                 require(row.getString("case")==id&&row.getString("purpose")==purpose&&row.getString("seed")==seed(id,j))
                 for(side in listOf("before","after")){
                     val observation=row.getJSONObject(side)
+                    if(streamed)NexusDevelopmentAudio.verify(profile,case,observation)
                     require(observation.getString("revision")==report.getString(side+"Revision")&&
                         !observation.getBoolean("canonicalWrite")&&!observation.getBoolean("qualityAccepted")&&
-                        p.sha.matches(observation.getString("outputDigest"))&&observation.getJSONObject("errors").keys().asSequence().toSet()==axes.keys)
+                        p.sha.matches(observation.getString("outputDigest"))&&observation.getJSONObject("errors").keys().asSequence().toSet()==controls.keys)
                 }
                 require(row.getJSONObject("before").getString("scope")==row.getJSONObject("after").getString("scope"))
             }
             val strong=mutableSetOf<String>()
-            for((key,limit) in axes){
+            for((key,limit) in controls){
                 val differences=group.map{row->
                     fun value(side:String)=row.getJSONObject(side).getJSONObject("errors").getDouble(key).also{require(it.isFinite()&&it>=0)}
                     val old=value("before");val new=value("after")

@@ -70,6 +70,25 @@ internal object NexusImageDetailRegion {
         return Source(f,original,Size(config.outWidth,config.outHeight),modified,id.st_dev,id.st_ino)
             .also{it.current(c)}
     }
+    data class Difference(val pixels:Int,val changed:Int,val meanChannelDelta:Double)
+    fun difference(width:Int,height:Int,check:()->Unit,a:(Int,IntArray)->Unit,b:(Int,IntArray)->Unit):Difference{
+        require(width>0&&height>0)
+        val pixels=Math.multiplyExact(width,height)
+        val first=IntArray(width);val second=IntArray(width)
+        var changed=0;var absolute=0L
+        for(y in 0 until height){
+            check();a(y,first);b(y,second)
+            for(x in 0 until width){
+                val lhs=first[x];val rhs=second[x]
+                if(lhs==rhs)continue
+                changed++
+                for(shift in 0..24 step 8)
+                    absolute+=kotlin.math.abs(((lhs ushr shift) and 255)-((rhs ushr shift) and 255))
+            }
+        }
+        return Difference(pixels,changed,absolute/(4.0*pixels))
+    }
+
     @Suppress("DEPRECATION")
     fun tile(c:Context,source:Source,area:Anchor,signal:CancellationSignal):Bitmap{
         val opened=source.current(c)
@@ -90,6 +109,9 @@ internal object NexusImageDetailRegion {
         }finally{decoder.recycle()}
     }
 }
+
+private data class DetailPair(val anchors:List<NexusImageDetailRegion.Anchor>,val bits:List<Bitmap>,
+                              val difference:NexusImageDetailRegion.Difference?)
 
 @Composable
 internal fun NexusImageDetailReview(first:NexusIntegratedResults.Saved,second:NexusIntegratedResults.Saved){
@@ -131,7 +153,7 @@ internal fun NexusImageDetailReview(first:NexusIntegratedResults.Saved,second:Ne
     var applied by remember(verification){mutableStateOf(x to y)}
     LaunchedEffect(x,y){delay(100);applied=x to y}
     val signal=remember(verification,applied){CancellationSignal()}
-    var pair by remember(signal){mutableStateOf<Pair<List<NexusImageDetailRegion.Anchor>,List<Bitmap>>?>(null)}
+    var pair by remember(signal){mutableStateOf<DetailPair?>(null)}
     var tileFailed by remember(signal){mutableStateOf(false)}
     DisposableEffect(signal){onDispose{signal.cancel()}}
     LaunchedEffect(signal){
@@ -144,9 +166,12 @@ internal fun NexusImageDetailReview(first:NexusIntegratedResults.Saved,second:Ne
                 val m=NexusImageDetailRegion.bounds(*sources.map{it.size}.toTypedArray(),available=available)
                 val regions=sources.map{NexusImageDetailRegion.at(it.size,m.width,m.height,applied.first,applied.second)}
                 for(i in sources.indices)held.add(NexusImageDetailRegion.tile(c,sources[i],regions[i],signal))
-                regions
+                val delta=if(!same)null else NexusImageDetailRegion.difference(m.width,m.height,signal::throwIfCanceled,
+                    {y,row->held[0].getPixels(row,0,m.width,0,y,m.width,1)},
+                    {y,row->held[1].getPixels(row,0,m.width,0,y,m.width,1)})
+                DetailPair(regions,held.toList(),delta)
             }
-            pair=result to held.toList()
+            pair=result
             transferred=true
         }catch(cancel:CancellationException){throw cancel}
         catch(_:OutOfMemoryError){tileFailed=true}
@@ -162,15 +187,21 @@ internal fun NexusImageDetailReview(first:NexusIntegratedResults.Saved,second:Ne
         if(tileFailed)Text("The selected region could not be decoded. Select another position or retry.",style=MaterialTheme.typography.bodySmall)
         else LinearProgressIndicator(Modifier.fillMaxWidth())
     }else{
-        val images=result.second
+        val images=result.bits
         DisposableEffect(images){onDispose{images.forEach{it.recycle()}}}
         val i=if(viewB)1 else 0
-        val area=result.first[i]
+        val area=result.anchors[i]
         Image(images[i].asImageBitmap(),if(viewB)"Original B detail" else "Original A detail",
             modifier=Modifier.fillMaxWidth().heightIn(min=96.dp,max=300.dp).background(NexusVisual.imageBackdrop),
             contentScale=ContentScale.Fit)
         Text("x "+area.left+", y "+area.top+" · "+area.width+" × "+area.height+" source pixels · displayed as an Android color preview",
             style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
+        result.difference?.let{delta->
+            Text(delta.changed.toString()+" of "+delta.pixels+" decoded preview pixels differ · mean channel difference "+
+                String.format(java.util.Locale.ROOT,"%.1f",delta.meanChannelDelta)+
+                " / 255. This compares the displayed colors, not native protected samples or image quality.",
+                style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
+        }
     }
     Text("Horizontal position",style=MaterialTheme.typography.labelMedium)
     Slider(value=x/1000f,onValueChange={x=(it*1000f).roundToInt()},

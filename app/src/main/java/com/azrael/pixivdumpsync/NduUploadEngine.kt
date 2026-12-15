@@ -122,6 +122,8 @@ object NduUploadEngine {
         }
         com.asterion.videoflow.VideoDb(context).use{videos->
         com.asterion.videoflow.VideoPublication.repair(context,videos)
+        ChapterQueue(context).use{chapters->
+        ChapterPublication.repair(context,chapters)
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
         var attempted=0
@@ -146,6 +148,7 @@ object NduUploadEngine {
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
                             "videos"->videos.publicationAllowed(job)
+                            "comics"->ChapterPublication.allowed(chapters,job)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
                             "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
                             else->true
@@ -206,6 +209,9 @@ object NduUploadEngine {
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
                             runCatching{videos.markPublished(job.uri,account.scope)}
+                        if(nexus&&job.category=="comics")runCatching{
+                            ChapterPublication.repair(context,chapters,job.uri,account.scope)
+                        }
                         uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException){
@@ -246,6 +252,7 @@ object NduUploadEngine {
             }
             val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}+registry.cleanupFailures().size
             return Result(uploaded,attempted,pending,error)
+        }
         }
         }
     }

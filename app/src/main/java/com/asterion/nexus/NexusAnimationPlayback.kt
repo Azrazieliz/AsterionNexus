@@ -143,6 +143,10 @@ import kotlinx.coroutines.*
                             " · "+row.getLong("unblocked")+" of "+row.getLong("sampled")+" samples")
                         row.optJSONObject("joint")?.let{joint->
                             append(" · hinged to "+joint.getString("parent").take(6)+" throughout "+joint.getInt("frames")+" frames")
+                            row.optJSONObject("swing")?.let{motion->
+                                append(" · swing %.1f°".format(motion.getDouble("peakDegrees")))
+                                if(motion.getInt("limitFrames")>0)append(" · stop reached on "+motion.getInt("limitFrames")+" frames")
+                            }
                         }
                     }
                 }

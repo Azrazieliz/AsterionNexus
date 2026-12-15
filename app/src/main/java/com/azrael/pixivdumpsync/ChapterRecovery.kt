@@ -32,6 +32,8 @@ class ChapterRecoveryService:JobService(){
             val completed=runCatching{
                 val pending=ChapterQueue(app).use{db->
                     // Only the archive runner may recover old worker claims.
+                    ChapterPublication.repair(app,db)
+                    if(db.count("publication_pending")>0)NduCloudScheduler.requestImmediate(app)
                     db.retryDueFailures()
                     db.refreshDue()
                     db.next()!=null||(!ChapterArchives.active()&&db.count("working")>0)
