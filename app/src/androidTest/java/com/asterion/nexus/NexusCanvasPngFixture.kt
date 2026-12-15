@@ -22,6 +22,11 @@ internal object NexusCanvasPngFixture {
             val wire=p.hex(MessageDigest.getInstance("SHA-256").digest(encoded))
             val proof=NexusCanvasPngProof.read(png,w,h,sha,wire,signal)
             check(proof.getLong("bytes")==png.length())
+            java.io.DataInputStream((encoded+byteArrayOf(23)).inputStream()).use{input->
+                val reopened=NexusCanvasPngProof.decode(input,w,h){signal.throwIfCanceled()}
+                NexusCanvasPngProof.verify(proof,w,h,reopened,wire,png.length())
+                check(input.read()==23)
+            }
             fun rejects(pixel:String=sha,x:Int=w,y:Int=h){
                 check(runCatching{NexusCanvasPngProof.read(png,x,y,pixel,null,signal)}.isFailure)
             }

@@ -9,8 +9,9 @@ import kotlin.math.max
 /** Visual repeat candidates for owner review only. Never classifies narrative or removes footage. */
 internal object NexusSceneReview {
     const val STEP=2000L
-    private const val WIDTH=16
-    private const val HEIGHT=9
+    const val WIDTH=16
+    const val HEIGHT=9
+    const val WINDOW=180000L
     data class Frame(val time:Long,val rgb:IntArray)
     data class Span(val index:Int,val start:Long,val end:Long)
     data class Group(val early:Boolean,val spans:List<Span>,val samples:Int,val retainedIndex:Int=if(early)spans.first().index else spans.last().index,val label:String=if(early)"Repeated early scene" else "Repeated late scene",val shotEvidence:List<NexusShotBoundaryModel.Boundary> = emptyList())
@@ -213,9 +214,27 @@ internal object NexusSceneReview {
         for((index,source) in sources.withIndex()){
             checkStop(stop)
             progress(index+1,sources.size)
-            check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original verification failed"}
+            val item=source.item
+            fun stillSelected(){
+                checkStop(stop)
+                val live=NexusVideoInputs.selected(context,item.sha256,item.locationId)
+                check(live.locationId==item.locationId && live.accountKey==item.accountKey &&
+                    live.sourceKind==item.sourceKind && live.length==item.length && live.mime==item.mime){
+                    "The selected episode location changed."
+                }
+                checkStop(stop)
+            }
+            check(NexusOriginalStore.matches(source.file,item.length,item.sha256){checkStop(stop)}){"Original verification failed"}
             val duration=source.duration
-            val window=min(180000L,duration/4)
+            val key=NexusSceneObservationCache.key(source)
+            stillSelected()
+            val cached=NexusSceneObservationCache.read(context,key,duration)
+            if(cached!=null){
+                early.add(cached.early)
+                late.add(cached.late)
+                continue
+            }
+            val window=min(WINDOW,duration/4)
             val retriever=MediaMetadataRetriever()
             try{
                 retriever.setDataSource(source.file.absolutePath)
@@ -242,11 +261,13 @@ internal object NexusSceneReview {
                 early.add(read(0,window))
                 late.add(read(duration-window,duration))
             }finally{retriever.release()}
-            check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original changed during scene review"}
+            check(NexusOriginalStore.matches(source.file,item.length,item.sha256){checkStop(stop)}){"Original changed during scene review"}
+            stillSelected()
+            NexusSceneObservationCache.save(context,key,duration,NexusSceneObservationCache.Edges(early.last(),late.last()))
         }
         checkStop(stop)
         val tail=sources.map{source->
-            val window=min(180000L,source.duration/4)
+            val window=min(WINDOW,source.duration/4)
             if(window<=0L)null else source.duration-window+((window-1)/STEP)*STEP
         }
         val groups=variants(early,true,stop)+variants(late,false,stop)+adjacentAt(early,late,tail,stop)

@@ -371,6 +371,7 @@ internal fun NexusResultComparison(
                         if(audio||pixels)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
                             if(audio)NexusSoundResultReview(first,second)
                             if(audio&&profile=="E06")NexusVoiceRetakePanel(first,second)
+                            if(audio&&profile=="E05")NexusSoundRetakePanel(first,second)
                             if(pixels)NexusImageDetailReview(first,second)
                             HorizontalDivider()
                             Side("A",first,reference,Modifier.fillMaxWidth())

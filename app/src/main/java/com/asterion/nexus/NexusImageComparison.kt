@@ -35,12 +35,19 @@ internal object NexusImageComparison {
     }
     fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal,diagnostic:Boolean=false):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
-        val file=NexusRasterSurvey.capture(c,uri,signal)
-        val row=NexusVisualKnowledge.projection(c,Uri.fromFile(file),signal)
         val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-        BitmapFactory.decodeFile(file.path,bounds)
-        require(bounds.outWidth in 16..4096&&bounds.outHeight in 16..4096&&file.nameWithoutExtension==row.getString("sha256"))
+        val grid=if(diagnostic)null else NexusCanvasCapacity.inspect(c,baseline.binding,signal)
+        val file=NexusRasterSurvey.capture(c,uri,signal,beforeRetain={part->
+            BitmapFactory.decodeFile(part.path,bounds)
+            require(bounds.outMimeType=="image/png"){"Choose the original PNG."}
+            NexusCanvasCapacity.pixels(bounds.outWidth,bounds.outHeight)
+            if(grid!=null)NexusCanvasCapacity.Plan(grid,bounds.outWidth,bounds.outHeight,false)
+                .admit(c.noBackupFilesDir,0L,singleCopy=true)
+        })
+        val row=NexusVisualKnowledge.retainedProjection(c,file.nameWithoutExtension,signal)
         row.put("width",bounds.outWidth).put("height",bounds.outHeight)
+        if(grid!=null)row.put(NexusCanvasComparisonPlan.KEY,NexusCanvasComparisonPlan.price(
+            row.getString("sha256"),grid,bounds.outWidth,bounds.outHeight))
         val goal=NexusSceneGoals.parse(brief)
         val instruction=goal.getString("text")
         require(p.utf8(instruction).size<=46&&p.utf8(brief).size<=2048)
@@ -58,10 +65,13 @@ internal object NexusImageComparison {
             NexusComparisonRecord.admit(spec,profile)
         }
     }
-    fun configure(c:Context,profile:String,spec:JSONObject,freeze:Boolean)=store.updateImageReview(c,profile,spec.getString("baseline")){current->
+    fun configure(c:Context,profile:String,spec:JSONObject,freeze:Boolean,approveCanvases:Boolean=false)=store.updateImageReview(c,profile,spec.getString("baseline")){current->
         require(p.digest(spec)==p.digest(current))
         val cases=current.getJSONArray("cases")
         if(freeze){
+            require(approveCanvases||NexusCanvasComparisonPlan.total(current).cases==0){
+                "Review the original-size comparison allowance first."
+            }
             require(cases.rows().count{it.getString("purpose")=="diagnostic"}!=1){"Reserve either zero or at least two separate diagnostic works"}
             require(cases.rows().count{it.getString("purpose")=="preserve"}>=2&&cases.rows().count{it.getString("purpose")=="novel"}>=2)
         }else if(!current.optBoolean("automatic")&&cases.length()>current.optInt("protectedCases")){
@@ -150,6 +160,7 @@ internal object NexusImageComparison {
         val image=complete(native,pin,case.getString("brief"),seed,knowledge)
         return JSONObject().put("outputSha256",image.sha).put("width",image.width).put("height",image.height)
             .put("absoluteErrors",errors(image.pixels,case.getString("rgba")))
+            .apply{if(case.has(NexusCanvasComparisonPlan.KEY))put("revision",pin.revision)}
     }
     fun errors(values:IntArray,target:String):JSONObject{
         val error=LongArray(dimensions.size)
@@ -195,6 +206,8 @@ internal object NexusImageComparison {
                 a.getInt("width")==z.getInt("width")&&a.getInt("height")==z.getInt("height"))
             require(a.has("canvas")==case.has("width")&&z.has("canvas")==case.has("width"))
             if(a.has("canvas")||z.has("canvas")){
+                NexusCanvasComparisonPlan.checkArm(case,a)
+                NexusCanvasComparisonPlan.checkArm(case,z)
                 val prior=a.getJSONObject("canvas");val next=z.getJSONObject("canvas")
                 require(prior.getInt("width")==next.getInt("width")&&prior.getInt("height")==next.getInt("height"))
                 val left=prior.getJSONObject("scene")
@@ -373,7 +386,12 @@ internal object NexusImageComparison {
             uncertain=assessment.getBoolean("uncertain")
             wins=assessment.getJSONObject("wins").length()
         }catch(cancel:android.os.OperationCanceledException){throw cancel}
-        catch(problem:Exception){return verdict("failed",problem.message?.take(320)?:"Native comparison failed")}
+        catch(problem:Exception){
+            // Resource and cancellation refusals are not a negative quality
+            // result. The signed campaign can resume completed arm slots.
+            if(NexusResidentBudget.journalRefusal(problem)!=null)throw problem
+            return verdict("failed",problem.message?.take(320)?:"Native comparison failed")
+        }
         if(diagnostic.isNotEmpty()&&migration==null&&(regression!=null||wins<2)){
             try{
                 report.put("intervention",NexusImageIntervention.diagnose(c,current.binding,pin,diagnostic,signal))

@@ -14,15 +14,19 @@ import com.azrael.galleryflow.GalleryDb
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,8) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,9) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
-                   val obligationKey:String="",val destinationFolderId:Long?=null)
+                   val obligationKey:String="",val destinationFolderId:Long?=null,val authority:Long=1L)
     internal data class RetainedPublication(val destination:String,val receiptPath:String,val remote:NduRemoteReceipt)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
     override fun onCreate(db:SQLiteDatabase) {
+        createBase(db)
+        installHistory(db)
+    }
+    private fun createBase(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE jobs(
             category TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -43,7 +47,40 @@ class NduCloudQueue(context: Context) :
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..7&&newVersion==8){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..8&&newVersion==9){"Unsupported upload ledger migration"}
+        if(oldVersion<8)upgradeToEight(db,oldVersion)
+        installHistory(db)
+    }
+    /** Stable page identity survives VACUUM. UI revisions cover all writes
+     * including late evidence, while worker epochs change only when the
+     * owner interrupts or redirects a running obligation. No observed state
+     * or rowid alone authorizes a command. */
+    private fun installHistory(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE jobs ADD COLUMN ledger_id INTEGER")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN row_revision INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN authority_generation INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN provider_hold INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""UPDATE jobs SET ledger_id=rowid,provider_hold=CASE
+            WHEN last_error LIKE 'TeraBox rate limited; retry at epoch ms %' THEN retry_after ELSE 0 END""")
+        db.execSQL("CREATE UNIQUE INDEX jobs_ledger ON jobs(ledger_id)")
+        db.execSQL("CREATE INDEX jobs_phase_history ON jobs(state,ledger_id)")
+        db.execSQL("CREATE INDEX jobs_uri_scope ON jobs(content_uri,account_scope,category,name)")
+        db.execSQL("""CREATE TRIGGER jobs_insert AFTER INSERT ON jobs WHEN NEW.ledger_id IS NULL BEGIN
+            UPDATE jobs SET ledger_id=(SELECT coalesce(max(ledger_id),0)+1 FROM jobs) WHERE rowid=NEW.rowid;
+        END""")
+        // Explicit columns keep this non-recursive even with recursive_triggers enabled.
+        db.execSQL("""CREATE TRIGGER jobs_change AFTER UPDATE OF category,name,content_uri,state,
+            attempts,retry_after,last_error,remote_path,remote_size,remote_fs_id,remote_md5,
+            verified_at,receipt_path,remote_sha256,readback_at,account_scope,destination_folder,
+            destination_folder_id,obligation_key,provider_hold ON jobs BEGIN
+            UPDATE jobs SET row_revision=OLD.row_revision+1,
+            authority_generation=OLD.authority_generation+CASE WHEN
+                (NEW.state<>OLD.state AND (NEW.state IN ('PAUSED','CANCELLED') OR OLD.state IN ('PAUSED','CANCELLED')))
+                OR (OLD.destination_folder IS NOT NULL AND OLD.destination_folder IS NOT NEW.destination_folder)
+                THEN 1 ELSE 0 END WHERE rowid=NEW.rowid;
+        END""")
+    }
+    private fun upgradeToEight(db:SQLiteDatabase,oldVersion:Int){
         if(oldVersion==7){
             // Old paths remain exactly as assigned. Never invent a folder ID.
             db.execSQL("ALTER TABLE jobs ADD COLUMN destination_folder_id INTEGER")
@@ -62,7 +99,7 @@ class NduCloudQueue(context: Context) :
         db.rawQuery("PRAGMA table_info(jobs)",null).use{c->while(c.moveToNext())columns.add(c.getString(1))}
         db.execSQL("ALTER TABLE jobs RENAME TO jobs_legacy")
         db.execSQL("DROP INDEX IF EXISTS jobs_scope_state")
-        onCreate(db)
+        createBase(db)
         val fields=listOf("category","name","content_uri","state","attempts","retry_after","last_error",
             "remote_path","remote_size","remote_fs_id","remote_md5","verified_at","account_scope","destination_folder","receipt_path")
         val select=fields.joinToString(","){name->when{
@@ -136,28 +173,31 @@ class NduCloudQueue(context: Context) :
     @Synchronized internal fun nextBatchScoped(scope:String,limit:Int,nexusOnly:Boolean):List<Job> {
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
+        val now=System.currentTimeMillis().toString()
         readableDatabase.query("jobs",
-            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id"),
-            "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND account_scope=?"+
+            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id","authority_generation"),
+            "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND provider_hold<=? AND account_scope=?"+
                 (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else ""),
-            arrayOf(System.currentTimeMillis().toString(),scope),null,null,
+            arrayOf(now,now,scope),null,null,
             "CASE WHEN state='VERIFY_PENDING' THEN 0 ELSE 1 END, attempts ASC,category ASC,name ASC",
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
                 c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6),c.getString(7),
-                if(c.isNull(8))null else c.getLong(8))
+                if(c.isNull(8))null else c.getLong(8),c.getLong(9))
         }
         return result
     }
+    private val runnable="category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING')"
+    private fun worker(job:Job)=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey,job.authority.toString())
     /** Snapshot the resolved existing folder before uploading. A subsequent
      * account or settings change must not redirect an in-flight job. */
     @Synchronized internal fun pinDestination(job:Job,folder:String):String{
         val path=NduSettings.validateDirectory(folder)
-        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)
+        val args=worker(job)
         writableDatabase.update("jobs",ContentValues().apply{put("destination_folder",path)},
-            "category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND destination_folder IS NULL",args)
-        return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args)
+            runnable+" AND destination_folder IS NULL",args)
+        return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE "+runnable,args)
             .use{c->check(c.moveToFirst()&&!c.isNull(0)){"Publication destination could not be retained"};c.getString(0)}
     }
     internal fun retainedPublication(job:Job):RetainedPublication?{
@@ -178,7 +218,7 @@ class NduCloudQueue(context: Context) :
             require(proof.fullReadbackVerified){"Complete remote byte readback required"}
             val uri=Uri.parse(job.uri)
             if(uri.authority==app.packageName+".library"){
-                require(uri.lastPathSegment==proof.readbackSha256){"Receipt content does not match registered original"}
+                require(job.uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,proof.readbackSha256).toString()){"Receipt content does not match registered original"}
             }
         }
     }
@@ -196,16 +236,18 @@ class NduCloudQueue(context: Context) :
         db.beginTransactionNonExclusive()
         try{
             val changed=db.update("jobs",ContentValues().apply{
-                put("verified_at",proof.verifiedAt);put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt);put("retry_after",0L)
+                put("verified_at",proof.verifiedAt);put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt)
             },where,args)
             if(changed!=1)return false
-            val accepted=if(allowCompletion)db.update("jobs",ContentValues().apply{put("state","VERIFIED");putNull("last_error")},
-                where+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",args)==1
+            val current=where+" AND authority_generation=?"
+            val bound=args+job.authority.toString()
+            val accepted=if(allowCompletion)db.update("jobs",ContentValues().apply{put("state","VERIFIED");put("retry_after",0L);putNull("last_error")},
+                current+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",bound)==1
             else{
                 db.update("jobs",ContentValues().apply{
                     put("state","VERIFY_PENDING");put("retry_after",System.currentTimeMillis()+30_000L)
                     put("last_error","Publication authorization interrupted; receipt retained")
-                },where+" AND state IN ('PENDING','VERIFY_PENDING')",args)
+                },current+" AND state IN ('PENDING','VERIFY_PENDING')",bound)
                 false
             }
             db.setTransactionSuccessful()
@@ -229,24 +271,28 @@ class NduCloudQueue(context: Context) :
             put("remote_path",proof.path);put("remote_size",proof.size)
             put("receipt_path",proof.path)
             put("remote_fs_id",proof.fsId);put("remote_md5",proof.remoteMd5)
-            put("verified_at",proof.verifiedAt);put("retry_after",0L)
+            put("verified_at",proof.verifiedAt)
             if(proof.fullReadbackVerified){put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt)}
             else{putNull("remote_sha256");putNull("readback_at")}
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND (remote_fs_id IS NULL OR remote_fs_id<=0 OR (remote_fs_id=? AND remote_path=? AND remote_size=? AND remote_md5=?))",
-            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey,proof.fsId.toString(),proof.path,proof.size.toString(),proof.remoteMd5.orEmpty()))
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND "+
+            (if(pinned==null)"destination_folder IS NULL" else "destination_folder=?")+
+            (if(job.destinationFolderId==null)"" else " AND destination_folder_id=?")+
+            " AND (remote_fs_id IS NULL OR remote_fs_id<=0 OR (remote_fs_id=? AND remote_path=? AND remote_size=? AND remote_md5=?))",
+            (listOf(job.category,job.uri,job.accountScope,job.obligationKey)+
+                listOfNotNull(pinned,job.destinationFolderId?.toString())+
+                listOf(proof.fsId.toString(),proof.path,proof.size.toString(),proof.remoteMd5.orEmpty())).toTypedArray())
         check(changed==1){"Publication receipt did not match exactly one queued obligation or conflicts with retained evidence"}
         // A late network reply is still useful evidence, but it cannot undo
         // an explicit pause/cancel committed while that request was running.
         val completed=if(allowCompletion)db.update("jobs",ContentValues().apply{
-            put("state","VERIFIED");putNull("last_error")
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
-            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))==1
+            put("state","VERIFIED");put("retry_after",0L);putNull("last_error")
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
+            worker(job))==1
         else{
             db.update("jobs",ContentValues().apply{
                 put("state","VERIFY_PENDING");put("retry_after",System.currentTimeMillis()+30_000L)
                 put("last_error","Publication authorization interrupted; receipt retained")
-            },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
-                arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+            },runnable,worker(job))
             false
         }
         db.setTransactionSuccessful()
@@ -257,8 +303,7 @@ class NduCloudQueue(context: Context) :
         writableDatabase.update("jobs",ContentValues().apply{
             put("state","PENDING");put("retry_after",System.currentTimeMillis()+1000L)
             put("last_error","Historical cloud copy not found; upload queued")
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state='VERIFY_PENDING'",
-            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+        },runnable+" AND state='VERIFY_PENDING'",worker(job))
     }
     @JvmOverloads @Synchronized fun failed(job:Job, reason:String,providerRetryAt:Long=0L) {
         val backoff=minOf(6*60*60_000L,60_000L*(1L shl minOf(job.attempts,7)))
@@ -266,7 +311,8 @@ class NduCloudQueue(context: Context) :
             put("attempts",job.attempts+1)
             put("retry_after",maxOf(System.currentTimeMillis()+backoff,providerRetryAt))
             put("last_error",reason.take(180))
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+            if(providerRetryAt>0L)put("provider_hold",providerRetryAt)
+        },runnable,worker(job))
     }
     /** Re-open only work delayed by account rejection. Never reset a provider
      * throttle, an authorization hold, a pause, cancellation, receipt or pin. */
@@ -285,12 +331,10 @@ class NduCloudQueue(context: Context) :
         writableDatabase.update("jobs",ContentValues().apply{
             put("retry_after",System.currentTimeMillis()+30_000L)
             put("last_error","Waiting for source authorization")
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
-            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+        },runnable,worker(job))
     }
     internal fun isRunnable(job:Job):Boolean=readableDatabase.rawQuery(
-        "SELECT destination_folder,destination_folder_id FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
-        arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{
+        "SELECT destination_folder,destination_folder_id FROM jobs WHERE "+runnable,worker(job)).use{
         it.moveToFirst()&&(job.destination==null||job.destination==it.getString(0))&&
             (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
     }
@@ -299,17 +343,17 @@ class NduCloudQueue(context: Context) :
      * Old receipt bindings are never rewritten to a new path. */
     @Synchronized internal fun bindResolvedDestination(job:Job,folder:String,id:Long):Job{
         require(id>0&&NduSettings.validateDirectory(folder)==folder)
-        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)
+        val args=worker(job)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val bound=db.rawQuery("SELECT destination_folder,destination_folder_id,remote_path FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args).use{
+            val bound=db.rawQuery("SELECT destination_folder,destination_folder_id,remote_path FROM jobs WHERE "+runnable,args).use{
                 check(it.moveToFirst()&&it.getString(0)==folder&&it.isNull(2)){"Publication destination changed or has a retained receipt"}
                 if(it.isNull(1))null else it.getLong(1)
             }
             check(bound==null||bound==id){"Reserved folder identity changed"}
             if(bound==null)check(db.update("jobs",ContentValues().apply{put("destination_folder_id",id)},
-                "category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND destination_folder_id IS NULL",args)==1)
+                runnable+" AND destination_folder_id IS NULL",args)==1)
             db.setTransactionSuccessful()
             return job.copy(destination=folder,destinationFolderId=id)
         }finally{db.endTransaction()}
@@ -324,23 +368,6 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET destination_folder=?,retry_after=0 WHERE account_scope=? AND destination_folder_id=? AND destination_folder=? AND remote_path IS NULL AND receipt_path IS NULL",
             arrayOf(next,scope,folderId.toString(),old))
     }
-    internal fun pausePublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"PAUSED","Publication paused")
-    internal fun cancelPublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"CANCELLED","Publication cancelled; retained original preserved")
-    private fun holdPublication(uri:String,scope:String,identity:String,state:String,message:String){
-        val category=identity.substringBefore(':');val key=identity.substringAfter(':',"")
-        require(identity.contains(':')&&scope.isNotBlank())
-        writableDatabase.update("jobs",ContentValues().apply{put("state",state);put("last_error",message)},
-            "content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING','PAUSED')",
-            arrayOf(uri,scope,category,key))
-    }
-    internal fun resumePublication(uri:String,scope:String,identity:String){
-        val category=identity.substringBefore(':');val key=identity.substringAfter(':',"")
-        require(identity.contains(':')&&scope.isNotBlank())
-        // Only this explicit action may revive a user-held obligation. Source
-        // re-enablement, enqueue(), retry and worker failures never do so.
-        writableDatabase.execSQL("UPDATE jobs SET state=CASE WHEN remote_fs_id>0 THEN 'VERIFY_PENDING' ELSE 'PENDING' END,retry_after=0,last_error=NULL WHERE content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state='PAUSED'",
-            arrayOf(uri,scope,category,key))
-    }
     /** VERIFIED always has a read-after-write TeraBox receipt. */
     fun stateFor(category:String,uri:String):String?=readableDatabase.rawQuery(
         "SELECT state FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND account_scope<>'' LIMIT 1",
@@ -353,7 +380,7 @@ class NduCloudQueue(context: Context) :
             p+"remote_md5 IS NULL OR length("+p+"remote_md5)<>32 OR "+p+"remote_md5 GLOB '*[^0-9a-fA-F]*' OR "+p+"verified_at IS NULL OR "+p+"verified_at<=0"+
             if(app.packageName.startsWith("com.asterion.nexus"))" OR "+p+"destination_folder IS NULL OR "+p+"receipt_path IS NULL OR "+p+"receipt_path<>"+p+"destination_folder||'/'||"+p+"name"+
                 " OR "+p+"remote_sha256 IS NULL OR length("+p+"remote_sha256)<>64 OR "+p+"remote_sha256 GLOB '*[^0-9a-f]*' OR "+p+"readback_at IS NULL OR "+p+"readback_at<=0"+
-                " OR ("+p+"content_uri LIKE '"+library+"%' AND "+p+"remote_sha256<>substr("+p+"content_uri,"+(library.length+1)+",64))" else ""
+                " OR ("+p+"content_uri LIKE '"+library+"%' AND "+p+"content_uri<>'"+library+"'||"+p+"remote_sha256)" else ""
     }
     internal fun reconcileReceiptEvidence(){
         writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
@@ -394,15 +421,92 @@ class NduCloudQueue(context: Context) :
     }
     fun uploadedFor(uri:String):Boolean=receiptFor(uri)!=null
     data class NexusPublication(val uri:String,val name:String,val state:String,
-        val error:String?,val size:Long,val path:String?,val scope:String="",val obligationKey:String="",val receiptValid:Boolean=false,val destination:String?=null)
-    fun nexusPublications():List<NexusPublication>{
+        val error:String?,val size:Long,val path:String?,val scope:String,val obligationKey:String,
+        val receiptValid:Boolean,val destination:String?,val ledgerId:Long,val revision:Long,
+        val folderId:Long?,val fsId:Long?,val verifiedAt:Long,val md5:String?,val sha256:String?,
+        val retryAt:Long,val providerHold:Long,val attempts:Int)
+    internal enum class PublicationAction{PAUSE,RESUME,CANCEL,RETRY}
+    internal data class PublicationEdge(val id:Long,val newer:Boolean)
+    internal data class PublicationPage(val rows:List<NexusPublication>,val before:PublicationEdge?,val after:PublicationEdge?)
+    private val publicationStates=listOf("PENDING","VERIFY_PENDING","PAUSED","CANCELLED","VERIFIED")
+    private val originalPrefix get()="content://"+app.packageName+".library/original/%"
+    private fun publicationRows(where:String,values:List<String>,newer:Boolean,limit:Int):List<NexusPublication>{
         val rows=mutableListOf<NexusPublication>()
-        readableDatabase.rawQuery("SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END,destination_folder FROM jobs WHERE account_scope<>'' AND content_uri LIKE ? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END,retry_after ASC,verified_at DESC LIMIT 500",
-            arrayOf("content://"+app.packageName+".library/original/%")).use{c->
+        readableDatabase.rawQuery(
+            "SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,"+
+            "CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END,destination_folder,ledger_id,row_revision,"+
+            "destination_folder_id,remote_fs_id,verified_at,remote_md5,remote_sha256,retry_after,provider_hold,attempts "+
+            "FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+where+
+            " ORDER BY ledger_id "+(if(newer)"ASC" else "DESC")+" LIMIT "+limit,
+            (listOf(originalPrefix)+values).toTypedArray()).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
-                c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9)))
+                c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9),
+                c.getLong(10),c.getLong(11),if(c.isNull(12))null else c.getLong(12),if(c.isNull(13))null else c.getLong(13),
+                c.getLong(14),c.getString(15),c.getString(16),maxOf(c.getLong(17),c.getLong(18)),c.getLong(18),c.getInt(19)))
         }
-        return rows
+        return if(newer)rows.asReversed() else rows
+    }
+    /** The small activity board never lets a long pending queue hide every
+     * paused, cancelled or saved record. The separate archive pages all rows. */
+    fun nexusPublications():List<NexusPublication> = publicationStates.flatMap{
+        publicationRows(" AND state=?",listOf(it),false,100)
+    }.distinctBy{it.ledgerId}
+    internal fun publicationPage(state:String?,edge:PublicationEdge?):PublicationPage{
+        require(state==null||state in publicationStates)
+        val stateFilter=if(state==null)"" else " AND state=?"
+        val args=listOfNotNull(state)
+        val newer=edge?.newer==true
+        val comparison=if(edge==null)"" else if(newer)" AND ledger_id>?" else " AND ledger_id<?"
+        val rows=publicationRows(stateFilter+comparison,args+listOfNotNull(edge?.id?.toString()),newer,48)
+        fun hasMore(id:Long,above:Boolean)=readableDatabase.rawQuery(
+            "SELECT 1 FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+stateFilter+
+                (if(above)" AND ledger_id>?" else " AND ledger_id<?")+" LIMIT 1",
+            (listOf(originalPrefix)+args+id.toString()).toTypedArray()).use{it.moveToFirst()}
+        val first=rows.firstOrNull()?.ledgerId
+        val last=rows.lastOrNull()?.ledgerId
+        return PublicationPage(rows,first?.takeIf{hasMore(it,true)}?.let{PublicationEdge(it,true)},
+            last?.takeIf{hasMore(it,false)}?.let{PublicationEdge(it,false)})
+    }
+    internal fun publication(id:Long)=publicationRows(" AND ledger_id=?",listOf(id.toString()),false,1).singleOrNull()
+    /** A retry applies to one shown obligation, never to every publication
+     * of the same bytes in this account. The compare and transition occur
+     * under one writer lock, including the original URI and destination. */
+    @Synchronized internal fun command(row:NexusPublication,action:PublicationAction):Boolean{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(publication(row.ledgerId)!=row)return false
+            val pending=row.state=="PENDING"||row.state=="VERIFY_PENDING"
+            val values=ContentValues()
+            when(action){
+                PublicationAction.PAUSE->{
+                    if(!pending)return false
+                    values.put("state","PAUSED");values.put("last_error","Publication paused")
+                }
+                PublicationAction.CANCEL->{
+                    if(!pending&&row.state!="PAUSED")return false
+                    values.put("state","CANCELLED");values.put("last_error","Publication cancelled; retained original preserved")
+                }
+                PublicationAction.RESUME,PublicationAction.RETRY->{
+                    if(action==PublicationAction.RESUME){
+                        if(row.state!="PAUSED")return false
+                    }else{
+                        if(!(pending||row.state=="VERIFIED"&&!row.receiptValid)||
+                            row.error=="Waiting for source authorization"||row.providerHold>System.currentTimeMillis())return false
+                    }
+                    val retaining=row.fsId!=null||row.path!=null||row.state in setOf("VERIFY_PENDING","VERIFIED")
+                    values.put("state",if(retaining)"VERIFY_PENDING" else "PENDING")
+                    values.put("retry_after",row.providerHold);values.putNull("last_error")
+                }
+            }
+            val updated=db.update("jobs",values,
+                "ledger_id=? AND row_revision=? AND content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state=?",
+                arrayOf(row.ledgerId.toString(),row.revision.toString(),row.uri,row.scope,row.obligationKey.substringBefore(':'),
+                    row.obligationKey.substringAfter(':'),row.state))
+            if(updated!=1)return false
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
@@ -434,12 +538,6 @@ class NduCloudQueue(context: Context) :
     internal fun hasPendingPublication(uri:String):Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM jobs WHERE content_uri=? AND (state<>'VERIFIED' OR "+invalidReceipt("")+") LIMIT 1",arrayOf(uri)
     ).use{it.moveToFirst()}
-    fun retryNexus(uri:String){retryNexusScoped(uri,NduSettings.accountScope(app))}
-    fun retryNexusScoped(uri:String,scope:String){
-        reconcileReceiptEvidence()
-        writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE content_uri=? AND account_scope=? AND account_scope<>'' AND state IN ('PENDING','VERIFY_PENDING')",
-            arrayOf(uri,scope))
-    }
     internal fun retryUnroutedCategory(scope:String,category:String){
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(scope,category))

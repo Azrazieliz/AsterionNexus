@@ -174,6 +174,7 @@ internal object NexusProgressiveCanvas {
         var index=0L
         fun next(generate:()->ByteArray):ByteArray{
             signal.throwIfCanceled()
+            checkWindow(index)
             val offset=index*(n+32L)
             fun hash(v:ByteArray):ByteArray{
                 val h=MessageDigest.getInstance("SHA-256")
@@ -187,7 +188,6 @@ internal object NexusProgressiveCanvas {
                 require(hash(v).contentEquals(check)){"Corrupt canvas window. Choose a different seed to start a separate generation."}
                 index++;return v
             }
-            checkWindow(index)
             val v=generate()
             require(v.size==n)
             f.seek(offset);f.write(v);f.write(hash(v))
@@ -416,13 +416,14 @@ internal object NexusProgressiveCanvas {
         require(retainedEdit==null||(uri==null&&measurement==null))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
-        if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
-        val oneCopy=NexusCanvasCapacity.samePrivateVolume(c)
+        if(width>4096||height>4096)require(approved!=null){"Review a large canvas plan before starting"}
+        if(measurement!=null)require(uri==null&&rect==null&&permit==null&&project==null&&review==null)
+        val oneCopy=measurement!=null||NexusCanvasCapacity.samePrivateVolume(c)
         approved?.let{
             require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null||retainedEdit!=null))
             // Retained inputs were admitted at selection and already count
             // against free space. A fresh import still reserves the full copy.
-            it.admit(c.noBackupFilesDir,if(retainedEdit==null)it.original else 0L,oneCopy)
+            if(measurement==null)it.admit(c.noBackupFilesDir,if(retainedEdit==null)it.original else 0L,oneCopy)
             NexusPhoneBudget.ready(c,signal)
         }
         // Development measurements use their own explicitly paired arms.
@@ -447,6 +448,7 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
+        if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
         val workId=p.digest(record.toString())
@@ -491,7 +493,18 @@ internal object NexusProgressiveCanvas {
                     // If a crash lost disposable encoded bytes, the exact
                     // recorded window journal remains the source of a new PNG.
                 }
-                if(approved!=null)approved.admit(dir,0L,oneCopy) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
+                if(measurement!=null&&approved!=null){
+                    // This private arm has no owner originals, publication
+                    // or gallery lease. Only the metered window journal is
+                    // authoritative after an interrupted render.
+                    require(dir.canonicalFile==dir.absoluteFile)
+                    for(name in listOf("level-0.rgba","level-1.rgba","alternative.rgba","base.rgba","repair.rgba","comparison.png")){
+                        val stale=File(dir,name)
+                        require(stale.canonicalFile==stale.absoluteFile)
+                        if(stale.exists())require(stale.isFile&&android.system.Os.lstat(stale.path).st_nlink.toLong()==1L&&stale.delete())
+                    }
+                    approved.admitComparison(dir)
+                }else if(approved!=null)approved.admit(dir,0L,oneCopy) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
@@ -507,7 +520,7 @@ internal object NexusProgressiveCanvas {
                             .put("peakCanvasBytes",approved.peakFor(oneCopy))
                     }
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
-                    require(width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
+                    require(width.toLong()*th<=Int.MAX_VALUE/4&&width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
                     val base=File(dir,"base.rgba")
                     val resources=ReviewResources(spec.getJSONObject("reviewResources"))
                     val reference=source?.let{Layer(base,width,height)}
@@ -569,7 +582,10 @@ internal object NexusProgressiveCanvas {
                                 require(index<approved.windows){"Canvas window allowance exhausted"}
                                 if(index%32L==0L){
                                     NexusPhoneBudget.ready(c,signal)
-                                    require(NexusPhoneBudget.spendable(dir)>=2*approved.output){"Low storage. Resume when space is available."}
+                                    val copies=if(measurement!=null)1L else 2L
+                                    check(NexusPhoneBudget.spendable(dir)>=copies*approved.output){
+                                        "E_STORAGE: low storage. Resume when space is available."
+                                    }
                                 }
                             }
                         }
@@ -645,6 +661,12 @@ internal object NexusProgressiveCanvas {
                         f.fd.sync()
                         observation.put("appliedLinks",scene.getJSONArray("links"))
                             .put("withheld",scene.optJSONArray("withheld")?:JSONArray())
+                        if(measurement!=null&&approved!=null){
+                            // One required layout, two optional candidates,
+                            // then every planned window at every level.
+                            require(journal.index in (approved.windows-2L)..approved.windows)
+                            observation.put("windowsObserved",journal.index)
+                        }
                         review?.invoke(observation)
                         record.put("review",observation)
                         if(measurement!=null)measurement(layer.file,observation)else{

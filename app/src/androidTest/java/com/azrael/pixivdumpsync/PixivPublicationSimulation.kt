@@ -150,18 +150,21 @@ internal object PixivPublicationSimulation {
                 check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
 
                 val job=queue.nextBatchScoped(scope,10,true).single{it.name==pendingName}
-                val identity=job.category+":"+job.obligationKey
+                fun shown()=queue.nexusPublications().single{it.uri==job.uri}
                 queue.pinDestination(job,"/Art/Artworks")
-                queue.pausePublication(job.uri,scope,identity)
+                val firstShown=shown()
+                check(queue.command(firstShown,NduCloudQueue.PublicationAction.PAUSE))
                 queue.failed(job,"late worker failure")
                 check(!queue.isRunnable(job))
-                queue.resumePublication(job.uri,scope,identity)
-                check(queue.isRunnable(job))
-                queue.cancelPublication(job.uri,scope,identity)
+                check(queue.command(shown(),NduCloudQueue.PublicationAction.RESUME))
+                check(!queue.isRunnable(job))
+                check(queue.isRunnable(queue.nextBatchScoped(scope,10,true).single{it.name==pendingName}))
+                check(!queue.command(firstShown,NduCloudQueue.PublicationAction.CANCEL))
+                check(queue.command(shown(),NduCloudQueue.PublicationAction.CANCEL))
                 pixiv.setArtistLiveEnabled("888",false)
                 pixiv.setArtistLiveEnabled("888",true)
                 queue.enqueueScoped("kuroha",pendingName,pendingUri,scope)
-                queue.retryNexusScoped(job.uri,scope)
+                check(!queue.command(shown(),NduCloudQueue.PublicationAction.RETRY))
                 queue.deferSource(job)
                 queue.failed(job,"late worker failure")
                 check(!queue.isRunnable(job)){"Source resume revived individually cancelled work"}

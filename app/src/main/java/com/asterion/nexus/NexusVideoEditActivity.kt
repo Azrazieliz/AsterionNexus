@@ -644,7 +644,8 @@ class NexusVideoEditActivity:ComponentActivity(){
     }
     private fun showRepeatReview(sources:List<NexusVideoExport.Source>,groups:List<NexusSceneReview.Group>){
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18,12,18,12)}
-        val selected=mutableListOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
+        val selected=linkedSetOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
+        val held=mutableSetOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
         val guarded=mutableMapOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>,NexusCrossEncodeAssembly.Checked>()
         val protected=NexusSceneReview.protected(groups)
         val reviewedRows=rows.map{it.copy()}
@@ -667,27 +668,90 @@ class NexusVideoEditActivity:ComponentActivity(){
             val witness=group.spans.singleOrNull{it.index==group.retainedIndex}?:return null
             return if(witness.index==span.index)null else NexusSceneCutPolicy.Cut(range(span),range(witness))
         }
-        panel.addView(TextView(this).apply{
-            text="A picture match alone does not confirm dialogue or story. Check both copies. Where available, compare the selected tracks to narrow the cut and keep four seconds on either side."
-        })
-        groups.forEach{group->
-            panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"+
-                if(group.shotEvidence.isNotEmpty())" · "+group.shotEvidence.size+" neural shot boundaries in retained copy" else ""})
-            group.spans.forEach{span->
+        // Decoding a long season need not construct every checkbox,
+        // listener and preview action at once. Retain explicit decisions
+        // across pages; a failed check cannot regain eligibility on scroll.
+        val scroll=ScrollView(this).apply{addView(panel)}
+        val entries=groups.flatMap{g->g.spans.map{span->g to span}}
+        if(entries.isEmpty()){status.text="No matched intervals. All footage retained.";return}
+        val count=TextView(this)
+        fun updateCount(){
+            count.text=selected.size.toString()+" cuts checked across all pages"
+        }
+        fun show(span:NexusSceneReview.Span){
+            val source=sources[span.index]
+            preview(Row(source,span.start.toString(),span.end.toString(),tracks.getValue(source.item.sha256)),true)
+        }
+        val perPage=12
+        fun page(start:Int,onlySelected:Boolean){
+            panel.removeAllViews()
+            val visible=if(onlySelected)entries.filter{it in selected} else entries
+            if(visible.isEmpty()){page(0,false);return}
+            val first=start.coerceAtMost((visible.size-1)/perPage*perPage).coerceAtLeast(0)
+            val after=minOf(first+perPage,visible.size)
+            val subset=visible.subList(first,after)
+            val nav=LinearLayout(this)
+            fun direction(label:String,at:Int){
+                nav.addView(Button(this).apply{
+                    text=label;isAllCaps=false;isEnabled=at in visible.indices
+                    setOnClickListener{page(at,onlySelected)}
+                },LinearLayout.LayoutParams(0,-2,1f))
+            }
+            direction("Previous",first-perPage)
+            nav.addView(TextView(this).apply{text=" "+(first+1)+"–"+after+" / "+visible.size+" "})
+            direction("Next",after)
+            panel.addView(nav)
+            updateCount()
+            panel.addView(count)
+            val toggle=Button(this).apply{
+                text=if(onlySelected)"All matches" else "Review checked cuts"
+                isAllCaps=false
+                setOnClickListener{
+                    if(onlySelected || selected.isNotEmpty())page(0,!onlySelected)
+                    else Toast.makeText(this@NexusVideoEditActivity,"No cuts checked.",Toast.LENGTH_SHORT).show()
+                }
+            }
+            panel.addView(toggle)
+            panel.addView(TextView(this).apply{
+                text="A picture match alone does not confirm dialogue or story. Check both copies. Comparing selected audio narrows the cut and keeps four seconds on each side."
+            })
+            var header:NexusSceneReview.Group?=null
+            for((group,span) in subset){
+                if(header!==group){
+                    header=group
+                    panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"+
+                        if(group.shotEvidence.isNotEmpty())" · "+group.shotEvidence.size+" shot boundaries in retained copy" else ""})
+                    group.spans.singleOrNull{it.index==group.retainedIndex}?.let{reference->
+                        if((group to reference) !in subset)panel.addView(Button(this).apply{
+                            text="Preview retained scene · episode "+(reference.index+1)
+                            isAllCaps=false;setOnClickListener{show(reference)}
+                        })
+                    }
+                }
+                val key=group to span
+                val checkedRange=guarded[key]?.cut?.removed
                 val source=sources[span.index]
                 val candidate=cut(group,span)
                 val retained=protected.any{NexusSceneReview.overlaps(it,span)}||
                     candidate==null||!NexusSceneCutPolicy.canRemove(before,candidate,prior)
                 val entry=LinearLayout(this)
                 val check=CheckBox(this).apply{
-                    text=source.item.displayName+" · "+span.start/1000+"–"+span.end/1000+" s"+if(retained)" (protected or outside current review)" else ""
-                    isEnabled=!retained
-                    setOnCheckedChangeListener{_,checked->if(checked)selected.add(group to span)else selected.remove(group to span)}
+                    text=source.item.displayName+" · "+when{
+                        key in held -> "Comparison incomplete · kept"
+                        checkedRange!=null -> "Audio and frames checked · "+checkedRange.start+"–"+checkedRange.end+" ms"
+                        else -> span.start.toString()+"–"+span.end+" ms"+if(retained)" (protected or outside current review)" else ""
+                    }
+                    isEnabled=!retained && key !in held
+                    isChecked=key in selected
+                    setOnCheckedChangeListener{_,checked->
+                        if(checked)selected.add(key)else selected.remove(key)
+                        updateCount()
+                    }
                 }
                 entry.addView(check,LinearLayout.LayoutParams(0,-2,1f))
-                entry.addView(Button(this).apply{text="Preview";setOnClickListener{preview(Row(source,span.start.toString(),span.end.toString(),tracks.getValue(source.item.sha256)),true)}})
+                entry.addView(Button(this).apply{text="Preview";setOnClickListener{show(span)}})
                 panel.addView(entry)
-                if(!retained && candidate!=null && !muted &&
+                if(!retained && checkedRange==null && candidate!=null && !muted &&
                     span.end-span.start>=2*NexusDecodedSceneAgreement.GUARD_MS+12_000L &&
                     tracks.getValue(candidate.removed.sha)>=0 && tracks.getValue(candidate.witness.sha)>=0){
                     val witness=group.spans.single{it.index==group.retainedIndex}
@@ -696,7 +760,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                     panel.addView(compare)
                     compare.setOnClickListener{
                         if(sceneTask!=null || isFinishing || isDestroyed)return@setOnClickListener
-                        check.isChecked=false;check.isEnabled=false
+                        check.isChecked=false;check.isEnabled=false;held.add(key)
                         val dialog=android.app.AlertDialog.Builder(this)
                             .setTitle("Checking both copies")
                             .setMessage("Comparing selected tracks and frames. No footage is removed.")
@@ -714,7 +778,8 @@ class NexusVideoEditActivity:ComponentActivity(){
                                         if(result.isFailure)"Audio or frame check unavailable." else "No reliable matching pair."
                                     compare.text="Check both copies again"
                                 }else{
-                                    guarded[group to span]=match
+                                    held.remove(key)
+                                    guarded[key]=match
                                     val part=match.cut.removed
                                     check.text=source.item.displayName+" · remove "+part.start+"–"+part.end+
                                         " ms? Preview includes both retained margins."
@@ -735,9 +800,11 @@ class NexusVideoEditActivity:ComponentActivity(){
                     }
                 }
             }
+            scroll.scrollTo(0,0)
         }
+        page(0,false)
         android.app.AlertDialog.Builder(this).setTitle("Review repeated scenes")
-            .setView(ScrollView(this).apply{addView(panel)})
+            .setView(scroll)
             .setPositiveButton("Apply checked cuts"){_,_->
                 if(selected.isEmpty())return@setPositiveButton
                 if(reviewedRows!=rows || muted!=mute.isChecked){

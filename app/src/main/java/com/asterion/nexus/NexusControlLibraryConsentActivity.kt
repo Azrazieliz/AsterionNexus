@@ -182,6 +182,12 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         "\nIntegration "+feedback.getString("integration"))
                     Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
+                    feedback.optJSONObject("soundEdit")?.let{edit->
+                        Text("Only score section ${edit.getInt("section")} may change; the original clock and remaining samples must match.")
+                    }
+                    feedback.optJSONObject("writingEdit")?.let{edit->
+                        Text("Only section ${edit.getInt("section")} may change; the other passages must match.")
+                    }
                     feedback.optJSONObject("voiceEdit")?.let{edit->
                         Text("Only phrase ${edit.getInt("phrase")} may change. Nexus checks the actual retained samples and keeps original pauses and unselected phrases private until separately approved.")
                     }
@@ -214,6 +220,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                             "Choose the matching completed sequence after preparing its joint clip. Check the project, shot, rig and frame rate."
                             else if(q.feedback?.has("voiceEdit")==true)
                                 "Choose the retained edit that changes only the signed phrase. The earlier delivery and untouched samples must still verify."
+                            else if(q.feedback?.has("soundEdit")==true||q.feedback?.has("writingEdit")==true)
+                                "Choose the retained correction for the signed section. The earlier delivery and all unselected passages must still verify."
                             else "This item does not match the project, requested format, dimensions or exact revision." }
                         finally { busy = false }
                     }

@@ -119,7 +119,9 @@ internal object NexusControlAssetWork {
     useScore:((NexusControlAssetWork.Score)->Unit)?=null,
     reviseWriting:((NexusControlAssets.Selected,Int?,String?)->Unit)?=null,
     allowScopedVoice:Boolean=false,
-    voiceBusyChanged:(Boolean)->Unit={}
+    voiceBusyChanged:(Boolean)->Unit={},
+    allowScopedSound:Boolean=false,
+    soundBusyChanged:(Boolean)->Unit={}
 ){
     val task=NexusControlAssetWork
     val id=activity.intent.getStringExtra(task.EXTRA)?:return
@@ -130,6 +132,8 @@ internal object NexusControlAssetWork {
     var opening by remember(id){mutableStateOf(false)}
     var voiceChoices by remember(id){mutableStateOf(false)}
     var voiceDonor by remember(id){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var soundChoices by remember(id){mutableStateOf(false)}
+    var soundDonor by remember(id){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var actionInfo by remember(id){mutableStateOf("")}
     val scope=rememberCoroutineScope()
     val signal=remember(id){CancellationSignal()}
@@ -192,6 +196,28 @@ internal object NexusControlAssetWork {
                             finally{opening=false}
                         }
                     }){Text(if(opening)"Checking earlier score…" else "Reopen score and clock without changing the original")}
+                    val soundTarget=f.optJSONObject("soundEdit")?.getInt("section")?.minus(1)
+                    if(allowScopedSound&&pin.profile=="E05"&&soundTarget!=null){
+                        Text("Only score section ${soundTarget+1} may change. The other samples and the exact score clock are protected.")
+                        if(prior.saved.producer!=pin.sha)Text("The previous arrangement needs its original general Sound edition.")
+                        else{
+                            TextButton(enabled=enabled,onClick={soundChoices=!soundChoices;if(!soundChoices)soundDonor=null}){
+                                Text(if(soundChoices)"Close replacement arrangements" else "Choose a saved replacement arrangement")
+                            }
+                            if(soundChoices){
+                                CreativeResultPicker(listOf("E05"),"audio/wav",enabled,local,
+                                    eligible={it!=prior.saved&&it.producer==prior.saved.producer&&it.revision==prior.saved.revision}){
+                                    soundDonor=it
+                                }
+                                soundDonor?.let{donor->
+                                    Text("Replacement arrangement · "+donor.sha.take(16))
+                                    key(prior.saved.id,donor.id){
+                                        NexusSoundRetakePanel(prior.saved,donor,soundTarget,enabled,soundBusyChanged)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     val voiceTarget=f.optJSONObject("voiceEdit")?.getInt("phrase")?.minus(1)
                     if(allowScopedVoice&&pin.profile=="E06"&&voiceTarget!=null){
                         Text("Brief limits revision to phrase ${voiceTarget+1}. Original pauses and all other phrases must remain unchanged.")

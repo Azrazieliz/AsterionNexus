@@ -57,8 +57,71 @@ internal object AcquisitionRecoverySimulation {
             missingVideoEvidence(context)
             directProjection(context)
             comicSelection(context)
+            publicationHistory(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun publicationHistory(context:IsolatedContext){
+        val sha="c".repeat(64)
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,sha)
+        val scope=UUID.randomUUID().toString()
+        NduCloudQueue(context).use{queue->
+            queue.enqueueScoped("images","Sample.png",uri,scope,"/First",41L)
+            queue.enqueueScoped("images","Sample.png",uri,scope,"/Second",42L)
+            val batch=queue.nextBatchScoped(scope,10,true)
+            val first=batch.single{it.destination=="/First"}
+            val second=batch.single{it.destination=="/Second"}
+            queue.failed(first,"Not ready")
+            queue.failed(second,"Not ready")
+            val failed=queue.publicationPage("PENDING",null).rows.single{it.folderId==41L}
+            check(queue.command(failed,NduCloudQueue.PublicationAction.RETRY))
+            check(!queue.command(failed,NduCloudQueue.PublicationAction.CANCEL))
+            val current=queue.nextBatchScoped(scope,10,true).single()
+            check(current.destination=="/First"){"Retry revived a sibling destination"}
+            fun displayed()=checkNotNull(queue.publication(failed.ledgerId))
+            val before=displayed()
+            check(queue.command(before,NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.command(displayed(),NduCloudQueue.PublicationAction.RESUME))
+            check(!queue.isRunnable(current)&&!queue.command(before,NduCloudQueue.PublicationAction.PAUSE))
+            val now=System.currentTimeMillis()
+            val proof=NduRemoteReceipt("/First/Sample.png",7L,601L,"d".repeat(32),now,
+                readbackSha256=sha,readbackAt=now)
+            check(!queue.completed(current,proof))
+            val fresh=queue.nextBatchScoped(scope,10,true).single()
+            check(displayed().receiptValid&&displayed().state!="VERIFIED")
+            check(queue.reverified(fresh,checkNotNull(queue.retainedPublication(fresh)),proof))
+            check(displayed().state=="VERIFIED"&&displayed().receiptValid)
+            val deadline=now+300_000L
+            queue.failed(second,"Provider waiting",deadline)
+            val other=queue.publicationPage("PENDING",null).rows.single{it.folderId==42L}
+            check(!queue.command(other,NduCloudQueue.PublicationAction.RETRY))
+            check(queue.command(other,NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.command(checkNotNull(queue.publication(other.ledgerId)),NduCloudQueue.PublicationAction.RESUME))
+            check(queue.nextBatchScoped(scope,10,true).isEmpty())
+            val db=queue.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                for(i in 1..530)db.execSQL("""INSERT INTO jobs(category,name,content_uri,account_scope,
+                    obligation_key,state) VALUES('images',?,?,?,?,'CANCELLED')""",
+                    arrayOf("History-$i.png",uri.toString(),scope,"row-$i"))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        NduCloudQueue(context).use{queue->
+            val newest=queue.publicationPage("CANCELLED",null)
+            val older=queue.publicationPage("CANCELLED",checkNotNull(newest.after))
+            check(queue.publicationPage("CANCELLED",checkNotNull(older.before)).rows==newest.rows)
+            val seen=mutableSetOf<Long>()
+            var page=newest
+            while(true){
+                check(page.rows.size in 1..48)
+                page.rows.forEach{check(seen.add(it.ledgerId))}
+                val edge=page.after?:break
+                page=queue.publicationPage("CANCELLED",edge)
+            }
+            check(seen.size==530)
+            check(queue.nexusPublications().any{it.scope==scope&&it.state=="VERIFIED"})
+        }
     }
     private fun comicSelection(context:IsolatedContext){
         ChapterQueue(context).use{queue->

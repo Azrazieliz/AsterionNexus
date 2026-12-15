@@ -61,6 +61,12 @@ internal object NexusControlAssets {
                 val edit=feedback.getJSONObject("voiceEdit")
                 edit.fields("phrase","policy")
                 require(edit.get("policy")==NexusVoiceRetake.EDIT_POLICY&&(edit.get("phrase") as Int) in 1..1024)
+            }else if(feedback.has("soundEdit")){
+                require(profile=="E05")
+                feedback.fields(*(fields+"soundEdit").toTypedArray())
+                val edit=feedback.getJSONObject("soundEdit")
+                edit.fields("section","policy")
+                require(edit.get("policy")==NexusSoundRetake.POLICY&&(edit.get("section") as Int) in 1..128)
             }else if(feedback.has("writingEdit")){
                 require(profile=="E07")
                 feedback.fields(*(fields+"writingEdit").toTypedArray())
@@ -269,6 +275,10 @@ internal object NexusControlAssets {
             val original=NexusVoiceRetake.inspect(c,prior.saved,signal)
             val edited=NexusVoiceRetake.inspect(c,saved,signal)
             NexusVoiceRetake.verifyScopedEdit(original,edited,edit.getInt("phrase")-1,signal)
+        }
+        q.feedback?.optJSONObject("soundEdit")?.let{edit->
+            val prior=checkNotNull(predecessor(c,q,project,signal))
+            NexusSoundRetake.verify(c,prior.saved,saved,edit.getInt("section")-1,signal)
         }
         q.feedback?.optJSONObject("writingEdit")?.let{edit->
             val prior=checkNotNull(predecessor(c,q,project,signal))

@@ -25,7 +25,14 @@ internal object NexusCanvasFidelity {
         val detail=LongArray(64)
     }
     @Suppress("DEPRECATION")
-    private fun measure(original:File,layer:File,w:Int,h:Int,signal:CancellationSignal):JSONObject{
+    private fun measure(c:Context,original:File,layer:File,w:Int,h:Int,signal:CancellationSignal):JSONObject{
+        val vm=Runtime.getRuntime()
+        // Ten preceding luminance rows, RGBA + Android row, decoder
+        // workspace and an actual strip. Never decode a thin full frame.
+        val available=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4
+        val free=available-64L*w-(1L shl 20)
+        if(free<8L*w)throw NexusResidentBudget.MemoryPressure()
+        val strip=minOf(32L,free/(8L*w)).toInt()
         val decoder=checkNotNull(BitmapRegionDecoder.newInstance(original.path,false))
         val digest=MessageDigest.getInstance("SHA-256")
         val errors=LongArray(dimensions.size)
@@ -34,9 +41,14 @@ internal object NexusCanvasFidelity {
             require(decoder.width==w&&decoder.height==h&&layer.length()==w.toLong()*h*4)
             val row=ByteArray(w*4);val pixels=IntArray(w)
             DataInputStream(layer.inputStream().buffered(131072)).use{input->
-                for(top in 0 until h step 32){
+                var untilCheck=0L
+                for(top in 0 until h step strip){
                     signal.throwIfCanceled()
-                    val end=min(h,top+32)
+                    if(top.toLong()>=untilCheck){
+                        NexusPhoneBudget.ready(c,signal)
+                        untilCheck=top+maxOf(1L,1048576L/w)
+                    }
+                    val end=min(h,top+strip)
                     val block=checkNotNull(decoder.decodeRegion(Rect(0,top,w,end),BitmapFactory.Options().apply{inScaled=false}))
                     try{
                         for(y in top until end){
@@ -106,9 +118,28 @@ internal object NexusCanvasFidelity {
             val result=value?.optJSONObject("measurement")
             if(result!=null&&value.optString("digest")==p.digest(id+"/"+p.canonical(result)))return result
         }
+        val approved=case.optJSONObject(NexusCanvasComparisonPlan.KEY)?.let{
+            NexusCanvasComparisonPlan.bind(case,NexusCanvasCapacity.inspect(c,pin,signal))
+        }
         var result:JSONObject?=null
         NexusProgressiveCanvas.run(c,pin,case.optString("sceneBrief",case.getString("brief")),w,h,seed,selected,null,null,signal,
-            measurement={layer,review->result=measure(file,layer,w,h,signal).put("scene",review)}){}
+            approved=approved,measurement={layer,review->
+                val measured=measure(c,file,layer,w,h,signal).put("scene",review)
+                if(approved!=null){
+                    val output=File(checkNotNull(layer.parentFile),"comparison.png")
+                    require(output.absoluteFile==output.canonicalFile&&!output.exists())
+                    NexusPhoneBudget.ready(c,signal)
+                    try{
+                        NexusProgressiveCanvas.encodeRaw(layer,output,w,h,signal,approved.output)
+                        val proof=NexusCanvasPngProof.read(output,w,h,measured.getString("rgbaSha256"),null,signal)
+                        measured.put("progressivePng",proof).put("revision",pin.revision)
+                            .put("gridWidth",approved.grid.w).put("gridHeight",approved.grid.h)
+                            .put("windowAllowance",approved.windows)
+                            .put("workload",p.digest(case.getJSONObject(NexusCanvasComparisonPlan.KEY)))
+                    }finally{if(output.exists())check(output.delete()){"Could not release the private comparison PNG"}}
+                }
+                result=measured
+            }){}
         val observation=checkNotNull(result)
         if(fresh)return observation
         val raw=JSONObject().put("measurement",observation).put("digest",p.digest(id+"/"+p.canonical(observation)))

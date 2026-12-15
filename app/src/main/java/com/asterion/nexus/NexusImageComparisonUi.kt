@@ -24,6 +24,10 @@ private fun NexusComparisonRoster(spec:JSONObject?,visual:Boolean){
         val row=rows.getJSONObject(i)
         val identity=row.getString(if(visual)"sha256" else "caseId")
         Text(row.getString("purpose")+" · "+row.getString("brief").take(76)+" · "+identity.take(12))
+        if(visual)row.optJSONObject(NexusCanvasComparisonPlan.KEY)?.let{plan->
+            Text(plan.getInt("width").toString()+" × "+plan.getInt("height")+" · up to "+
+                plan.getLong("maxWindows")+" windows per render. PNG verified and discarded.")
+        }
     }
     if(end<count)TextButton(onClick={first=end}){Text("More cases")}
     if(end+perPage<count)TextButton(onClick={first=(count-1)/perPage*perPage}){Text("Latest cases")}
@@ -96,7 +100,20 @@ internal fun NexusImageComparisonUi(profile:String){
                 Text(if(frozen)"Unlock before training" else "Remove last new case")
             }
             Text("Two matched seeds per instruction. Original-size canvases measure fidelity and explicit scene constraints. These probes are retained as workload evidence. Replacing an operational revision also requires independent qualification covering affected capabilities, shared dependencies and resources.")
-            if(!frozen)Button(enabled=active==null,onClick={edit{NexusImageComparison.configure(c,profile,data,true)}}){
+            val booked=remember(data){NexusCanvasComparisonPlan.total(data)}
+            var accepted by remember(data){mutableStateOf(false)}
+            if(booked.cases>0){
+                fun mib(n:Long)=(n+1048575L)/1048576L
+                Text("Original-size checks · "+booked.cases+" references, two seeds on both editions. Up to "+
+                    booked.windows+" windows across those renders. One at a time, up to "+mib(booked.peak)+
+                    " MiB temporary storage and "+mib(booked.band)+" MiB for the scanline band, including supported grid growth.")
+                if(!frozen)Row{
+                    Checkbox(accepted,{accepted=it},enabled=active==null)
+                    Text("Allow these comparison renders. This does not start training or approve a release.")
+                }
+            }
+            if(!frozen)Button(enabled=active==null&&(booked.cases==0||accepted),
+                onClick={edit{NexusImageComparison.configure(c,profile,data,true,accepted)}}){
                 Text("Freeze cases for comparison and qualified activation")
             }
         }

@@ -63,41 +63,52 @@ internal object NexusVisualKnowledge {
                     }
                 }
             }
-            val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-            BitmapFactory.decodeFile(tmp.path,options)
-            require(options.outWidth in 1..1048576&&options.outHeight in 1..1048576){"Unsupported image dimensions"}
-            if(sealedPlan!=null){
-                require(review&&raster!=null&&options.outWidth==sealedPlan.getInt("width")&&options.outHeight==sealedPlan.getInt("height")){
-                    "The held original must match the requested frame exactly"
-                }
-                val bytes=NexusCanvasCapacity.pixels(options.outWidth,options.outHeight)*4L
-                require(NexusPhoneBudget.spendable(c.noBackupFilesDir)>=bytes){"Insufficient room for the sealed raster and storage reserve"}
-            }else require(raster==null)
-            options.inJustDecodeBounds=false
-            options.inSampleSize=1
-            while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2
-            options.inPreferredConfig=Bitmap.Config.ARGB_8888
-            options.inScaled=false
-            val bitmap=requireNotNull(BitmapFactory.decodeFile(tmp.path,options)){"Image decoding failed"}
-            fun project(side:Int):String{
-                val pixels=IntArray(side*side)
-                val reduced=Bitmap.createScaledBitmap(bitmap,side,side,true)
-                try{reduced.getPixels(pixels,0,side,0,0,side,side)}
-                finally{if(reduced!==bitmap)reduced.recycle()}
-                val digits="0123456789abcdef"
-                return buildString(pixels.size*8){
-                    for(argb in pixels){
-                        val v=Integer.rotateLeft(argb,8)
-                        for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
-                    }
+            return sample(tmp,p.hex(digest.digest()),signal,detail,review,sealedPlan,raster,c)
+        }finally{tmp.delete()}
+    }
+
+    /** Development only. This is an already retained, content-addressed
+     * non-review snapshot, never a mutable provider or sealed reference. */
+    fun retainedProjection(c:Context,digest:String,signal:CancellationSignal):JSONObject{
+        val file=NexusRasterSurvey.original(c,digest,signal)
+        return sample(file,digest,signal,false,false,null,null,c)
+    }
+    private fun sample(tmp:File,digest:String,signal:CancellationSignal,detail:Boolean,review:Boolean,
+                       sealedPlan:JSONObject?,raster:java.io.OutputStream?,c:Context):JSONObject{
+        val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeFile(tmp.path,options)
+        require(options.outWidth in 1..1048576&&options.outHeight in 1..1048576){"Unsupported image dimensions"}
+        if(sealedPlan!=null){
+            require(review&&raster!=null&&options.outWidth==sealedPlan.getInt("width")&&options.outHeight==sealedPlan.getInt("height")){
+                "The held original must match the requested frame exactly"
+            }
+            val bytes=NexusCanvasCapacity.pixels(options.outWidth,options.outHeight)*4L
+            require(NexusPhoneBudget.spendable(c.noBackupFilesDir)>=bytes){"Insufficient room for the sealed raster and storage reserve"}
+        }else require(raster==null)
+        options.inJustDecodeBounds=false
+        options.inSampleSize=1
+        while(maxOf(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2
+        options.inPreferredConfig=Bitmap.Config.ARGB_8888
+        options.inScaled=false
+        val bitmap=requireNotNull(BitmapFactory.decodeFile(tmp.path,options)){"Image decoding failed"}
+        fun project(side:Int):String{
+            val pixels=IntArray(side*side)
+            val reduced=Bitmap.createScaledBitmap(bitmap,side,side,true)
+            try{reduced.getPixels(pixels,0,side,0,0,side,side)}
+            finally{if(reduced!==bitmap)reduced.recycle()}
+            val digits="0123456789abcdef"
+            return buildString(pixels.size*8){
+                for(argb in pixels){
+                    val v=Integer.rotateLeft(argb,8)
+                    for(shift in 28 downTo 0 step 4)append(digits[(v ushr shift) and 15])
                 }
             }
-            return try{
-                JSONObject().put("sha256",p.hex(digest.digest())).put("rgba",project(32))
-                    .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal,raster))}
-                .put("width",options.outWidth).put("height",options.outHeight)
-            }finally{bitmap.recycle()}
-        }finally{tmp.delete()}
+        }
+        return try{
+            JSONObject().put("sha256",digest).put("rgba",project(32))
+                .apply{if(detail)put("detailRgba",project(64));if(review)put("detail",NexusReferenceDetail.measure(tmp,signal,raster))}
+            .put("width",options.outWidth).put("height",options.outHeight)
+        }finally{bitmap.recycle()}
     }
 
     fun <T> read(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,block:(NativePackage)->T):T=

@@ -7,6 +7,18 @@ import org.json.JSONObject
  * Token memory happens to equal the initial latent area. Numeric equality
  * alone must never rebind it, a channel axis, or any acquired parameter. */
 internal object NexusVisualGrid {
+    internal fun accepts(w:Int,h:Int)=w in 16..128&&h in 16..128&&w%8==0&&h%8==0&&w*h<=8192
+
+    /** The same non-shrinking image lattice as the learning intake and
+     * Files' visual-grid-growth contract. Not an original-image size cap. */
+    internal fun developments(w:Int,h:Int,use:(Int,Int)->Unit){
+        use(w,h)
+        if(!accepts(w,h))return
+        for(y in h..128 step 8)for(x in w..128 step 8){
+            if((x!=w||y!=h)&&accepts(x,y))use(x,y)
+        }
+    }
+
     fun adapt(architecture:JSONObject,height:Int,width:Int,prior:JSONObject?){
         val profile=architecture.getJSONObject("source").getJSONObject("imageProfile")
         val extent=profile.getJSONArray("extent")

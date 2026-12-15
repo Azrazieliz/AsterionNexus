@@ -103,7 +103,7 @@ internal object NexusVisualIntake {
             if (first) {
                 require(tag == 0x49484452 && n == 13)
                 width=data.int;height=data.int
-                require(width in 16..128&&height in 16..128&&height%8==0&&width%8==0&&width*height<=8192){
+                require(NexusVisualGrid.accepts(width,height)){
                     "Use multiples of eight, 16–128 per side and at most 8192 pixels in the acquired grid"
                 }
                 require(data.int == 0x08060000 && data.get().toInt() == 0)

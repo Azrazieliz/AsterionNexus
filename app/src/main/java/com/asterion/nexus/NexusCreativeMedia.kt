@@ -7,8 +7,6 @@ import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.File
 import java.nio.charset.CodingErrorAction
-import java.util.zip.CRC32
-import java.util.zip.Inflater
 
 /** Whitelist the product's actual portable formats; neither a file name,
  * MIME type, native preview nor a successful request is proof of format. */
@@ -59,51 +57,7 @@ internal object NexusCreativeMedia {
     /** CRC, exact inflated extent, no metadata or private ancillary chunks.
      * This narrow profile matches the progressive canvas writer. */
     fun png(input:DataInputStream,width:Int,height:Int,signal:()->Unit){
-        require(width>0&&height>0&&width.toLong()*height<=Int.MAX_VALUE/4)
-        require(input.readLong()==-8552249625308161526L)
-        val stride=1L+4L*width
-        val extent=stride*height
-        val encoded=ByteArray(65536);val decoded=ByteArray(32768)
-        val inflater=Inflater()
-        try{
-            var first=true;var count=0L
-            while(true){
-                signal()
-                val size=input.readInt()
-                val tag=ByteArray(4).also{input.readFully(it)}
-                require(size in 0..encoded.size)
-                input.readFully(encoded,0,size)
-                val crc=CRC32().apply{update(tag);update(encoded,0,size)}
-                require(input.readInt()==crc.value.toInt())
-                when(String(tag,Charsets.US_ASCII)){
-                    "IHDR"->{
-                        require(first&&size==13)
-                        val data=java.nio.ByteBuffer.wrap(encoded)
-                        require(data.int==width&&data.int==height&&encoded.copyOfRange(8,13).contentEquals(byteArrayOf(8,6,0,0,0)))
-                        first=false
-                    }
-                    "IDAT"->{
-                        require(!first&&size>0&&!inflater.finished()&&inflater.needsInput())
-                        inflater.setInput(encoded,0,size)
-                        while(!inflater.finished()){
-                            signal()
-                            val n=inflater.inflate(decoded)
-                            if(n==0){require(inflater.needsInput()||inflater.finished());break}
-                            require(count+n<=extent)
-                            var start=(stride-count%stride)%stride
-                            while(start<n){
-                                require(decoded[start.toInt()]==0.toByte())
-                                start+=stride
-                            }
-                            count+=n
-                        }
-                        require(inflater.remaining==0)
-                    }
-                    "IEND"->{require(size==0&&count==extent&&inflater.finished());break}
-                    else->error("Unsupported image metadata or compression")
-                }
-            }
-        }finally{inflater.end()}
+        NexusCanvasPngProof.decode(input,width,height,signal)
     }
     internal fun dependencies(array:JSONArray)=JSONArray().apply{
         for(i in 0 until array.length()){
@@ -170,7 +124,11 @@ internal object NexusCreativeMedia {
                     native.getString("revision")==saved.revision&&native.getString("executable")==saved.producer)
                 val w=native.getInt("width");val h=native.getInt("height")
                 DataInputStream(file.inputStream().buffered()).use{input->
-                    png(input,w,h){signal.throwIfCanceled()};require(input.read()==-1)
+                    val raw=NexusCanvasPngProof.decode(input,w,h){signal.throwIfCanceled()}
+                    require(input.read()==-1)
+                    if(native.has("progressivePng")){
+                        NexusCanvasPngProof.verify(native.getJSONObject("progressivePng"),w,h,raw,saved.sha,file.length())
+                    }
                 }
                 measured.put("width",w).put("height",h)
                 detail.put("knowledge",dependencies(native.getJSONArray("rules")))

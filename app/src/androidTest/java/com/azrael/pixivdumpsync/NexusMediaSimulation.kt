@@ -524,7 +524,7 @@ internal object NexusMediaSimulation{
             check(queue.pinDestination(job,"/X")=="/X")
             val md5=java.security.MessageDigest.getInstance("MD5").digest(bytes).joinToString(""){"%02x".format(it.toInt()and 255)}
             check(runCatching{queue.completed(job,NduRemoteReceipt("/Wrong/"+name,bytes.size.toLong(),123,"bad",System.currentTimeMillis()))}.isFailure)
-            queue.completed(job,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis()))
+            queue.completed(job,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis(),readbackSha256=first.sha256,readbackAt=System.currentTimeMillis()))
             check(queue.receiptForPublication(uri.toString(),a,"x",name)!=null)
             check(queue.receiptForPublication(uri.toString(),a,"kuroha",name)==null)
             check(queue.receiptForPublication(uri.toString(),b,"x",name)==null)
@@ -533,8 +533,8 @@ internal object NexusMediaSimulation{
                 arrayOf("x",name,uri.toString(),a,"/Other",java.util.UUID.randomUUID().toString()))
             check(queue.receiptForPublication(uri.toString(),a,"x",name)==null)
             val other=queue.nextBatchScoped(a,250,false).first{it.uri==uri.toString()&&it.destination=="/Other"}
-            check(runCatching{queue.completed(other,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis()))}.isFailure)
-            queue.completed(other,NduRemoteReceipt("/Other/"+name,bytes.size.toLong(),124,md5,System.currentTimeMillis()))
+            check(runCatching{queue.completed(other,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis(),readbackSha256=first.sha256,readbackAt=System.currentTimeMillis()))}.isFailure)
+            queue.completed(other,NduRemoteReceipt("/Other/"+name,bytes.size.toLong(),124,md5,System.currentTimeMillis(),readbackSha256=first.sha256,readbackAt=System.currentTimeMillis()))
             check(queue.receiptForPublication(uri.toString(),a,"x",name)!=null)
             AppDb(context).use{db->
                 try{
@@ -543,7 +543,7 @@ internal object NexusMediaSimulation{
                     db.setWorkState(id,"DONE",bookmarkedMarked=true)
                     val pixivA=queue.nextBatchScoped(a,250,false).first{it.uri==uri.toString()&&it.category=="kuroha"}
                     queue.pinDestination(pixivA,"/Art/Artworks")
-                    queue.completed(pixivA,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),125,md5,System.currentTimeMillis()))
+                    queue.completed(pixivA,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),125,md5,System.currentTimeMillis(),readbackSha256=first.sha256,readbackAt=System.currentTimeMillis()))
                     queue.enqueueScoped("kuroha",name,uri,b)
                     check(FileStore.workPublicationVerified(context,db,id,a))
                     check(!FileStore.workPublicationVerified(context,db,id,b))
@@ -556,7 +556,7 @@ internal object NexusMediaSimulation{
                     check(!FileStore.workPublicationVerified(context,db,id,b))
                     val pixivB=queue.nextBatchScoped(b,250,false).first{it.uri==uri.toString()&&it.category=="kuroha"}
                     queue.pinDestination(pixivB,"/Art/Artworks")
-                    queue.completed(pixivB,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),126,md5,System.currentTimeMillis()))
+                    queue.completed(pixivB,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),126,md5,System.currentTimeMillis(),readbackSha256=first.sha256,readbackAt=System.currentTimeMillis()))
                     check(FileStore.workPublicationVerified(context,db,id,b))
                     check(db.isWorkBookmarked(id)&&!db.isPageSaved(id,0)&&!db.isWorkDoneAndBookmarked(id))
                     db.upsertWork(id,"fixture-creator",name,"PUBLICATION_PENDING",2)

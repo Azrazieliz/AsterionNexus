@@ -767,3 +767,15 @@ unchanged producer and Knowledge, and compares all unselected UTF-8 ranges
 by bytes and per-section digests. The same split-by-section revision is
 available to the local owner from an exact retained Writing result. It does
 not transfer the previous draft's editorial acceptance or establish quality.
+
+For E05, `feedback.soundEdit: {"section":2,"policy":"replace-one-keep-score-clock/1"}`
+requests a single score-section correction. The owner can select two retained
+general arrangements from the same project, producer, Knowledge, tempo and
+bar layout. The chosen sections must have identical measured PCM counts;
+different rounded boundaries are not silently stretched. Nexus copies the
+selected donor interval, preserves the rest of the WAV and its clock, and
+checks both unchanged byte ranges and the replacement's PCM digest before
+disclosure. This is a hard splice. The owner should listen across the joins;
+neither musical blending nor quality acceptance is claimed. The ordinary
+Sound A/B comparison also exposes this private edit, without granting access
+to Control.
