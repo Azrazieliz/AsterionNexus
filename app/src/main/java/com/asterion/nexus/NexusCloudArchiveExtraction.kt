@@ -28,13 +28,19 @@ internal object NexusCloudArchiveExtraction {
     private data class Child(val folder:Folder,val directory:Boolean)
     private data class Page(val folder:Folder,val children:List<String>,val more:Boolean)
 
-    internal fun destination(c:Context):Destination?=runCatching{
-        val browser=NexusCloudPublication.publicationScope(c)
-        val cloud=FgTeraboxClient.accounts(c).singleOrNull{it.scope==browser}?:return@runCatching null
-        val upload=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}?:return@runCatching null
-        if(!NduSettings.stillAuthorized(c,upload))return@runCatching null
-        Destination(browser,upload.scope,cloud.label)
-    }.getOrNull()
+    /** A manual destination approval is independent of the global download
+     * account. Show only uniquely paired, still-authorized upload slots; the
+     * old global choice only determines the order of the explicit choices. */
+    internal fun destinations(c:Context):List<Destination> = runCatching{
+        val preferred=NexusCloudPublication.publicationScope(c)
+        val uploads=NduSettings.uploadAccounts(c).groupBy{it.browserScope}
+        FgTeraboxClient.accounts(c).groupBy{it.scope}.values.mapNotNull{accounts->
+            val browser=accounts.singleOrNull()?:return@mapNotNull null
+            val upload=uploads[browser.scope]?.singleOrNull()?:return@mapNotNull null
+            if(!NduSettings.stillAuthorized(c,upload))return@mapNotNull null
+            Destination(browser.scope,upload.scope,browser.label)
+        }.sortedWith(compareBy<Destination>{it.browser!=preferred}.thenBy{it.label}.thenBy{it.browser})
+    }.getOrDefault(emptyList())
     private fun checkpoint(c:Context,d:Destination,cloud:FgTeraboxClient,stop:AtomicBoolean){
         NexusArchiveSource.checkpoint(stop)
         val upload=NduSettings.uploadAccounts(c).singleOrNull{it.scope==d.upload&&it.browserScope==d.browser}

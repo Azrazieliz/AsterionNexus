@@ -40,10 +40,10 @@ private data class SavingWindow(
  * additional transfer queue or a second count of downloaded originals. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun NexusPublicationHistory(activity:Activity){
-    val filters=remember{linkedMapOf("ALL" to "All","ISSUES" to "Problems","PENDING" to "Pending",
+internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
+    val filters=remember{linkedMapOf("ALL" to "All","OPEN" to "Unfinished","ISSUES" to "Problems","PENDING" to "Pending",
         "VERIFY_PENDING" to "Checks","PAUSED" to "Paused","CANCELLED" to "Cancelled","VERIFIED" to "Receipts")}
-    var group by rememberSaveable{mutableStateOf("ALL")}
+    var group by rememberSaveable{mutableStateOf(if(openOnly)"OPEN" else "ALL")}
     var draft by rememberSaveable{mutableStateOf("")}
     var search by rememberSaveable{mutableStateOf("")}
     var anchor by rememberSaveable(group,search){mutableLongStateOf(0L)}

@@ -74,6 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
+import com.azrael.pixivdumpsync.NduCloudQueue
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -171,7 +172,8 @@ internal fun NexusLibraryHome(
         "Library:DeviceFolders" to "Device files and folders","Library:RetainedSearch" to "Search saved sources",
         "Core:AdvancedSearch" to "Advanced artwork search","Collections" to "Collections",
         "Review" to "Review","Activity" to "Automation",
-        "Transfers" to "Downloads",AcquisitionModule.Models.route to "Followed models",
+        "Transfers" to "Downloads","SavingHistory" to "TeraBox uploads",
+        AcquisitionModule.Models.route to "Followed models",
         "EpisodeAssembly" to "Episode assembly","Astra:Art" to "Art", "Astra:Sound" to "Sound",
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry","Astra:Executables" to "Executables")
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
@@ -256,6 +258,14 @@ internal fun NexusLibraryHome(
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){value=null;assemblyUnavailable=true}
     }
+    var publicationWork by remember(refresh,resumeEpoch,showAcquisition){mutableStateOf<NduCloudQueue.PublicationWork?>(null)}
+    var publicationFailed by remember(refresh,resumeEpoch,showAcquisition){mutableStateOf(false)}
+    fun savingHistory(openOnly:Boolean){
+        homeHandoff.cancel()
+        try{activity.startActivity(com.asterion.videoflow.MainActivity.savingHistory(activity,openOnly))}
+        catch(_:Exception){android.widget.Toast.makeText(activity,"Could not open TeraBox saving history.",
+            android.widget.Toast.LENGTH_SHORT).show()}
+    }
     var downloadActivityUnavailable by remember{mutableStateOf(false)}
     var downloadPartial by remember{mutableStateOf(false)}
     val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(
@@ -278,6 +288,15 @@ internal fun NexusLibraryHome(
             updates.trySend(Unit)
             while(true){
                 kotlinx.coroutines.withTimeoutOrNull(15000L){updates.receive()}
+                // Same foreground wake, independent ledger and error state.
+                // No provider lookup, restart, or claim that an upload is live.
+                try{
+                    publicationWork=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        NduCloudQueue(activity).use{it.publicationWork()}
+                    }
+                    publicationFailed=false
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){publicationWork=null;publicationFailed=true}
                 try{
                     val counts=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                         com.azrael.pixivdumpsync.UnifiedDownloadsUi.sourceLedgerForNexus(activity)
@@ -459,7 +478,7 @@ internal fun NexusLibraryHome(
                 }
             }
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Downloads activity",Modifier.weight(1f))
+                Text("Downloads and TeraBox saves",Modifier.weight(1f))
                 androidx.compose.material3.Switch(checked=showAcquisition,onCheckedChange={
                     showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
                 })
@@ -575,7 +594,9 @@ internal fun NexusLibraryHome(
             @Composable fun PinnedLinks(mod:Modifier){
                 LazyRow(mod,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     items(pinned,key={it}){route->
-                        TextButton(onClick={onRoute(route)}){Text(shortcutChoices.getValue(route))}
+                        TextButton(onClick={
+                            if(route=="SavingHistory")savingHistory(false) else onRoute(route)
+                        }){Text(shortcutChoices.getValue(route))}
                     }
                 }
             }
@@ -794,6 +815,29 @@ internal fun NexusLibraryHome(
                             "$paused paused or held".takeIf{paused>0}).joinToString(" · "),color=NexusVisual.muted,fontSize=12.sp)
                     }
                     Text("Open",color=NexusVisual.silver,fontSize=12.sp)
+                }
+            }
+        }
+        if(showAcquisition&&publicationFailed)item(key="uploads-unavailable"){
+            TextButton(onClick={savingHistory(false)}){Text("Upload status unavailable · open saving history")}
+        }
+        publicationWork?.takeIf{showAcquisition&&it.total>0L}?.let{work->
+            item(key="home-saving"){
+                Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="Review unfinished uploads"){
+                    savingHistory(true)
+                }.heightIn(min=56.dp).padding(horizontal=12.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    NexusActionMark("Cloud",NexusVisual.accent,24)
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)){
+                        Text("TeraBox uploads",fontWeight=FontWeight.Medium)
+                        Text(listOfNotNull(
+                            "${work.waiting} pending".takeIf{work.waiting>0L},
+                            "${work.checks} awaiting checks".takeIf{work.checks>0L},
+                            "${work.paused} paused".takeIf{work.paused>0L},
+                            "${work.problems} with issues".takeIf{work.problems>0L}
+                        ).joinToString(" · "),fontSize=12.sp,color=NexusVisual.muted)
+                    }
+                    Text("Review",color=NexusVisual.silver,fontSize=12.sp)
                 }
             }
         }

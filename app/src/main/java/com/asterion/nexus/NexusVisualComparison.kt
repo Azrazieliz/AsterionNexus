@@ -32,6 +32,7 @@ import com.ailm.android.runtime.NexusVisualCursor
 import com.ailm.android.runtime.NexusVisualItem
 import com.ailm.android.runtime.NexusVisualPage
 import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
@@ -70,24 +71,36 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     check(StandaloneRuntime.nexusRatingSource(item.id)==source)
     val uri=Uri.parse(source.uri)
     check(uri.scheme=="content")
-    when(uri.authority){
+    val selectedUri=when(uri.authority){
         context.packageName+".library" -> {
-            check(NexusLibraryProvider.selectedOriginal(context,uri).sha256==source.sha256)
+            check(source.account==null && NexusLibraryProvider.selectedOriginal(context,uri).sha256==source.sha256)
+            uri
         }
         FgTeraboxDocumentsProvider.AUTHORITY -> {
             val selected=FgTeraboxDocumentsProvider.scopedFile(uri)
             val account=checkNotNull(source.account)
             val id=checkNotNull(source.remoteId)
-            val checksum=checkNotNull(source.checksum)
+            val checksum=checkNotNull(source.checksum).lowercase(Locale.ROOT)
             check(account==selected.scope && source.path==selected.path && source.bytes==selected.size)
-            FgTeraboxClient.forScope(context,account).requireScope(account)
+            val client=FgTeraboxClient.forScope(context,account)
+            client.requireScope(account)
             check(StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(
                 item.id,source.uri,account,selected.path,id,selected.size,checksum))
-            if(open){
-                val remote=NexusCloudIdentity.selected(context,uri)
-                check(remote.account==account && remote.fsId==id && remote.bytes==selected.size &&
-                    remote.path==selected.path && checksum.equals(remote.md5,true))
-            }
+            // Catalog intake deliberately stores a stable path URI. Never
+            // let preview lookup or the deferred viewer pick a newer object
+            // there after this descriptor and score have been selected.
+            val key=NexusCloudPreviewKey.select(selected.path,FgTeraboxDocumentsProvider.revisionForUri(uri),
+                selected.size,selected.size,source.modified?:0L,id.toString())
+            val indexed=key.modified.takeIf{it>0L}?.let{FgCloudRevision.Selection(selected.path,id,key.size,it)}
+            val revision=if(open || indexed==null){
+                val bound=NexusViewerOriginalPin().bind(account,selected.path,selected.size,indexed,
+                    client.fileDetails(selected.path))
+                client.requireScope(account)
+                bound.requireRetained(account,selected.path,id,selected.size,checksum)
+                bound.revision
+            }else indexed
+            FgTeraboxDocumentsProvider.uriForAccountVersion(account,selected.path,revision.size,
+                revision.objectId.toString(),revision.modified)
         }
         else -> {
             check(source.account==null)
@@ -100,10 +113,11 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                     { NexusDeviceRevision.read(context,uri) }) { context.contentResolver.openInputStream(uri) }
                 check(source.sha256==digest && observed==NexusDeviceRevision.observe(context,uri))
             }
+            uri
         }
     }
     check(StandaloneRuntime.nexusRatingSource(item.id)==source)
-    return uri
+    return selectedUri
 }
 
 @Composable private fun VisualArt(item:NexusVisualItem,modifier:Modifier) {
@@ -114,7 +128,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
         try {
             val uri=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,false)}
             val thumbnail=NexusMediaPreviews.thumbnailOnly(app,uri)
-            if(thumbnail!=null)runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,false)}
+            if(thumbnail!=null)runInterruptible(Dispatchers.IO){check(uri==verifiedVisualUri(app,item,false))}
             value=thumbnail; unavailable=thumbnail==null
         }catch(e:CancellationException){throw e}
         catch(_:Exception){unavailable=true}

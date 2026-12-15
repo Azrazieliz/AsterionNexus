@@ -508,6 +508,41 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             finally{busy=false}
         }
     }
+    fun playCollectionVideo(item:CollectionMedia,rule:Pair<String,String>){
+        val id=selected?.id?:return
+        if(busy)return
+        val expectedCore=coreStamp;val expectedLocal=localStamp
+        val generation=viewGeneration
+        val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
+        fun current()=selected?.id==id&&generation==viewGeneration&&item in entries&&
+            expectedCore==coreStamp&&expectedLocal==localStamp
+        busy=true
+        scope.launch{
+            try{
+                val (video,token,partial)=runInterruptible(Dispatchers.IO){
+                    requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                    val uri=requireCurrentCollectionItem(ctx,item)
+                    val original=NexusFileOpen.PlaybackItem(uri,item.mime,item.title,uri.toString())
+                    var unavailable=false
+                    val snapshot=try{
+                        NexusRegistry(ctx).collectionVideoQueue(rule.first,rule.second,view,expectedLocal,original)
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(e:java.io.InterruptedIOException){throw e}
+                    catch(e:java.io.IOException){unavailable=true;null}
+                    requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                    check(requireCurrentCollectionItem(ctx,item)==uri)
+                    Triple(original,snapshot,unavailable)
+                }
+                if(!current())return@launch
+                if(partial)android.widget.Toast.makeText(ctx,
+                    "Playlist storage unavailable. Playing only this video.",android.widget.Toast.LENGTH_LONG).show()
+                if(token!=null)NexusFileOpen.openDeviceSnapshot(ctx as Activity,video,token,-1L)
+                else NexusFileOpen.openPlaybackQueue(ctx as Activity,listOf(video),0,-1L,null){current()}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){if(current())expireSelection()}
+            finally{busy=false}
+        }
+    }
     fun resumeVideo(item:CollectionMedia,record:NexusRegistry.Continuation){
         val id=selected?.id?:return
         if(busy)return
@@ -681,6 +716,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
                         val continuation=media.continuation
                         if(continuation!=null&&media.mime.startsWith("video/"))resumeVideo(media,continuation)
+                        else if(collectionRule!=null&&media.registryEntry!=null&&media.mime.startsWith("video/"))
+                            playCollectionVideo(media,collectionRule)
                         else withCurrent(media){uri->
                             if(continuation==null)onOpen(uri,media.mime,media.title,-1)
                             else NexusFileOpen.resumeReading(ctx as Activity,continuation)

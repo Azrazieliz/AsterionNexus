@@ -100,6 +100,7 @@ internal object AcquisitionRecoverySimulation {
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,sha)
         val scope=UUID.randomUUID().toString()
         NduCloudQueue(context).use{queue->
+            val previous=queue.publicationWork()
             queue.enqueueScoped("images","Sample.png",uri,scope,"/First",41L)
             queue.enqueueScoped("images","Sample.png",uri,scope,"/Second",42L)
             val batch=queue.nextBatchScoped(scope,10,true)
@@ -108,6 +109,7 @@ internal object AcquisitionRecoverySimulation {
             queue.failed(first,"Not ready")
             queue.failed(second,"Not ready")
             check(queue.publicationPage("ISSUES",null,"sample").rows.count{it.scope==scope}==2)
+            check(queue.publicationWork()==previous.copy(problems=previous.problems+2L))
             val failed=queue.publicationPage("PENDING",null).rows.single{it.folderId==41L}
             check(queue.command(failed,NduCloudQueue.PublicationAction.RETRY))
             check(queue.publicationPage("ISSUES",null).rows.single{it.scope==scope}.folderId==42L)
@@ -117,6 +119,7 @@ internal object AcquisitionRecoverySimulation {
             fun displayed()=checkNotNull(queue.publication(failed.ledgerId))
             val before=displayed()
             check(queue.command(before,NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.publicationWork()==previous.copy(paused=previous.paused+1L,problems=previous.problems+1L))
             check(queue.command(displayed(),NduCloudQueue.PublicationAction.RESUME))
             check(!queue.isRunnable(current)&&!queue.command(before,NduCloudQueue.PublicationAction.PAUSE))
             val now=System.currentTimeMillis()
@@ -156,6 +159,11 @@ internal object AcquisitionRecoverySimulation {
                     arrayOf("History-$i.png",uri.toString(),scope,"row-$i"))
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
+            // A completed copy and 530 later cancellations cannot mask or
+            // inflate the one unfinished save represented on Home.
+            check(queue.publicationWork().total==previous.total+1L)
+            check(queue.publicationPage("OPEN",null,"Sample.png").rows.single{it.scope==scope}.folderId==42L)
+            check(queue.publicationPage("OPEN",null,"History-").rows.none{it.scope==scope})
         }
         NduCloudQueue(context).use{queue->
             val retained=checkNotNull(queue.sweep(NduCloudQueue.RecoveryKind.STAGING,scope){error("Lost continuation")})

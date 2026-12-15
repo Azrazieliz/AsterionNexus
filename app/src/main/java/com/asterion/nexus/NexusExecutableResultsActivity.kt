@@ -384,6 +384,22 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                     file.mime,file.name+"."+file.file.substringAfterLast('.'))
                             }){Text("Export")}
                         }
+                        val uploadName=NexusGeneratedPublication.name(file)
+                        if(uploadName!=null)TextButton(enabled=!busy&&pending==null,onClick={
+                            busy=true
+                            scope.launch{
+                                try{
+                                    val uri=NexusIntegratedResults.uri(applicationContext,file)
+                                    withContext(Dispatchers.IO){
+                                        require(NexusIntegratedResults.resolve(applicationContext,uri).first==file)
+                                    }
+                                    NexusPhoneUploadActions.offerVerified(this@NexusExecutableResultsActivity,uri,
+                                        uploadName,file.mime,file.bytes,file.sha)
+                                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                                catch(_:Exception){message="The selected output changed or is no longer available. Refresh Results."}
+                                finally{busy=false}
+                            }
+                        }){Text("Upload this output to TeraBox")}
                     }
                     val further=next
                     if(tab!="Learning"&&further!=null)item(key="more-results"){

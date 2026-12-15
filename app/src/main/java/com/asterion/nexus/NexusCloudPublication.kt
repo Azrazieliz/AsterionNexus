@@ -210,6 +210,10 @@ object NexusCloudPublication {
                     it.publicationAllowed(key,scope)})return@withArtworkIntakeLock
             if(category=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{
                     it.publicationAllowed(key,scope,item.displayName)})return@withArtworkIntakeLock
+            if(category==NexusPhoneUpload.CATEGORY){
+                if(active())NexusPhoneUpload.handoff(context,registry,queue,account,item,checkNotNull(current))
+                return@withArtworkIntakeLock
+            }
             // Existing paused/cancelled jobs, including another account's
             // explicitly assigned derivative, must not be re-routed or reset.
             val assigned=when {
@@ -533,7 +537,7 @@ object NexusCloudPublication {
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local",
+        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,"nexus-extraction-folder","device-direct","torrent-local",
                 "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
@@ -559,6 +563,8 @@ object NexusCloudPublication {
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
+        // This intake must never follow an automatic category mapping.
+        if(item.sourceKind==NexusPhoneUpload.KIND)return@withArtworkIntakeLock false
         if(item.sourceKind=="nexus-extraction-folder"||
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false

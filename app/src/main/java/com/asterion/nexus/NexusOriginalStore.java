@@ -113,7 +113,95 @@ public final class NexusOriginalStore {
         return adoptPrivateEdition(privateRoot,staged,length,sha,stop);
     }
 
-    /** Both narrowly typed entry points above derive or validate their own
+    /** The worker's stable private directory is independent of the current
+     * attempt. Keep the v1 source/referer digest exactly as deployed. */
+    public static String directStageKey(String origin,String address,String referer) {
+        return sourceKey(String.join(":",sourceKey("nexus-direct-v1"),sourceKey("owner"),
+            sourceKey(origin),sourceKey(address),sourceKey(referer==null?"":referer)));
+    }
+
+    /** A complete transport receipt alone is not playable-media acceptance.
+     * Seal that additional decision, exact WorkManager root and destination
+     * before moving bytes. Neither the URL nor account is kept in the seal.
+     * The per-job staging lock is held until after the Registry commit. */
+    static final class DirectVideo {
+        final File staged;
+        final String name,mime,sha;
+        final long length;
+        private DirectVideo(File staged,String name,String mime,String sha,long length) {
+            this.staged=staged;this.name=name;this.mime=mime;this.sha=sha;this.length=length;
+        }
+    }
+
+    private static String directText(File file,long limit)throws IOException{
+        if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()<1||file.length()>limit)
+            throw new IOException("Direct intake evidence unavailable");
+        return new String(Files.readAllBytes(file.toPath()),java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
+    static DirectVideo directVideo(File noBackup,String request,String address,String destination,
+                                   long length,String sha)throws IOException{
+        String prefix="nexus-direct-job:";
+        if(request==null||address==null||!request.startsWith(prefix)||request.length()!=prefix.length()+37+address.length()
+            ||!request.endsWith("\n"+address)||
+            !request.substring(prefix.length(),prefix.length()+36).matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")||
+            (destination!=null&&!destination.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")))
+            throw new IOException("Invalid direct acquisition identity");
+        java.net.URI url=java.net.URI.create(address);
+        if(!"https".equals(url.getScheme())||url.getHost()==null||url.getUserInfo()!=null)
+            throw new IOException("Invalid direct acquisition source");
+        String path=url.getPath().replaceFirst("/$","");
+        String name=path.substring(path.lastIndexOf('/')+1);
+        String ext=name.substring(name.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT);
+        String mime=switch(ext){
+            case "mp4","m4v" -> "video/mp4";
+            case "webm" -> "video/webm";
+            case "ts" -> "video/mp2t";
+            case "mov" -> "video/quicktime";
+            case "mkv" -> "video/x-matroska";
+            default -> throw new IOException("Unsupported direct acquisition extension");
+        };
+        String key=directStageKey(request,address,null);
+        File area=new File(new File(noBackup.getCanonicalFile(),"direct-original-v1"),key);
+        File staged=new File(area,"selected-original."+ext);
+        if(!staged.getCanonicalFile().equals(staged.getAbsoluteFile())||Files.isSymbolicLink(staged.toPath()))
+            throw new IOException("Invalid direct candidate");
+        File ready=new File(area,"intake.ready");
+        boolean recover=sha==null&&length==0;
+        if(recover&&Files.notExists(ready.toPath(),LinkOption.NOFOLLOW_LINKS))return null;
+        if(!sourceKey(address).equals(directText(new File(area,"native_original."+ext+".origin"),64)))
+            throw new IOException("Direct source changed");
+        String receipt=directText(new File(area,staged.getName()+".receipt"),85);
+        if(!receipt.matches("[1-9][0-9]{0,18}[|][0-9a-f]{64}\n"))throw new IOException("Invalid direct receipt");
+        long count;
+        try{count=Long.parseLong(receipt.substring(0,receipt.indexOf('|')));}
+        catch(NumberFormatException e){throw new IOException("Invalid direct length",e);}
+        String digest=receipt.substring(receipt.indexOf('|')+1,receipt.length()-1);
+        String seal=sourceKey("direct-intake/1\n"+key+"\n"+(destination==null?"device":destination)+"\n"+receipt);
+        if(!recover){
+            if(count!=length||!digest.equals(sha)||!Files.isRegularFile(staged.toPath(),LinkOption.NOFOLLOW_LINKS)
+                    ||staged.length()!=length)throw new IOException("Selected video changed before intake");
+            if(Files.notExists(ready.toPath(),LinkOption.NOFOLLOW_LINKS)){
+                File temp=File.createTempFile("intake-",".new",area);
+                try{
+                    try(FileOutputStream output=new FileOutputStream(temp)){
+                        output.write(seal.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                        output.getFD().sync();
+                    }
+                    Files.move(temp.toPath(),ready.toPath(),StandardCopyOption.ATOMIC_MOVE);
+                }finally{Files.deleteIfExists(temp.toPath());}
+            }
+        }
+        if(!directText(ready,64).equals(seal))throw new IOException("Direct intake revision or destination changed");
+        return new DirectVideo(staged,name,mime,digest,count);
+    }
+
+    static VerifiedFile adoptDirect(File privateRoot,DirectVideo video,
+                                    java.util.function.BooleanSupplier stop)throws IOException {
+        return adoptPrivateEdition(privateRoot,video.staged,video.length,video.sha,stop);
+    }
+
+    /** The narrowly typed entry points above derive or validate their own
      * private path. Neither accepts an arbitrary original as a source. */
     private static VerifiedFile adoptPrivateEdition(File privateRoot,File staged,long length,String sha,
                                    java.util.function.BooleanSupplier stop) throws IOException {

@@ -69,16 +69,18 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     private val eligible="""FROM fusion_visual_search_index s
             JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
             JOIN images i ON i.image_id=s.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
               AND length(s.feature)=${FusionVisualLinearMath.FEATURE_WIDTH} AND length(s.source_hash)=64
-              AND length(s.encoder_hash)>0 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
+              AND length(s.encoder_hash)>0 AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
     fun store(imageId: Int, source: String, encoder: String, raw: FloatArray) {
         val feature = FusionVisualSimilarity.quantize(raw) ?: return
         // Fingerprint validation and insert occur in the same SQL statement.
         db.execSQL("""INSERT OR REPLACE INTO fusion_visual_search_index
             (image_id,source_hash,encoder_hash,feature,updated_ms)
-            SELECT image_id,sha256,?,?,? FROM fusion_image_fingerprints
-            WHERE image_id=? AND sha256=?""".trimIndent(),
+            SELECT f.image_id,f.sha256,?,?,? FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id
+            WHERE f.image_id=? AND f.sha256=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint}
+              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
             arrayOf(encoder, feature, System.currentTimeMillis(), imageId, source))
     }
 
@@ -99,8 +101,8 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
             LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
             JOIN images i ON i.image_id=c.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND f.source_size_bytes=i.size_bytes
-              AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
+              AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
               AND c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
             ORDER BY c.image_id LIMIT 2048""".trimIndent(),arrayOf(after.toString())).use { cur ->
             while(cur.moveToNext()) rows += Triple(cur.getInt(0),
@@ -147,6 +149,35 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         return Result(true,compared,window.rows())
     }
 
+    /** SQLite lower() is ASCII only. Scan bounded keyset chunks from the
+     * selected edge, folding actual eligible filenames before the page cut.
+     * No OFFSET, wildcard interpretation, or all-catalogue list. */
+    internal fun filenameIds(filename:String,edge:Int,backwards:Boolean,count:Int):List<Int>{
+        require(count in 1..101)
+        val needle=FusionSmartCollections.foldOption(filename)
+        val direction=if(backwards)"<" else ">"
+        val sort=if(backwards)"DESC" else "ASC"
+        val batch=if(needle.isEmpty())count else 256
+        val result=ArrayList<Int>(count)
+        var after=edge
+        while(result.size<count){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+            var seen=0
+            db.rawQuery("SELECT s.image_id,i.filename "+eligible+
+                " AND s.image_id $direction ? ORDER BY s.image_id $sort LIMIT ?",
+                arrayOf(after.toString(),batch.toString())).use{row->
+                while(result.size<count && row.moveToNext()){
+                    after=row.getInt(0)
+                    seen++
+                    if(needle.isEmpty() || FusionSmartCollections.foldOption(row.getString(1)).contains(needle))
+                        result.add(after)
+                }
+            }
+            if(seen<batch)break
+        }
+        return result
+    }
+
     fun page(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
              expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage {
         require(filename.length<=180 && (imageId==null || filename.isEmpty()))
@@ -185,13 +216,7 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             more=first+items.size<result.compared
         } else {
             val backwards=cursor?.reverse==true
-            val direction=if(backwards)"<" else ">"
-            val sort=if(backwards)"DESC" else "ASC"
-            val ids=db.rawQuery("SELECT s.image_id "+eligible+
-                " AND s.image_id $direction ? AND instr(lower(i.filename),lower(?))>0 ORDER BY s.image_id $sort LIMIT ?",
-                arrayOf((cursor?.id?:0).toString(),filename,(limit+1).toString())).use { c ->
-                buildList { while(c.moveToNext())add(c.getInt(0)) }
-            }
+            val ids=filenameIds(filename,cursor?.id?:0,backwards,limit+1)
             more=backwards||ids.size>limit
             items=ids.take(limit).let{if(backwards)it.reversed() else it}.map{item(it,null)}
         }

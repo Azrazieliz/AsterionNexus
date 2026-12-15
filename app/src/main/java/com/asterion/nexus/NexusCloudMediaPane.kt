@@ -222,6 +222,7 @@ internal fun NexusCloudMediaPane(
 ) {
     val context = LocalContext.current
     val activity = context as Activity
+    val uploadFromPhone=rememberPhoneUploadPicker(activity)
     val accounts = remember(context, previewEnabled) { FgTeraboxClient.accounts(context) }
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
@@ -904,6 +905,15 @@ internal fun NexusCloudMediaPane(
                                     folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
                                 })
                             }
+                            if(browse.available)DropdownMenuItem(text={Text("Upload from phone")},onClick={
+                                folderMenu=false
+                                if(path!="/"&&activeAccount.isNotBlank())uploadFromPhone(activeAccount,path,null)
+                                else NexusMixedStorageActions.chooseCloudFolder(activity){owner,target,id->uploadFromPhone(owner,target,id)}
+                            })
+                            DropdownMenuItem(text={Text("Upload history")},onClick={
+                                folderMenu=false
+                                activity.startActivity(com.asterion.videoflow.MainActivity.savingHistory(activity))
+                            })
                             if(path!="/"&&browse.available&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })

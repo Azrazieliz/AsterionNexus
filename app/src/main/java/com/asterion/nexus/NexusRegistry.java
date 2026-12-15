@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,23);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,24);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -108,7 +108,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=23||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=24||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -133,6 +133,9 @@ public final class NexusRegistry {
         }
         private void createGalleryRoutes(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL)");
+            // A manually selected destination has an ID before intake. Never
+            // promote a historical path-only route to a phone upload.
+            db.execSQL("CREATE TABLE IF NOT EXISTS phone_upload_folders(origin_key TEXT PRIMARY KEY REFERENCES gallery_routes(origin_key) ON DELETE CASCADE,browser_scope TEXT NOT NULL,folder_id INTEGER NOT NULL CHECK(folder_id>0))");
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_outbox_due ON gallery_route_outbox(queued_at,location_id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
@@ -502,9 +505,43 @@ public final class NexusRegistry {
         });
     }
 
+    /** Only the exact private job stage may enter this route. A null SHA
+     * asks whether playback acceptance was already sealed before a stop.
+     * The same atomic location and publication obligations as ordinary
+     * ingest apply, without duplicating a multi-gigabyte private video. */
+    public Item adoptDirect(String request,String address,String destination,long length,String sha,
+                            java.util.function.BooleanSupplier stopped)throws IOException{
+        if(stopped.getAsBoolean())throw new InterruptedIOException("Direct acquisition paused");
+        NexusOriginalStore.DirectVideo video=NexusOriginalStore.directVideo(
+            app.getNoBackupFilesDir(),request,address,destination,length,sha);
+        if(video==null)return null;
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            String kind=destination==null?"device-direct":"downloader-direct";
+            String account=destination==null?"device":destination;
+            Item current=findSourceIdentity(kind,account,request);
+            if(current!=null&&(!current.sha256.equals(video.sha)||current.length!=video.length))
+                throw new IOException("Direct intake revision changed");
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptDirect(privateRoot,video,stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Direct acquisition paused");
+            // Only a sealed recovery with the candidate consumed by the
+            // atomic move can claim an interrupted installation. A normal
+            // equal-SHA hit leaves its candidate intact.
+            boolean recoveredMove=sha==null&&!bytes.created&&java.nio.file.Files.notExists(
+                video.staged.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
+            return registerVerified(bytes,video.name,video.mime,kind,account,
+                NexusOriginalStore.sourceKey(request),destination!=null,null,null,null,recoveredMove);
+        });
+    }
+
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
                          Item translationSource,String revision) throws IOException {
+        return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,translationSource,revision,false);
+    }
+
+    private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
+                         String kind,String account,String origin,boolean staging,String intake,
+                         Item translationSource,String revision,boolean movedDirect) throws IOException {
         long now=System.currentTimeMillis();
         Database helper=new Database(app);
         try {
@@ -519,8 +556,9 @@ public final class NexusRegistry {
                 // An interrupted private move may have installed the bytes
                 // immediately before process death, with no row yet. Never
                 // convert a pre-existing independently retained local copy.
-                boolean recoveredNewComic=inserted!=-1 && kind.equals("downloader/comic-selection");
-                if(staging && (bytes.created||recoveredNewComic) && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
+                boolean recoveredNewAcquisition=inserted!=-1 &&
+                    (kind.equals("downloader/comic-selection")||movedDirect&&kind.equals("downloader-direct"));
+                if(staging && (bytes.created||recoveredNewAcquisition) && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
                     db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
                 }else if(!staging){
                     db.delete("publication_staging","sha256=?",new String[]{bytes.sha256});
@@ -869,6 +907,41 @@ public final class NexusRegistry {
             if(result==null)throw new IllegalStateException("Gallery route was not retained");
             return result;
         }finally{helper.close();}
+    }
+    /** Pin the reviewed folder in the same store as the immutable route.
+     * Without a verified location this record has no worker or upload rights.
+     * registerVerified installs the matching recovery hold in its own transaction. */
+    void reservePhoneUpload(String source,String browser,String upload,String path,long folder){
+        if(!browser.matches("[0-9a-f-]{36}")||!upload.matches("[0-9a-f-]{36}")||folder<=0||
+            !path.startsWith("/")||path.length()<2||!source.startsWith("phone-upload/v1\n"))
+            throw new IllegalArgumentException("Invalid phone upload destination");
+        String key=NexusOriginalStore.sourceKey(source);
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                db.execSQL("INSERT OR IGNORE INTO gallery_routes(origin_key,category,account_scope,destination) VALUES(?,'phone-upload',?,?)",
+                    new Object[]{key,upload,path});
+                db.execSQL("INSERT OR IGNORE INTO phone_upload_folders(origin_key,browser_scope,folder_id) VALUES(?,?,?)",
+                    new Object[]{key,browser,folder});
+                if(phoneUploadFolder(db,key,browser,upload,path)!=folder)throw new IllegalStateException("Reservation mismatch");
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    private static long phoneUploadFolder(SQLiteDatabase db,String key,String browser,String upload,String path){
+        try(Cursor c=db.rawQuery("SELECT f.folder_id FROM phone_upload_folders f JOIN gallery_routes r ON r.origin_key=f.origin_key "+
+            "WHERE r.origin_key=? AND f.browser_scope=? AND r.category='phone-upload' AND r.account_scope=? AND r.destination=?",
+            new String[]{key,browser,upload,path})){
+            if(!c.moveToFirst()||c.getLong(0)<=0)throw new IllegalStateException("Missing phone upload reservation");
+            return c.getLong(0);
+        }
+    }
+    long phoneUploadFolder(GalleryRoute route,String browser){
+        Database helper=new Database(app);
+        try{return phoneUploadFolder(helper.getReadableDatabase(),route.originKey,browser,route.accountScope,route.destination);}
+        finally{helper.close();}
     }
     public GalleryRoute galleryRouteForLocation(long id){
         Database helper=new Database(app);
@@ -1595,9 +1668,6 @@ public final class NexusRegistry {
         row.put("selected_location",exact.locationId);
         row.put("local_pin",NexusLibraryProvider.retainedPin(app,source)?1:0);
     }
-    public void notePlaybackProgress(String sha,long position,long duration){
-        notePlaybackProgress(sha,position,duration,null);
-    }
     public void notePlaybackProgress(String sha,long position,long duration,Uri source){
         requireRatingIdentity(sha);
         if(duration<=0||position<0||position>=duration)throw new IllegalArgumentException("Invalid playback progress");
@@ -1609,6 +1679,9 @@ public final class NexusRegistry {
             committed=helper.getWritableDatabase().insertWithOnConflict("playback_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(true);
+    }
+    public void notePlaybackProgress(String sha,long position,long duration){
+        notePlaybackProgress(sha,position,duration,null);
     }
     // Cross-process invalidation only: never put a URI, title, account or progress value
     // on the notification. Home always re-reads current, authorized registry rows.
@@ -1968,9 +2041,6 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }finally{helper.close();}
     }
-    public void noteReadingProgress(String sha,int position,int total){
-        noteReadingProgress(sha,position,total,null);
-    }
     public void noteReadingProgress(String sha,int position,int total,Uri source){
         requireRatingIdentity(sha);
         if(position<0||total<1||position>=total)throw new IllegalArgumentException("Invalid reading progress");
@@ -1983,6 +2053,9 @@ public final class NexusRegistry {
             committed=helper.getWritableDatabase().insertWithOnConflict("reading_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(false);
+    }
+    public void noteReadingProgress(String sha,int position,int total){
+        noteReadingProgress(sha,position,total,null);
     }
     public int readingPosition(String sha){
         requireRatingIdentity(sha);
@@ -2044,7 +2117,8 @@ public final class NexusRegistry {
             if(videosOnly)filter="("+filter+") AND o.mime LIKE 'video/%'";
             com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
             String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
-                (manual?"cm.added_at":"0")+" AS membership_added_at,"+(manual?"cm.selected_location":"NULL")+" AS selected_location FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                (manual?"cm.added_at":"0")+" AS membership_added_at,"+(manual?"cm.selected_location":"NULL")+" AS selected_location"+
+                (videosOnly?","+NexusCollectionAlias.retainedPin()+" AS retained_pin":"")+" FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
                 (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":history)+"WHERE ("+filter+") AND "+
                 (history.isEmpty()?NexusCollectionAlias.eligible(scopes,metadata,args,manual):NexusCollectionAlias.history(scopes,metadata,args));
             from=" FROM ("+population+") i WHERE 1=1";
@@ -2153,6 +2227,53 @@ public final class NexusRegistry {
                 throw new IllegalStateException("Collection changed during query; refresh the view");
         }finally{helper.close();}
         return rows;
+    }
+    /** Stream just the authorized, filtered videos into the player's normal
+     * private snapshot, including entries outside the current pager window.
+     * The selected row must resolve to the same URI, title, type and digest.
+     * Never put the playlist in an Activity extra or fetch any media bytes. */
+    String collectionVideoQueue(String kind,String value,com.ailm.android.runtime.FusionCollectionOrder.View view,
+                                String expected,NexusFileOpen.PlaybackItem selected) throws Exception {
+        if(kind.startsWith("continue_")||!selected.mime().startsWith("video/"))
+            throw new IllegalArgumentException("Expected a collection video");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            List<String> scopes=connectedHistoryScopes();
+            String before=NexusCollectionRevision.stamp(db);
+            if(!(before+":"+String.join(",",scopes)).equals(expected))
+                throw new IllegalStateException("Collection changed before playback.");
+            CollectionPopulation plan=new CollectionPopulation(kind,value,view,true,scopes);
+            String order=plan.membershipOrder?"i.membership_added_at ASC,i.sha256 ASC":
+                com.ailm.android.runtime.FusionCollectionOrder.orderBy(view);
+            String token;
+            try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.retained_pin"+
+                    plan.from+" ORDER BY "+order,plan.args.toArray(new String[0]))){
+                int count=c.getCount();
+                List<NexusFileOpen.PlaybackItem> queue=new AbstractList<>(){
+                    @Override public int size(){return count;}
+                    @Override public NexusFileOpen.PlaybackItem get(int index){
+                        if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                        if(!c.moveToPosition(index))throw new IllegalStateException("Collection video changed.");
+                        Uri uri=NexusLibraryProvider.uriForCollection(app,c.getString(1),c.getLong(0),c.getInt(4)==1);
+                        return new NexusFileOpen.PlaybackItem(uri,c.getString(3),c.getString(2),uri.toString());
+                    }
+                };
+                int index=-1;
+                String id=selected.uri().getQueryParameter("location");
+                while(c.moveToNext()){
+                    if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                    if(c.getString(0).equals(id)){index=c.getPosition();break;}
+                }
+                if(index<0||!selected.equals(queue.get(index)))
+                    throw new IllegalStateException("Selected collection video changed.");
+                token=count==1?null:NexusPlaybackQueueStore.writeSnapshot(app,queue,index,null);
+            }
+            if(!before.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
+                throw new IllegalStateException("Collection changed while preparing playback.");
+            return token;
+        }finally{helper.close();}
     }
     public static final class BookSeedPage {
         public final List<Item> items;

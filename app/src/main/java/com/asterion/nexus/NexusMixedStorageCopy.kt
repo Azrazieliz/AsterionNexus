@@ -442,35 +442,59 @@ internal object NexusMixedStorageActions {
     }
     fun chooseCloud(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
-        val allowed=NduSettings.uploadAccounts(a).map{it.browserScope}.toSet()
-        val accounts=FgTeraboxClient.accounts(a).filter{it.scope in allowed}
-        if(accounts.isEmpty()){AlertDialog.Builder(a).setMessage("Connect an upload-authorized TeraBox account.").setPositiveButton("Close",null).show();return}
-        AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{it.label}.toTypedArray()){_,i->
-            cloudBrowse(a,tree,parent,picks,accounts[i].scope,listOf("/" to 0L),changed)
-        }.setNegativeButton("Cancel",null).show()
+        chooseCloudFolder(a,includeRoot=true){scope,folder,id->
+            AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
+            .setMessage("Destination: $folder\nDevice originals remain intact; no existing cloud file is overwritten.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
+                task(a,"Copy to cloud",{stop->
+                    val results=ArrayList<JSONObject>()
+                    for(pick in picks){if(stop.get())break
+                        val j=NexusMixedStorageCopy.fromDevice(a.applicationContext,tree,parent,pick,scope,folder,id,stop);results.add(j)
+                        if(j.getString("state")!="COMPLETED")break}
+                    results
+                },{finish(a,it,picks.size,changed)},changed)
+            }.show()
+        }
     }
-    private fun cloudBrowse(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,scope:String,
-                            path:List<Pair<String,Long>>,changed:()->Unit){
+    /** The same account-scoped picker serves cross-storage copies and
+     * deliberate uploads. Outbox publication requires a positive folder ID. */
+    fun chooseCloudFolder(a:Activity,includeRoot:Boolean=false,chosen:(String,String,Long)->Unit){
+        task(a,"Choose a TeraBox account",{stop->
+            val allowed=NduSettings.uploadAccounts(a).map{it.browserScope}.toSet()
+            FgTeraboxClient.accounts(a).filter{it.scope in allowed&&!stop.get()}
+        },{accounts->
+            if(accounts.isEmpty())AlertDialog.Builder(a).setMessage("Connect an upload-authorized TeraBox account.").setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{it.label}.toTypedArray()){_,i->
+                cloudBrowse(a,accounts[i].scope,listOf("/" to 0L),includeRoot,chosen)
+            }.setNegativeButton("Cancel",null).show()
+        })
+    }
+    private fun cloudBrowse(a:Activity,scope:String,path:List<Pair<String,Long>>,
+                            includeRoot:Boolean,chosen:(String,String,Long)->Unit){
         val (folder,id)=path.last()
         task(a,"Choose cloud folder",{stop->
             val client=FgTeraboxClient.forScope(a,scope)
             NexusCloudTreeOrganization.list(client,scope,folder,id,stop).filter{it.folder}
         },{folders->
-            val labels=listOf("Copy here")+(if(path.size>1)listOf("Parent folder")else emptyList())+folders.map{it.path.substringAfterLast('/')}
-            AlertDialog.Builder(a).setTitle(if(folder=="/")"Account folders" else folder.substringAfterLast('/')).setItems(labels.toTypedArray()){_,i->
-                if(i==0)AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
-                    .setMessage("Destination: $folder\nDevice originals remain intact; no existing cloud file is overwritten.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
-                        task(a,"Copy to cloud",{stop->
-                            val results=ArrayList<JSONObject>()
-                            for(pick in picks){if(stop.get())break
-                                val j=NexusMixedStorageCopy.fromDevice(a.applicationContext,tree,parent,pick,scope,folder,id,stop);results.add(j)
-                                if(j.getString("state")!="COMPLETED")break}
-                            results
-                        },{finish(a,it,picks.size,changed)},changed)
-                    }.show()
-                else if(path.size>1&&i==1)cloudBrowse(a,tree,parent,picks,scope,path.dropLast(1),changed)
-                else{val next=folders[i-if(path.size>1)2 else 1];cloudBrowse(a,tree,parent,picks,scope,path+(next.path to next.id),changed)}
+            val select=includeRoot||id>0
+            val parent=path.size>1
+            val controls=buildList {
+                if(select)add(if(includeRoot)"Copy here" else "Use this folder")
+                if(parent)add("Parent folder")
+            }
+            val labels=controls+folders.map{it.path.substringAfterLast('/')}
+            if(labels.isEmpty()){
+                AlertDialog.Builder(a).setMessage("Create a folder in TeraBox first, then choose it as the destination.")
+                    .setPositiveButton("Close",null).show()
+            }else AlertDialog.Builder(a).setTitle(if(folder=="/")"Account folders" else folder.substringAfterLast('/')).setItems(labels.toTypedArray()){_,i->
+                when{
+                    select&&i==0->chosen(scope,folder,id)
+                    i<controls.size->cloudBrowse(a,scope,path.dropLast(1),includeRoot,chosen)
+                    else->{
+                        val next=folders[i-controls.size]
+                        cloudBrowse(a,scope,path+(next.path to next.id),includeRoot,chosen)
+                    }
+                }
             }.setNegativeButton("Cancel",null).show()
         })
     }

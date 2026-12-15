@@ -22,6 +22,7 @@ internal object NexusContinuationSimulation {
         override fun getApplicationContext():Context=this
         override fun getFilesDir():File=File(root,"files").apply{mkdirs()}
         override fun getCacheDir():File=File(root,"cache").apply{mkdirs()}
+        override fun getNoBackupFilesDir():File=File(root,"no-backup").apply{mkdirs()}
         override fun getDatabasePath(name:String):File=baseContext.getDatabasePath(prefix+name)
         override fun getSharedPreferences(name:String,mode:Int):SharedPreferences {
             preferences+=prefix+name
@@ -55,6 +56,7 @@ internal object NexusContinuationSimulation {
                 registry.ingest(it,"Selected alias.mp4","video/mp4","ci-continuation-fixture","fixture","alias",-1,null)
             }
             check(alternate.sha256==first.sha256&&alternate.locationId!=first.locationId)
+            com.asterion.nexus.NexusPlaybackQueueSimulation.collection(context,first,alternate,second)
             val firstUri=NexusLibraryProvider.uriForItem(context,alternate)
             val secondUri=NexusLibraryProvider.uriForItem(context,second)
             registry.notePlaybackProgress(first.sha256,100,2000,firstUri)

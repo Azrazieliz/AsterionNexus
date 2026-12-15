@@ -48,8 +48,7 @@ object NexusDirectAcquisition {
     }
 
     internal fun stageId(origin:String,url:String,referer:String?):String =
-        DirectRangeJournal.digest(listOf("nexus-direct-v1","owner",origin,url,referer.orEmpty())
-            .joinToString(":"){DirectRangeJournal.digest(it)})
+        com.asterion.nexus.NexusOriginalStore.directStageKey(origin,url,referer)
 
     private fun <T> withStage(context:Context,origin:String,url:String,referer:String?,
                               cancelled:()->Boolean,action:(File)->T):T{
@@ -67,9 +66,19 @@ object NexusDirectAcquisition {
         withStage(context,origin,url,null,{false}){stage->
             val media=stage.listFiles()?.singleOrNull{
                 it.name.startsWith("selected-original.") && !it.name.endsWith(".receipt")
-            }?:return@withStage
-            if(com.asterion.nexus.NexusOriginalStore.matches(media,item.length,item.sha256))
+            }
+            if(media!=null && com.asterion.nexus.NexusOriginalStore.matches(media,item.length,item.sha256))
                 stage.deleteRecursively()
+            else if(media==null && File(stage,"intake.ready").isFile){
+                // A verified private move consumes the video, not its proof.
+                // Never release a different partial or unrecognised file.
+                val files=stage.listFiles()?:return@withStage
+                val proof=files.singleOrNull{it.name.startsWith("selected-original.")&&it.name.endsWith(".receipt")}
+                if(proof!=null&&proof.length() in 67L..85L&&
+                    proof.readText(Charsets.US_ASCII)=="${item.length}|${item.sha256}\n"&&
+                    files.all{it==proof||it.name=="intake.ready"||it.name.endsWith(".origin")||
+                        it.name.endsWith(".part.ranges")})stage.deleteRecursively()
+            }
             Unit
         }
     }
@@ -111,7 +120,18 @@ object NexusDirectAcquisition {
         }?.length()?:0L
         val registry = NexusRegistry(context)
         registry.job(origin, "QUEUED", retained(), null)
-        try {
+        // Only WorkManager's immutable request has a recovery identity.
+        // Keep the existing stream path for non-job synchronous callers.
+        val job=referer==null&&origin.startsWith("nexus-direct-job:")
+        fun intake():NexusRegistry.Item {
+            if(job){
+                val prior=registry.adoptDirect(origin,url,destination,0L,null){cancelled()}
+                if(prior!=null){
+                    onBytesComplete()
+                    registry.job(origin,"BYTES_COMPLETE",prior.length,null)
+                    return prior
+                }
+            }
             registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
@@ -133,7 +153,8 @@ object NexusDirectAcquisition {
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct intake cancelled")
             registry.job(origin, "BYTES_COMPLETE", media.length(), null)
-            val result = media.inputStream().use { input ->
+            val result=if(job)checkNotNull(registry.adoptDirect(origin,url,destination,media.length(),sha){cancelled()})
+            else media.inputStream().use { input ->
                 val title=URI(url).path.substringAfterLast('/').ifBlank { media.name }
                 val mime="video/" + when(media.extension.lowercase()) {
                         "mp4", "m4v" -> "mp4"
@@ -145,7 +166,12 @@ object NexusDirectAcquisition {
                 if(destination==null)registry.ingest(input,title,mime,"device-direct","device",origin,media.length(),sha)
                 else registry.ingestForPublication(input,title,mime,"downloader-direct",destination,origin,media.length(),sha)
             }
-            check(result.sha256==sha && registry.verifyOriginal(result)){"Registry readback failed"}
+            check(result.sha256==sha){"Registry identity changed"}
+            return result
+        }
+        try {
+            val result=intake()
+            check(registry.verifyOriginal(result)){"Registry readback failed"}
             registry.job(origin, "VERIFIED", result.length, null)
             if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             registry.job(origin, "INDEXED", result.length, null)

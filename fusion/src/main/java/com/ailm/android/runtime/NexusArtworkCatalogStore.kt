@@ -34,6 +34,14 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
 
     companion object {
         private const val AUTHORITY = "com.asterion.nexus.terabox.documents"
+        /** The visual viewer needs an exact remote binding before either
+         * preview or open. Legacy unbound cloud rows cannot occupy top-k
+         * positions or contribute to a compatible-image count. */
+        internal const val VISUAL_BINDING = """
+            (i.uri NOT LIKE 'content://$AUTHORITY/%' OR EXISTS (
+              SELECT 1 FROM nexus_artwork_catalog_bindings vb WHERE vb.image_id=i.image_id
+              AND vb.remote_id>0 AND length(vb.checksum)=32 AND lower(vb.checksum) NOT GLOB '*[^a-f0-9]*'))
+        """
         private val accountPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
         internal fun createSchema(db: SQLiteDatabase) {

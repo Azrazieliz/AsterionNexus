@@ -1,0 +1,175 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.asterion.videoflow.MainActivity
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduTeraboxClient
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+private class PhoneDocuments:ActivityResultContracts.OpenMultipleDocuments(){
+    override fun createIntent(context:Context,input:Array<String>):Intent=
+        super.createIntent(context,input).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+}
+
+/** The destination is captured before leaving for DocumentsUI. A restored
+ * picker result must not inherit whichever folder happens to be open. */
+@Composable
+internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
+    var browser by rememberSaveable{mutableStateOf("")}
+    var label by rememberSaveable{mutableStateOf("")}
+    var upload by rememberSaveable{mutableStateOf("")}
+    var path by rememberSaveable{mutableStateOf("")}
+    var id by rememberSaveable{mutableLongStateOf(0L)}
+    val launcher=rememberLauncherForActivityResult(PhoneDocuments()){selection->
+        val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id)
+        browser="";label="";upload="";path="";id=0L
+        if(selection.isNotEmpty()){
+            if(folder.id>0)NexusPhoneUploadActions.selected(a,folder,selection.distinct())
+            else NexusPhoneUploadActions.notice(a,"Reopen the destination and select the files again.")
+        }
+    }
+    return {owner,target,expected->
+        if(id<=0L)NexusPhoneUploadActions.destination(a,owner,target,expected){folder->
+            browser=folder.browser;label=folder.label;upload=folder.upload;path=folder.path;id=folder.id
+            try{launcher.launch(arrayOf("*/*"))}
+            catch(_:Exception){id=0L;NexusPhoneUploadActions.notice(a,"The system file picker is unavailable.")}
+        }
+    }
+}
+
+internal object NexusPhoneUploadActions {
+    private val worker=Executors.newSingleThreadExecutor()
+    private fun active(a:Activity)=!a.isFinishing&&!a.isDestroyed
+    fun notice(a:Activity,reason:String){
+        if(active(a))AlertDialog.Builder(a).setTitle("TeraBox upload").setMessage(reason)
+            .setPositiveButton("Close",null).show()
+    }
+
+    private fun <T> task(a:Activity,title:String,message:String,problem:String,
+                         action:(()->Boolean,(String)->Unit)->T,success:(T)->Unit){
+        val stop=AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(a).setTitle(title).setMessage(message).setCancelable(false)
+            .setNegativeButton("Stop",null).show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
+            stop.set(true);it.isEnabled=false;dialog.setMessage("Stopping preparation. Any already queued uploads remain in Upload history.")
+        }
+        worker.execute{
+            fun stopped()=stop.get()||!active(a)
+            val result=runCatching{action(::stopped){text->
+                a.runOnUiThread{if(dialog.isShowing&&!stopped())dialog.setMessage(text)}
+            }}
+            a.runOnUiThread{
+                if(!active(a))return@runOnUiThread
+                dialog.dismiss()
+                if(stop.get())notice(a,"Preparation stopped. Check Upload history for any requests already queued.")
+                else result.onSuccess(success).onFailure{
+                    notice(a,(it as? NexusPhoneUpload.Refused)?.reason?:problem)
+                }
+            }
+        }
+    }
+
+    fun destination(a:Activity,browser:String,path:String,expected:Long?,done:(NexusPhoneUpload.Folder)->Unit){
+        task(a,"Upload to TeraBox","Checking the selected account and folder…",
+            "The destination could not be verified. Reconnect this account or refresh the folder.",{_,_->
+            NexusPhoneUpload.folder(a.applicationContext,browser,path).also{check(expected==null||it.id==expected)}
+        },done)
+    }
+
+    fun selected(a:Activity,folder:NexusPhoneUpload.Folder,uris:List<Uri>){
+        task(a,"Review files","Checking selected phone files. Nothing has been sent.",
+            "Could not read the complete selection. Choose non-empty local documents and try again.",{stop,status->
+            val items=uris.mapIndexed{index,uri->
+                status("Checking file ${index+1} of ${uris.size} on this phone…")
+                NexusPhoneUpload.inspect(a.applicationContext,uri,stop)
+            }
+            NexusPhoneUpload.review(a.applicationContext,folder,items)
+        }){review(a,it)}
+    }
+
+    /** Caller passes an owned final publication, not an arbitrary content
+     * URI, a learning manifest or an unchecked file under its directory. */
+    fun offerVerified(activity:Activity,uri:Uri,name:String,mime:String,bytes:Long,sha256:String){
+        val a=activity
+        task(a,"Upload to TeraBox","Checking the finished output…",
+            "This output is unavailable or changed. Reopen the finished result.",{_,_->
+            val (saved,file)=NexusIntegratedResults.resolve(a.applicationContext,uri)
+            val ext=saved.file.substringAfterLast('.')
+            check(ext in setOf("png","apng","wav","glb","txt")&&saved.bytes==bytes&&saved.sha==sha256&&
+                saved.mime==mime&&name==saved.name+"."+ext)
+            if(runCatching{NduTeraboxClient.safeFileName(name)}.getOrNull()!=name||name.any(Char::isISOControl))
+                throw NexusPhoneUpload.Refused("This result name cannot be kept on TeraBox. Choose another filename when saving the result.")
+            NexusIntegratedResults.verify(file,saved)
+            NexusPhoneUpload.Original(uri,name,mime,bytes,sha256)
+        }){item->
+            NexusMixedStorageActions.chooseCloudFolder(a){browser,path,id->
+                destination(a,browser,path,id){folder->
+                    task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this output.",{_,_->
+                        NexusPhoneUpload.review(a.applicationContext,folder,listOf(item))
+                    }){review(a,it)}
+                }
+            }
+        }
+    }
+
+    private fun review(a:Activity,request:NexusPhoneUpload.Request){
+        val folder=request.folder
+        val files=request.originals
+        val total=NexusDownloadMeter.size(files.sumOf{it.bytes})
+        val detail=buildString{
+            append(folder.label).append(" · ").append(folder.path).append("\n\n")
+            for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
+            append("\nNexus checks a private copy of each file before sending it. The original stays in place. ")
+            append("No overwrites, automatic folder changes or new sync rules. Saved means the remote bytes were verified.")
+        }
+        AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)
+            .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request)}.show()
+    }
+
+    internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
+        row.state=="CANCELLED"->"Previously cancelled · not restarted"
+        row.state=="PAUSED"->"Paused · resume in Upload history"
+        row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
+        row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"
+        row.state=="PENDING"->"In upload queue"
+        else->"Review in Upload history"
+    }
+
+    private fun enqueue(a:Activity,request:NexusPhoneUpload.Request){
+        task(a,"Preparing uploads","Keeping your originals in place…",
+            "Preparation stopped. Check Upload history before retrying.",{stop,status->
+            val items=request.originals
+            buildList{
+                for((index,item) in items.withIndex()){
+                    if(stop())break
+                    try{
+                        val result=NexusPhoneUpload.prepare(a.applicationContext,request.folder,item,stop){bytes->
+                            status("Preparing ${index+1} of ${items.size} · ${item.name}\n"+
+                                NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
+                        }
+                        add(item.name+"\n"+summary(result))
+                    }catch(e:Exception){
+                        add(item.name+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
+                            "Could not confirm admission. Check Upload history before retrying."))
+                        if(stop())break
+                    }
+                }
+            }
+        }){results->
+            AlertDialog.Builder(a).setTitle("Upload requests")
+                .setMessage(request.folder.label+" · "+request.folder.path+"\n\n"+results.joinToString("\n\n"))
+                .setNegativeButton("Close",null).setPositiveButton("Upload history"){_,_->
+                    a.startActivity(MainActivity.savingHistory(a))
+                }.show()
+        }
+    }
+}

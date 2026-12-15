@@ -126,7 +126,13 @@ class NduCloudQueue(context: Context) :
     }
     @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null,pinnedFolderId:Long?=null) {
         require(category in setOf("kuroha","kyora","x","comics","videos",
-            "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
+            "books","games","assets","koikatsu","images","torrents","creators","audio","originals","phone-upload"))
+        if(category=="phone-upload"){
+            require(scope.isNotBlank()&&pinnedDestination!=null&&pinnedFolderId!=null&&pinnedFolderId>0&&
+                pinnedDestination==NduSettings.validateDirectory(pinnedDestination)&&NduTeraboxClient.safeFileName(name)==name)
+            val sha=requireNotNull(uri.lastPathSegment)
+            require(sha.matches(Regex("[0-9a-f]{64}"))&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,sha))
+        }
         NduTeraboxClient.safeFileName(name)
         require(uri.scheme=="content") { "Only locally owned files may be queued" }
         val destination=pinnedDestination?.let(NduSettings::validateDirectory)
@@ -455,16 +461,36 @@ class NduCloudQueue(context: Context) :
     fun nexusPublications():List<NexusPublication> = publicationStates.flatMap{
         publicationRows(" AND state=?",listOf(it),false,100)
     }.distinctBy{it.ledgerId}
+    // Home and the full saving history must name the same set. A cancelled
+    // request isn't pending; a pending check isn't a second download. Never
+    // derive these numbers from a recent sample or decrypt account material.
+    private val openPublicationFilter=" AND state IN ('PENDING','VERIFY_PENDING','PAUSED')"
+    internal data class PublicationWork(val waiting:Long,val checks:Long,val paused:Long,val problems:Long){
+        val total get()=waiting+checks+paused+problems
+    }
+    internal fun publicationWork():PublicationWork{
+        return readableDatabase.rawQuery(
+            "SELECT count(CASE WHEN state='PENDING' AND last_error IS NULL THEN 1 END),"+
+            "count(CASE WHEN state='VERIFY_PENDING' AND last_error IS NULL THEN 1 END),"+
+            "count(CASE WHEN state='PAUSED' THEN 1 END),"+
+            "count(CASE WHEN state IN ('PENDING','VERIFY_PENDING') AND last_error IS NOT NULL THEN 1 END) "+
+            "FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+openPublicationFilter,
+            arrayOf(originalPrefix)).use{cursor->
+            check(cursor.moveToFirst())
+            PublicationWork(cursor.getLong(0),cursor.getLong(1),cursor.getLong(2),cursor.getLong(3))
+        }
+    }
     internal fun publicationPage(state:String?,edge:PublicationEdge?,name:String=""):PublicationPage{
-        require(state==null||state=="ISSUES"||state in publicationStates)
+        require(state==null||state=="ISSUES"||state=="OPEN"||state in publicationStates)
         val search=name.trim().takeIf{it.isNotEmpty()}
         // User text is literal. '%' and '_' in a filename are not SQL wildcards.
         val stateFilter=when(state){
             null->""
+            "OPEN"->openPublicationFilter
             "ISSUES"->" AND state IN ('PENDING','VERIFY_PENDING') AND last_error IS NOT NULL"
             else->" AND state=?"
         }+(if(search==null)"" else " AND instr(lower(name),lower(?))>0")
-        val args=listOfNotNull(state?.takeUnless{it=="ISSUES"},search)
+        val args=listOfNotNull(state?.takeIf{it in publicationStates},search)
         val newer=edge?.newer==true
         val comparison=if(edge==null)"" else if(newer)" AND ledger_id>?" else " AND ledger_id<?"
         val rows=publicationRows(stateFilter+comparison,args+listOfNotNull(edge?.id?.toString()),newer,48)
@@ -558,6 +584,15 @@ class NduCloudQueue(context: Context) :
             " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
             " AND NOT ("+invalidReceipt("")+") LIMIT 1",
             arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
+    }
+    /** A manual selection is never silently reported as a new transfer if
+     * an earlier request was paused, cancelled or verified. */
+    internal fun phonePublication(uri:String,scope:String,name:String,folder:Long):NexusPublication? {
+        require(folder>0)
+        val rows=publicationRows(" AND category='phone-upload' AND content_uri=? AND account_scope=? AND name=? AND destination_folder_id=?",
+            listOf(uri,scope,name,folder.toString()),false,2)
+        check(rows.size<=1)
+        return rows.singleOrNull()
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,

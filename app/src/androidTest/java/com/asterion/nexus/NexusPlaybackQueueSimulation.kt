@@ -9,6 +9,31 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Exercises the actual private queue store, not a second serialization implementation. */
 internal object NexusPlaybackQueueSimulation {
+    /** Called with an isolated registry, private queue cache and preferences. */
+    fun collection(context:android.content.Context,first:NexusRegistry.Item,alternate:NexusRegistry.Item,second:NexusRegistry.Item){
+        val registry=NexusRegistry(context)
+        val id="fixture-collection"
+        registry.addCollectionMember(id,alternate.sha256,alternate.locationId)
+        registry.addCollectionMember(id,second.sha256,second.locationId)
+        fun media(item:NexusRegistry.Item):NexusFileOpen.PlaybackItem{
+            val loc=NexusLibraryProvider.uriForItem(context,item)
+            return NexusFileOpen.PlaybackItem(loc,item.mime,item.displayName,loc.toString())
+        }
+        val view=com.ailm.android.runtime.FusionCollectionOrder.View("Name A–Z","",null,null)
+        val stamp=registry.collectionViewStamp()
+        val selected=media(alternate)
+        val token=checkNotNull(registry.collectionVideoQueue("manual",id,view,stamp,selected))
+        val playlist=checkNotNull(NexusPlaybackQueueStore.readByWitness(context,token,NexusQueueParcel.witness(selected)))
+        check(playlist.index()==1&&playlist.items()==listOf(media(second),selected))
+        val binding=NexusPlaybackHistory.Binding("local",alternate.sha256)
+        NexusPlaybackQueueStore.rememberHistory(context,token,1,selected,binding)
+        check(NexusPlaybackQueueStore.resume(context,selected,binding).snapshot()==playlist)
+        check(NexusPlaybackQueueStore.resume(context,media(first),binding).snapshot()==null)
+        registry.removeCollectionMember(id,second.sha256)
+        check(runCatching{registry.collectionVideoQueue("manual",id,view,stamp,selected)}.isFailure)
+        check(registry.collectionVideoQueue("manual",id,view,registry.collectionViewStamp(),selected)==null)
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
         val items=(0 until 121).map{index->
@@ -30,7 +55,7 @@ internal object NexusPlaybackQueueSimulation {
             check(NexusPlaybackQueueStore.read(context,"../invalid",items[index])==null){"Invalid snapshot token accepted"}
             status("Playback queue: 121 items restored with URI and identity binding")
         }finally{
-            File(context.cacheDir,"nexus-playback-queues/$token.json").delete()
+            File(context.noBackupFilesDir,"nexus-playback-queues/$token.json").delete()
         }
     }
 }

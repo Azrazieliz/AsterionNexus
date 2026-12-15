@@ -409,24 +409,25 @@ internal object NexusArchiveFolderExtraction {
 
     private fun chooseScoped(a:Activity,selection:NexusArchiveSource.Selection,member:MemberPin?){
         task(a,"Choose extraction location",{_,_->
-            NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
+            val cloud=NexusCloudArchiveExtraction.destinations(a)
+            val roots=NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
                 NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
-        }){roots->
-            val cloud=NexusCloudArchiveExtraction.destination(a)
-            val choices=mutableListOf<String>()
-            if(cloud!=null)choices.add("TeraBox · "+cloud.label)
-            choices.addAll(roots.map{it.second})
-            if(choices.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
+            cloud to roots
+        }){(cloud,roots)->
+            val options=mutableListOf<Pair<String,()->Unit>>()
+            for(slot in cloud){
+                val label=if(cloud.count{it.label==slot.label}>1)slot.label+" · "+slot.browser.takeLast(8) else slot.label
+                options.add(("TeraBox · "+label) to {NexusCloudArchiveExtraction.choose(a,selection,slot,member)})
+            }
+            for((tree,title) in roots){
+                options.add(title to {browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)})
+            }
+            if(options.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
                 .setMessage("Connect TeraBox publication or enable organization for an existing connected device folder in Library.")
                 .setPositiveButton("Close",null).show()
             else AlertDialog.Builder(a).setTitle(if(member==null)"Extract to connected folder" else "Extract just the selected file")
-                .setItems(choices.toTypedArray()){_,which->
-                    if(cloud!=null&&which==0)NexusCloudArchiveExtraction.choose(a,selection,cloud,member)
-                    else {
-                        val tree=roots[which-if(cloud!=null)1 else 0].first
-                        browse(a,selection,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)
-                    }
-                }.setNegativeButton("Cancel",null).show()
+                .setItems(options.map{it.first}.toTypedArray()){_,which->options[which].second()}
+                .setNegativeButton("Cancel",null).show()
         }
     }
 
