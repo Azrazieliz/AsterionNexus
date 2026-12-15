@@ -61,6 +61,32 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             return Result.failure(workDataOf("problem" to it))
         }
         if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
+        var observed:DirectTransferIndex.Seen?=null
+        var lastSaved:DirectTransferIndex.Seen?=null
+        var nextSave=0L
+        fun saveObservation(){
+            val current=observed?:return
+            if(current==lastSaved)return
+            // Observation is optional, not part of intake, resume or custody.
+            runCatching{
+                DirectTransferIndex(app).use{it.lastObservation(id,root,current)}
+                lastSaved=current
+            }
+        }
+        fun progress(received:Long,expected:Long?,receiving:Boolean,unit:String?=null){
+            val now=android.os.SystemClock.elapsedRealtime()
+            // A negative counter ends measurement. Keep the last reading
+            // of this original, but never carry it to another album page.
+            if(received>=0L||unit!=observed?.unit){
+                observed=DirectTransferIndex.Seen(received,expected?:-1L,unit)
+                if(now>=nextSave&&(received>0L||unit!=null)){
+                    nextSave=now+5_000L
+                    saveObservation()
+                }
+            }
+            setProgressAsync(transferProgress(received,expected,receiving,unit))
+            DownloadStateSignals.changed(app)
+        }
         return try{
             selected?.creator?.let{entry->
                 val accepted=CrossSourceDedup(app).use{it.acceptWorker(selected.address,root)}
@@ -86,9 +112,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 val saved=SelectedPageTransfer.acquire(app,selected,root,::cancelled){received,expected,unit->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
-                        setProgressAsync(transferProgress(received,expected,received>0&&received!=expected,unit))
+                        progress(received,expected,received>0&&received!=expected,unit)
                         last=now;previous=received
-                        DownloadStateSignals.changed(app)
                     }
                 }
                 if(selected.creator!=null)check(CrossSourceDedup(app).use{it.completeWorker(selected.address,root)})
@@ -121,8 +146,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 }
                 NexusDirectAcquisition.acquireRegistered(app,address,null,origin,::cancelled,{},false,route,
                     onBytesComplete={
-                        setProgressAsync(transferProgress(previous,total,false))
-                        DownloadStateSignals.changed(app)
+                        progress(previous,total,false)
                     },measured={received,expected->
                         val now=android.os.SystemClock.elapsedRealtime()
                         // Refresh also for unknown-length bodies, retries that
@@ -132,8 +156,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             lastAt=now
                             previous=received
                             total=expected
-                            setProgressAsync(transferProgress(received,expected,received>0&&received!=expected))
-                            DownloadStateSignals.changed(app)
+                            progress(received,expected,received>0&&received!=expected)
                         }
                     },destination=submitted.destination)
             }
@@ -166,6 +189,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val routeBlocked=selected!=null&&e.message.orEmpty().contains("VPN",true)
             Result.failure(workDataOf("problem" to safeFailure(e),"routeBlocked" to routeBlocked,
                 "retrySealedAddress" to sealed))
+        }finally{
+            saveObservation()
         }
     }
 
@@ -190,23 +215,35 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         internal fun safeFailure(e:Exception):String {
             // Fixed messages only; never interpolate publisher URLs or response text.
             val message=e.message.orEmpty()
+            val causes=generateSequence<Throwable>(e){it.cause}.take(8).toList()
+            val http=causes.filterIsInstance<com.azrael.galleryflow.HttpStatusException>().firstOrNull()?.code
+                ?:causes.firstNotNullOfOrNull{error->
+                    error.message?.takeIf{it.startsWith("Native media HTTP ")}?.removePrefix("Native media HTTP ")
+                        ?.substringBefore(';')?.toIntOrNull()
+                }
             return when {
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
                 e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
                 e is com.azrael.galleryflow.AdaptiveInspectionLimit->"This selection exceeds the inspection budget. Choose a narrower item."
                 message.contains("redirected away from the selected item",true)->"The publisher opened another item. Check the original link."
                 e is com.asterion.nexus.GalleryDestinationDeferred->"Check TeraBox access and the saved destination, then retry."
-                e is com.azrael.galleryflow.HttpStatusException&&e.code in setOf(401,403)->
+                http==401||http==403||e is com.azrael.galleryflow.InteractiveProviderRequiredException->
                     "Check this provider’s authorized account access, then retry."
-                e is com.azrael.galleryflow.HttpStatusException&&e.code==429->"The provider is rate limiting downloads. Retry later."
+                http==429->"The provider is rate limiting downloads. Retry later."
+                http==404||http==410->"The selected original is unavailable. Check its URL."
+                http!=null&&http in 500..599->"The provider is unavailable. Retry later."
                 message.contains("VPN",true)->"Choose an authorized Android VPN for this item, then retry."
+                causes.any{it is java.net.SocketTimeoutException||it is java.net.ConnectException||
+                    it is java.net.UnknownHostException||it is java.net.NoRouteToHostException}->
+                    "The provider could not be reached. Check the connection and retry."
+                causes.any{error->
+                    val reason=error.message.orEmpty()
+                    reason.contains("ENOSPC")||reason.contains("No space left on device",true)||
+                        reason.startsWith("Free storage before")||reason.startsWith("Not enough private storage")||
+                        reason.startsWith("Insufficient ")&&(reason.contains("storage")||reason.contains("working space"))
+                }->"Free space on this device, then retry the selected original."
                 message.contains("No verified originals",true)->"No complete original verified. Check the selected item and module."
                 message.contains("verification in its own browser",true)->"Verify your account in this provider’s own module."
-                message.startsWith("Native media HTTP 401") || message.startsWith("Native media HTTP 403")->
-                    "The provider requires access. Check authorization before retrying."
-                message.startsWith("Native media HTTP 429")->"The provider is rate limiting downloads. Retry later."
-                message.startsWith("Native media HTTP 404") || message.startsWith("Native media HTTP 410")->
-                    "The selected original is unavailable. Check its URL."
                 message.startsWith("No verified playable") || message.startsWith("Media URL returned")->
                     "The source did not return a verifiable video. Check the original link."
                 message.contains("range",true) || message.contains("revision",true)->

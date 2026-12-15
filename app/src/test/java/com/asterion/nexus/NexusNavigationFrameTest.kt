@@ -139,6 +139,16 @@ class NexusNavigationFrameTest {
         assertEquals(listOf(frames.last()), NexusNavigationFrame.decodeTrail(mixed))
     }
 
+    @Test fun registeredSortAndBoundsStayInDeviceHistoryOnly(){
+        val filter=NexusFolderMetadataFilter("１００%_a",0L,Long.MAX_VALUE)
+        val view=NexusRegisteredView("Largest first",filter)
+        val device=NexusNavigationFrame("Library:DeviceFolders","Asterion","notes",true,"primary",true,registered=view)
+        assertEquals(device,NexusNavigationFrame.decode(device.encode()))
+        assertEquals(NexusRegisteredView(),NexusNavigationFrame.decode(device.copy(section="Search").encode())?.registered)
+        assertEquals(NexusRegisteredView(),NexusRegisteredView.decode("""{"order":"Newest first","name":"wrong"}"""))
+        assertEquals(NexusRegisteredView(),NexusRegisteredView.decode("""{"order":"Relevance","name":"","min":42,"max":2}"""))
+    }
+
     @Test fun restoreLongFolderSearchHistoryOnlyFromItsExactPrivateSnapshot(){
         val frames=List(40){index->NexusNavigationFrame("Library","Images","🎞".repeat(4096),true,"account-$index",true)}
         val stored=NexusNavigationFrame.encodeTrail(frames)

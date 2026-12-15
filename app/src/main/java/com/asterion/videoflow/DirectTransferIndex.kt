@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * The only replay input stays in DirectTransferControl's sealed receipt.
  */
 internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
-    "nexus-direct-history.sqlite",null,2){
+    "nexus-direct-history.sqlite",null,3){
     private val app=context.applicationContext
     private val worker=NexusDirectAcquisitionWorker
     init{setWriteAheadLoggingEnabled(true)}
@@ -34,6 +34,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             uri TEXT, mime TEXT, bytes INTEGER NOT NULL DEFAULT -1, receiving INTEGER NOT NULL DEFAULT 0,
             expected INTEGER NOT NULL DEFAULT -1, percent INTEGER NOT NULL DEFAULT -1,
             publication INTEGER, selection_unit TEXT,
+            seen_bytes INTEGER NOT NULL DEFAULT -1, seen_total INTEGER NOT NULL DEFAULT -1, seen_unit TEXT,
             UNIQUE(root,listed))""")
         db.execSQL("CREATE INDEX direct_phase ON attempts(listed,phase,stamp DESC,root DESC)")
         db.execSQL("CREATE INDEX direct_order ON attempts(listed,stamp DESC,root DESC)")
@@ -47,26 +48,36 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             db.execSQL("ALTER TABLE attempts ADD COLUMN publication INTEGER")
             db.execSQL("ALTER TABLE attempts ADD COLUMN selection_unit TEXT")
         }
+        if(oldVersion<3){
+            db.execSQL("ALTER TABLE attempts ADD COLUMN seen_bytes INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE attempts ADD COLUMN seen_total INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE attempts ADD COLUMN seen_unit TEXT")
+        }
     }
 
+    /** A last observation, never a resumable extent, live rate or receipt.
+     * WorkManager clears progress on interruption even if no UI was open. */
+    internal data class Seen(val bytes:Long,val total:Long,val unit:String?)
     internal data class Record(
         val id:UUID,val root:UUID,val stamp:Long,val name:String,val phase:String,val finished:Boolean,
         val detail:String?,val blocked:Boolean,val retry:Boolean,val uri:String?,val mime:String?,
         val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean,val canPause:Boolean,
-        val publication:Boolean?=null,val unit:String?=null
+        val publication:Boolean?=null,val unit:String?=null,val seen:Seen?=null
     )
     data class Edge(val stamp:Long,val root:String,val newer:Boolean)
     data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?)
     private data class Ticket(val seq:Long,val job:UUID,val root:UUID,val stamp:Long,
                               val offered:Long,val rev:Long,val listed:Boolean)
     private val columns="""job,root,stamp,name,phase,finished,problem,blocked,retry,uri,mime,bytes,
-        expected,percent,receiving,publication,selection_unit"""
+        expected,percent,receiving,publication,selection_unit,seen_bytes,seen_total,seen_unit"""
     private fun row(c:Cursor)=Record(UUID.fromString(c.getString(0)),UUID.fromString(c.getString(1)),
         c.getLong(2),c.getString(3),c.getString(4),c.getInt(5)!=0,c.getString(6),c.getInt(7)!=0,
         c.getInt(8)!=0,c.getString(9),c.getString(10),c.getLong(11),c.getLong(12),
         c.getInt(13).takeIf{it in 0..100},c.getInt(14)!=0,
         c.getInt(5)==0&&DirectTransferControl.supportsPause(app,UUID.fromString(c.getString(0))),
-        if(c.isNull(15))null else c.getInt(15)==1,c.getString(16))
+        if(c.isNull(15))null else c.getInt(15)==1,c.getString(16),
+        if(c.getString(4) in listOf("HELD","PAUSED","FAILED","QUEUED")&&(c.getLong(17)>0L||!c.isNull(19)))
+            Seen(c.getLong(17),c.getLong(18),c.getString(19)) else null)
     private inline fun <R> write(block:(SQLiteDatabase)->R):R{
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -100,6 +111,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             put("listed",1);put("phase","DONE");put("finished",1)
             put("checked",System.currentTimeMillis());put("uri",uri);put("mime",item.mime)
             put("bytes",item.length);put("expected",item.length);put("percent",100)
+            put("publication",true)
             put("problem","Original verified in Library · TeraBox publication is tracked separately")
         }
         writableDatabase.insertWithOnConflict("attempts",null,values,SQLiteDatabase.CONFLICT_IGNORE)
@@ -113,6 +125,18 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     fun changed(job:UUID){
         writableDatabase.execSQL("UPDATE attempts SET checked=0,rev=rev+1 WHERE job=? AND finished=0",
             arrayOf(job.toString()))
+    }
+    /** No state transition, successor update or row creation. A late stop
+     * may land after Android has recorded a hold on this same attempt. */
+    fun lastObservation(job:UUID,root:UUID,seen:Seen){
+        if(DirectTransferControl.hidden(app,root))return
+        writableDatabase.update("attempts",ContentValues().apply{
+            put("seen_bytes",seen.bytes.takeIf{it>=0L}?:-1L)
+            put("seen_total",seen.total.takeIf{it>0L&&seen.bytes in 0L..it}?:-1L)
+            put("seen_unit",seen.unit?.take(48))
+        },"""job=? AND root=? AND phase<>'DONE' AND NOT EXISTS
+            (SELECT 1 FROM attempts WHERE root=? AND listed=0 AND job<>?)""",
+            arrayOf(job.toString(),root.toString(),root.toString(),job.toString()))
     }
     fun forget(root:UUID){
         writableDatabase.delete("attempts","root=?",arrayOf(root.toString()))
@@ -132,13 +156,18 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         val out=info.outputData
         val progress=info.progress
         val receipt=out.getString("retrySealedAddress")
-        val retry=info.state==WorkInfo.State.FAILED&&phase!="PAUSED"&&!receipt.isNullOrBlank()
+        val offered=info.state==WorkInfo.State.FAILED&&phase!="PAUSED"&&!receipt.isNullOrBlank()
+        val retry=offered&&(worker.LEGACY_TAG in info.tags||runCatching{
+            val retained=DirectTransferControl.read(app,info.id,worker.logicalId(info))
+            worker.retryable(info.state,receipt,retained)
+        }.getOrDefault(false))
         val active=phase=="ACTIVE"
         val bytes=if(active)progress.getLong("receivedBytes",-1L) else out.getLong("bytes",-1L)
         return ContentValues().apply{
             put("listed",1);put("phase",phase);put("finished",info.state.isFinished)
             put("checked",System.currentTimeMillis())
             put("problem",(if(phase=="DONE")out.getString("publication") else out.getString("problem"))?.take(300))
+            if(offered&&!retry)put("problem","Retry permission unavailable. Choose the exact original again.")
             put("blocked",out.getBoolean("routeBlocked",false));put("retry",retry)
             put("uri",out.getString("uri"));put("mime",out.getString("mime"))
             put("bytes",bytes);put("expected",if(active)progress.getLong("expectedBytes",-1L)else bytes)
@@ -183,7 +212,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         }
         if(retired!=null)DirectTransferControl.release(app,retired)
         if(state!=null&&info?.state?.isFinished==true&&state.getAsString("phase")!="PAUSED"&&
-            !state.getAsBoolean("retry")&&exact(t.job)?.finished==true){
+            info.outputData.getString("retrySealedAddress").isNullOrBlank()&&exact(t.job)?.finished==true){
             DirectTransferControl.release(app,t.job)
             if(info.state==WorkInfo.State.SUCCEEDED)
                 runCatching{com.azrael.galleryflow.SelectedPageTransfer.releaseSelection(app,t.root)}

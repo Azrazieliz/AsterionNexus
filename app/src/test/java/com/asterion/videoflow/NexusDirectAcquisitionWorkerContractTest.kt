@@ -50,6 +50,19 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.RUNNING,"opaque","opaque"))
         assertFalse(NexusDirectAcquisitionWorker.retryable(WorkInfo.State.SUCCEEDED,"opaque","opaque"))
     }
+    @Test fun providerAndLocalInterruptionsUseSeparatePrivateRemedies(){
+        val secret="https://publisher.example/secret?token=PRIVATE"
+        fun safe(e:Exception)=NexusDirectAcquisitionWorker.safeFailure(e)
+        val unavailable=safe(com.azrael.galleryflow.HttpStatusException(410,secret))
+        assertEquals(unavailable,safe(java.io.IOException("Native media HTTP 404")))
+        val later=safe(java.io.IOException("failed",com.azrael.galleryflow.HttpStatusException(503,secret)))
+        assertEquals(later,safe(java.io.IOException("Native media HTTP 500")))
+        val storage=safe(java.io.IOException("ENOSPC: $secret"))
+        val network=safe(java.io.IOException("failed",java.net.SocketTimeoutException(secret)))
+        val remedies=listOf(unavailable,later,storage,network)
+        assertEquals(4,remedies.toSet().size)
+        assertTrue(remedies.none{it.contains("PRIVATE")||it.contains("publisher.example")})
+    }
     @Test fun blockedAndTerminalAreNotActiveOrSaved() {
         assertEquals("QUEUED",NexusDirectAcquisitionWorker.state(WorkInfo.State.ENQUEUED))
         assertEquals("ACTIVE",NexusDirectAcquisitionWorker.state(WorkInfo.State.RUNNING))

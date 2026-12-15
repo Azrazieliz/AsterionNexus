@@ -1,10 +1,14 @@
 package com.asterion.nexus
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
 /** These are view constraints on observed metadata, never file effects. */
@@ -25,15 +29,33 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
     var name by rememberSaveable{mutableStateOf(current.name)}
     var minimum by rememberSaveable{mutableStateOf(current.minimum?.toString().orEmpty())}
     var maximum by rememberSaveable{mutableStateOf(current.maximum?.toString().orEmpty())}
-    val valid=(minimum.isBlank()||minimum.toLongOrNull()?.let{it>=0}==true)&&
+    // Reject invalid pastes without truncating the requested filename,
+    // splitting a surrogate pair or saving a document in a byte field.
+    var invalidName by rememberSaveable{mutableStateOf(false)}
+    var invalidMin by rememberSaveable{mutableStateOf(false)}
+    var invalidMax by rememberSaveable{mutableStateOf(false)}
+    val sizesValid=!invalidMin&&!invalidMax&&(minimum.isBlank()||minimum.toLongOrNull()?.let{it>=0}==true)&&
         (maximum.isBlank()||maximum.toLongOrNull()?.let{it>=0}==true)&&
         (minimum.isBlank()||maximum.isBlank()||minimum.toLongOrNull()?.let{lo->maximum.toLongOrNull()?.let{lo<=it}}==true)
+    val valid=!invalidName&&sizesValid
+    val numbers=KeyboardOptions(keyboardType=KeyboardType.Number)
     AlertDialog(onDismissRequest=onClose,title={Text(title)},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            OutlinedTextField(name,{name=it.take(256)},singleLine=true,label={Text("Filename contains")})
-            OutlinedTextField(minimum,{minimum=it},singleLine=true,label={Text("Minimum bytes")},isError=!valid)
-            OutlinedTextField(maximum,{maximum=it},singleLine=true,label={Text("Maximum bytes")},isError=!valid)
-            if(!valid)Text("Enter nonnegative whole sizes with minimum no larger than maximum.",color=MaterialTheme.colorScheme.error)
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            OutlinedTextField(name,{
+                invalidName=it.length>256||!NexusNavigationFrame.validQuery(it)
+                if(!invalidName)name=it
+            },singleLine=true,label={Text("Filename contains")},isError=invalidName)
+            if(invalidName)Text("Use a shorter, plain-text filename fragment. Nothing was truncated.",
+                color=MaterialTheme.colorScheme.error)
+            OutlinedTextField(minimum,{
+                invalidMin=it.length>19||!NexusNavigationFrame.validQuery(it)
+                if(!invalidMin)minimum=it
+            },singleLine=true,label={Text("Minimum bytes")},isError=!sizesValid,keyboardOptions=numbers)
+            OutlinedTextField(maximum,{
+                invalidMax=it.length>19||!NexusNavigationFrame.validQuery(it)
+                if(!invalidMax)maximum=it
+            },singleLine=true,label={Text("Maximum bytes")},isError=!sizesValid,keyboardOptions=numbers)
+            if(!sizesValid)Text("Enter nonnegative whole sizes with minimum no larger than maximum.",color=MaterialTheme.colorScheme.error)
         }
     },confirmButton={TextButton(enabled=valid,onClick={
         onApply(NexusFolderMetadataFilter(name,minimum.toLongOrNull(),maximum.toLongOrNull()));onClose()

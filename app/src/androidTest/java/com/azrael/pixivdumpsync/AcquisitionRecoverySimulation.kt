@@ -330,12 +330,16 @@ internal object AcquisitionRecoverySimulation {
             check(runCatching{index.offer(java.util.UUID.randomUUID(),root,9L,"Other",null)}.isFailure)
             val sql=index.writableDatabase
             sql.execSQL("UPDATE attempts SET listed=1,phase='ACTIVE',selection_unit='Page 2 of 7' WHERE job=?",arrayOf(root.toString()))
+            val sample=com.asterion.videoflow.DirectTransferIndex.Seen(40L,90L,"Page 2 of 7")
+            index.lastObservation(root,root,sample)
             val receiving=checkNotNull(index.exact(root))
-            check(receiving.publication==true&&receiving.unit=="Page 2 of 7")
+            check(receiving.publication==true&&receiving.unit=="Page 2 of 7"&&receiving.seen==null)
             sql.execSQL("UPDATE attempts SET finished=1,phase='FAILED',selection_unit=NULL WHERE job=?",arrayOf(root.toString()))
             val retry=java.util.UUID.randomUUID()
             index.offer(retry,root,9L,"Neutral",root)
+            index.lastObservation(root,root,sample.copy(bytes=85L))
             check(index.pending(root)&&index.exact(root)?.phase=="FAILED"&&index.exact(retry)==null)
+            check(index.exact(root)?.seen==sample)
             index.abandon(retry)
             check(!index.pending(root)&&index.exact(root)!=null)
             for(n in 1..80){
@@ -353,6 +357,8 @@ internal object AcquisitionRecoverySimulation {
             check(index.retainedPage(null,checkNotNull(third.before)).rows==second.rows)
             val failed=index.retainedPage("FAILED",null).rows.single()
             check(failed.root==root&&failed.publication==true&&failed.unit==null)
+            check(failed.seen==com.asterion.videoflow.DirectTransferIndex.Seen(40L,90L,"Page 2 of 7"))
+            check(!failed.receiving&&failed.received==-1L)
             check(index.retainedPage("DONE",null).rows.all{it.publication==null})
         }
     }
