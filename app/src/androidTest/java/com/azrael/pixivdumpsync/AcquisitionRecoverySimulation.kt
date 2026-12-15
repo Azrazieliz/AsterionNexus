@@ -53,8 +53,33 @@ internal object AcquisitionRecoverySimulation {
             creatorTransfers(context)
             attachmentClaims(context)
             selectedQueues(context)
+            episodeQueue(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun episodeQueue(context:IsolatedContext){
+        val watch="https://example.org/catalog"
+        SiteControls.recurring(context,watch,true,false)
+        com.asterion.videoflow.VideoDb(context).use{db->
+            val sql=db.writableDatabase
+            sql.execSQL("INSERT INTO watches(address,label,revision) VALUES(?,'Neutral',hex(randomblob(16)))",arrayOf(watch))
+            val watchId=android.database.DatabaseUtils.longForQuery(sql,"SELECT id FROM watches WHERE address=?",arrayOf(watch))
+            // Pre-index rows deliberately arrive in the wrong episode order.
+            for(n in listOf(7,3)){
+                sql.execSQL("""INSERT INTO videos(url,title,watch_id,request_origin,state,updated)
+                     VALUES(?,?,?,'test-watch','queued',?)""",
+                     arrayOf("$watch/$n.mp4","Neutral series S01E0$n",watchId,20L-n))
+            }
+            val first=checkNotNull(db.claimNext())
+            check(first.url=="$watch/3.mp4")
+            check(db.next()==null)
+            check(db.pause(first.id))
+            val second=checkNotNull(db.claimNext())
+            check(second.url=="$watch/7.mp4")
+            db.removeWatch(watchId)
+            check(!db.ownsClaim(second.id,second.lease))
+            check(db.next()==null)
+        }
     }
     private fun selectedQueues(context:IsolatedContext){
         val paused="https://example.org/gallery/first"

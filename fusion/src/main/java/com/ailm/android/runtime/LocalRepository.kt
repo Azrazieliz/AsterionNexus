@@ -6,7 +6,6 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import java.io.File
-import kotlin.random.Random
 
 class LocalRepository(
     private val database: LocalDatabase,
@@ -372,7 +371,7 @@ class LocalRepository(
 
     /** Both the page and its count must represent exactly the same authorized
      * selection, including native tag IDs and source-revision eligibility. */
-    private fun imageCriteria(options:LibraryQueryOptions):ImageCriteria{
+    private fun imageCriteria(options:LibraryQueryOptions,signal:android.os.CancellationSignal?):ImageCriteria{
         val whereClauses=mutableListOf(NexusArtworkCatalogStore.ELIGIBLE_SCOPE)
         val args = mutableListOf<String>()
 
@@ -425,7 +424,7 @@ class LocalRepository(
             repeat(8){args+=term}
         }
         FusionSubjectTraits.filter(options,current)?.let { filter ->
-            if (options.sameSubject && options.semanticAfterId==null) FusionSubjectTraits.refresh(database.writableDatabase)
+            if (options.sameSubject && options.semanticAfterId==null) FusionSubjectTraits.refresh(database.writableDatabase,signal)
             whereClauses += filter.sql
             args += filter.args
         }
@@ -461,7 +460,7 @@ class LocalRepository(
         return ImageCriteria(where,args,joinFts)
     }
 
-    fun artworkSearchCoverage(includeInactive:Boolean):Map<String,Int>{
+    fun artworkSearchCoverage(includeInactive:Boolean,signal:android.os.CancellationSignal?=null):Map<String,Int>{
         val scope=NexusArtworkCatalogStore.ELIGIBLE_SCOPE
         val eligible=if(includeInactive)"1" else "i.active=1"
         return database.readableDatabase.rawQuery(
@@ -470,7 +469,7 @@ class LocalRepository(
                     AND a.state!='failed' THEN 1 ELSE 0 END),0),
                     (SELECT COUNT(*) FROM nexus_artwork_catalog_accounts WHERE authorized=1 AND complete=0)
                 FROM images i LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
-                WHERE $eligible AND i.filename NOT LIKE '.%' AND $scope""".trimIndent(),null
+                WHERE $eligible AND i.filename NOT LIKE '.%' AND $scope""".trimIndent(),null,signal
         ).use{row->
             check(row.moveToFirst()){"Artwork index coverage unavailable"}
             mapOf("indexed" to row.getInt(0),"analysed" to row.getInt(1),"pending_accounts" to row.getInt(2))
@@ -499,11 +498,11 @@ class LocalRepository(
         return labels
     }
 
-    fun searchImages(options: LibraryQueryOptions): List<Map<String, Any>> {
+    fun searchImages(options: LibraryQueryOptions,signal:android.os.CancellationSignal?=null): List<Map<String, Any>> {
         val normalizedPage = if (options.page < 1) 1 else options.page
         val normalizedSize = if (options.pageSize < 0) 0 else options.pageSize
         val offset = (normalizedPage - 1L) * normalizedSize
-        val (where,args,joinFts)=imageCriteria(options)
+        val (where,args,joinFts)=imageCriteria(options,signal)
         val orderBy=FusionArtworkOrder.clause(options)
         val from=if(joinFts)"FROM images i JOIN image_fts ON image_fts.rowid=i.image_id" else "FROM images i"
 
@@ -527,15 +526,13 @@ class LocalRepository(
             args
         }
         val rows = mutableListOf<Map<String, Any>>()
-        database.readableDatabase.rawQuery(pagedSql, finalArgs.toTypedArray()).use { cursor ->
+        database.readableDatabase.rawQuery(pagedSql, finalArgs.toTypedArray(),signal).use { cursor ->
             while (cursor.moveToNext()) {
+                signal?.throwIfCanceled()
                 rows += cursorToImage(cursor)
             }
         }
 
-        if (options.sortBy.equals("random", ignoreCase = true) && rows.size > 1) {
-            rows.shuffle(Random(System.currentTimeMillis()))
-        }
         return rows
     }
 
@@ -1252,14 +1249,14 @@ class LocalRepository(
         }
     }
 
-    fun countImages(options: LibraryQueryOptions): Int {
-        val (where,args,joinFts)=imageCriteria(options)
+    fun countImages(options: LibraryQueryOptions,signal:android.os.CancellationSignal?=null): Int {
+        val (where,args,joinFts)=imageCriteria(options,signal)
         val from=if(joinFts)"FROM images i JOIN image_fts ON image_fts.rowid = i.image_id" else "FROM images i"
         val geometryFilter=options.minWidth!=null||options.minHeight!=null||
             options.orientation?.let{it.isNotBlank()&&!it.equals("any",true)}==true
         val extra=if(geometryFilter)FusionArtworkOrder.join else ""
         val sql = "SELECT COUNT(*) $from $extra $where"
-        database.readableDatabase.rawQuery(sql, args.toTypedArray()).use { cursor ->
+        database.readableDatabase.rawQuery(sql,args.toTypedArray(),signal).use { cursor ->
             if (!cursor.moveToFirst()) {
                 return 0
             }

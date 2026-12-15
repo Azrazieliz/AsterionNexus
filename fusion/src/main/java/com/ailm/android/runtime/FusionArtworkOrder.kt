@@ -20,6 +20,17 @@ internal object FusionArtworkOrder {
     private const val area="(CASE WHEN $stored THEN i.width*i.height WHEN $decoded THEN dimensions.pixel_width*dimensions.pixel_height END)"
     private const val folder="NULLIF(trim(i.folder_name),'') COLLATE NOCASE"
 
+    /** SQLite RANDOM() per page skipped and duplicated images. Integer
+     * arithmetic here stays inside signed 64 bits. The two odd products
+     * and folded high bits permute positive 31-bit IDs; the final image ID
+     * tie breaker in searchImages also orders any imported outliers. */
+    private fun shuffled(seed:Int):String{
+        val salt=seed.toLong() and 2147483647L
+        val mix="((((i.image_id+$salt)&2147483647)*1103515245+12345)&2147483647)"
+        // XOR without a SQLite extension: (a OR b) - (a AND b).
+        return "(((($mix|($mix>>16))-($mix&($mix>>16)))*48271)&2147483647) ASC"
+    }
+
     fun clause(options:LibraryQueryOptions):String {
         if(options.semanticAfterId!=null)return "i.image_id ASC"
         val dir=if(options.sortDirection.equals("asc",true))"ASC" else "DESC"
@@ -39,7 +50,7 @@ internal object FusionArtworkOrder {
             "size"->known(size)
             "resolution"->known(area)
             "date_added","import_order"->known("i.imported_order")
-            "random"->"RANDOM()"
+            "random"->shuffled(options.shuffleSeed)
             else->"i.imported_order DESC"
         }
     }

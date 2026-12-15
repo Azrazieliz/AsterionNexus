@@ -2,30 +2,53 @@ package com.asterion.nexus;
 
 import java.io.*;
 import java.nio.*;
-import java.nio.charset.*;
 import java.util.*;
 
 /** Actual mesh geometry for native inspection. No external material, texture,
  * executable, or linked file is fetched. Original assets remain unchanged. */
 public final class NexusMesh {
     public static final int MAX_BYTES=48*1024*1024;
-    private static final int MAX_VERTICES=500000,MAX_TRIANGLES=300000;
     public final float[] positions,normals;
-    public final int triangles;
+    public final int triangles,nondegenerateFaces;
+    public final double width,height,depth,surfaceArea;
     public final boolean externalMaterials;
-    private NexusMesh(float[] p,float[] n,boolean external){positions=p;normals=n;triangles=p.length/9;externalMaterials=external;}
+    private NexusMesh(float[] p,float[] n,boolean external,int real,double[] lo,double[] hi,double area){
+        positions=p;normals=n;triangles=p.length/9;externalMaterials=external;
+        nondegenerateFaces=real;width=hi[0]-lo[0];height=hi[1]-lo[1];depth=hi[2]-lo[2];surfaceArea=area;
+    }
+    static long previewBudget(long maximum,long used){
+        long room=Math.max(0,maximum-Math.max(0,used));
+        return Math.max(0,room-Math.max(16L<<20,maximum/8))/2;
+    }
+    private static long previewBudget(){
+        Runtime runtime=Runtime.getRuntime();
+        return previewBudget(runtime.maxMemory(),runtime.totalMemory()-runtime.freeMemory());
+    }
     public static boolean supported(String mime,String name){
         String n=name==null?"":name.toLowerCase(Locale.ROOT);
         return n.endsWith(".glb")||"model/gltf-binary".equals(mime)||n.endsWith(".obj")||n.endsWith(".stl")||"model/obj".equals(mime)||"model/stl".equals(mime);
     }
     static final class Builder{
-        float[] data=new float[9*1024];int length;boolean materials;
+        final long allowance=previewBudget();
+        float[] data=new float[9*1024];int length;boolean materials;int vertices;
+        // Source vertices, growing buffers, normalized geometry, direct GL buffers,
+        // and topology attributes. The source byte count is not the working set.
+        void reserve(long points,long faces)throws IOException{
+            if(faces>(Integer.MAX_VALUE-16L)/9 || points>Integer.MAX_VALUE-16L ||
+               56L*points+240L*faces>allowance)throw new IOException("Not enough free memory for this geometry");
+        }
         void triangle(float ax,float ay,float az,float bx,float by,float bz,float cx,float cy,float cz)throws IOException{
-            if(length/9>=MAX_TRIANGLES)throw new IOException("Mesh triangle limit");
-            float[] values={ax,ay,az,bx,by,bz,cx,cy,cz};
-            for(float f:values)if(!Float.isFinite(f)||Math.abs(f)>1e20f)throw new IOException("Invalid mesh coordinate");
-            if(length+9>data.length)data=Arrays.copyOf(data,Math.min(MAX_TRIANGLES*9,data.length*2));
-            System.arraycopy(values,0,data,length,9);length+=9;
+            reserve(vertices,length/9L+1);
+            if(length+9>data.length){
+                long extent=Math.min((Integer.MAX_VALUE-16L)/9,(allowance-56L*vertices)/240L);
+                data=Arrays.copyOf(data,(int)Math.min(extent*9,data.length*2L));
+            }
+            data[length]=ax;data[length+1]=ay;data[length+2]=az;
+            data[length+3]=bx;data[length+4]=by;data[length+5]=bz;
+            data[length+6]=cx;data[length+7]=cy;data[length+8]=cz;
+            for(int i=length;i<length+9;i++)if(!Float.isFinite(data[i])||Math.abs(data[i])>1e20f)
+                throw new IOException("Invalid mesh coordinate");
+            length+=9;
         }
         NexusMesh finish()throws IOException{
             if(length==0)throw new IOException("Mesh has no triangles");
@@ -34,42 +57,47 @@ public final class NexusMesh {
             for(int i=0;i<length;i++){int a=i%3;lo[a]=Math.min(lo[a],data[i]);hi[a]=Math.max(hi[a],data[i]);}
             double span=Math.max(hi[0]-lo[0],Math.max(hi[1]-lo[1],hi[2]-lo[2]));
             if(!Double.isFinite(span)||span<=0)throw new IOException("Degenerate mesh bounds");
-            float[] p=Arrays.copyOf(data,length),n=new float[length];
+            float[] p=length==data.length?data:Arrays.copyOf(data,length);data=null;
+            float[] n=new float[length];
             for(int i=0;i<length;i++){int a=i%3;p[i]=(float)((p[i]-(lo[a]+hi[a])/2.0)*2.0/span);}
-            int real=0;
+            int real=0;double area=0;
             for(int i=0;i<length;i+=9){
+                if((i&4095)==0&&Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh opening cancelled");
                 double ax=p[i+3]-p[i],ay=p[i+4]-p[i+1],az=p[i+5]-p[i+2];
                 double bx=p[i+6]-p[i],by=p[i+7]-p[i+1],bz=p[i+8]-p[i+2];
                 double x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx;
                 double len=Math.sqrt(x*x+y*y+z*z);
+                area+=len*span*span/8.0;
                 if(len>1e-14){x/=len;y/=len;z/=len;real++;}else{x=0;y=0;z=1;}
                 for(int v=0;v<3;v++){n[i+v*3]=(float)x;n[i+v*3+1]=(float)y;n[i+v*3+2]=(float)z;}
             }
             if(real==0)throw new IOException("Mesh contains no nondegenerate faces");
-            return new NexusMesh(p,n,materials);
+            return new NexusMesh(p,n,materials,real,lo,hi,area);
         }
     }
     public static NexusMesh open(InputStream input,String name,String mime)throws IOException{
-        if(input==null)throw new IOException("Mesh source unavailable");
-        ByteArrayOutputStream out=new ByteArrayOutputStream();
-        byte[] buffer=new byte[65536];
-        try(InputStream in=input){
-            for(int count;(count=in.read(buffer))!=-1;){
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh decode cancelled");
-                if(count==0)throw new IOException("Incomplete mesh read");
-                if(count>MAX_BYTES-out.size())throw new IOException("Mesh exceeds 48 MiB preview limit");
-                out.write(buffer,0,count);
-            }
-        }
-        String lower=name==null?"":name.toLowerCase(Locale.ROOT);
-        if(lower.endsWith(".glb")||"model/gltf-binary".equals(mime))return NexusGlb.open(out.toByteArray());
-        if(lower.endsWith(".stl")||"model/stl".equals(mime))return stl(out.toByteArray());
-        if(lower.endsWith(".obj")||"model/obj".equals(mime))return obj(out.toByteArray());
-        throw new IOException("Unsupported mesh format");
+        return open(input,name,mime,-1);
     }
-    private static BufferedReader text(byte[] bytes)throws IOException{
-        return new BufferedReader(new InputStreamReader(new ByteArrayInputStream(bytes),
-            StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)));
+    static NexusMesh open(InputStream input,String name,String mime,long expected)throws IOException{
+        if(input==null)throw new IOException("Mesh source unavailable");
+        String lower=name==null?"":name.toLowerCase(Locale.ROOT);
+        try(BufferedInputStream in=new BufferedInputStream(input,65536)){
+            if(lower.endsWith(".glb")||"model/gltf-binary".equals(mime)){
+                // Normal GLB routing uses NexusGltfActivity. Keep this static
+                // compatibility reader exact without a duplicate byte array.
+                byte[] header=new byte[12];DataInputStream stream=new DataInputStream(in);
+                stream.readFully(header);
+                int size=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+                if(size<28||size>Math.min(MAX_BYTES,previewBudget())||(expected>=0&&expected!=size))
+                    throw new IOException("Invalid GLB preview extent");
+                byte[] body=Arrays.copyOf(header,size);stream.readFully(body,12,size-12);
+                if(stream.read()!=-1)throw new IOException("Trailing GLB data");
+                return NexusGlb.open(body);
+            }
+            if(lower.endsWith(".stl")||"model/stl".equals(mime))return stl(in,expected);
+            if(lower.endsWith(".obj")||"model/obj".equals(mime))return obj(in);
+            throw new IOException("Unsupported mesh format");
+        }
     }
     private static float scalar(String s)throws IOException{
         try{float v=Float.parseFloat(s);if(!Float.isFinite(v)||Math.abs(v)>1e20f)throw new NumberFormatException();return v;}
@@ -150,9 +178,11 @@ public final class NexusMesh {
         return (x[b]-x[a])*(y[c]-y[a])-(y[b]-y[a])*(x[c]-x[a]);
     }
     public static NexusMesh obj(byte[] bytes)throws IOException{
-        if(bytes.length>MAX_BYTES)throw new IOException("Mesh size limit");
+        return obj(new ByteArrayInputStream(bytes));
+    }
+    private static NexusMesh obj(InputStream stream)throws IOException{
         ArrayList<float[]> vertices=new ArrayList<>();Builder b=new Builder();
-        try(BufferedReader in=text(bytes)){
+        try(NexusMeshLines in=new NexusMeshLines(stream)){
             for(String line;(line=in.readLine())!=null;){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh cancelled");
                 if(line.length()>65536)throw new IOException("OBJ line limit");
@@ -160,7 +190,8 @@ public final class NexusMesh {
                 line=line.trim();if(line.isEmpty())continue;
                 String[] fields=line.split("\\s+");
                 if("v".equals(fields[0])){
-                    if(fields.length<4||vertices.size()>=MAX_VERTICES)throw new IOException("Invalid OBJ vertex");
+                    if(fields.length<4)throw new IOException("Invalid OBJ vertex");
+                    b.reserve(vertices.size()+1L,b.length/9L);b.vertices=vertices.size()+1;
                     float x=scalar(fields[1]),y=scalar(fields[2]),z=scalar(fields[3]);
                     if(fields.length==5){float w=scalar(fields[4]);if(w==0)throw new IOException("Invalid homogeneous vertex");x/=w;y/=w;z/=w;}
                     if(!Float.isFinite(x)||!Float.isFinite(y)||!Float.isFinite(z))throw new IOException("Nonfinite vertex");
@@ -176,24 +207,40 @@ public final class NexusMesh {
         return b.finish();
     }
     public static NexusMesh stl(byte[] bytes)throws IOException{
-        if(bytes.length>MAX_BYTES)throw new IOException("Mesh size limit");
-        if(bytes.length>=84){
-            ByteBuffer input=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            long count=Integer.toUnsignedLong(input.getInt(80));
-            if(count>0&&84L+count*50L==bytes.length){
-                if(count>MAX_TRIANGLES)throw new IOException("STL triangle limit");
-                Builder b=new Builder();input.position(84);
-                for(long i=0;i<count;i++){
+        return stl(new BufferedInputStream(new ByteArrayInputStream(bytes)),bytes.length);
+    }
+    private static NexusMesh stl(BufferedInputStream stream,long expected)throws IOException{
+        stream.mark(85);
+        byte[] header=new byte[84];int got=0;
+        while(got<header.length){
+            int n=stream.read(header,got,header.length-got);
+            if(n<0)break;
+            if(n==0)throw new IOException("Incomplete STL header");
+            got+=n;
+        }
+        if(got==84){
+            long total=Integer.toUnsignedLong(ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(80));
+            boolean binary=expected>=0 ? expected==84L+total*50L :
+                (header[83]==0||header[82]==0||header[81]==0||header[80]==0);
+            if(binary){
+                if(total==0)throw new IOException("Empty binary STL");
+                Builder b=new Builder();b.reserve(0,total);
+                DataInputStream input=new DataInputStream(stream);
+                byte[] row=new byte[50];ByteBuffer values=ByteBuffer.wrap(row).order(ByteOrder.LITTLE_ENDIAN);
+                for(long i=0;i<total;i++){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh cancelled");
-                    input.position(input.position()+12);float[] p=new float[9];
-                    for(int j=0;j<9;j++)p[j]=input.getFloat();
-                    input.getShort();b.triangle(p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8]);
+                    input.readFully(row);
+                    b.triangle(values.getFloat(12),values.getFloat(16),values.getFloat(20),
+                        values.getFloat(24),values.getFloat(28),values.getFloat(32),
+                        values.getFloat(36),values.getFloat(40),values.getFloat(44));
                 }
+                if(input.read()!=-1)throw new IOException("Unexpected data after binary STL");
                 return b.finish();
             }
         }
+        stream.reset();
         Builder b=new Builder();float[] p=new float[9];int count=0;boolean facet=false,solid=false,ended=false;
-        try(BufferedReader in=text(bytes)){
+        try(NexusMeshLines in=new NexusMeshLines(stream)){
             for(String line;(line=in.readLine())!=null;){
                 if(line.length()>65536)throw new IOException("STL line limit");
                 line=line.trim();if(line.isEmpty())continue;

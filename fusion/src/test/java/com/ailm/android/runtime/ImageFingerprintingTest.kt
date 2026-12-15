@@ -58,6 +58,16 @@ class ImageFingerprintingTest {
     }
 
     @Test
+    fun `shuffle is stable across pages and a new seed changes the whole order`() {
+        val first=LibraryQueryOptions(page=1,pageSize=100,sortBy="random",shuffleSeed=31415)
+        val order=FusionArtworkOrder.clause(first)
+        assertFalse(order.contains("random()",ignoreCase=true))
+        assertEquals(order,FusionArtworkOrder.clause(first.copy(page=2)))
+        assertFalse(order==FusionArtworkOrder.clause(first.copy(shuffleSeed=-31415)))
+        assertEquals("i.image_id ASC",FusionArtworkOrder.clause(first.copy(semanticAfterId=15)))
+    }
+
+    @Test
     fun `truncated staged source fails before image decoding`() {
         val file = java.io.File.createTempFile("fingerprint", ".bin")
         try {

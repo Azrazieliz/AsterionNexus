@@ -62,7 +62,11 @@ object AsterionContentSuggestions {
             .map{it.trim().removePrefix("@")}.filter{words(it).isNotEmpty()}
             .distinct().take(240)
     }
-    data class DiscoveryPage(val picks:List<Pick>,val hasMore:Boolean)
+    internal data class DiscoveryPage(val picks:List<Pick>,val next:DiscoveryCursor?,val scanned:Int){
+        val hasMore get()=next!=null
+    }
+    internal data class DiscoveryCursor(val through:Long,val asOf:Long,val area:String,val query:String,
+        val terms:List<Pair<String,Int>>,val position:SourceIndexDb.DiscoveryPosition)
     internal data class Choice(val identity:String,val title:String,val accepted:Boolean,val updatedAt:Long)
 
     private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
@@ -141,25 +145,58 @@ object AsterionContentSuggestions {
             Pick(x.title,x.url,x.preview,suggestionArea(x.area),x.kind,x.providerName?:x.source,reason,
                 (followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0),
                 x.referer?:x.source,x.filename,x.creators)
-        }.distinctBy{SearchRanking.canonicalKey(it.url)}
-            .sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null})
-            .toList()
+        }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
+            .distinctBy{SearchRanking.canonicalKey(it.url)}.toList()
     }
 
     /** Local candidate discovery, not a second view of previously downloaded previews.
      * The queued flags are evidence of submission, not proof of acquisition. */
-    fun discoveryPage(a:Activity,mode:String,page:Int):DiscoveryPage{
+    internal fun discoveryPage(a:Activity,mode:String,query:String,after:DiscoveryCursor?,
+                             pageSize:Int=40):DiscoveryPage{
+        require(pageSize in 1..80&&(after==null||after.area==mode&&after.query==query))
         val areas=when(mode){
             "ALL"->emptyList()
             "VIDEOS"->listOf("VIDEOS","ADULT","HENTAI")
             else->listOf(mode)
         }
-        val pageSize=100
         val evidence=preferenceEvidence(a)
-        val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize,catalogueTerms(evidence))}
-        return DiscoveryPage(rankDiscovery(available(a,indexed),evidence.follows,evidence.core,
-            evidence.library,evidence.feedback).filter{it.relevance>0},indexed.size==pageSize)
+        val terms=after?.terms?:catalogueTerms(evidence)
+        val candidates=ArrayList<IndexedItem>(pageSize)
+        val unique=HashSet<String>()
+        var inspected=0
+        SourceIndexDb(a).use{db->
+            val asOf=after?.asOf?:System.currentTimeMillis()
+            val through=after?.through?:db.titleCandidateEnd()
+            var position=after?.position
+            // Short foreground scan with a reusable exact cursor. Excluded
+            // candidates do not occupy the display quota or exhaust later pages.
+            val scanLimit=512
+            while(inspected<scanLimit&&candidates.size<pageSize){
+                val extent=minOf(128,scanLimit-inspected)
+                val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms)
+                if(rows.isEmpty())return DiscoveryPage(ranked(candidates,evidence),null,inspected)
+                val scoped=available(a,rows.take(extent).map{it.item}).asSequence()
+                    .filter{SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)}.map{it.url}.toHashSet()
+                val relevant=ranked(rows.take(extent).asSequence().map{it.item}.filter{it.url in scoped}.toList(),evidence)
+                    .map{it.url}.toHashSet()
+                for((index,row)in rows.take(extent).withIndex()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
+                    inspected++;position=row.position
+                    if(row.item.url in relevant&&unique.add(SearchRanking.canonicalKey(row.item.url)))candidates.add(row.item)
+                    if(candidates.size==pageSize){
+                        val next=if(index+1<rows.size)DiscoveryCursor(through,asOf,mode,query,terms,row.position)else null
+                        return DiscoveryPage(ranked(candidates,evidence),next,inspected)
+                    }
+                }
+                if(rows.size<=extent)return DiscoveryPage(ranked(candidates,evidence),null,inspected)
+            }
+            return DiscoveryPage(ranked(candidates,evidence),
+                position?.let{DiscoveryCursor(through,asOf,mode,query,terms,it)},inspected)
+        }
     }
+
+    private fun ranked(items:List<IndexedItem>,evidence:Evidence):List<Pick> =
+        rankDiscovery(items,evidence.follows,evidence.core,evidence.library,evidence.feedback).filter{it.relevance>0}
 
     private data class Evidence(val follows:List<String>,val core:List<String>,
         val library:List<String>,val feedback:List<Choice>)
@@ -226,14 +263,8 @@ object AsterionContentSuggestions {
         evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
 
     /** Home and Discover use the same globally ordered candidate ledger. */
-    fun homeRecommendations(a:Activity):List<Pick>{
-        val evidence=preferenceEvidence(a)
-        val candidates=SourceIndexDb(a).use{db->
-            db.discoveryPage(emptyList(),0,120,catalogueTerms(evidence))
-        }
-        return rankDiscovery(available(a,candidates),evidence.follows,evidence.core,
-            evidence.library,evidence.feedback).filter{it.relevance>0}.take(12)
-    }
+    fun homeRecommendations(a:Activity):List<Pick> =
+        discoveryPage(a,"ALL","",null,12).picks
 
     fun picks(a:Activity,mode:String="ALL"):List<Pick>{
         val terms=following(a)

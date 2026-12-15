@@ -37,4 +37,37 @@ public class NexusMeshTest {
             try{NexusMesh.obj(utf(obj));fail("Malformed mesh admitted");}catch(IOException expected){}
         }
     }
+    @Test public void streamedGeometryRetainsSourceDimensionsAndMixedLineEndings()throws Exception{
+        String obj="# accepted comment\rv -2 2 4\r\nv 4 2 4\nv -2 10 4\rf 1 2 3";
+        NexusMesh mesh=NexusMesh.open(new ByteArrayInputStream(utf(obj)),"study.obj",null);
+        assertEquals(6,mesh.width,1e-6);
+        assertEquals(8,mesh.height,1e-6);
+        assertEquals(0,mesh.depth,0);
+        assertEquals(24,mesh.surfaceArea,1e-6);
+        assertEquals(1,mesh.nondegenerateFaces);
+        assertEquals(0,NexusMesh.previewBudget(128L<<20,121L<<20));
+        assertTrue(NexusMesh.previewBudget(256L<<20,20L<<20)>NexusMesh.previewBudget(256L<<20,80L<<20));
+    }
+    @Test public void rejectOversizeLineBeforeReadingArbitraryStream()throws Exception{
+        InputStream huge=new InputStream(){
+            int length;
+            public int read(){
+                if(++length>147456)throw new AssertionError("Consumed full unterminated comment");
+                return length==1?'#':'a';
+            }
+        };
+        try{NexusMesh.open(huge,"model.obj",null);fail("Unbounded line");}catch(IOException expected){}
+    }
+    @Test public void binaryStlPipeCanStartWithSolidButNotCarryTrailingData()throws Exception{
+        ByteBuffer b=ByteBuffer.allocate(135).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(utf("solid embedded"));
+        b.position(80);b.putInt(1);
+        for(float f:new float[]{0,0,1,0,0,0,1,0,0,0,1,0})b.putFloat(f);
+        b.putShort((short)0);
+        assertEquals(1,NexusMesh.open(new ByteArrayInputStream(b.array(),0,134),"x.stl",null).triangles);
+        for(int size:new int[]{133,135})try{
+            NexusMesh.open(new ByteArrayInputStream(b.array(),0,size),"x.stl",null);
+            fail("Accepted changed binary STL size");
+        }catch(IOException expected){}
+    }
 }

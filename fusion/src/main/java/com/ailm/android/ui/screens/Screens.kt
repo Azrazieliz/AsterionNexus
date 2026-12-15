@@ -50,6 +50,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -1617,10 +1621,12 @@ private fun LibraryBrowserScreen(
                         val request = mutableMapOf<String, Any>(
                             "query" to query.trim(), "sort_by" to sort,
                             "sort_direction" to "desc",
+                            "organization_status" to organizationStatus,
                             "page" to if (images.isEmpty()) 1 else page,
                             "page_size" to pageSize, "append" to images.isNotEmpty(),
                         )
                         if (tags.isNotEmpty()) request["tags"] = tags
+                        if(images.isEmpty())page=1
                         onAdvancedSearch(request)
                     }) { Text("Retry") }
                 }
@@ -1665,6 +1671,7 @@ private fun LegacyLibraryBrowserScreen(
     var imageIdQuery by rememberSaveable { mutableStateOf("") }
     var fullTextQuery by rememberSaveable { mutableStateOf("") }
     var sortBy by rememberSaveable { mutableStateOf("date_added") }
+    var shuffleSeed by rememberSaveable { mutableStateOf(kotlin.random.Random.nextInt()) }
     var sortDirection by rememberSaveable { mutableStateOf("desc") }
     var showSearch by rememberSaveable { mutableStateOf(true) }
     var showSort by rememberSaveable { mutableStateOf(false) }
@@ -1707,6 +1714,7 @@ private fun LegacyLibraryBrowserScreen(
         imageIdQuery,
         fullTextQuery,
         sortBy,
+        shuffleSeed,
         sortDirection,
         tagsQuery,
         minWidthText,
@@ -1725,6 +1733,7 @@ private fun LegacyLibraryBrowserScreen(
         imageIdQuery,
         fullTextQuery,
         sortBy,
+        shuffleSeed,
         sortDirection,
         tagsQuery,
         minWidthText,
@@ -1747,6 +1756,7 @@ private fun LegacyLibraryBrowserScreen(
             "query" to searchQuery,
             "full_text" to fullTextQuery,
             "sort_by" to sortBy,
+            "shuffle_seed" to shuffleSeed,
             "sort_direction" to sortDirection,
             "include_hidden" to includeHidden,
             "missing_only" to missingOnly,
@@ -2004,6 +2014,7 @@ private fun LegacyLibraryBrowserScreen(
                                     when (value) {
                                         "filename_asc" -> { sortBy = "filename"; sortDirection = "asc" }
                                         "filename_desc" -> { sortBy = "filename"; sortDirection = "desc" }
+                                        "random" -> { shuffleSeed=kotlin.random.Random.nextInt();sortBy=value;sortDirection="asc" }
                                         else -> { sortBy = value; sortDirection = "desc" }
                                     }
                                 }, label = {
@@ -5636,8 +5647,28 @@ private fun SearchScreen(
     val semantic=mode=="semantic"
     var optionalPairModel by rememberSaveable(mode){mutableStateOf(applied["optional_pair_model"]==true)}
     val submitted=applied.isNotEmpty()
-    val results=if(submitted)state.searchResults else emptyList()
-    val busy=submitted&&state.searchLoadingMore
+    val stamp=state.artworkViewStamp.takeIf{submitted}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val clickScope=rememberCoroutineScope()
+    var verified by remember(mode,stamp,state.artworkPage){mutableStateOf(false)}
+    LaunchedEffect(lifecycle,mode,stamp,state.artworkPage,state.searchLoadingMore){
+        if(stamp!=null&&!state.searchLoadingMore)lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+            try{
+                verified=vm.confirmArtworkView(stamp)
+                if(verified)kotlinx.coroutines.awaitCancellation()
+            }finally{verified=false}
+        }
+    }
+    // Reopen the exact first visible image, not the old offset in an
+    // unrelated result set. A new submission resets both page and anchor.
+    val listState=rememberSaveable(mode,applied,state.artworkPage,stamp,saver=LazyListState.Saver){
+        val anchor=state.artworkAnchorId?.let{id->state.searchResults.indexOfFirst{
+            (it["image_id"] as? Number)?.toInt()==id
+        }}?:-1
+        LazyListState(maxOf(anchor,0),if(anchor>=0)state.artworkAnchorOffset else 0)
+    }
+    val results=if(verified&&stamp!=null)state.searchResults else emptyList()
+    val busy=submitted&&(state.searchLoadingMore||stamp!=null&&!verified)
     val error=state.searchPagingError?.takeIf{submitted&&it.isNotBlank()}
     val feedback=ArtworkSearchFeedback.from(state.artworkCoverage,semantic,busy,results.isNotEmpty())
     val savedTags=applied["tags"] as? List<*>
@@ -5654,6 +5685,7 @@ private fun SearchScreen(
     var tagName by rememberSaveable(mode){mutableStateOf(applied["tag_label"]?.toString().orEmpty())}
     var inactive by rememberSaveable(mode){mutableStateOf(applied["include_inactive"]==true)}
     var sort by rememberSaveable(mode){mutableStateOf(applied["sort_by"]?.toString()?:"import_order")}
+    var shuffleSeed by rememberSaveable(mode){mutableStateOf((applied["shuffle_seed"] as? Int)?:kotlin.random.Random.nextInt())}
     var descending by rememberSaveable(mode){mutableStateOf(applied["sort_direction"]!="asc")}
     var filters by rememberSaveable(mode){mutableStateOf(false)}
     var chooseTag by rememberSaveable(mode){mutableStateOf(false)}
@@ -5675,6 +5707,7 @@ private fun SearchScreen(
         put("artwork_route",mode);put("query",query.trim());put("page_size",100)
         if(semantic&&optionalPairModel)put("optional_pair_model",true)
         put("sort_by",sort);put("sort_direction",if(descending)"desc" else "asc")
+        if(sort=="random")put("shuffle_seed",shuffleSeed)
         put("include_inactive",inactive)
         if(parsed!=null)put("image_id",parsed)
         if(fullText.isNotBlank())put("full_text",fullText.trim())
@@ -5776,7 +5809,10 @@ private fun SearchScreen(
                         listOf("import_order" to "Added order","source" to "Source folder",
                             "filename" to "Filename","date" to "Modified","date_captured" to "Captured",
                             "size" to "Size","resolution" to "Resolution","random" to "Shuffle").forEach{(key,title)->
-                            AssistChip(onClick={sort=key},label={Text((if(key==sort)"✓ " else "")+title)})
+                            AssistChip(onClick={
+                                if(key=="random")shuffleSeed=kotlin.random.Random.nextInt()
+                                sort=key
+                            },label={Text((if(key==sort)"✓ " else "")+title)})
                         }
                         if(sort!="random")AssistChip(onClick={descending=!descending},label={Text(if(descending)"Descending" else "Ascending")})
                     }
@@ -5830,6 +5866,7 @@ private fun SearchScreen(
             if(dirty)Text("Unapplied changes · showing the previous search",style=MaterialTheme.typography.bodySmall)
             if(busy){
                 LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(!semantic&&state.searchLoadingMore)TextButton(onClick={vm.clearSearchResults()}){Text("Cancel")}
                 if (semantic) Row(verticalAlignment=Alignment.CenterVertically) {
                     val compared = state.artworkCoverage["compared"]
                     val candidates = state.artworkCoverage["candidates"]
@@ -5861,23 +5898,41 @@ private fun SearchScreen(
                             style=MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(results.isNotEmpty())Text("${results.size} of ${state.totalResults}"+
-                    (if(applied["sort_by"]=="random")" · random sample" else ""),style=MaterialTheme.typography.titleSmall)
+                if(results.isNotEmpty()&&!semantic){
+                    val perPage=(applied["page_size"] as? Number)?.toInt()?:100
+                    val first=(state.artworkPage-1L)*perPage+1L
+                    val last=first+results.size-1L
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("$first–$last of ${state.totalResults}",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                        if(state.totalResults>perPage){
+                            fun go(delta:Int)=vm.runAdvancedSearch(applied+mapOf(
+                                "page" to state.artworkPage+delta,"artwork_navigate" to true))
+                            TextButton(enabled=!busy&&first>1L,onClick={go(-1)}){Text("Previous")}
+                            TextButton(enabled=!busy&&last<state.totalResults,onClick={go(1)}){Text("Next")}
+                        }
+                    }
+                }
             }
         }
         if(results.isNotEmpty()){
             LazyColumn(
+                state=listState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                items(results) { item ->
+                items(results,key={it.getValue("image_id")}) { item ->
                     val caption = artworkDisplayTitle(item)
                     val visual=ArtworkPreviewSources.fromImage(item)
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenImage(item) },
+                            .clickable(enabled=!busy&&stamp!=null) {
+                                if(stamp!=null)clickScope.launch{
+                                    if(vm.confirmArtworkView(stamp,listState.firstVisibleItemIndex,listState.firstVisibleItemScrollOffset)
+                                        && lifecycle.currentState==Lifecycle.State.RESUMED)onOpenImage(item)
+                                }
+                            },
                     ) {
                         Row(
                             modifier = Modifier.padding(8.dp),
@@ -5912,10 +5967,6 @@ private fun SearchScreen(
                             }
                         }
                     }
-                }
-                if(!busy&&error==null&&!semantic&&applied["sort_by"]!="random"&&results.size<state.totalResults){
-                    item{TextButton(onClick={vm.runAdvancedSearch(applied+mapOf(
-                        "page" to state.artworkPage+1,"append" to true))}){Text("Load more")}}
                 }
             }
         }

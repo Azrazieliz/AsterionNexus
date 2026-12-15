@@ -28,6 +28,8 @@ data class LibraryQueryOptions(
     val excludedTags: List<String> = emptyList(),
     // Internal streaming cursor, never accepted from a search form.
     internal val semanticAfterId: Int? = null,
+    // One ordering per submission, retained across all pages.
+    val shuffleSeed:Int=0,
 )
 
 data class ScanMetadata(

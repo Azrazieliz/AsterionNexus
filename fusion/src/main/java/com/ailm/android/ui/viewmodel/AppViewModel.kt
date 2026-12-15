@@ -51,6 +51,9 @@ data class AppUiState(
     val appliedArtworkSearch:Map<String,Any> = emptyMap(),
     val artworkCoverage:Map<String,Int> = emptyMap(),
     val artworkPage:Int=0,
+    val artworkViewStamp:String?=null,
+    val artworkAnchorId:Int?=null,
+    val artworkAnchorOffset:Int=0,
     val searchLoadingMore: Boolean = false,
     val searchPagingError: String? = null,
     val totalResults: Int = 0,
@@ -189,6 +192,7 @@ class AppViewModel : ViewModel() {
     private var collectionGeneration = 0
     @Volatile private var searchGeneration = 0
     private var searchCancellation:android.os.CancellationSignal?=null
+    private var activeSearchRequest:Map<String,Any> = emptyMap()
 
     private var bootstrapClaimed = false
 
@@ -568,28 +572,41 @@ class AppViewModel : ViewModel() {
     }
 
     fun runAdvancedSearch(payload: Map<String, Any>) {
-        val append = payload["append"] == true
-        if (append && _uiState.value.searchLoadingMore) return
-        val generation = if (append) searchGeneration else ++searchGeneration
         val previous = _uiState.value
-        val request=payload-"page"-"append"
-        if(append&&previous.appliedArtworkSearch.isNotEmpty()&&previous.appliedArtworkSearch!=request)return
+        val append = payload["append"] == true
+        val navigate=payload["artwork_navigate"]==true
+        val continuing=append||navigate
+        val page=(payload["page"] as? Number)?.toInt()?:1
+        val request=payload-"page"-"append"-"artwork_navigate"-"view_stamp"
+        if(continuing){
+            if(previous.searchLoadingMore||previous.artworkViewStamp==null||activeSearchRequest!=request)return
+            if(append&&(page!=previous.artworkPage+1||request.containsKey("artwork_route")))return
+            if(navigate&&(page<1||request["artwork_route"]=="semantic"||
+                previous.appliedArtworkSearch!=request||kotlin.math.abs(previous.artworkPage-page)!=1))return
+        }
+        val input=request+("page" to page)+
+            (if(continuing)mapOf("view_stamp" to requireNotNull(previous.artworkViewStamp))else emptyMap())
+        val generation=++searchGeneration
+        activeSearchRequest=request
         searchCancellation?.cancel()
         val signal=android.os.CancellationSignal()
         searchCancellation=signal
         _uiState.value = previous.copy(
             appliedArtworkSearch=if(payload.containsKey("artwork_route"))request else emptyMap(),
-            artworkCoverage=if(append)previous.artworkCoverage else emptyMap(),
-            artworkPage=if(append)previous.artworkPage else 0,
-            searchResults = if (append) previous.searchResults else emptyList(),
-            totalResults = if (append) previous.totalResults else 0,
+            artworkCoverage=if(continuing)previous.artworkCoverage else emptyMap(),
+            artworkPage=if(continuing)previous.artworkPage else 0,
+            artworkViewStamp=if(continuing)previous.artworkViewStamp else null,
+            artworkAnchorId=if(continuing)previous.artworkAnchorId else null,
+            artworkAnchorOffset=if(continuing)previous.artworkAnchorOffset else 0,
+            searchResults = if (continuing) previous.searchResults else emptyList(),
+            totalResults = if (continuing) previous.totalResults else 0,
             searchLoadingMore = true,
             searchPagingError = null,
         )
         runIoAction {
             val job = kotlinx.coroutines.currentCoroutineContext()
             val result = runCatching {
-                StandaloneRuntime.advancedSearch(payload,signal,{ generation==searchGeneration && job.isActive }) { done,total ->
+                StandaloneRuntime.advancedSearch(input,signal,{ generation==searchGeneration && job.isActive }) { done,total ->
                     viewModelScope.launch(Dispatchers.Main) {
                         if (generation==searchGeneration && _uiState.value.searchLoadingMore) {
                             _uiState.value=_uiState.value.copy(artworkCoverage=mapOf("compared" to done,"candidates" to total))
@@ -616,8 +633,10 @@ class AppViewModel : ViewModel() {
                         @Suppress("UNCHECKED_CAST")
                         val coverage=response["coverage"] as? Map<String,Int>?:emptyMap()
                         _uiState.value = current.copy(
-                            artworkPage=(payload["page"] as? Number)?.toInt()?:1,
-                            artworkCoverage=if(append)current.artworkCoverage else coverage,
+                            artworkPage=page,
+                            artworkViewStamp=response["view_stamp"] as? String,
+                            artworkAnchorId=null,artworkAnchorOffset=0,
+                            artworkCoverage=if(continuing)current.artworkCoverage else coverage,
                             searchResults = merged,
                             totalResults = response["count"].asIntOrZero(),
                             searchLoadingMore = false,
@@ -628,6 +647,9 @@ class AppViewModel : ViewModel() {
                     onFailure = { error ->
                         _uiState.value = current.copy(
                             searchLoadingMore = false,
+                            // A failed read cannot certify its preceding window.
+                            artworkViewStamp=null,artworkPage=0,artworkAnchorId=null,artworkAnchorOffset=0,
+                            searchResults=emptyList(),totalResults=0,
                             searchPagingError=when{
                                 error is android.database.sqlite.SQLiteException&&payload.containsKey("full_text")->
                                     "Full-text search failed. Check the expression or index, then retry."
@@ -640,6 +662,29 @@ class AppViewModel : ViewModel() {
                 )
             }
         }
+    }
+
+    /** The screen may have been retained while a folder, account, source
+     * or observed tag changed. Never revive old rows into a different view.
+     * A semantic rerun always needs an explicit user action. */
+    suspend fun confirmArtworkView(stamp:String,anchor:Int?=null,offset:Int=0):Boolean{
+        val generation=searchGeneration
+        val live=withContext(Dispatchers.IO){
+            runCatching{stamp==StandaloneRuntime.artworkViewStamp()}.getOrDefault(false)
+        }
+        val state=_uiState.value
+        if(generation!=searchGeneration||state.artworkViewStamp!=stamp||state.searchLoadingMore)return false
+        if(!live){
+            _uiState.value=state.copy(searchResults=emptyList(),totalResults=0,artworkPage=0,
+                artworkViewStamp=null,artworkAnchorId=null,artworkAnchorOffset=0,artworkCoverage=emptyMap(),
+                searchPagingError="Artwork index or access changed. Refresh your search.")
+            return false
+        }
+        if(anchor!=null){
+            val id=state.searchResults.getOrNull(anchor)?.get("image_id") as? Number?:return false
+            _uiState.value=state.copy(artworkAnchorId=id.toInt(),artworkAnchorOffset=offset.coerceAtLeast(0))
+        }
+        return true
     }
 
     /**
@@ -715,8 +760,9 @@ class AppViewModel : ViewModel() {
         ++searchGeneration
         searchCancellation?.cancel()
         searchCancellation=null
+        activeSearchRequest=emptyMap()
         _uiState.value=_uiState.value.copy(appliedArtworkSearch=emptyMap(),artworkCoverage=emptyMap(),
-            artworkPage=0,searchLoadingMore=false,searchPagingError=null,
+            artworkPage=0,artworkViewStamp=null,artworkAnchorId=null,artworkAnchorOffset=0,searchLoadingMore=false,searchPagingError=null,
             searchResults=emptyList(),totalResults=0)
     }
 
@@ -2749,8 +2795,8 @@ class AppViewModel : ViewModel() {
                         val toAdd = copiedRows.filter { it["image_id"].asIntOrZero() !in existingIds }
                         _uiState.value = current.copy(
                             images = current.images + toAdd,
-                            searchResults = if (current.searchResults.isEmpty()) current.searchResults else current.searchResults + toAdd,
-                            totalResults = if (current.searchResults.isEmpty()) current.totalResults else current.searchResults.size + toAdd.size,
+                            searchResults = current.searchResults,
+                            totalResults = current.totalResults,
                         )
                     }
                 }

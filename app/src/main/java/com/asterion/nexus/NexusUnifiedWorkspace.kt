@@ -1378,12 +1378,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var busy by remember(feedKey){mutableStateOf(true)}
     var catalogPage by remember(feedKey){mutableIntStateOf(0)}
     var catalogueNext by remember(feedKey){mutableStateOf<SourceIndex.NexusCatalogueCursor?>(null)}
+    var suggestionNext by remember(feedKey){mutableStateOf<AsterionContentSuggestions.DiscoveryCursor?>(null)}
     var catalogueScanned by remember(feedKey){mutableIntStateOf(0)}
     var discoveryHasMore by remember(feedKey){mutableStateOf(false)}
     var loadFailed by remember(feedKey){mutableStateOf(false)}
     var emptyPageCount by remember(feedKey){mutableIntStateOf(0)}
     data class FeedBatch(val entries:List<NexusUnifiedEntry>,val sources:List<IndexedSource>,
-        val more:Boolean,val next:SourceIndex.NexusCatalogueCursor?=null,val scanned:Int=0)
+        val more:Boolean,val next:SourceIndex.NexusCatalogueCursor?=null,val scanned:Int=0,
+        val recommendationNext:AsterionContentSuggestions.DiscoveryCursor?=null)
     val torrentFolder=when(area){"BOOKS"->"Books";"VIDEOS"->"Videos";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
     val torrentPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
@@ -1397,16 +1399,18 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         val pageNumber=catalogPage
         val first=pageNumber==0
         val cursor=if(first)null else catalogueNext
+        val recommendationCursor=if(first)null else suggestionNext
         val previousSources=providers
         try{
             val batch=withTimeoutOrNull(8000L){runInterruptible(Dispatchers.IO){
                 if(suggestions){
-                    val page=AsterionContentSuggestions.discoveryPage(ctx,feedKey.area,pageNumber)
+                    val page=AsterionContentSuggestions.discoveryPage(ctx,feedKey.area,feedKey.query,recommendationCursor)
+                    check(page.next==null||page.next!=recommendationCursor){"Recommendation cursor did not advance"}
                     FeedBatch(page.picks.map{
                         NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
                             preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
                             filename=it.filename,creators=it.creators)
-                    },emptyList(),page.hasMore)
+                    },emptyList(),page.hasMore,scanned=page.scanned,recommendationNext=page.next)
                 }else{
                     val page=SourceIndex.nexusCatalogueSlice(ctx,feedKey.query,feedKey.area,feedKey.source,cursor)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
@@ -1428,7 +1432,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             rows=combined.distinctBy{if(suggestions)it.web?.let(SearchRanking::canonicalKey)?:it.title else it.web?:it.title}
             emptyPageCount=if(rows.size==before)(if(first)1 else emptyPageCount+1)else 0
             providers=batch.sources;discoveryHasMore=batch.more&&!missing
-            catalogueNext=batch.next.takeUnless{missing};catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
+            catalogueNext=batch.next.takeUnless{missing};suggestionNext=batch.recommendationNext
+            catalogueScanned=(if(first)0 else catalogueScanned)+batch.scanned
             message=""
         }catch(e:CancellationException){throw e}
         catch(e:Exception){message="Catalogue unavailable: "+e.javaClass.simpleName;loadFailed=true}
@@ -1503,6 +1508,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             NexusFloatingAction("More","Content and source options"){controls=true}
             DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
                 if(suggestions){
+                    DropdownMenuItem(text={Text(if(localSearch)"Hide suggestion search" else "Search suggestions")},onClick={
+                        controls=false;localSearch=!localSearch
+                        if(!localSearch)catalogQuery=""
+                    })
                     DropdownMenuItem(text={Text(if(refreshingOnline)"Stop refresh" else "Refresh discovery")},enabled=!busy||refreshingOnline,onClick={
                         controls=false;catalogPage=0;refreshDiscovery()
                     })
@@ -1653,7 +1662,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(!suggestions&&localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it.take(180)},"Find indexed source media")
+        if(localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it.take(180)},
+            if(suggestions)"Find in retained suggestions" else "Find indexed source media")
         val feed=key(feedKey){rememberLazyStaggeredGridState()}
         val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey,loadFailed,appliedQuery,catalogQuery){
@@ -1712,6 +1722,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         else->NexusCatalogScope.emptyHeading(loadFailed,catalogQuery.trim().take(180)!=appliedQuery,
                             discoveryHasMore,scoped.isNotEmpty(),sourceFilter!=null,appliedQuery.isNotBlank())
                     },color=C_TEXT,fontSize=16.sp)
+                    if(suggestions&&catalogQuery.isNotBlank())TextButton(onClick={
+                        catalogQuery="";catalogPage=0
+                    }){Text("Clear suggestion search")}
                     if(!suggestions){
                         Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
                         TextButton(onClick={com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
@@ -1722,12 +1735,13 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(suggestions&&(loadFailed||discovery&&discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
+            if(suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(enabled=!busy,onClick={
                     emptyPageCount=0
                     if(loadFailed)retryLoad++ else catalogPage++
                 },modifier=Modifier.fillMaxWidth()){
-                    Text(if(busy)"Loading more" else if(loadFailed)"Retry retained recommendations" else "More recommendations")
+                    Text(when{busy->"Loading more";loadFailed->"Retry retained recommendations"
+                        rows.isEmpty()->"Scan more saved suggestions";else->"More recommendations"})
                 }
             }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(enabled=!busy&&catalogQuery.trim().take(180)==appliedQuery,onClick={

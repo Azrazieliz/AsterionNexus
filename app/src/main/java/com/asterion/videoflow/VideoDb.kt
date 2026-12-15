@@ -12,7 +12,7 @@ import com.azrael.pixivdumpsync.CreatorTransferGrant
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 9) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 10) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -53,6 +53,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         VideoPublication.install(db)
         CreatorTransferGrant.install(db)
         CreatorTransferGrant.installRoutes(db)
+        VideoEpisodeIndex.install(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion<2) {
@@ -86,6 +87,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         if(oldVersion<7)VideoPublication.install(db)
         if(oldVersion<8)CreatorTransferGrant.install(db)
         if(oldVersion<9)CreatorTransferGrant.installRoutes(db)
+        if(oldVersion<10)VideoEpisodeIndex.install(db)
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
@@ -132,33 +134,59 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun resetWatchBackfill(id:Long){
         writableDatabase.execSQL("UPDATE watches SET revision=hex(randomblob(16)),last_check=0,error=NULL,cursor=NULL,backfill_complete=0 WHERE id=?",arrayOf(id))
     }
-    fun removeWatch(id: Long) { writableDatabase.delete("watches", "id=?", arrayOf("$id")) }
-    /** Preserve video history and completed originals; suspend every pending
-     * transfer from the provider removed by the user.
-     */
-    fun pauseProvider(domain:String):Int {
-        val pending=ArrayList<Long>()
-        readableDatabase.rawQuery(
-            "SELECT id,url FROM videos WHERE state NOT IN ('done','paused')",null
-        ).use { cursor ->
-            while(cursor.moveToNext()) {
-                val address=cursor.getString(1)
-                val host=runCatching { java.net.URI(address).host.orEmpty().lowercase() }
-                    .getOrDefault("")
-                if(host==domain || host.endsWith("."+domain))
-                    pending.add(cursor.getLong(0))
+    fun removeWatch(id:Long){
+        require(id>0)
+        val sql=writableDatabase
+        sql.beginTransactionNonExclusive()
+        try{
+            // watches.id predates AUTOINCREMENT. A newly added watch may
+            // reuse the row number but cannot inherit prior pending originals.
+            sql.execSQL("""UPDATE videos SET state='paused',lease=lease+1,updated=?,watch_id=0,
+                error='Source removed; select this original separately to resume'
+                WHERE watch_id=? AND state NOT IN ('done','dismissed','paused')""",
+                arrayOf(System.currentTimeMillis(),id))
+            sql.execSQL("UPDATE videos SET watch_id=0 WHERE watch_id=?",arrayOf(id))
+            sql.delete("watches","id=?",arrayOf(id.toString()))
+            sql.setTransactionSuccessful()
+        }finally{sql.endTransaction()}
+    }
+
+    /** Read keys in fixed windows; never retain an array of all videos
+     * across storage probes or hold the write lock while asking providers.
+     * The callback must compare the observed lease before any change. */
+    private fun visitVideos(where:String,visit:(Video)->Boolean):Int{
+        val upper=android.database.DatabaseUtils.longForQuery(readableDatabase,
+            "SELECT COALESCE(MAX(id),0) FROM videos",null)
+        var after=0L
+        var count=0
+        while(after<upper){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Video history read interrupted")
+            val items=readableDatabase.rawQuery("""SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated,lease
+                FROM videos WHERE id>? AND id<=? AND ($where) ORDER BY id LIMIT 64""",
+                arrayOf(after.toString(),upper.toString())).use{c->
+                buildList{
+                    while(c.moveToNext())add(Video(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),
+                        c.getInt(4),c.getString(5),c.getString(6),c.getLong(7),c.getLong(8),c.getLong(9)))
+                }
             }
+            after=items.lastOrNull()?.id?:break
+            for(item in items)if(visit(item))count++
         }
-        for(id in pending) {
-            writableDatabase.update("videos",ContentValues().apply {
-                put("state","paused")
+        return count
+    }
+    /** Retired providers lose unfinished authorizations, never completed
+     * originals, dismissed rows or user pauses. */
+    fun pauseProvider(domain:String):Int{
+        require(domain.isNotBlank())
+        return visitVideos("state NOT IN ('done','paused','dismissed')"){row->
+            val host=runCatching{java.net.URI(row.url).host?.lowercase()}.getOrNull()?:return@visitVideos false
+            if(host!=domain&&!host.endsWith("."+domain))return@visitVideos false
+            writableDatabase.update("videos",ContentValues().apply{
+                put("state","paused");put("lease",row.lease+1L);put("updated",System.currentTimeMillis())
                 put("error","Source retired by user; historical record preserved")
-                put("lease",android.database.DatabaseUtils.longForQuery(
-                    readableDatabase,"SELECT lease FROM videos WHERE id=?",
-                    arrayOf(id.toString()))+1L)
-            },"id=?",arrayOf(id.toString()))
+            },"id=? AND url=? AND state=? AND lease=?",
+                arrayOf(row.id.toString(),row.url,row.status,row.lease.toString()))==1
         }
-        return pending.size
     }
     fun enableWatch(id: Long, enabled: Boolean) {
         val value=if(enabled)1 else 0
@@ -248,6 +276,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         val row = ContentValues().apply {
             put("url", normalized); put("title", title.take(220))
             put("watch_id", watchId); put("state", "queued")
+            VideoEpisodeIndex.write(this,normalized,title.take(220),watchId)
             put("request_origin",origin.take(24))
             VideoPublication.begin(appContext,this)
             put("updated", System.currentTimeMillis())
@@ -369,92 +398,62 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             }
         }
     }
-    fun next(nativeOnly:Boolean=false): Video? {
-        val now=System.currentTimeMillis().toString()
-        // Enforce explicit episode order inside ONE recognisable series only.
-        // Only episodes actually eligible to transfer now block later
-        // episodes in the same series. A paused/failed/held episode or a
-        // not-yet-due retry previously prevented every subsequent episode
-        // from being claimed, leaving the queue idle indefinitely.
-        val firstUnfinished=HashMap<String,com.azrael.pixivdumpsync.SequenceOrder.Index>()
-        readableDatabase.rawQuery(
-            """SELECT url,title,watch_id FROM videos
-               WHERE state IN ('queued','running')
-                  OR (state='retry_wait' AND retry_after<=?)
-               ORDER BY updated ASC LIMIT 10000""",
-            arrayOf(now)).use{scan->
-            while(scan.moveToNext()){
-                // A manually selected video (watch_id=0) is independent of
-                // other selections, even when their titles share a series.
-                // Episode ordering applies to automatic watched-site jobs.
-                if(!VideoQueueClaimPolicy.enforceEpisodeOrder(scan.getLong(2)))continue
-                val title=scan.getString(1)
-                val series=com.azrael.pixivdumpsync.SequenceOrder
-                    .episodeSeries(title)?:continue
-                val number=com.azrael.pixivdumpsync.SequenceOrder.index(
-                    com.azrael.pixivdumpsync.SequenceOrder.Kind.EPISODE,
-                    title)?:continue
-                val host=runCatching{java.net.URI(scan.getString(0))
-                    .host.orEmpty().lowercase()}.getOrDefault("")
-                val group=scan.getLong(2).toString()+"|"+host+"|"+series
-                val current=firstUnfinished[group]
-                if(current==null || number<current)
-                    firstUnfinished[group]=number
-            }
-        }
-        // Pausing a site's Sync AND Backfill must stop its pending transfers.
-        // User-added one-off downloads (watch_id=0) remain independently usable.
-        readableDatabase.rawQuery("""SELECT v.id,v.url,v.title,v.state,v.progress,
-                v.saved_uri,v.error,v.watch_id,w.address,v.request_origin
-            FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
-            WHERE (v.state='queued' OR
-                (v.state='retry_wait' AND v.retry_after<=?))
-              AND (v.watch_id=0 OR w.enabled=1)
-            ORDER BY CASE WHEN v.watch_id=0 THEN 0 ELSE 1 END,
-                v.updated ASC LIMIT 15000""",arrayOf(now)).use { c ->
-            while(c.moveToNext()){
-                if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(c.getString(1)))
-                    continue
-                // Secondary agent may also resolve selected webpage media
-                // when memory permits (independent Android process and CWD).
-                // Under memory pressure it deliberately takes direct HTTP
-                // originals only, keeping Python from multiplying OOM risk.
-                if(nativeOnly){
-                    if(c.getString(6)=="secondary_native_deferred")continue
-                    if(!NativeMediaDownloader.isNativeEligible(
-                            c.getString(1),c.getString(1)) &&
-                        !SecondaryLightNativeOriginal.eligible(c.getString(1)))
-                        continue
+    private fun eligibleSource(url:String,origin:String,watch:Long,address:String?):Boolean{
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||!allowed(origin))return false
+        return watch==0L||!address.isNullOrBlank()&&com.azrael.pixivdumpsync.SiteControls.any(appContext,address)
+    }
+    fun next(nativeOnly:Boolean=false):Video?=candidate(nativeOnly,false,1)
+    /** The admission priority is explicit selections, then independent
+     * creator jobs, then ordered watched series. Continue through disabled
+     * and temporarily ineligible windows without an arbitrary queue horizon. */
+    private fun candidate(nativeOnly:Boolean,includeRunning:Boolean,required:Int):Video?{
+        val now=System.currentTimeMillis()
+        val db=writableDatabase
+        var needed=required
+        for(rank in 0..2){
+            var stamp=Long.MIN_VALUE
+            var after=0L
+            while(true){
+                if(Thread.currentThread().isInterrupted)return null
+                val start=if(after==0L)"" else " AND (v.updated>? OR (v.updated=? AND v.id>?))"
+                val running=if(includeRunning)" OR (v.state='running' AND v.heartbeat_at>=?)" else ""
+                val args=mutableListOf(now.toString())
+                if(includeRunning)args+=(now-staleLeaseMs).toString()
+                if(after!=0L)args.addAll(listOf(stamp.toString(),stamp.toString(),after.toString()))
+                val sql="""SELECT v.id,v.url,v.title,v.state,v.progress,v.saved_uri,v.error,
+                       v.watch_id,w.address,v.request_origin,v.updated,v.lease
+                    FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
+                    WHERE v.state IN ('queued','retry_wait','running')
+                    AND (v.state='queued' OR (v.state='retry_wait' AND v.retry_after<=?) $running)
+                    AND (v.watch_id=0 OR w.enabled=1)
+                    AND (${VideoEpisodeIndex.PRIORITY})=$rank $start
+                    ORDER BY v.updated,v.id LIMIT 96"""
+                var seen=0
+                db.rawQuery(sql,args.toTypedArray()).use{c->
+                    while(c.moveToNext()){
+                        seen++
+                        stamp=c.getLong(10);after=c.getLong(0)
+                        val url=c.getString(1)
+                        val watch=c.getLong(7)
+                        val owner=c.getString(9)
+                        if(!eligibleSource(url,owner,watch,c.getString(8)))continue
+                        if(nativeOnly&&(c.getString(6)=="secondary_native_deferred"||
+                            !NativeMediaDownloader.isNativeEligible(url,url)&&
+                            !SecondaryLightNativeOriginal.eligible(url)))continue
+                        val title=c.getString(2)
+                        if(c.getString(3)!="running"&&VideoEpisodeIndex.earlier(db,watch,url,title,now){peer,origin->
+                            !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(peer)&&allowed(origin)
+                        })continue
+                        if(--needed==0)return Video(after,url,title,c.getString(3),c.getInt(4),
+                            c.getString(5),c.getString(6),watch,stamp,c.getLong(11))
+                    }
                 }
-                if(!allowed(c.getString(9)))continue
-                val watchId=c.getLong(7)
-                if(watchId!=0L){
-                    val origin=c.getString(8)
-                    if(origin.isNullOrBlank() ||
-                        !com.azrael.pixivdumpsync.SiteControls.any(appContext,origin))
-                        continue
-                }
-                val name=c.getString(2)
-                val series=if(!VideoQueueClaimPolicy.enforceEpisodeOrder(watchId))null else
-                    com.azrael.pixivdumpsync.SequenceOrder.episodeSeries(name)
-                if(series!=null){
-                    val number=com.azrael.pixivdumpsync.SequenceOrder.index(
-                        com.azrael.pixivdumpsync.SequenceOrder.Kind.EPISODE,
-                        name)
-                    val host=runCatching{java.net.URI(c.getString(1))
-                        .host.orEmpty().lowercase()}.getOrDefault("")
-                    val earliest=firstUnfinished[
-                        watchId.toString()+"|"+host+"|"+series]
-                    if(number!=null && earliest!=null && earliest<number)
-                        continue
-                }
-                return Video(c.getLong(0),c.getString(1),name,
-                    c.getString(3),c.getInt(4),c.getString(5),
-                    c.getString(6),watchId)
+                if(seen<96)break
             }
         }
         return null
     }
+
     /** Cross-process atomic lease: the two isolated video agents may never
      * take the same original. The existing next() keeps episode ordering and
      * sync/backfill eligibility; this wraps selection and claiming in one
@@ -466,9 +465,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         try{
             val next=next(nativeOnly)
             if(next==null){db.setTransactionSuccessful();return null}
-            val oldLease=android.database.DatabaseUtils.longForQuery(
-                db,"SELECT lease FROM videos WHERE id=?",
-                arrayOf(next.id.toString()))
+            val oldLease=next.lease
             val now=System.currentTimeMillis()
             val values=ContentValues().apply{
                 put("state","running");put("progress",0);put("updated",now)
@@ -476,10 +473,10 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
                 putNull("error")
             }
             val updated=db.update("videos",values,
-                "id=? AND (state='queued' OR (state='retry_wait' AND retry_after<=?))",
-                arrayOf(next.id.toString(),now.toString()))
+                "id=? AND url=? AND lease=? AND (state='queued' OR (state='retry_wait' AND retry_after<=?))",
+                arrayOf(next.id.toString(),next.url,oldLease.toString(),now.toString()))
             db.setTransactionSuccessful()
-            return if(updated==1)next.copy(status="running",lease=oldLease+1L)
+            return if(updated==1)next.copy(status="running",updated=now,lease=oldLease+1L)
                 else null
         }finally{db.endTransaction()}
     }
@@ -510,12 +507,25 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString(),lease.toString()))==1
     }
     fun ownsClaim(id:Long,lease:Long):Boolean{
-        val origin=readableDatabase.rawQuery(
-            "SELECT request_origin FROM videos WHERE id=? AND lease=? AND state='running' LIMIT 1",
-            arrayOf(id.toString(),lease.toString())).use{if(it.moveToFirst())it.getString(0) else null}
-            ?:return false
-        if(allowed(origin))return true
-        reconcileOrigin(origin)
+        val pair=readableDatabase.rawQuery("""SELECT v.url,v.request_origin,v.watch_id,w.address,w.enabled
+            FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
+            WHERE v.id=? AND v.lease=? AND v.state='running'""",
+            arrayOf(id.toString(),lease.toString())).use{c->
+            if(!c.moveToFirst())return false
+            val origin=c.getString(1)
+            val watch=c.getLong(2)
+            if((watch==0L||c.getInt(4)==1)&&eligibleSource(c.getString(0),origin,watch,c.getString(3)))return true
+            c.getString(0) to origin
+        }
+        if((CreatorTransferGrant.bound(pair.second)||PerformerQueueGrant.bound(pair.second))&&!allowed(pair.second)){
+            reconcileOrigin(pair.second)
+        }else{
+            writableDatabase.update("videos",ContentValues().apply{
+                put("state","paused");put("lease",lease+1L);put("updated",System.currentTimeMillis())
+                put("error","Source unavailable; choose this original separately to resume")
+            },"id=? AND lease=? AND url=? AND request_origin=? AND state='running'",
+                arrayOf(id.toString(),lease.toString(),pair.first,pair.second))
+        }
         return false
     }
 
@@ -625,29 +635,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      * resident. Historical/retired watches and not-yet-due retries do not
      * count. This only gates process creation; no queued item is discarded.
      */
-    fun hasParallelRunnableWork():Boolean {
-        val sql="""SELECT v.url,v.watch_id,w.address,v.request_origin
-            FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
-            WHERE v.state='running' OR
-                ((v.state='queued' OR
-                  (v.state='retry_wait' AND v.retry_after<=?))
-                 AND (v.watch_id=0 OR w.enabled=1))
-            ORDER BY CASE WHEN v.state='running' THEN 0 ELSE 1 END
-            LIMIT 1000"""
-        readableDatabase.rawQuery(sql,
-            arrayOf(System.currentTimeMillis().toString())).use { c ->
-            var count=0
-            while(c.moveToNext()) {
-                if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(
-                        c.getString(0)))continue
-                if(c.getLong(1)!=0L && !com.azrael.pixivdumpsync.SiteControls
-                        .any(appContext,c.getString(2).orEmpty()))continue
-                if(!allowed(c.getString(3)))continue
-                if(++count>=2)return true
-            }
-        }
-        return false
-    }
+    fun hasParallelRunnableWork():Boolean=candidate(false,true,2)!=null
 
     fun count(status: String): Int {
         readableDatabase.rawQuery("SELECT COUNT(*) FROM videos WHERE state=?", arrayOf(status)).use { c -> c.moveToFirst(); return c.getInt(0) }
@@ -730,7 +718,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             put("retry_after",0L)
             put("updated",System.currentTimeMillis())
             put("attempts",0)
-            put("request_origin","user")
+            put("request_origin","user");put("watch_id",0L)
         }
         return writableDatabase.update("videos",row,
             "id=? AND state='done'",arrayOf(id.toString()))==1
@@ -771,7 +759,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             return false
         val statement=writableDatabase.compileStatement(
             """UPDATE videos SET state='queued',progress=0,attempts=0,
-               retry_after=0,request_origin='user',error=NULL,
+               retry_after=0,request_origin='user',watch_id=0,error=NULL,
                lease=lease+1,updated=?
                WHERE id=? AND state IN
                ('paused','retry_wait','error','full_only_hold','dismissed')""")
@@ -829,7 +817,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             return false
         val cv=ContentValues().apply{
             put("state","queued");put("progress",0);put("attempts",0)
-            put("retry_after",0L);put("request_origin","user")
+            put("retry_after",0L);put("request_origin","user");put("watch_id",0L)
             VideoPublication.changedOriginal(this)
             putNull("error");put("lease",System.currentTimeMillis())
             put("updated",System.currentTimeMillis())
@@ -862,69 +850,36 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(id.toString(),url,lease.toString(),uri.orEmpty()))==1
     }
 
-    fun acknowledgeAllMissingSaved():Int {
-        val missing=ArrayList<Long>()
-        readableDatabase.rawQuery(
-            "SELECT id,saved_uri FROM videos WHERE state='done'",null
-        ).use{c->
-            while(c.moveToNext()){
-                if(!savedFileReadable(c.getString(1)))missing.add(c.getLong(0))
-            }
-        }
-        return missing.count{acknowledgeMissingSaved(it)}
+    fun acknowledgeAllMissingSaved():Int=visitVideos("state='done'"){item->
+        acknowledgeMissingSaved(item.id,item)
     }
 
-    /** One-time migration for rows held by the superseded runtime policy.
-     * Requeue only user-designated full-video providers; old untrusted rows
-     * remain available for individual manual RETRY. Preserve all completed files.
-     */
+    /** Reconsider only an actual user selection, never a later pause or
+     * a different source. An automatic retry cannot assign an account. */
+    private fun releaseFullHold(item:Video):Boolean{
+        if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(item.url))return false
+        return writableDatabase.update("videos",ContentValues().apply{
+            put("state","queued");putNull("error");put("progress",0);put("attempts",0)
+            put("lease",item.lease+1L);put("retry_after",0L);put("updated",System.currentTimeMillis())
+        },"id=? AND url=? AND lease=? AND state='full_only_hold' AND request_origin='user'",
+            arrayOf(item.id.toString(),item.url,item.lease.toString()))==1
+    }
     fun recoverTrustedPolicyHoldsOnce():Int {
         val prefs=appContext.getSharedPreferences("videoflow_policy_migrations",0)
         if(prefs.getBoolean("trusted_full_v2",false))return 0
-        val selected=ArrayList<Long>()
-        readableDatabase.rawQuery(
-            "SELECT id,url,title FROM videos WHERE state='full_only_hold'",null
-        ).use{rows->
-            while(rows.moveToNext()){
-                val url=rows.getString(1)
-                val title=rows.getString(2)
-                if(FullLengthVideoPolicy.knownFullReferenceHost(url) &&
-                    !FullLengthVideoPolicy.isExplicitPreview(title,url))
-                    selected+=rows.getLong(0)
-            }
-        }
-        for(id in selected){
-            writableDatabase.execSQL(
-                "UPDATE videos SET state='queued',error=NULL,progress=0,attempts=0,"+
-                    "retry_after=0,updated=? WHERE id=? AND state='full_only_hold' "+
-                    "AND request_origin='user'",
-                arrayOf(System.currentTimeMillis(),id)
-            )
+        val changed=visitVideos("state='full_only_hold' AND request_origin='user'"){item->
+            FullLengthVideoPolicy.knownFullReferenceHost(item.url)&&
+                !FullLengthVideoPolicy.isExplicitPreview(item.title,item.url)&&releaseFullHold(item)
         }
         prefs.edit().putBoolean("trusted_full_v2",true).commit()
-        return selected.size
+        return changed
     }
-    /** A new verified full-version reference may unblock previous shortened/unknown
-     * candidates. Only matching scene titles are reconsidered, not all downloads.
-     */
     fun requeueHeldByTitle(referenceTitle:String):Int {
         val key=FullLengthVideoPolicy.sceneKey(referenceTitle)
         if(key.length<12)return 0
-        val matching=ArrayList<Long>()
-        readableDatabase.rawQuery(
-            // A newly recognized runtime may retry only an original that
-            // this user had actually selected. Site discovery is not consent
-            // to bulk-download another creator's videos.
-            "SELECT id,title FROM videos WHERE state='full_only_hold' "+
-                "AND request_origin='user' LIMIT 5000",
-            null).use{cursor->
-            while(cursor.moveToNext()){
-                if(FullLengthVideoPolicy.sceneKey(cursor.getString(1))==key)
-                    matching+=cursor.getLong(0)
-            }
+        return visitVideos("state='full_only_hold' AND request_origin='user'"){item->
+            FullLengthVideoPolicy.sceneKey(item.title)==key&&releaseFullHold(item)
         }
-        for(id in matching)retry(id)
-        return matching.size
     }
     /** A previously installed incompatible runtime failed 39 queued rows
      * with identical "Video engine unavailable" messages. Requeue precisely
@@ -979,11 +934,15 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
      */
     fun nextRetryDelayMs():Long?{
         val now=System.currentTimeMillis()
-        return readableDatabase.rawQuery(
-            "SELECT MIN(retry_after) FROM videos WHERE state='retry_wait' AND retry_after>0",
-            null).use{c->
-            if(!c.moveToFirst() || c.isNull(0))null
-            else(c.getLong(0)-now).coerceAtLeast(1_000L)
+        return readableDatabase.rawQuery("""SELECT v.retry_after,v.url,v.request_origin,v.watch_id,w.address
+            FROM videos v LEFT JOIN watches w ON w.id=v.watch_id
+            WHERE v.state='retry_wait' AND v.retry_after>? AND (v.watch_id=0 OR w.enabled=1)
+            ORDER BY v.retry_after,v.id""",arrayOf(now.toString())).use{c->
+            while(c.moveToNext()){
+                if(eligibleSource(c.getString(1),c.getString(2),c.getLong(3),c.getString(4)))
+                    return@use (c.getLong(0)-now).coerceAtLeast(1_000L)
+            }
+            null
         }
     }
     /** Older releases auto-enqueued everything found while browsing a site.

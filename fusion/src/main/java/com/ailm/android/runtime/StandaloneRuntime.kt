@@ -1008,8 +1008,8 @@ object StandaloneRuntime {
         fun current() = !signal.isCanceled && stillCurrent() && stamp==FusionCollectionRevision.stamp(database.readableDatabase)
         fun checkCurrent()=check(current()) { "Artwork index or access changed. Refresh your search." }
         val base=options.copy(query=null,page=1,pageSize=ArtworkPairRanking.WINDOW)
-        val coverage=repository.artworkSearchCoverage(options.includeInactive)
-        val count=repository.countImages(base)
+        val coverage=repository.artworkSearchCoverage(options.includeInactive,signal)
+        val count=repository.countImages(base,signal)
         val ranking=FusionArtworkRanking(200)
         val plan by lazy { localAiManager.artworkRanker() }
         progress(0,count)
@@ -1017,7 +1017,7 @@ object StandaloneRuntime {
             var after=0
             while(ranking.compared<count){
                 checkCurrent()
-                val rows=repository.searchImages(base.copy(semanticAfterId=after))
+                val rows=repository.searchImages(base.copy(semanticAfterId=after),signal)
                 check(rows.isNotEmpty()) { "Artwork index changed. Refresh your search." }
                 val ids=rows.map{it["image_id"].toIntOrNullValue()?:SemanticSearchResultPolicy.invalidContract()}
                 check(ids.first()>after && ids.zipWithNext().all { (a,b) -> a<b })
@@ -1064,8 +1064,13 @@ object StandaloneRuntime {
             source+mapOf("semantic_score" to score,"semantic_rank" to index+1,"semantic_route" to route)
         }
         checkCurrent()
-        return mapOf("ok" to true,"items" to items,"count" to items.size,
+        return mapOf("ok" to true,"items" to items,"count" to items.size,"view_stamp" to stamp,
             "coverage" to (coverage+mapOf("candidates" to count,"compared" to ranking.compared)))
+    }
+
+    internal fun artworkViewStamp():String {
+        ensureInitialized()
+        return FusionCollectionRevision.stamp(database.readableDatabase)
     }
 
     fun advancedSearch(payload: Map<String,Any>): Map<String,Any> =
@@ -1077,12 +1082,25 @@ object StandaloneRuntime {
         val options = payload.toQueryOptions()
         val route=payload["artwork_route"]?.toString()
         if(route=="semantic")return rankDescription(options,stillCurrent,progress,payload["optional_pair_model"]==true,signal)
-        val coverage=if(route!=null&&options.page==1)
-            repository.artworkSearchCoverage(options.includeInactive) else emptyMap()
-        val items = repository.searchImages(options)
-        val total = repository.countImages(options)
+        val stamp=artworkViewStamp()
+        val changed="Artwork index or access changed. Refresh your search."
+        fun checkCurrent(){
+            signal.throwIfCanceled()
+            check(stillCurrent()&&stamp==artworkViewStamp()){changed}
+        }
+        val expected=payload["view_stamp"] as? String
+        check(expected==null||expected==stamp){changed}
+        if(route!=null)require(options.page>=1&&options.pageSize in 1..200){"Choose a bounded artwork page."}
+        val coverage=if(route!=null&&expected==null)
+            repository.artworkSearchCoverage(options.includeInactive,signal) else emptyMap()
+        checkCurrent()
+        val items = repository.searchImages(options,signal)
+        checkCurrent()
+        val total = repository.countImages(options,signal)
+        checkCurrent()
         return mapOf(
             "ok" to true,
+            "view_stamp" to stamp,
             "items" to items,
             "count" to total,
             "coverage" to coverage,
@@ -7395,6 +7413,7 @@ object StandaloneRuntime {
             imageId = (this["image_id"] as? Number)?.toInt() ?: this["image_id"]?.toString()?.toIntOrNull(),
             fullText = this["full_text"]?.toString(),
             sortBy = this["sort_by"]?.toString()?.ifBlank { "import_order" } ?: "import_order",
+            shuffleSeed=(this["shuffle_seed"] as? Number)?.toInt()?:0,
             sortDirection = this["sort_direction"]?.toString()?.ifBlank { "desc" } ?: "desc",
             page = (this["page"] as? Number)?.toInt() ?: this["page"]?.toString()?.toIntOrNull() ?: 1,
             pageSize = (this["page_size"] as? Number)?.toInt() ?: this["page_size"]?.toString()?.toIntOrNull() ?: 0,

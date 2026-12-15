@@ -1,7 +1,6 @@
 package com.asterion.nexus;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.net.Uri;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
@@ -26,11 +25,18 @@ public final class NexusMeshActivity extends Activity {
     private float savedYaw=30f,savedPitch=15f,savedZoom=1f;
     private MeshRenderer renderer;
     private boolean paused;
+    private final android.os.CancellationSignal reading=new android.os.CancellationSignal();
+    private String selectedDigest;
+    private int displayMode;
+    private String detailsText;
+    private Button inspect;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         if(state!=null){
             savedYaw=state.getFloat("yaw",30f);savedPitch=state.getFloat("pitch",15f);savedZoom=state.getFloat("zoom",1f);
             chromeVisible=state.getBoolean("chrome",true);
+            selectedDigest=state.getString("modelDigest");
+            displayMode=Math.max(0,Math.min(2,state.getInt("meshMode",0)));
         }
         Uri source=getIntent().getData();
         if(source==null){finish();return;}
@@ -41,8 +47,14 @@ public final class NexusMeshActivity extends Activity {
         chrome=new LinearLayout(this);chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackgroundColor(NexusViewRoles.OVERLAY);
         LinearLayout toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading=new TextView(this);heading.setText(name);heading.setTextColor(NexusViewRoles.TEXT);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);heading.setTextSize(16);heading.setMaxLines(1);
+        heading.setPadding(NexusViewRoles.dp(heading,12),0,0,0);
         toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
-        Button details=new Button(this);details.setText("Details");details.setOnClickListener(v->NexusFileDetails.show(this,source,mime,name));toolbar.addView(details);
+        inspect=new Button(this);inspect.setText("Inspect");inspect.setVisibility(View.GONE);
+        NexusViewRoles.action(inspect);
+        inspect.setOnClickListener(v->new android.app.AlertDialog.Builder(this)
+            .setTitle("Model geometry").setMessage(detailsText).setPositiveButton("Close",null).show());
+        toolbar.addView(inspect);
+        Button details=new Button(this);details.setText("Details");NexusViewRoles.action(details);details.setOnClickListener(v->NexusFileDetails.show(this,source,mime,name));toolbar.addView(details);
         chrome.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
         status=new TextView(this);int gap=NexusViewRoles.dp(status,12);status.setPadding(gap,gap/2,gap,gap/2);status.setTextColor(NexusViewRoles.MUTED);status.setText("Reading model geometry…");chrome.addView(status);
         root.addView(chrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
@@ -54,18 +66,45 @@ public final class NexusMeshActivity extends Activity {
         });
         setContentView(root);
         androidx.core.view.ViewCompat.requestApplyInsets(root);
+        final String previous=selectedDigest;
         worker.submit(()->{
             try{
-                NexusMesh mesh=NexusMesh.open(getContentResolver().openInputStream(source),name,mime);
-                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())showMesh(mesh);});
-            }catch(Exception e){
-                runOnUiThread(()->{if(!isDestroyed())status.setText("Geometry preview unavailable: "+e.getMessage());});
+                NexusModelInput.Mesh read=NexusModelInput.openMesh(getApplicationContext(),source,name,mime,reading);
+                if(previous!=null&&!previous.equals(read.getSha()))throw new java.io.IOException("Source changed");
+                NexusMesh mesh=read.getModel();
+                final String summary=String.format(java.util.Locale.getDefault(),
+                    "%,d triangles · %s",mesh.triangles,mesh.externalMaterials?"Geometry only, linked materials not loaded":"Geometry");
+                final String detailsBody=String.format(java.util.Locale.getDefault(),
+                    "%,d triangles · %,d nondegenerate faces\n\nBounds in model units\n%.5g × %.5g × %.5g\n\nApproximate triangle area\n%.6g square model units\n\n%s"+
+                    "\n\nThe viewer computes flat face normals and centers a display copy. The original stays unchanged.\n\n%,d bytes · SHA-256\n%s",
+                    mesh.triangles,mesh.nondegenerateFaces,mesh.width,mesh.height,mesh.depth,mesh.surfaceArea,
+                    mesh.externalMaterials?"Material references found. External files are not loaded by this geometry viewer.":"No external materials loaded.",
+                    read.getBytes(),read.getSha());
+                // Direct GL upload buffers can be tens of MiB. Build them on
+                // the decoding worker, never during the UI handoff.
+                MeshRenderer prepared=new MeshRenderer(mesh,problem->runOnUiThread(()->{
+                    if(!isDestroyed()){status.setText("Rendering unavailable: "+problem);setChrome(true);}
+                }));
+                String digest=read.getSha();
+                runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed()&&!reading.isCanceled()){
+                        selectedDigest=digest;detailsText=detailsBody;inspect.setVisibility(View.VISIBLE);
+                        status.setText(summary);showMesh(prepared);
+                    }
+                });
+            }catch(Exception|OutOfMemoryError e){
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    boolean memory=e instanceof OutOfMemoryError || String.valueOf(e.getMessage()).contains("free memory");
+                    status.setText(memory?"Not enough free memory for this geometry. Close other previews and reopen the model.":
+                        "Couldn’t confirm this model. Reopen the unchanged original and check its format and access.");
+                    setChrome(true);
+                });
             }
         });
     }
-    private void showMesh(NexusMesh mesh){
-        status.setText(mesh.triangles+" triangles · Geometry only"+(mesh.externalMaterials?" · Materials and textures not rendered":""));
-        renderer=new MeshRenderer(mesh,problem->runOnUiThread(()->{if(!isDestroyed()){status.setText("Rendering unavailable: "+problem);setChrome(true);}}));
+    private void showMesh(MeshRenderer prepared){
+        renderer=prepared;renderer.mode=displayMode;
         renderer.yaw=Float.isFinite(savedYaw)?savedYaw:30f;
         renderer.pitch=Float.isFinite(savedPitch)?Math.max(-89f,Math.min(89f,savedPitch)):15f;
         renderer.zoom=Float.isFinite(savedZoom)?Math.max(.35f,Math.min(3.2f,savedZoom)):1f;
@@ -104,14 +143,28 @@ public final class NexusMeshActivity extends Activity {
         controls=new android.widget.HorizontalScrollView(this);
         controls.setFillViewport(true);controls.setBackgroundColor(NexusViewRoles.OVERLAY);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_HORIZONTAL);controls.addView(actions);
-        String[] labels={"Rotate left","Rotate right","Zoom −","Zoom +","Reset"};
+        String[] modes={"Surface","Topology","Face normals"};
+        Button mode=new Button(this);mode.setText(modes[displayMode]);NexusViewRoles.action(mode);
+        mode.setContentDescription("Display mode: "+modes[displayMode]+". Change mode");
+        mode.setOnClickListener(v->{
+            displayMode=(displayMode+1)%modes.length;
+            renderer.mode=displayMode;
+            mode.setText(modes[displayMode]);
+            mode.setContentDescription("Display mode: "+modes[displayMode]+". Change mode");
+            surface.requestRender();
+        });
+        actions.addView(mode);
+        String[] labels={"Rotate left","Rotate right","Zoom −","Zoom +","Tilt up","Tilt down","Front","Reset"};
         for(int i=0;i<labels.length;i++){
-            final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(14);b.setMinimumHeight(NexusViewRoles.dp(b,48));
+            final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(14);NexusViewRoles.action(b);
             b.setOnClickListener(v->{
                 if(action==0)renderer.yaw-=20;
                 else if(action==1)renderer.yaw+=20;
                 else if(action==2)renderer.zoom=Math.max(.35f,renderer.zoom/1.25f);
                 else if(action==3)renderer.zoom=Math.min(3.2f,renderer.zoom*1.25f);
+                else if(action==4)renderer.pitch=Math.max(-89f,renderer.pitch-15f);
+                else if(action==5)renderer.pitch=Math.min(89f,renderer.pitch+15f);
+                else if(action==6){renderer.yaw=0;renderer.pitch=0;renderer.zoom=1;}
                 else{renderer.yaw=30;renderer.pitch=15;renderer.zoom=1;}
                 surface.requestRender();
             });
@@ -132,20 +185,26 @@ public final class NexusMeshActivity extends Activity {
         state.putFloat("pitch",renderer==null?savedPitch:renderer.pitch);
         state.putFloat("zoom",renderer==null?savedZoom:renderer.zoom);
         state.putBoolean("chrome",chromeVisible);
+        state.putString("modelDigest",selectedDigest);state.putInt("meshMode",displayMode);
     }
     @Override protected void onResume(){super.onResume();paused=false;if(surface!=null)surface.onResume();}
     @Override protected void onPause(){paused=true;if(surface!=null)surface.onPause();super.onPause();}
-    @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){reading.cancel();worker.shutdownNow();super.onDestroy();}
     private interface Problem{void report(String message);}
     private static final class MeshRenderer implements GLSurfaceView.Renderer{
         private final FloatBuffer positions,normals;private final int vertices;
         private final Problem problem;
+        private final ByteBuffer corners;
+        volatile int mode;
         volatile float yaw=30,pitch=15,zoom=1;
         private final float[] projection=new float[16],view=new float[16],model=new float[16],mv=new float[16],mvp=new float[16];
-        private int program,pos,norm,trans,rotation;private boolean valid;
+        private int program,pos,norm,corner,trans,rotation,display;private boolean valid;
+        private float baseX,baseY;
         MeshRenderer(NexusMesh mesh,Problem problem){
             this.problem=problem;vertices=mesh.positions.length/3;
             positions=buffer(mesh.positions);normals=buffer(mesh.normals);
+            corners=ByteBuffer.allocateDirect(Math.multiplyExact(vertices,3));
+            for(int i=0;i<vertices;i++)corners.put(i*3+i%3,(byte)255);
         }
         private static FloatBuffer buffer(float[] f){FloatBuffer b=ByteBuffer.allocateDirect(f.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();b.put(f).position(0);return b;}
         private static int shader(int type,String source){
@@ -156,39 +215,60 @@ public final class NexusMeshActivity extends Activity {
         @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
             valid=false;
             try{
-                GLES20.glClearColor(.055f,.065f,.085f,1f);
+                int canvas=NexusViewRoles.CANVAS;
+                GLES20.glClearColor(android.graphics.Color.red(canvas)/255f,android.graphics.Color.green(canvas)/255f,
+                    android.graphics.Color.blue(canvas)/255f,1f);
                 GLES20.glEnable(GLES20.GL_DEPTH_TEST);
                 // No backface culling: real scanned meshes may contain mixed winding.
                 GLES20.glDisable(GLES20.GL_CULL_FACE);
-                int v=shader(GLES20.GL_VERTEX_SHADER,"attribute vec3 p;attribute vec3 n;uniform mat4 mvp;uniform mat4 mv;varying vec3 normal;void main(){normal=mat3(mv)*n;gl_Position=mvp*vec4(p,1.0);}");
-                int f=shader(GLES20.GL_FRAGMENT_SHADER,"precision mediump float;varying vec3 normal;void main(){vec3 nn=normalize(normal);float l=abs(dot(nn,normalize(vec3(0.35,0.65,1.0))));vec3 c=vec3(0.70,0.76,0.84)*(0.28+0.72*l);gl_FragColor=vec4(c,1.0);}");
+                int v=shader(GLES20.GL_VERTEX_SHADER,
+                    "attribute vec3 p,n,b;uniform mat4 mvp,mv;varying mediump vec3 normal,edge;"+
+                    "void main(){normal=mat3(mv)*n;edge=b;gl_Position=mvp*vec4(p,1.0);}");
+                boolean derivatives=String.valueOf(GLES20.glGetString(GLES20.GL_EXTENSIONS)).contains("GL_OES_standard_derivatives");
+                int f=shader(GLES20.GL_FRAGMENT_SHADER,
+                    (derivatives?"#extension GL_OES_standard_derivatives : enable\n":"")+
+                    "precision mediump float;varying mediump vec3 normal,edge;uniform int display;"+
+                    "void main(){vec3 nn=normalize(normal);float l=abs(dot(nn,normalize(vec3(0.35,0.65,1.0))));"+
+                    "vec3 c=vec3(0.80,0.79,0.85)*(0.25+0.75*l);"+
+                    "if(display==1){float d=min(edge.x,min(edge.y,edge.z));"+
+                    (derivatives?"float band=max(0.0001,fwidth(d));":"float band=0.025;")+
+                    "c=mix(vec3(0.76,0.69,0.96),c*0.32,smoothstep(0.0,band,d));}"+
+                    "if(display==2)c=nn*0.5+0.5;gl_FragColor=vec4(c,1.0);}");
                 program=GLES20.glCreateProgram();GLES20.glAttachShader(program,v);GLES20.glAttachShader(program,f);GLES20.glLinkProgram(program);
                 int[] ok=new int[1];GLES20.glGetProgramiv(program,GLES20.GL_LINK_STATUS,ok,0);
                 GLES20.glDeleteShader(v);GLES20.glDeleteShader(f);
                 if(ok[0]!=GLES20.GL_TRUE)throw new IllegalStateException("Shader link failed");
                 pos=GLES20.glGetAttribLocation(program,"p");norm=GLES20.glGetAttribLocation(program,"n");
                 trans=GLES20.glGetUniformLocation(program,"mvp");rotation=GLES20.glGetUniformLocation(program,"mv");
-                if(Math.min(Math.min(pos,norm),Math.min(trans,rotation))<0)throw new IllegalStateException("Shader interface unavailable");
+                corner=GLES20.glGetAttribLocation(program,"b");display=GLES20.glGetUniformLocation(program,"display");
+                if(corner<0||display<0||Math.min(Math.min(pos,norm),Math.min(trans,rotation))<0)throw new IllegalStateException("Shader interface unavailable");
                 valid=true;
             }catch(RuntimeException e){problem.report(e.getMessage());}
         }
         @Override public void onSurfaceChanged(GL10 unused,int width,int height){
             GLES20.glViewport(0,0,width,height);
             float aspect=Math.max(.01f,width/(float)Math.max(1,height));
-            float fov=aspect<1?Math.min(115f,48f/aspect):48f;
+            float fov=(float)Math.toDegrees(2*Math.atan(Math.tan(Math.toRadians(24))/Math.min(1f,aspect)));
             Matrix.perspectiveM(projection,0,fov,aspect,.1f,30f);
+            baseX=projection[0];baseY=projection[5];
         }
         @Override public void onDrawFrame(GL10 unused){
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT|GLES20.GL_DEPTH_BUFFER_BIT);
             if(!valid)return;
-            Matrix.setLookAtM(view,0,0,0,4.2f/zoom,0,0,0,0,1,0);
+            // Keep the eye outside the model even at maximum magnification.
+            float scale=zoom;projection[0]=baseX*scale;projection[5]=baseY*scale;
+            Matrix.setLookAtM(view,0,0,0,4.7f,0,0,0,0,1,0);
             Matrix.setIdentityM(model,0);Matrix.rotateM(model,0,pitch,1,0,0);Matrix.rotateM(model,0,yaw,0,1,0);
             Matrix.multiplyMM(mv,0,view,0,model,0);Matrix.multiplyMM(mvp,0,projection,0,mv,0);
             GLES20.glUseProgram(program);GLES20.glUniformMatrix4fv(trans,1,false,mvp,0);GLES20.glUniformMatrix4fv(rotation,1,false,mv,0);
-            positions.position(0);normals.position(0);
+            GLES20.glUniform1i(display,mode);
+            positions.position(0);normals.position(0);corners.position(0);
+            GLES20.glEnableVertexAttribArray(corner);
+            GLES20.glVertexAttribPointer(corner,3,GLES20.GL_UNSIGNED_BYTE,true,0,corners);
             GLES20.glEnableVertexAttribArray(pos);GLES20.glVertexAttribPointer(pos,3,GLES20.GL_FLOAT,false,0,positions);
             GLES20.glEnableVertexAttribArray(norm);GLES20.glVertexAttribPointer(norm,3,GLES20.GL_FLOAT,false,0,normals);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES,0,vertices);
+            GLES20.glDisableVertexAttribArray(corner);
             GLES20.glDisableVertexAttribArray(pos);GLES20.glDisableVertexAttribArray(norm);
             int error=GLES20.glGetError();if(error!=GLES20.GL_NO_ERROR){valid=false;problem.report("OpenGL error "+error);}
         }

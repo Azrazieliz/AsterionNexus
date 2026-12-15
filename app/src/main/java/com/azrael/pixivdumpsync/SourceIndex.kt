@@ -1310,26 +1310,42 @@ class SourceIndexDb(context:Context):
         return SourceIndex.NexusCatalogueSlice(out,if(more)last else null,inspected)
     }
 
-    /** Page the unsubmitted discovery ledger rather than sampling only its latest rows. */
-    fun discoveryPage(areas:List<String>,offset:Int,limit:Int=100,
-                      preferences:List<Pair<String,Int>> = emptyList()):List<IndexedItem>{
-        val out=ArrayList<IndexedItem>()
-        val where=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
-        // Rank the whole eligible catalogue BEFORE LIMIT/OFFSET. Keep the
-        // working set bounded and use bound arguments for all evidence.
+    internal data class DiscoveryPosition(val rank:Int,val discovered:Long,val url:String)
+    internal data class DiscoveryRow(val item:IndexedItem,val position:DiscoveryPosition)
+
+    /** Preserve the selected ranking boundary under insertion or consumption.
+     * The cursor is the last checked row, not a count of currently eligible
+     * rows. Registered/retired/acquired exclusions are additionally joined
+     * to their existing live stores before publication to the UI. */
+    internal fun discoveryRows(areas:List<String>,through:Long,asOf:Long,
+                              after:DiscoveryPosition?,limit:Int,
+                              preferences:List<Pair<String,Int>>):List<DiscoveryRow>{
+        require(through>=0&&asOf>=0&&limit in 1..250)
+        val areaFilter=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
         val terms=preferences.filter{it.first.length in 2..120&&it.second in 1..100}
             .distinctBy{it.first.lowercase(java.util.Locale.ROOT)}.take(12)
         val rankArgs=terms.flatMap{listOf(it.first,it.first,it.second.toString())}
-        val rank=if(terms.isEmpty())"" else terms.joinToString("+"){
+        val rank=if(terms.isEmpty())"0" else terms.joinToString("+"){
             "(CASE WHEN instr(lower(title),lower(?))>0 OR instr(lower(COALESCE(discovery_creators,'')),lower(?))>0 THEN CAST(? AS INTEGER) ELSE 0 END)"
-        }+" DESC,"
-        val args=(areas+rankArgs+listOf(limit.coerceIn(1,250).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()
-        readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries "+
-            "WHERE queued=0 AND discovery_query IS NOT NULL AND length(trim(discovery_query))>0"+
-                where+" ORDER BY "+rank+" discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
-            while(c.moveToNext())out+=discoveryItem(c)
         }
-        return out
+        val remaining=if(after==null)"" else " WHERE find_rank<? OR (find_rank=? AND "+
+            "(discovered_at<? OR (discovered_at=? AND url>?)))"
+        val args=(rankArgs+listOf(through.toString(),asOf.toString())+areas+
+            (after?.let{listOf(it.rank.toString(),it.rank.toString(),it.discovered.toString(),it.discovered.toString(),it.url)}
+                ?:emptyList())+listOf(limit.toString())).toTypedArray()
+        val sql="SELECT "+discoveryColumns+",find_rank FROM (SELECT "+discoveryColumns+
+            ","+rank+" AS find_rank FROM entries WHERE rowid<=? AND discovered_at<=? AND queued=0 AND discovery_query IS NOT NULL "+
+            "AND length(trim(discovery_query))>0"+areaFilter+")"+remaining+
+            " ORDER BY find_rank DESC,discovered_at DESC,url ASC LIMIT ?"
+        return readableDatabase.rawQuery(sql,args).use{c->
+            buildList{
+                while(c.moveToNext()){
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
+                    val item=discoveryItem(c)
+                    add(DiscoveryRow(item,DiscoveryPosition(c.getInt(13),item.discoveredAt,item.url)))
+                }
+            }
+        }
     }
     /** Keyset instead of a newest-N cutoff: new pages discovered while the
      * creator search is active are seen on the next refresh. Do not keep

@@ -290,6 +290,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     Text("Canvas relationships · "+g.getJSONArray("active").length()+" supported · "+
                         g.getJSONArray("unresolved").length()+" unresolved")
                 }
+                if(type=="K01")report.optJSONObject("canonicalSource")?.let{source->
+                    Text("Canonical illustration",style=MaterialTheme.typography.titleMedium)
+                    Text("${source.getLong("width")} × ${source.getLong("height")} · ${source.getString("mime")} · ${source.getLong("bytes")} bytes")
+                    Text("The 32 × 32 appearance comparison covers the entire illustration. It does not replace the original or count as an extra regional view.")
+                }
                 report.optJSONObject("survey")?.let{bank->
                     Text("Original-resolution evidence",style=MaterialTheme.typography.titleMedium)
                     if(bank.has("distinct")){

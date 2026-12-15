@@ -39,11 +39,13 @@ internal object FusionSubjectTraits {
     /** Lazy, bounded backfill on the search worker. The empty key marks a visited
      * subject even when every observation was rejected. Resume after an interruption
      * by finding the first missing key; there is no full-library startup migration. */
-    fun refresh(db: SQLiteDatabase) {
+    fun refresh(db: SQLiteDatabase,signal:android.os.CancellationSignal?=null) {
+        signal?.throwIfCanceled()
         val through = db.rawQuery("SELECT MAX(subject_id) FROM fusion_image_subjects",null)
             .use { if (it.moveToFirst()) it.getLong(0) else 0L }
         var after = 0L
         while (after < through) {
+            signal?.throwIfCanceled()
             val before = after
             db.transaction(exclusive = false) {
                 rawQuery("""SELECT s.subject_id,s.subject_index,s.observations_json,p.metadata_json
@@ -52,9 +54,10 @@ internal object FusionSubjectTraits {
                     WHERE s.subject_id>? AND s.subject_id<=? AND s.subject_index>=0
                     AND NOT EXISTS(SELECT 1 FROM fusion_subject_traits x WHERE x.subject_id=s.subject_id AND x.tag_id='')
                     AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-                    ORDER BY s.subject_id LIMIT 64""", arrayOf(after.toString(),through.toString())).use { rows ->
+                    ORDER BY s.subject_id LIMIT 64""", arrayOf(after.toString(),through.toString()),signal).use { rows ->
                     compileStatement("INSERT INTO fusion_subject_traits(subject_id,tag_id,manual) VALUES(?,?,?)").use { insert ->
                         while (rows.moveToNext()) {
+                            signal?.throwIfCanceled()
                             after = rows.getLong(0)
                             insert.bindLong(1,after)
                             val values = rows.getString(2)?.let { runCatching { JSONObject(it) }.getOrNull() }

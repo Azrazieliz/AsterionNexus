@@ -39,6 +39,15 @@ class AsterionContentSuggestionsTest {
         assertTrue(results.first().reason.contains("Core preferences"))
         assertEquals("Other landscape",results.last().title)
     }
+    @Test fun canonicalDuplicateDoesNotLetWeakerCaptionWinBeforeRanking(){
+        val original=IndexedItem("https://example.com/work","Other title",null,
+            "https://example.com","ARTWORK","image",1L,false)
+        val better=original.copy(title="Autumn mountain study")
+        val retained=AsterionContentSuggestions.rankDiscovery(listOf(original,better),
+            emptyList(),listOf("autumn mountain")).single()
+        assertEquals(better.title,retained.title)
+        assertTrue(retained.relevance>0)
+    }
     @Test fun externalDiscoveryRetainsOriginalRouteAndLearnsPublicSearch(){
         val candidate=IndexedItem("https://example.com/book.epub","Collected Essays",null,
             "https://example.com","BOOKS","epub",1L,false,"Collected Essays.epub",

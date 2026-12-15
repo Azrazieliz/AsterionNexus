@@ -29,14 +29,24 @@ internal object NexusDiscoverySimulation {
                 }finally{db.endTransaction()}
                 val expected=IndexedItem(source+"/external","雪花 selected work",null,source,
                     marker,"image",1L,false,discoveryQuery="雪花",creators=listOf("雪花"))
-                check(index.upsertDiscovery(listOf(expected))==1)
-                val page=index.discoveryPage(listOf(marker),0,100,listOf("雪花" to 36))
-                check(page.size==1&&page.single().url==expected.url){
+                val second=expected.copy(url=source+"/second",title="雪花 alternate",discoveredAt=0L)
+                check(index.upsertDiscovery(listOf(expected,second))==2)
+                val through=index.titleCandidateEnd()
+                val terms=listOf("雪花" to 36)
+                val page=index.discoveryRows(listOf(marker),through,1000L,null,1,terms)
+                check(page.size==1&&page.single().item.url==expected.url){
                     "Native rows hid an eligible discovery result before paging"
                 }
-                check(index.discoveryPage(listOf(marker),100,100).isEmpty())
-                check(AsterionContentSuggestions.relevance(listOf("雪花"),page.single().title).first>0)
-                check(page.single().creators==expected.creators)
+                val first=page.single()
+                // Remove the first display row while its consumer holds the
+                // cursor and insert a higher-ranked row in the newer catalogue.
+                db.update("entries",ContentValues().apply{put("queued",1)},"url=?",arrayOf(expected.url))
+                check(index.upsertDiscovery(listOf(expected.copy(url=source+"/later",discoveredAt=1001L)))==1)
+                val continued=index.discoveryRows(listOf(marker),through,1000L,first.position,10,terms)
+                check(continued.single().item.url==second.url){"Rebased offset skipped a surviving discovery row"}
+                check(index.discoveryRows(listOf(marker),through,1000L,continued.single().position,10,terms).isEmpty())
+                check(AsterionContentSuggestions.relevance(listOf("雪花"),first.item.title).first>0)
+                check(first.item.creators==expected.creators)
                 status("DISCOVERY_CATALOGUE_OK eligible rows before paging / short CJK creator retained")
             }finally{
                 // Remove only synthetic rows inserted by this run.
