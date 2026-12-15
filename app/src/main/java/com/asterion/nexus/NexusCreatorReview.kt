@@ -12,6 +12,7 @@ import org.json.JSONObject
  * from authenticated records only when the comparison is prepared.
  */
 internal object NexusCreatorReview {
+    const val STRUCTURE="reopen-k03-layout-and-controls"
     const val ROLE="nativeVisualStudy/K03"
     const val FIELD="compositionReview"
     private const val SCHEMA="nexus.composition-consumer/1"
@@ -28,6 +29,7 @@ internal object NexusCreatorReview {
         val plan=NexusVisualReview.controls(listOf(parts[0],parts[5],parts[6],parts[7]))
         require(!parts[4].trimStart().startsWith('@')){"Use a plain Illustration request."}
         return JSONObject().put("family",parts[0]).put("condition",parts[3]).put("target","K03").put("canvas",plan)
+            .put("canvasEmission",NexusVisualReview.EMISSION)
             .put("case",JSONObject().put("utterance",parts[1]).put("brief",parts[2]).put("argument","K03"))
             .put("consumer",JSONObject().put("utterance",parts[4]).put("brief",parts[5]))
     }

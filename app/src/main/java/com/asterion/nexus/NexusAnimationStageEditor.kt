@@ -112,6 +112,9 @@ import kotlinx.coroutines.*
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
     mesh.skin?.let{skin->
         E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it}){put(mesh.copy(skin=it))}
+        if(take.brief==null)key(shot,take.project,take.fps,enabled){
+            AnimationRemapEditor(take.project,mesh,shot.frames,take.fps,enabled,::put)
+        }
         E04SculptEditor(mesh,take,selected,skin,currentFrame,shot.frames,enabled,track={vertex->
             update(shot.copy(surface=mesh.copy(followVertex=vertex),focus=if(vertex!=null)null else shot.focus))
         }){put(mesh.copy(skin=it))}

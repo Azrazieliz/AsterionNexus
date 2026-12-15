@@ -1986,6 +1986,34 @@ private fun NexusUnifiedTransfers(){
     var powered by remember{mutableStateOf(com.azrael.pixivdumpsync.AppPower.enabled(ctx))}
     val requests=remember{Channel<Unit>(Channel.CONFLATED)}
     fun refresh(){requests.trySend(Unit)}
+    var savingTask by remember{mutableStateOf<String?>(null)}
+    var displayGeneration by remember{mutableLongStateOf(0L)}
+    DisposableEffect(lifecycleOwner,filter,openVersion){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE)displayGeneration++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose{
+            displayGeneration++
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    fun savingAction(row:UnifiedDownloadsUi.NexusQueueEntry,operation:NexusPublicationSelection.Operation){
+        if(savingTask!=null||currentRecord(row)==null)return
+        val generation=displayGeneration
+        fun stillHere()=generation==displayGeneration&&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        savingTask=row.key;actionError=null
+        scope.launch{
+            try{NexusPublicationSelection.apply(ctx,row,operation,::stillHere)}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(stillHere())actionError=if(operation==NexusPublicationSelection.Operation.OPEN)
+                    "Could not verify the saved TeraBox copy. Reconnect the original account or refresh its folder."
+                else "This saving request changed or could not be updated. Refresh and try again."
+            }finally{savingTask=null;refresh()}
+        }
+    }
     DisposableEffect(ctx,requests){
         val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
             override fun onChange(selfChange:Boolean){requests.trySend(Unit)}
@@ -2057,6 +2085,12 @@ private fun NexusUnifiedTransfers(){
     val loaded=snapshot.loaded
     val selectedJob=filter=="Selected job"&&focusedJob!=null
     val sourceView=NexusNoticeSource.forFilter(filter)
+    fun savingHistory(){
+        performDownloadAction("Saving history could not be opened."){
+            ctx.startActivity(com.asterion.videoflow.MainActivity.savingHistory(ctx))
+            showCounts=false
+        }
+    }
     fun moving(row:UnifiedDownloadsUi.NexusQueueEntry):Boolean=
         latestReadOk&&row.isDownloading&&readings[row.key]?.moving(measuredAt)==true
     val active=snapshot.rows("Board").filter(::moving)
@@ -2200,6 +2234,8 @@ private fun NexusUnifiedTransfers(){
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={selectView("Board")}){Text("Back to board")}
                     }
+                    if(sourceView==NexusNoticeSource.UPLOADS)
+                        TextButton(onClick={savingHistory()}){Text("Browse saving history")}
                     if(selectedJob&&visible.isEmpty())
                         Text(if(latestReadOk)"The selected original is not in this download history."
                             else "Checking the selected original…",color=C_MUTED,fontSize=12.sp)
@@ -2233,9 +2269,9 @@ private fun NexusUnifiedTransfers(){
                 }
             }
             items(visible,key={it.key}){item->
-                val pending=item.key in pendingCommands
-                val enabled=latestReadOk&&!pending
-                val canOpen=!item.savedUri.isNullOrBlank()&&item.state=="DONE"
+                val pending=item.key in pendingCommands||savingTask==item.key
+                val enabled=latestReadOk&&!pending&&(item.publicationId==null||savingTask==null)
+                val canOpen=item.canOpenPublication||(!item.savedUri.isNullOrBlank()&&item.state=="DONE")
                 Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     HorizontalDivider(color=C_BORDER)
                     Spacer(Modifier.height(12.dp))
@@ -2298,7 +2334,11 @@ private fun NexusUnifiedTransfers(){
                         else LinearProgressIndicator(modifier=line,color=NexusVisual.accent,trackColor=C_BORDER)
                     }
                     FlowRow(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
+                        if(item.canOpenPublication){
+                            TextButton(enabled=enabled,onClick={savingAction(item,NexusPublicationSelection.Operation.OPEN)}){
+                                Text(if(pending)"Checking…" else "Open")
+                            }
+                        }else if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                             TextButton(enabled=enabled,onClick={
                                 performDownloadAction("Could not open this downloaded file."){
                                     check(currentRecord(item)!=null)
@@ -2309,6 +2349,10 @@ private fun NexusUnifiedTransfers(){
                         if(item.perform!=null&&!item.actionLabel.isNullOrBlank()&&
                             !(canOpen&&item.actionLabel.equals("open",ignoreCase=true))){
                             TextButton(enabled=enabled,onClick={
+                                if(item.publicationId!=null){
+                                    savingAction(item,NexusPublicationSelection.Operation.PRIMARY)
+                                    return@TextButton
+                                }
                                 performDownloadAction("This action changed or could not start. Refresh and try again."){
                                     val action=currentRecord(item)?.perform?:error("Download action changed")
                                     if(item.key !in pendingCommands){
@@ -2405,6 +2449,7 @@ private fun NexusUnifiedTransfers(){
                     TextButton(onClick={showCounts=false;selectView(NexusNoticeSource.UPLOADS.filter)}){
                         Text("Recent saving and recovery records")
                     }
+                    TextButton(onClick={savingHistory()}){Text("Browse TeraBox saving history")}
                     TextButton(onClick={
                         performDownloadAction("Direct history could not be opened."){
                             ctx.startActivity(com.asterion.videoflow.MainActivity.directHistory(ctx))
@@ -2456,7 +2501,8 @@ private fun NexusUnifiedTransfers(){
                     val action=currentRecord(selected)?.remove
                     if(action==null){
                         actionError="This record changed. Refresh Downloads before removing it."
-                    }else performDownloadAction("Could not remove this download record.",action)
+                    }else if(selected.publicationId!=null)savingAction(selected,NexusPublicationSelection.Operation.CANCEL)
+                    else performDownloadAction("Could not remove this download record.",action)
                     refresh()
                 }){Text("Continue")}
             },

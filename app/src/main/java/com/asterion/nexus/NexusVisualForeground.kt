@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
 import com.asterion.nexus.NexusVisualIntake.Profile
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
 
@@ -19,6 +20,11 @@ internal class NexusVisualForeground private constructor(
     override val binding = review.pin.binding
     override val maximumStorageBytes = review.pin.maximumStorageBytes
     val approvalScope get()=review.pin.scope
+    internal fun continuation():JSONObject=JSONObject().put("schema","nexus.visual-continuation/1")
+        .put("profile",profile).put("job",job).put("binding",binding).put("scope",review.pin.scope)
+        .put("maximum",maximumStorageBytes).put("roster",review.roster).put("boundaries",review.boundaries)
+        .put("notBefore",review.notBefore).put("expires",review.expires).put("trusted",review.trusted)
+        .put("references",JSONArray(review.documents.map{it.toString()})).put("permit",permit.toString()).put("proof",proof)
 
     class Review internal constructor(
         val mode: Profile, val documents: List<Uri>, val trusted: String,
@@ -63,6 +69,31 @@ internal class NexusVisualForeground private constructor(
             NexusCreatorSpans.review(c,mode.code,opened.pin.job,maximumStorageBytes,signal)
             return Review(mode, chosen, trusted, opened.roster, opened.pin, opened.selection.boundaries,
                 opened.selection.notBefore, opened.selection.expires)
+        }
+
+        /** Never reacquire a URI grant in a worker. All sources and the open
+         * construction license must still pass the exact foreground checks. */
+        internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):NexusVisualForeground{
+            val profile=Profile.entries.single{it.code==row.getString("profile")}
+            val chosen=row.getJSONArray("references")
+            require(chosen.length() in 2..9)
+            fun location(raw:String)=Uri.parse(raw).also{
+                signal.throwIfCanceled()
+                require(it.toString()==raw&&NexusCreatorWriting.local(c,it)&&NexusRetainedRead.has(c,it)){
+                    "Restore the exact original's authorized read before resuming."
+                }
+            }
+            val files=List(chosen.length()){location(chosen.getString(it))}
+            val permit=location(row.getString("permit"))
+            require(files.distinct().size==files.size&&permit !in files)
+            val pin=NexusVisualIntake.Pin(row.getString("job"),row.getString("scope"),row.getString("binding"),
+                NexusCreatorSpans.range(row.getLong("maximum")))
+            val review=Review(profile,files,row.getString("trusted"),row.getString("roster"),pin,
+                row.getString("boundaries"),row.getLong("notBefore"),row.getLong("expires"))
+            return NexusVisualForeground(review,permit,row.getString("proof"),signal).also{
+                require(NexusCorpusProtocol.same(it.continuation(),row))
+                it.recheck(c,signal)
+            }
         }
 
         fun authorize(c: Context, review: Review, permit: Uri, signal: CancellationSignal): NexusVisualForeground {

@@ -31,13 +31,18 @@ internal fun <T> NexusCoverDeck(
     items:List<T>,keyOf:(T)->String,title:(T)->String,folder:(T)->Boolean,
     selected:(T)->Boolean,select:(T)->Unit,open:(T)->Unit,
     hasMore:Boolean,loading:Boolean,onMore:()->Unit,anchorScope:String,indexComplete:Boolean,
+    firstOffset:Int=0,onEarlier:()->Unit={},
     cover:@Composable (T)->HomePreview
 ){
     if(items.isEmpty())return
     val pager=rememberPagerState(pageCount={items.size})
     val pending=NexusRestorePagerAnchor(pager,items.map(keyOf),anchorScope,indexComplete,hasMore&&!loading,onMore)
-    LaunchedEffect(pager.settledPage,items.size,hasMore,loading,pending){
-        if(hasMore&&!loading&&!pending&&pager.settledPage>=items.lastIndex-2)onMore()
+    LaunchedEffect(pager.settledPage,items.size,hasMore,loading,pending,firstOffset){
+        if(loading||pending)return@LaunchedEffect
+        val at=pager.settledPage
+        if(firstOffset>0&&at<=2){
+            if(pager.layoutInfo.visiblePagesInfo.any{it.index==at&&it.key==items.getOrNull(at)?.let(keyOf)})onEarlier()
+        }else if(hasMore&&at>=items.lastIndex-2)onMore()
     }
     val motion=android.animation.ValueAnimator.areAnimatorsEnabled()
     Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
@@ -87,8 +92,8 @@ internal fun <T> NexusCoverDeck(
             if(folder(current))NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(20.dp))
             Text(title(current),Modifier.weight(1f),color=NexusVisual.text,
                 style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
-            val page=(pager.currentPage+1).coerceIn(1,items.size)
-            Text(if(indexComplete)"$page / ${items.size}" else "$page / ${items.size} loaded",
+            val page=firstOffset+(pager.currentPage+1).coerceIn(1,items.size)
+            Text(if(indexComplete)"$page / ${firstOffset+items.size}" else "$page / ${firstOffset+items.size} loaded",
                 color=NexusVisual.muted,style=MaterialTheme.typography.labelMedium)
         }
     }

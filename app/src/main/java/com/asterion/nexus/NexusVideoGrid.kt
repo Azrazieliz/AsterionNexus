@@ -78,7 +78,8 @@ internal fun NexusInlinePreviewAllowed(enabled:Boolean):Boolean{
 internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modifier,
     keyOf:(T)->String,onVisible:(Int)->Unit={},footer:@Composable ()->Unit={},
     autoplayEnabled:Boolean=false,anchorScope:String="",entriesComplete:Boolean=true,
-    restoreCanPage:Boolean=false,onMissingAnchor:()->Unit={},cell:@Composable (T,Boolean)->Unit){
+    restoreCanPage:Boolean=false,onMissingAnchor:()->Unit={},deviceEdges:((Int,Int)->Unit)?=null,
+    cell:@Composable (T,Boolean)->Unit){
     val state=rememberLazyGridState()
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     LaunchedEffect(state,entries.size){
@@ -87,6 +88,15 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
     }
     val keys=entries.map(keyOf)
     val restoring=NexusRestoreGridAnchor(state,keys,anchorScope,entriesComplete,restoreCanPage,onMissingAnchor)
+    val currentEdges by rememberUpdatedState(deviceEdges)
+    LaunchedEffect(state,keys,restoring,deviceEdges!=null){
+        if(deviceEdges==null||restoring)return@LaunchedEffect
+        snapshotFlow{
+            if(state.isScrollInProgress)null else state.layoutInfo.visibleItemsInfo
+                .filter{it.key==keys.getOrNull(it.index)}.takeIf{it.isNotEmpty()}
+                ?.let{it.first().index to it.last().index}
+        }.collect{edge->if(edge!=null)currentEdges?.invoke(edge.first,edge.second)}
+    }
     val allowed=NexusInlinePreviewAllowed(autoplayEnabled)&&!restoring
     var activeKey by remember{mutableStateOf<String?>(null)}
     LaunchedEffect(state,allowed,keys){

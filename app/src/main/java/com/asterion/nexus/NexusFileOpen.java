@@ -140,6 +140,19 @@ public final class NexusFileOpen {
         openPlaybackQueue(activity,files,index,positionMs,continuation,()->true);
     }
     private static final java.util.WeakHashMap<Activity,Object> opening=new java.util.WeakHashMap<>();
+    /** Directory windows stream an already-authorized queue to the same
+     * private store. Never substitute the player's first row if it was lost. */
+    static void openDeviceSnapshot(Activity activity,PlaybackItem selected,String token,long positionMs){
+        if(activity.isFinishing()||activity.isDestroyed())return;
+        if(activity instanceof androidx.lifecycle.LifecycleOwner owner
+                && !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
+        if(token==null||token.isBlank())throw new IllegalArgumentException("Missing device playlist");
+        synchronized(opening){opening.remove(activity);}
+        activity.startActivity(new Intent(activity,NexusRounderPlaybackActivity.class)
+            .putExtra("nexus_position_ms",positionMs)
+            .putExtra("queue_anchor_witness",NexusQueueParcel.witness(selected))
+            .putExtra("playback_queue_token",token));
+    }
     static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                   NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");

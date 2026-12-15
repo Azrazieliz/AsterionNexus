@@ -43,20 +43,21 @@ internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
     val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,
     val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null,
-    val followVertex:Int?=null
+    val followVertex:Int?=null,val motionMap:String?=null
 ){
     init{
         val p=NexusCorpusProtocol
         require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+\\.glb")))
         require(size in 64..0xffff_ffffL&&listOf(sha,producer,revision).all{p.sha.matches(it)})
         require(!supportPlane||planted)
+        require(motionMap==null||skin!=null&&p.sha.matches(motionMap))
         require(followVertex==null||skin!=null&&followVertex>=0){"Tracking a vertex needs the prepared project rig"}
         require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
     }
     val projection get()=if(skin==null)NexusAnimationSurface.SCHEMA else E04Rig.PROJECTION
     fun sameSource(other:E04Surface)=(skin?.let{a->other.skin?.let{a.matches(it)}==true}?: (other.skin==null))&&
         copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,
-            supportPlane=other.supportPlane,skin=other.skin,followVertex=other.followVertex)==other
+            supportPlane=other.supportPlane,skin=other.skin,followVertex=other.followVertex,motionMap=other.motionMap)==other
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
@@ -94,7 +95,7 @@ internal data class E04Surface(
             if(supportPlane)put("checkSupport",true)
             if(skin!=null)put("skin",skin.json())
             if(followVertex!=null)put("followVertex",followVertex)
-            if(!publicView){put("result",result);put("file",file)}
+            if(!publicView){put("result",result);put("file",file);put("motionMap",motionMap)}
         }
     companion object{
         val neutral=listOf(0.0,0.0,-0.5,0.65,0.0,0.0,0.0)
@@ -110,7 +111,8 @@ internal data class E04Surface(
                 row.optJSONArray("keys")?.let{keys->List(keys.length()){E04SurfaceKey.read(keys.getJSONObject(it))}}?:emptyList(),
                 exactFlag(row,"plantLowPoint"),exactFlag(row,"checkSupport"),
                 if(row.has("skin"))E04Rig.read(row.getJSONObject("skin"))else null,
-                if(row.has("followVertex"))row.get("followVertex") as Int else null)
+                if(row.has("followVertex"))row.get("followVertex") as Int else null,
+                if(row.has("motionMap"))row.get("motionMap") as String else null)
         }
         private fun exactFlag(row:JSONObject,field:String):Boolean{
             val value=row.opt(field)?:return false
@@ -337,7 +339,7 @@ internal class NexusAnimationSurface private constructor(
                 put("skin",mesh.skin.json())
                 placement.optJSONObject("anchor")?.let{put("anchor",p.copy(it).apply{remove("weights")})}
             }).put("sampled",covered).put("unblocked",visible)
-            .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())})
+            .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())}).put("motionMap",mesh.motionMap)
             .put("shapeSound",stem?.proof(total,checkNotNull(weightDigest)))
             .put("tracking",tracking?.let{JSONObject().put("vertex",mesh.followVertex).put("frames",total)
                 .put("worldSha256",p.hex(it.digest()))})
@@ -458,6 +460,7 @@ internal class NexusAnimationSurface private constructor(
                 NexusIntegratedResults.verify(file,saved,signal)
                 val direct=NexusCreativeRig.approve(record,saved)
                 require(mesh.skin.matches(E04Rig.select(direct)))
+                NexusAnimationRemap.confirm(c,project,mesh,direct)
                 geometry=direct.detail.getJSONObject("surface");format=direct.format
                 direct
             }

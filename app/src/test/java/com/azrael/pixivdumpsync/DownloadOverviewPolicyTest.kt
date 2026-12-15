@@ -5,6 +5,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadOverviewPolicyTest {
+    @Test fun publicationFeedbackKeepsActualFailureFamilyButNeverPrintsPrivateDetails(){
+        val rejected=NexusPublicationIssue.explain("Upload rejected by TeraBox (code -21) /private/file.ext")
+        assertTrue(rejected.contains("-21"))
+        assertFalse(rejected.contains("private"))
+        assertTrue(NexusPublicationIssue.explain("Renew TeraBox access for this destination").startsWith("Reconnect"))
+        assertTrue(NexusPublicationIssue.explain("TeraBox chunk integrity mismatch").contains("original"))
+        assertTrue(NexusPublicationIssue.explain("Insufficient temporary part space").contains("space"))
+    }
+
+    @Test fun revisedSavingAndCleanupActionsRequireANewSelection(){
+        val shown=UnifiedDownloadsUi.NexusQueueEntry("nexus-publication:1","Cloud","Original","",
+            "DONE",100,44,44,null,null,null,null,"image/png",revision=12L,publicationId=15L,
+            publicationBrowser="account",cleanupRetryAt=50L)
+        assertTrue(shown.canOpenPublication)
+        assertFalse(shown.sameSubject(shown.copy(revision=13L)))
+        assertFalse(shown.sameSubject(shown.copy(publicationBrowser="other")))
+        assertFalse(shown.sameSubject(shown.copy(cleanupRetryAt=51L)))
+        assertFalse(shown.copy(publicationBrowser=null).canOpenPublication)
+    }
+
     @Test fun publicationCannotConsumeTheAcquisitionHistoryBudget(){
         val publication=(1..120).map{"nexus-publication:$it" to "DONE"}
         val acquisition=(1..120).map{"video:$it" to "DONE"}

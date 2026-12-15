@@ -11,10 +11,10 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.util.concurrent.TimeUnit
 
-/** This worker owns no originals, learning, reviewer or activation permission.
- * It rejoins the actual signed campaign transactions and can advance only
- * previously authorized handoffs. The separately authorized review worker
- * remains responsible for sealed evaluator execution. */
+/** This worker owns no teaching originals or evaluator authority. It rejoins
+ * the actual signed campaign transactions. A separate visual campaign opt-in
+ * may continue an already signed intake with a current construction permit;
+ * separately authorized review workers still own evaluator execution. */
 internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(c,params){
     private val signal=CancellationSignal()
     override fun onStopped(){signal.cancel();super.onStopped()}

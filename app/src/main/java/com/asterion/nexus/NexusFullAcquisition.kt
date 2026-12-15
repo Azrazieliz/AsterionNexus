@@ -123,7 +123,7 @@ internal object NexusFullAcquisition {
             if (stored) {
                 require(keys(row) == setOf("stage","evidence","sampleBytes","sampleSha256"))
                 hash(row.getString("sampleSha256"))
-                p.integer(row,"sampleBytes",1,1L shl 20)
+                p.integer(row,"sampleBytes",1,NexusJournalWire.SAMPLE.toLong())
             } else if (route.profile == "E06" && (i == 4 || i == 5 || i == 7)) {
                 voiceObservation(row, evidence, i == 7)
             } else {
@@ -157,18 +157,17 @@ internal object NexusFullAcquisition {
     /** Rebuild the exact signed manifest without creating a missing sample or
      * replacing a changed one on resume. Never copy a graph via JSONObject.toString:
      * that loses integral floats from operator attributes. */
-    fun manifest(reviewed: JSONObject): ByteArray {
+    fun manifest(reviewed: JSONObject,check:()->Unit={}): ByteArray {
         val refs = JSONArray()
         val rows = reviewed.getJSONArray("samples")
         val maximum = NexusCreatorSpans.approvedMaximum(reviewed)
         var remaining = maximum
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
-            val data = NexusSymbolicRequest.sampleBytes(reviewed,row)
-            require(data.size in 1..(1 shl 20) && data.size <= remaining)
-            remaining -= data.size
+            val pin=NexusSymbolicRequest.sample(reviewed,row,remaining,check=check)
+            remaining-=pin.bytes
             refs.put(JSONObject().put("stage",row.get("stage")).put("evidence",row.getJSONArray("evidence"))
-                .put("sampleSha256",digest(data)).put("sampleBytes",data.size))
+                .put("sampleSha256",pin.sha).put("sampleBytes",pin.bytes))
         }
         return NexusSymbolicRequest.encode(JSONObject().put("schema",NexusCreatorSpans.SCHEMA)
             .put("profile",reviewed.get("profile")).put("job",reviewed.get("job"))

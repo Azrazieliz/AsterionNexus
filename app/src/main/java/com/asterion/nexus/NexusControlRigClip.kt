@@ -79,6 +79,7 @@ internal object NexusControlRigClip{
         require(result.saved==saved)
         val cut=result.take.shots.single{it.id==shot}
         val model=checkNotNull(cut.surface)
+        require(model.motionMap==null){"This motion transfer is private to the project."}
         val rig=checkNotNull(model.skin)
         val prior=source.saved
         require(prior.id==model.result&&prior.file==model.file&&prior.project==local&&prior.bytes==model.size&&

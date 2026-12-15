@@ -94,7 +94,7 @@ internal object NexusGenesisWriting {
     /** Re-selecting the same name is insufficient. Verify exact authority,
      * topology, signed public limits, sample order and every byte identity.
      * No sample files are recreated to repair a mismatched checkpoint. */
-    fun same(stored:JSONObject,reviewed:JSONObject){
+    fun same(stored:JSONObject,reviewed:JSONObject,check:()->Unit={}){
         require(admit(stored,true)==admit(reviewed,false))
         val bounded=p.copy(reviewed.getJSONObject("authority")).put("maximumStorageBytes",NexusCreatorSpans.approvedMaximum(reviewed))
         require(p.same(bounded,stored.getJSONObject("authority"))&&
@@ -105,10 +105,10 @@ internal object NexusGenesisWriting {
         for(i in 0 until rows.length()){
             val original=rows.getJSONObject(i)
             val pin=selected.getJSONObject(i)
-            val data=p.utf8(p.canonical(original))
+            val data=NexusSymbolicRequest.sample(reviewed,original,check=check)
             require(pin.get("stage")==original.get("stage")&&
                 p.canonical(pin.getJSONArray("evidence"))==p.canonical(original.getJSONArray("evidence"))&&
-                pin.getLong("sampleBytes")==data.size.toLong()&&pin.get("sampleSha256")==NexusGenesisInput.sha(data))
+                pin.getLong("sampleBytes")==data.bytes.toLong()&&pin.get("sampleSha256")==data.sha)
         }
     }
 

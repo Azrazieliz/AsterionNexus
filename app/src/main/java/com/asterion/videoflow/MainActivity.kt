@@ -26,10 +26,12 @@ import java.io.File
  * watch commands serve the shell; no stale, independently mutable queue. */
 class MainActivity:ComponentActivity() {
     companion object{
+        private const val SAVING_HISTORY="com.asterion.nexus.SAVING_HISTORY"
         private const val DIRECT_HISTORY="com.asterion.nexus.DIRECT_HISTORY"
         private const val HISTORY="com.asterion.nexus.VIDEO_HISTORY"
         private const val SETTINGS="com.asterion.nexus.VIDEO_SETTINGS"
         private const val MONITORED="com.asterion.nexus.MONITORED_VIDEO_PAGES"
+        internal fun savingHistory(context:Context)=Intent(context,MainActivity::class.java).setAction(SAVING_HISTORY)
         internal fun directHistory(context:Context)=Intent(context,MainActivity::class.java).setAction(DIRECT_HISTORY)
         internal fun history(context:Context)=Intent(context,MainActivity::class.java).setAction(HISTORY)
         internal fun settings(context:Context)=Intent(context,MainActivity::class.java).setAction(SETTINGS)
@@ -57,6 +59,7 @@ class MainActivity:ComponentActivity() {
         window.statusBarColor=ui.background
         window.navigationBarColor=ui.background
         when(intent?.action){
+            SAVING_HISTORY->{setContent{NexusSkin{com.asterion.nexus.NexusPublicationHistory(this@MainActivity)}};return}
             DIRECT_HISTORY->{setContent{NexusSkin{com.asterion.nexus.NexusDirectHistory(this@MainActivity)}};return}
             HISTORY->{setContent{NexusSkin{NexusVideoHistory(this@MainActivity)}};return}
             Intent.ACTION_SEND->{startActivity(NexusSharedLink.forward(this,intent));finish();return}

@@ -174,6 +174,7 @@ internal object NexusCreativeMedia {
                 val pin=NexusIntegratedExecutables.retainedBinding(c,"E04",saved.producer)
                 val result=files.sequence(c,pin,native.getString("plan"))
                 require(result.saved.sha==saved.sha&&result.take.project==project&&result.saved.id==saved.id)
+                require(result.take.shots.none{it.surface?.motionMap!=null}){"Transferred joint motion is private to this project."}
                 physical=NexusAnimationMovie.verified(NexusAnimationTakes.base(c,pin),result,signal)
                 val movie=result.record.getJSONObject("movie")
                 sha=movie.getString("sha256")

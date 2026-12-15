@@ -37,6 +37,7 @@ internal object NexusScopedCoexistence {
         if(set(cap.getJSONArray("metrics"))!=setOf(expected.metric))return false
         val extended=when(profile){
             "E01","E02"->NexusVisualReview.CHECK
+            "E09"->NexusCreatorReview.STRUCTURE
             "E03"->"independent-multiview-and-articulation"
             "E04"->if(NexusMeasuredProduction.drawnInterval(contract))NexusAnimationReview.CHECK else null
             "E06"->"independent-minimal-pair-and-clock"

@@ -1394,26 +1394,100 @@ object UnifiedDownloadsUi {
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
         val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false,
         val routeSite:String?=null,val routeBlocked:Boolean=false,
-        val destination:String?=null,val revision:Long=0L
+        val destination:String?=null,val revision:Long=0L,
+        val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
         fun sameSubject(other:NexusQueueEntry):Boolean =
             key==other.key && revision==other.revision && state==other.state && savedUri==other.savedUri &&
+                publicationId==other.publicationId && publicationBrowser==other.publicationBrowser && cleanupRetryAt==other.cleanupRetryAt &&
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
+        val canOpenPublication:Boolean get()=state=="DONE"&&publicationId!=null&&publicationBrowser!=null
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
         // Direct TeraBox imports are downloads themselves. Other storage
         // records represent a stage of an already selected download.
         val isStorageStage:Boolean get()=isPublication
         val isDownloading:Boolean get()=!isStorageStage&&state=="ACTIVE"&&receivingOriginal
     }
+    /** Shared projection for both the small Downloads board and the full
+     * saving archive. Keep only opaque scope identities in display callbacks;
+     * merely refreshing the list must not restore or decrypt an account. */
+    internal fun publicationEntries(activity:Activity,publications:List<NduCloudQueue.NexusPublication>):List<NexusQueueEntry>{
+        val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
+        val browsers=publications.map{it.scope}.distinct().associateWith{NduSettings.browserForReceipt(activity,it)}
+        val hashes=publications.filter{it.state=="VERIFIED"&&it.receiptValid}.mapNotNull{it.sha256}
+        val cleanup=com.asterion.nexus.NexusRegistry(activity).publicationCleanups(hashes).associateBy{it.sha256}
+        return publications.map{row->
+            val complete=row.state=="VERIFIED"&&row.receiptValid
+            val browser=browsers[row.scope]?.takeIf{it in labels}
+            val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
+            val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
+            val providerHold=row.providerHold>System.currentTimeMillis()
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold
+            val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
+            val action=when{
+                complete&&browser!=null&&pendingCleanup!=null->"Retry temporary cleanup"
+                complete||row.state=="CANCELLED"->null
+                browser==null->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
+                row.state=="PAUSED"->"Resume saving"
+                mappingNeeded->"Map destination"
+                providerHold||row.error=="Waiting for source authorization"->"Pause saving"
+                row.error!=null||row.state=="VERIFIED"->"Retry saving"
+                else->"Pause saving"
+            }
+            val detail=when{
+                row.state=="CANCELLED"->if(row.receiptValid)"Cancelled · a remote receipt was retained" else "Cancelled · no original was deleted"
+                row.state=="PAUSED"->if(row.receiptValid)"Paused · receipt retained for checking" else "Saving paused"
+                browser==null->"Original TeraBox account unavailable. Reconnect it to continue."
+                complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
+                complete->"Verified at last readback. Open checks the saved copy again."
+                providerHold->"TeraBox asked Nexus to wait before trying again."
+                mappingNeeded->"Choose an existing TeraBox folder for this category."
+                row.error=="Waiting for source authorization"->if(row.obligationKey.startsWith("kuroha:"))
+                    "Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv"
+                    else "This source is paused or no longer authorized."
+                row.state=="VERIFIED"&&!row.receiptValid->"Saved copy requires verification"
+                row.error!=null->NexusPublicationIssue.explain(row.error)
+                row.state=="VERIFY_PENDING"->"Waiting to check the existing TeraBox copy"
+                else->"Original retained · waiting to save to TeraBox"
+            }
+            fun requireAccount(){
+                val id=checkNotNull(browser)
+                check(NduSettings.browserForReceipt(activity,row.scope)==id)
+                val account=checkNotNull(NduSettings.uploadAccount(activity,id))
+                check(account.scope==row.scope&&NduSettings.stillAuthorized(activity,account))
+            }
+            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,
+                "TeraBox · "+(browser?.let{labels[it]}?:"Account unavailable"),row.name,detail,
+                state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
+                action,if(complete&&browser!=null&&pendingCleanup!=null)({
+                    requireAccount()
+                    NduCloudQueue(activity).use{check(it.publication(row.ledgerId)==row)}
+                    check(com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup))
+                    NduCloudScheduler.requestImmediate(activity);Unit
+                }) else if(action==null)null else if(action=="Map destination"&&browser!=null)({
+                    com.asterion.nexus.NexusPublicationFolders.showMappings(activity,browser)
+                }) else ({
+                    val command=when(action){
+                        "Pause saving"->NduCloudQueue.PublicationAction.PAUSE
+                        "Resume saving"->NduCloudQueue.PublicationAction.RESUME
+                        else->NduCloudQueue.PublicationAction.RETRY
+                    }
+                    if(action!="Pause saving")requireAccount()
+                    NduCloudQueue(activity).use{queue->check(queue.command(row,command)){"Saving changed. Refresh and try again."}}
+                    if(action!="Pause saving")NduCloudScheduler.requestImmediate(activity);Unit
+                }),if(complete||row.state !in setOf("PENDING","VERIFY_PENDING","PAUSED"))null else ({
+                    NduCloudQueue(activity).use{check(it.command(row,NduCloudQueue.PublicationAction.CANCEL)){"Saving changed. Refresh and try again."}};Unit
+                }),null,com.openlocal.office.core.FgTeraboxClient.mime(row.name),
+                destination=if(browser==null)null else if(complete)row.path else row.destination,revision=row.revision,
+                publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter)
+        }
+    }
     @JvmStatic
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
-        val accounts=NduSettings.uploadAccounts(activity).associateBy{it.scope}
-        val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
-        val cleanup=com.asterion.nexus.NexusRegistry(activity).cleanupFailures().associateBy{it.sha256}
         val (publications,unassigned)=NduCloudQueue(activity).use{queue->
             queue.nexusPublications() to
                 com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
@@ -1421,50 +1495,7 @@ object UnifiedDownloadsUi {
                     if(queue.hasAnyPublication(uri))null else item
                 }
         }
-        val staged=publications.map{row->
-            val complete=row.state=="VERIFIED"&&row.receiptValid
-            val account=accounts[row.scope]
-            val pendingCleanup=cleanup[android.net.Uri.parse(row.uri).lastPathSegment]
-            val mappingNeeded=account!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
-            val providerHold=row.providerHold>System.currentTimeMillis()
-            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold
-            val state=if(complete)"DONE" else if(account==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
-            val action=when{
-                complete&&account!=null&&pendingCleanup!=null->"Retry temporary cleanup"
-                complete||account==null||row.state=="CANCELLED"->null
-                row.state=="PAUSED"->"Resume saving"
-                mappingNeeded->"Map destination"
-                providerHold||row.error=="Waiting for source authorization"->"Pause saving"
-                row.error!=null||row.state=="VERIFIED"->"Retry saving"
-                else->"Pause saving"
-            }
-            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
-                if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified · "+row.path.orEmpty() else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else (row.error?:"Original retained; TeraBox publication pending")+(row.destination?.let{" · "+it}?:" · Destination not mapped"),
-                state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
-                action,if(complete&&account!=null&&pendingCleanup!=null)({
-                    NduCloudQueue(activity).use{check(it.publication(row.ledgerId)==row)}
-                    check(NduSettings.stillAuthorized(activity,account))
-                    com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup.sha256)
-                    NduCloudScheduler.requestImmediate(activity);Unit
-                }) else if(action==null)null else if(action=="Map destination"&&account!=null)({
-                    NduCloudQueue(activity).use{check(it.publication(row.ledgerId)==row)}
-                    check(NduSettings.stillAuthorized(activity,account))
-                    com.asterion.nexus.NexusPublicationFolders.showMappings(activity,account.browserScope)
-                }) else ({
-                    val command=when(action){
-                        "Pause saving"->NduCloudQueue.PublicationAction.PAUSE
-                        "Resume saving"->NduCloudQueue.PublicationAction.RESUME
-                        else->NduCloudQueue.PublicationAction.RETRY
-                    }
-                    if(action!="Pause saving")check(account!=null&&NduSettings.stillAuthorized(activity,account))
-                    NduCloudQueue(activity).use{queue->check(queue.command(row,command)){"Saving changed. Refresh and try again."}}
-                    if(action!="Pause saving")NduCloudScheduler.requestImmediate(activity);Unit
-                }),if(complete||row.state=="CANCELLED")null else ({
-                    NduCloudQueue(activity).use{check(it.command(row,NduCloudQueue.PublicationAction.CANCEL)){"Saving changed. Refresh and try again."}};Unit
-                }),if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
-                com.openlocal.office.core.FgTeraboxClient.mime(row.name),
-                destination=if(account==null)null else if(complete)row.path else row.destination,revision=row.revision)
-        }
+        val staged=publicationEntries(activity,publications)
         val waiting=unassigned.map{item->
             NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
                 "Original verified · waiting for a TeraBox upload account",

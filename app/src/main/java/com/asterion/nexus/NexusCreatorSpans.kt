@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.security.MessageDigest
@@ -23,7 +25,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         const val MIN_BYTES = 4L shl 20
         const val STORAGE_LIMIT = 9_007_199_254_740_991L // largest exact JSON integer
         const val SCHEMA = "asterion.initial-native-acquisition/2"
-        private const val PAGE = 1024 * 1024
+        private const val PAGE = NexusJournalWire.SAMPLE
 
         fun range(value: Long): Long = value.also { require(it in MIN_BYTES..STORAGE_LIMIT) }
         fun scopeMaximum(scope: JSONObject): Long =
@@ -123,7 +125,7 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             val spans = NexusCreatorSpans(folder, create = false)
             val extent = spans.path(sha).length()
             require(extent in 1..PAGE.toLong())
-            return spans.verify(sha, extent.toInt())
+            return checkNotNull(spans.verify(sha,extent.toInt(),true){})
         }
     }
     private val p = NexusCorpusProtocol
@@ -131,37 +133,66 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         require(root.canonicalFile == root && (root.isDirectory || (create && root.mkdir())))
     }
 
-    private fun digest(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private fun path(sha: String): File {
         require(p.sha.matches(sha))
         return File(root, "sample-" + sha + ".json").also { require(it.canonicalFile == it) }
     }
-    private fun verify(sha: String, size: Int): ByteArray {
-        val page = path(sha)
-        require(size in 1..PAGE && Files.isRegularFile(page.toPath(), LinkOption.NOFOLLOW_LINKS) && page.length() == size.toLong())
-        val bytes = ByteArray(size)
-        DataInputStream(page.inputStream()).use {
-            it.readFully(bytes)
-            require(it.read() == -1)
+    /** Ordinary resume needs only an authenticated digest. Materialize a
+     * single page solely for the explicit mesh observation reader. */
+    private fun verify(sha:String,size:Int,collect:Boolean=false,check:()->Unit):ByteArray?{
+        val page=path(sha)
+        require(size in 1..PAGE && Files.isRegularFile(page.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            page.length()==size.toLong())
+        if(collect)NexusJournalWire.admit(size,PAGE)
+        val digest=MessageDigest.getInstance("SHA-256")
+        val bytes=ByteArray(if(collect)size else minOf(size,64 shl 10))
+        DataInputStream(page.inputStream()).use{input->
+            var used=0
+            while(used<size){
+                check()
+                val offset=if(collect)used else 0
+                val count=minOf(64 shl 10,size-used)
+                input.readFully(bytes,offset,count)
+                digest.update(bytes,offset,count)
+                used+=count
+            }
+            require(input.read()==-1)
         }
-        require(digest(bytes) == sha) { "A retained original sample page changed" }
-        return bytes
+        check()
+        require(p.hex(digest.digest())==sha){"A retained original sample page changed"}
+        return if(collect)bytes else null
     }
-    private fun retain(bytes: ByteArray): String {
-        require(bytes.size in 1..PAGE)
-        val sha = digest(bytes)
-        val dest = path(sha)
-        if (!dest.exists()) {
-            val tmp = File.createTempFile("staging-", ".pending", root.parentFile)
-            try {
-                FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
-                // Link rather than overwrite if a prior exact page survived.
-                try { Files.createLink(dest.toPath(), tmp.toPath()) }
-                catch (_: java.nio.file.FileAlreadyExistsException) { /* verify below */ }
-            } finally { tmp.delete() }
+
+    private fun retain(source:JSONObject,row:JSONObject,pin:NexusSymbolicRequest.Sample,check:()->Unit){
+        val dest=path(pin.sha)
+        val directory=checkNotNull(root.parentFile)
+        // The exact draft lease protects this job-local private scratch
+        // name. No uncommitted file is ever accepted as signed evidence.
+        val tmp=File(directory,"staging-"+p.digest(root.path)+"-"+pin.sha+".pending")
+        require(tmp.canonicalFile==tmp)
+        check()
+        if(Files.exists(tmp.toPath(),LinkOption.NOFOLLOW_LINKS)){
+            require(Files.isRegularFile(tmp.toPath(),LinkOption.NOFOLLOW_LINKS))
+            Files.delete(tmp.toPath())
         }
-        verify(sha, bytes.size)
-        return sha
+        if(!Files.exists(dest.toPath(),LinkOption.NOFOLLOW_LINKS)){
+            val channel=FileChannel.open(tmp.toPath(),StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)
+            try{
+                channel.use{file->
+                    val sink=NexusJournalWire.Pending(Channels.newOutputStream(file),pin.bytes.toLong(),
+                        {NexusPhoneBudget.spendable(directory)},check)
+                    val emitted=NexusSymbolicRequest.sample(source,row,pin.bytes.toLong(),sink,check)
+                    require(emitted==pin){"The approved observation changed while it was staged"}
+                    sink.finish()
+                    file.force(true)
+                }
+                check()
+                // Link rather than overwrite if a prior exact page survived.
+                try{Files.createLink(dest.toPath(),tmp.toPath())}
+                catch(_:java.nio.file.FileAlreadyExistsException){/* verify below */}
+            }finally{Files.deleteIfExists(tmp.toPath())}
+        }
+        verify(pin.sha,pin.bytes,check=check)
     }
 
     /** Order is the stage sampler's authority, even for duplicate data. */
@@ -175,12 +206,11 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
         for (i in 0 until rows.length()) {
             check()
             val sample = rows.getJSONObject(i)
-            val bytes = NexusSymbolicRequest.sampleBytes(source,sample)
-            require(bytes.size <= budget)
-            budget -= bytes.size
-            val sha = retain(bytes)
+            val pin=NexusSymbolicRequest.sample(source,sample,budget,check=check)
+            budget-=pin.bytes
+            retain(source,sample,pin,check)
             manifest.put(JSONObject().put("stage", sample.getString("stage")).put("evidence", sample.getJSONArray("evidence"))
-                .put("sampleSha256", sha).put("sampleBytes", bytes.size))
+                .put("sampleSha256",pin.sha).put("sampleBytes",pin.bytes))
         }
         val authority = p.copy(source.getJSONObject("authority")).put("maximumStorageBytes", maximum)
         return JSONObject().put("schema", SCHEMA).put("job", source.getString("job"))
@@ -188,18 +218,19 @@ internal class NexusCreatorSpans(private val root: File, create: Boolean = true)
             .put("proposal", source.getJSONObject("proposal")).put("samples", manifest)
     }
 
-    fun recheck(request: JSONObject) {
+    fun recheck(request: JSONObject,check:()->Unit={}) {
         val storage = maximum(request)
         val rows = request.getJSONArray("samples")
         require(rows.length() in 1..4096)
         var budget = storage
         for (i in 0 until rows.length()) {
             val ref = rows.getJSONObject(i)
-            require(!ref.has("fields"))
-            val size = p.integer(ref, "sampleBytes", 1, PAGE.toLong()).toInt()
-            require(size <= budget)
-            budget -= size
-            verify(ref.getString("sampleSha256"), size)
+            check()
+            require(ref.keys().asSequence().toSet()==setOf("stage","evidence","sampleBytes","sampleSha256"))
+            val size=NexusNativeTaskOptions.positiveInteger(ref,"sampleBytes")
+            require(size<=PAGE&&size<=budget)
+            budget-=size
+            verify(ref.getString("sampleSha256"),size.toInt(),check=check)
         }
     }
 }

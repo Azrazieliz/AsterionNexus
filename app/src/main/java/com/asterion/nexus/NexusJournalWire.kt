@@ -1,14 +1,57 @@
 package com.asterion.nexus
 
 import org.json.JSONObject
+import java.io.OutputStream
 
 /** Managed side of the stored V2 journal window. Files uses the lesser of
  * this heap ceiling and its admitted native lease on every JNI call. Work
  * admits 64 MiB per control record at most. Neither model size nor the
  * owner's disk allocation determines how much JSON may become resident. */
 internal object NexusJournalWire {
+    // Existing Files initial_acquisition_store::check_reference wire
+    // boundary. A sample is not a tensor span or an approval to compute.
+    const val SAMPLE=4 shl 20
+
+    /** The caller owns the private File/AtomicFile transaction. Check the
+     * exact bytes still needed against fresh, reserve-adjusted space, not
+     * the capacity observed at job review. A failed window cannot publish. */
+    internal class Pending(private val out:OutputStream,expected:Long,
+                           private val spendable:()->Long,private val check:()->Unit):OutputStream(){
+        private var left=expected
+        private var admitted=0
+        init{require(expected>0L)}
+        override fun write(value:Int)=write(byteArrayOf(value.toByte()),0,1)
+        override fun write(data:ByteArray,offset:Int,length:Int){
+            require(offset>=0&&length>=0&&offset<=data.size-length&&length.toLong()<=left)
+            var at=offset
+            val end=offset+length
+            while(at<end){
+                if(admitted==0){
+                    check()
+                    if(spendable()<left)throw NexusCreatorSpans.StorageUnavailable()
+                    admitted=minOf(left,64L shl 10).toInt()
+                }
+                val take=minOf(end-at,admitted)
+                out.write(data,at,take)
+                at+=take;left-=take;admitted-=take
+            }
+        }
+        override fun flush()=out.flush()
+        fun finish(){check();require(left==0L){"Incomplete signed journal write"};flush()}
+    }
+
+    private const val PROGRESS_WIRE=64 shl 20
+
+    /** A truncated or impossible signed record is not a transient shortage.
+     * Validate file framing before making a platform-specific heap decision. */
+    internal fun signedLength(size:Int,proof:Int,request:Boolean):Long{
+        val ceiling=if(request)PROGRESS_WIRE/2 else PROGRESS_WIRE
+        require(size in 1..ceiling&&proof in 1..128){"Invalid signed acquisition frame"}
+        return 8L+size+proof
+    }
+
     val progress = (Runtime.getRuntime().maxMemory() / 32L)
-        .coerceIn(2L shl 20, 64L shl 20).toInt()
+        .coerceIn(2L shl 20, PROGRESS_WIRE.toLong()).toInt()
     val request = progress / 2
 
     /** Mirrors InitialAcquisition.planLimit() and native JournalBudget.plan.

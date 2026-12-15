@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
+import java.io.OutputStream
+import java.security.MessageDigest
 
 /**
  * Initial V2 manifests and signed E04 teaching labels. JSONObject.numberToString silently changes a
@@ -28,24 +30,50 @@ internal object NexusSymbolicRequest {
     /** Files compares E04 typed construction and correction records directly
      * to the untouched annotation document. Keep integral floats as floats
      * on those pages, both at staging and during independent resume replay. */
-    fun sampleBytes(request: JSONObject, row: JSONObject): ByteArray {
-        val fields = row.optJSONObject("fields")
-        // Creator binds typed observations and the raw little-endian media
-        // bytes. Neither integral floats nor signed zero may change on resume.
-        if (request.opt("profile") == "E09" && fields != null &&
-            request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
-                ?.optJSONObject("ownedAssets")?.optJSONObject("initialCreator") != null) return exact(row)
-        if (request.opt("profile") == "E04" && fields != null &&
-            (fields.has("adjacency") || fields.has("editable")) &&
-            request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
-                ?.optJSONObject("ownedAssets")?.optJSONObject("initialAnimation") != null) {
-            return exact(row)
+    private fun typedSample(request: JSONObject, row: JSONObject):Boolean {
+        val fields=row.optJSONObject("fields")?:return false
+        val assets=request.optJSONObject("proposal")?.optJSONObject("architecture")?.optJSONObject("source")
+            ?.optJSONObject("ownedAssets")
+        return when(request.opt("profile")){
+            "E09"->assets?.optJSONObject("initialCreator")!=null
+            "E04"->(fields.has("adjacency")||fields.has("editable"))&&assets?.optJSONObject("initialAnimation")!=null
+            else->false
         }
-        return NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(row))
+    }
+
+    data class Sample(val bytes:Int,val sha:String)
+
+    /** Derive a descriptor without creating the page. The identical writer
+     * is used for new pages only; every resume re-derives the byte identity
+     * independently. Preserve canonical numeric formatting on legacy rows. */
+    fun sample(request:JSONObject,row:JSONObject,remaining:Long=NexusJournalWire.SAMPLE.toLong(),
+               output:OutputStream?=null,check:()->Unit={}):Sample {
+        require(remaining>0L)
+        val maximum=minOf(remaining,NexusJournalWire.SAMPLE.toLong()).toInt()
+        val digest=MessageDigest.getInstance("SHA-256")
+        var size=0
+        var tokens=0
+        val measured=object:OutputStream(){
+            override fun write(value:Int)=write(byteArrayOf(value.toByte()),0,1)
+            override fun write(data:ByteArray,offset:Int,length:Int){
+                check()
+                require(length in 0..(maximum-size)){"An observation exceeds the signed sample storage or Files wire limit"}
+                output?.write(data,offset,length)
+                digest.update(data,offset,length);size+=length
+            }
+            override fun flush(){output?.flush()}
+        }
+        emitObject(row,measured,typedSample(request,row),true){_,chars->
+            if((tokens++ and 1023)==0)check()
+            require(chars<=maximum){"An observation exceeds the signed sample storage or Files wire limit"}
+        }
+        check()
+        require(size in 1..maximum)
+        return Sample(size,NexusCorpusProtocol.hex(digest.digest()))
     }
 
     fun signed(value:JSONObject)=exact(value,8 shl 20)
-    private fun exact(staged: JSONObject,maximum:Int=1 shl 20): ByteArray {
+    private fun exact(staged: JSONObject,maximum:Int): ByteArray {
         // Count actual UTF-8 before extending the buffer. Do not keep a
         // request-sized StringBuilder, String and encoded copy all at once.
         val encoded = object : ByteArrayOutputStream() {
@@ -65,7 +93,12 @@ internal object NexusSymbolicRequest {
 
     /** Same exact UTF-8 and typed numbers for an already bounded sink.
      * The caller owns the destination, cancellation and durability. */
-    internal fun stream(staged: JSONObject,output:java.io.OutputStream,meter:((Int,Int)->Unit)?=null) {
+    internal fun stream(staged: JSONObject,output:OutputStream,meter:((Int,Int)->Unit)?=null) {
+        emitObject(staged,output,true,false,meter)
+    }
+
+    private fun emitObject(staged:JSONObject,output:OutputStream,typed:Boolean,sample:Boolean,
+                           meter:((Int,Int)->Unit)?) {
         val text = OutputStreamWriter(output, Charsets.UTF_8).buffered()
         fun emit(x: Any, depth: Int) {
             require(depth <= 128)
@@ -90,9 +123,22 @@ internal object NexusSymbolicRequest {
                     text.append(']')
                 }
                 is Number -> {
-                    require(x.toDouble().isFinite() && (x is Long || x is Int || x is Double || x is Float ||
+                    if(typed)require(x.toDouble().isFinite() && (x is Long || x is Int || x is Double || x is Float ||
                         x is java.math.BigDecimal || x is java.math.BigInteger))
-                    text.append(x.toString())
+                    text.append(if(typed)x.toString()else JSONObject.numberToString(x))
+                }
+                is String -> {
+                    // Quoting a multi-megabyte WAVE or image as one escaped
+                    // string would allocate another complete payload. Lowercase
+                    // hex never requires escaping, including on Android.
+                    if(sample&&x.length>8192&&x.all{it in '0'..'9'||it in 'a'..'f'}){
+                        text.append('"')
+                        for(at in x.indices step 8192)text.write(x,at,minOf(8192,x.length-at))
+                        text.append('"')
+                    }else{
+                        if(sample&&x.length>8192)NexusJournalWire.admit(x.length,NexusJournalWire.SAMPLE,16)
+                        text.append(JSONObject.quote(x))
+                    }
                 }
                 else -> text.append(NexusCorpusProtocol.canonical(x))
             }

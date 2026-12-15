@@ -55,42 +55,43 @@ import kotlinx.coroutines.flow.collect
 
 /** Actual authorized device folders, not another import or content registry.
  * Existing indexed/pinned originals remain accessible at the root. */
-private data class DeviceChild(val id:String,val name:String,val mime:String,val size:Long,val modified:Long,val uri:Uri){
+internal data class DeviceChild(val id:String,val name:String,val mime:String,val size:Long,val modified:Long,val uri:Uri,
+                                private val observedImageKey:String?=null){
     val folder get()=mime==DocumentsContract.Document.MIME_TYPE_DIR
     val resolved=if(folder)mime else NexusFileOpen.resolveMime(mime,name)
     val version=uri.toString()+":"+modified+":"+size
     // A path-only or weak listing cannot reselect changed bytes after reload.
     // It may still be viewed for the lifetime of this one observation.
     val imageKey=if(folder||!resolved.startsWith("image/"))null
-        else if(size<=0L||modified<=0L)"display:"+java.util.UUID.randomUUID()
+        else observedImageKey?:if(size<=0L||modified<=0L)"display:"+java.util.UUID.randomUUID()
         else galleryWitness(version)
     fun playback():NexusFileOpen.PlaybackItem{
         val revision=NexusDeviceRevision.Observation(size,modified).revision(uri)
         return NexusFileOpen.PlaybackItem(uri,resolved,name,revision?.identity()?:uri.toString())
     }
 }
-private data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
+internal data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
 
-private fun children(context:Context,tree:Uri,id:String,offset:Int):DevicePage{
+internal fun deviceChildren(context:Context,tree:Uri,id:String,offset:Int,signal:CancellationSignal?=null):DevicePage{
     val provider=context.contentResolver
     val child=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
     val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,
         DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-    val pageSize=96
+    val pageSize=NexusDeviceSpan.PAGE
     val args=Bundle().apply{
         putInt(ContentResolver.QUERY_ARG_OFFSET,offset)
         putInt(ContentResolver.QUERY_ARG_LIMIT,pageSize+1)
     }
     val rows=ArrayList<DeviceChild>(pageSize)
     var more=false
-    var cursor=provider.query(child,fields,args,null)?:error("Folder provider did not respond")
+    var cursor=provider.query(child,fields,args,signal)?:error("Folder provider did not respond")
     val initialHonoured=cursor.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
     if(offset>0&&ContentResolver.QUERY_ARG_OFFSET !in initialHonoured&&ContentResolver.QUERY_ARG_LIMIT in initialHonoured){
         // A provider that honors limit but not offset needs a fresh unrestricted
         // cursor; local advancement still returns only one bounded UI page.
         cursor.close()
-        cursor=provider.query(child,fields,null,null,null)?:error("Folder provider did not respond")
+        cursor=provider.query(child,fields,null,null,null,signal)?:error("Folder provider did not respond")
     }
     cursor.use{c->
         val honoured=c.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
@@ -101,6 +102,7 @@ private fun children(context:Context,tree:Uri,id:String,offset:Int):DevicePage{
         val index=fields.map{c.getColumnIndex(it)}
         check(index[0]>=0&&index[1]>=0&&index[2]>=0){"Folder metadata unavailable"}
         while(c.moveToNext()){
+            signal?.throwIfCanceled()
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder browsing paused")
             if(rows.size==pageSize){more=true;break}
             val childId=c.getString(index[0])
@@ -327,17 +329,6 @@ internal fun NexusDeviceFolders(
                 savedFolders=retained
             }
             folderStates.SaveableStateProvider(folderKey){
-            var rows by remember(treeText,id,refresh){mutableStateOf<List<DeviceChild>>(emptyList())}
-            var offset by remember(treeText,id,refresh){mutableIntStateOf(0)}
-            var next by remember(treeText,id,refresh){mutableStateOf(true)}
-            var busy by remember(treeText,id,refresh){mutableStateOf(false)}
-            var problem by remember(treeText,id,refresh){mutableStateOf("")}
-            var loadedOffset by remember(treeText,id,refresh){mutableIntStateOf(-1)}
-            fun requestPage(){
-                // Until the requested offset has actually returned, further
-                // viewport/anchor callbacks must not advance another page.
-                if(!busy&&next&&rows.isNotEmpty()&&loadedOffset==offset)offset+=96
-            }
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var filterName by rememberSaveable{mutableStateOf(viewPrefs.getString("name:$folderKey","").orEmpty())}
             var filterMinimum by rememberSaveable{mutableStateOf(viewPrefs.getString("minimum:$folderKey","").orEmpty())}
@@ -366,66 +357,68 @@ internal fun NexusDeviceFolders(
                 }
             }
             BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
-            var last by remember(treeText,id){mutableIntStateOf(-1)}
-            LaunchedEffect(treeText,id,refresh,offset){
-                if(!next)return@LaunchedEffect
+            val physicalPath=remember(names){names.joinToString("/",prefix="/")}
+            val spool=remember(tree,id,refresh){NexusDeviceFolderSpool(activity.applicationContext,tree,id,physicalPath)}
+            DisposableEffect(spool){onDispose{spool.retire()}}
+            val spec=NexusDeviceFolderSpool.View(query,metadataFilter,viewOrder)
+            var window by remember(spool,spec){mutableStateOf<NexusDeviceFolderSpool.Window?>(null)}
+            var requested by rememberSaveable(query,viewFilter,viewOrder){mutableIntStateOf(NexusDeviceSpan.PAGE)}
+            var highWater by remember(spool,spec){mutableIntStateOf(0)}
+            var busy by remember(spool,spec){mutableStateOf(true)}
+            var problem by remember(spool,spec){mutableStateOf("")}
+            var entriesRead by remember(spool,spec){mutableIntStateOf(0)}
+            val shown=window?.rows.orEmpty()
+            val span=window?.span
+            val ready=span!=null&&!busy&&span.requested==requested&&problem.isBlank()
+            val canPage=ready&&span?.hasMore==true
+            val canReturn=ready&&span!=null&&span.before>0
+            fun requestPage(){if(canPage&&span!=null&&span.requested==requested)requested=span.later}
+            fun earlier(){if(canReturn&&span!=null&&span.requested==requested)requested=span.earlier}
+            LaunchedEffect(spool,spec,requested){
                 busy=true
                 try{
-                    val requestedOffset=offset
-                    val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,requestedOffset)}
-                    NexusFolderViewPolicy.requireDisjoint(rows.map{it.id},page.rows.map{it.id})
-                    val combined=rows+page.rows
-                    if(page.more&&page.rows.isEmpty())
-                        throw java.io.IOException("Folder page did not advance; retry the folder")
-                    next=page.more
-                    rows=combined;loadedOffset=requestedOffset;problem=""
+                    val scoped=this
+                    val page=spool.window(spec,requested){count->scoped.launch{entriesRead=count}}
+                    window=page
+                    highWater=maxOf(highWater,page.span.through)
+                    entriesRead=page.seen
+                    problem=""
                 }catch(e:CancellationException){throw e}
-                catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
-                finally{busy=false}
+                catch(e:Exception){
+                    if(e is SecurityException){window=null;gallerySelection=null}
+                    problem=when(e){
+                        is SecurityException->"Folder access changed. Reconnect the selected device folder."
+                        is android.database.sqlite.SQLiteFullException->"Free some temporary storage and retry."
+                        is java.io.IOException->e.message?:"Folder changed. Retry this view."
+                        else->"This device folder could not be read. Reconnect it and retry."
+                    }
+                }finally{busy=false}
             }
-            // Physical folders retain all actual children; a text query only narrows the view.
-            val orderReady=!next&&problem.isBlank()
-            val physicalPath=remember(names){names.joinToString("/",prefix="/")}
-            val observed=remember(rows,physicalPath){
-                val files=rows.filterNot{it.folder}.map{physicalPath+"/"+it.name to it.resolved}
-                NexusFolderPolicy.physicalLayout(physicalPath,files,rows.size-files.size)
-            }
+            // Layout follows all observed physical files, not just a filtered slice.
             var adopted by rememberSaveable{mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
-            val automatic=NexusFolderPolicy.stableLayout(adopted,observed,rows.any{!it.folder})
-            SideEffect{if(rows.any{!it.folder})adopted=automatic}
+            val automatic=NexusFolderPolicy.stableLayout(adopted,
+                window?.layout?:NexusFolderPolicy.PhysicalLayout.MIXED,window?.hasFiles==true)
+            SideEffect{if(window?.hasFiles==true)adopted=automatic}
             var listOnly by rememberSaveable{mutableStateOf(viewPrefs.getBoolean("list:$folderKey",false))}
             val layout=if(listOnly)NexusFolderPolicy.PhysicalLayout.COMPACT else automatic
-            val shown=remember(rows,query,metadataFilter,viewOrder,orderReady){
-                val filtered=rows.filter{row->
-                    (query.isBlank()||row.name.contains(query.trim(),ignoreCase=true))&&
-                        metadataFilter.accepts(row.name,row.size,row.folder)
-                }
-                NexusFolderViewPolicy.ordered(filtered,viewOrder,orderReady,{it.name},{it.modified},{it.size},{it.uri.toString()},{it.folder})
-            }
             val anchorContext=org.json.JSONArray(listOf(query,viewOrder,viewFilter,layout.name)).toString()
-            LaunchedEffect(last,shown.size,busy,next,viewOrder,offset,loadedOffset){
-                if(!busy&&next&&rows.isNotEmpty()&&(viewOrder!="Folder order"||shown.isEmpty()||last>=shown.lastIndex-3))requestPage()
-            }
             fun version(row:DeviceChild)=row.version
-            val loadedVersions=remember(rows){NexusFolderSelectionPolicy.index(emptyList(),rows,::version)}
+            val loadedVersions=remember(shown){NexusFolderSelectionPolicy.index(emptyList(),shown,::version)}
             val selectionLookup=remember(selected){selected.toHashSet()}
-            LaunchedEffect(loadedVersions,busy,next,problem,selectionState.restoring){
-                selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,!busy&&!next&&problem.isBlank())
+            LaunchedEffect(loadedVersions,ready,selectionState.restoring){
+                if(ready&&span!=null&&span.before==0&&!span.hasMore)
+                    selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,true)
             }
             fun toggle(row:DeviceChild){requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
-
             gallerySelection?.let{chosen->
-                val source=remember(shown){shown.filter{it.imageKey!=null}.associateBy{requireNotNull(it.imageKey)}}
-                val images=remember(source){
-                    source.map{(key,row)->NexusGalleryItem(key,row.uri,row.resolved,row.name,row.version,
-                        NexusObservedDeviceImage(row.size,row.modified))}
-                }
-                NexusGalleryDialog(images,chosen,next,busy||next&&loadedOffset!=offset,problem.isNotBlank(),
-                    onMore={requestPage()},onRetry={refresh++},onClose={gallerySelection=null},
-                    pageProgress=loadedOffset,preview={item->source[item.key]?.let{devicePreview(it).image}})
+                DeviceGallery(spool,spec,chosen){gallerySelection=null}
             }
             val openingScope=rememberCoroutineScope()
-            var opening by remember{mutableStateOf(false)}
+            val currentSpec by rememberUpdatedState(spec)
+            val currentSpool by rememberUpdatedState(spool)
+            var opening by remember(spool,spec){mutableStateOf(false)}
+            fun stillHere()=currentSpec==spec&&currentSpool===spool&&
+                lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
             fun open(row:DeviceChild,position:Long=-1L){
                 if(selected.isNotEmpty()){toggle(row);return}
                 if(row.folder){
@@ -441,16 +434,45 @@ internal fun NexusDeviceFolders(
                 opening=true
                 openingScope.launch{
                     try{
-                        val queue=runInterruptible(Dispatchers.IO){
-                            check(NexusDeviceOrganization.hasRead(activity,tree))
-                            val entries=shown.filter{!it.folder&&it.resolved.substringBefore('/')==kind}
-                            val index=entries.indexOfFirst{it.version==row.version}
-                            check(index>=0)
-                            entries.map{it.playback()} to index
-                        }
-                        NexusFileOpen.openPlaybackQueue(activity,queue.first,queue.second,position)
+                        val queue=spool.playback(spec,highWater,row)
+                        if(stillHere()&&selected.isEmpty()&&gallerySelection==null)
+                            NexusFileOpen.openDeviceSnapshot(activity,queue.chosen,queue.token,position)
                     }catch(e:CancellationException){throw e}
-                    catch(_:Exception){problem="The selected media is no longer accessible. Refresh this folder."}
+                    catch(_:Exception){problem="The exact playlist could not be opened. Check storage and folder access, then retry."}
+                    finally{opening=false}
+                }
+            }
+            fun addAllLoaded(){
+                if(opening||highWater<=0)return
+                val expected=selected
+                val extent=highWater
+                opening=true
+                openingScope.launch{
+                    try{
+                        val keys=spool.addLoaded(spec,extent,expected)
+                        if(stillHere()&&selected==expected)selected=keys
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){problem="Could not select the entire loaded set. Narrow the filter or select a window."}
+                    finally{opening=false}
+                }
+            }
+            fun selectedAction(details:Boolean){
+                if(opening)return
+                val expected=selected
+                opening=true
+                openingScope.launch{
+                    try{
+                        val chosen=spool.selected(spec,expected)
+                        if(!stillHere()||selected!=expected)return@launch
+                        if(details){
+                            val item=chosen.single()
+                            if(!item.folder)NexusFileDetails.show(activity,item.uri,item.mime,item.name)
+                            else problem="Use Organize to manage a selected folder."
+                        }else NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
+                            NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
+                        }){selected=emptyList();refresh++}
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){problem="Could not recover this exact selection. Recheck folder access and select the files again."}
                     finally{opening=false}
                 }
             }
@@ -459,11 +481,11 @@ internal fun NexusDeviceFolders(
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
-            if(viewOrder!="Folder order"&&!orderReady){
+            if(spec.sorted&&window==null){
                 Surface(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                     shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
                     Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(problem.isBlank())"Ordering folder · ${rows.size} entries read" else "Sort pending: folder read incomplete",
+                        Text(if(problem.isBlank())"Ordering folder · $entriesRead entries read" else "Sort pending: folder read incomplete",
                             Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
                         TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
                     }
@@ -471,8 +493,7 @@ internal fun NexusDeviceFolders(
             }
             Box(Modifier.weight(1f).fillMaxWidth()){
             key(treeText,id){
-            val complete=!busy&&!next&&problem.isBlank()
-            val canPage=next&&!busy&&rows.isNotEmpty()
+            val complete=ready&&span?.hasMore==false
             val footer:@Composable ()->Unit={
                 if(shown.isEmpty()&&complete)Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
                 if(canPage)TextButton(onClick={requestPage()},modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -480,8 +501,10 @@ internal fun NexusDeviceFolders(
             when{
                 layout==NexusFolderPolicy.PhysicalLayout.VIDEOS->{
                     NexusTwoColumnVideoGrid(shown,Modifier.fillMaxSize(),::version,
-                        onVisible={last=it},footer=footer,autoplayEnabled=gallerySelection==null&&previewEnabled&&selected.isEmpty(),
-                        anchorScope=anchorContext,entriesComplete=complete,restoreCanPage=canPage,onMissingAnchor={requestPage()}){row,active->
+                        footer=footer,autoplayEnabled=gallerySelection==null&&previewEnabled&&selected.isEmpty(),
+                        anchorScope=anchorContext,entriesComplete=complete,restoreCanPage=canPage,onMissingAnchor={requestPage()},deviceEdges=if(ready)({first:Int,end:Int->
+                            if(first<=3&&canReturn)earlier() else if(end>=shown.lastIndex-4)requestPage()
+                        })else null){row,active->
                         if(row.folder)DeviceTile(row,row.version in selectionLookup,
                             Modifier.fillMaxWidth().aspectRatio(16f/9f),{},{toggle(row)},{open(row)})
                         else{
@@ -495,13 +518,24 @@ internal fun NexusDeviceFolders(
                 }
                 layout==NexusFolderPolicy.PhysicalLayout.BOOKS&&shown.isNotEmpty()->{
                     NexusCoverDeck(shown,::version,{it.name},{it.folder},{it.version in selectionLookup},
-                        {toggle(it)},{open(it)},next,busy,{requestPage()},anchorContext,complete){devicePreview(it)}
+                        {toggle(it)},{open(it)},canPage,busy,{requestPage()},anchorContext,complete,
+                        firstOffset=span?.before?:0,onEarlier={earlier()}){devicePreview(it)}
                 }
                 layout==NexusFolderPolicy.PhysicalLayout.COMPACT->{
                     val list=rememberLazyListState()
-                    NexusRestoreListAnchor(list,shown.map(::version),anchorContext,complete,canPage){requestPage()}
-                    LaunchedEffect(list){
-                        snapshotFlow{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.collect{last=it}
+                    val restoring=NexusRestoreListAnchor(list,shown.map(::version),anchorContext,complete,canPage){requestPage()}
+                    LaunchedEffect(list,ready,span,restoring){
+                        if(!ready||restoring)return@LaunchedEffect
+                        snapshotFlow{
+                            if(list.isScrollInProgress)null else list.layoutInfo.visibleItemsInfo
+                                .filter{it.key==shown.getOrNull(it.index)?.version}
+                                .takeIf{it.isNotEmpty()}?.let{it.first().index to it.last().index}
+                        }.collect{edge->
+                            if(edge!=null){
+                                if(edge.first<=3&&canReturn)earlier()
+                                else if(edge.second>=shown.lastIndex-4)requestPage()
+                            }
+                        }
                     }
                     LazyColumn(state=list,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=4.dp)){
                         items(shown,key=::version){row->
@@ -518,9 +552,11 @@ internal fun NexusDeviceFolders(
                 else->NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
                     keyOf=::version,
                     initialRatio={if(it.folder)1.3f else if(it.resolved.startsWith("video/"))16f/9f else if(it.resolved.startsWith("image/"))1f else 3.8f},
-                    onVisible={last=it},contentPadding=PaddingValues(bottom=4.dp),
+                    contentPadding=PaddingValues(bottom=4.dp),
                     anchorScope=anchorContext,entriesComplete=complete,
-                    restoreCanPage=canPage,onMissingAnchor={requestPage()},
+                    restoreCanPage=canPage,onMissingAnchor={requestPage()},deviceEdges=if(ready)({first:Int,end:Int->
+                            if(first<=3&&canReturn)earlier() else if(end>=shown.lastIndex-4)requestPage()
+                        })else null,
                     animationCandidate={!it.folder&&NexusAnimatedTile.isGif(it.resolved,it.name)},
                     allowAnimation=gallerySelection==null&&selected.isEmpty(),footer=footer){row,cellSize,onRatio->
                         DeviceTile(row,row.version in selectionLookup,cellSize,onRatio,{toggle(row)},{open(row)})
@@ -531,6 +567,10 @@ internal fun NexusDeviceFolders(
                 Box{
                     NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
                     DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
+                        if(span!=null&&span.through>0)Text(
+                            "${span.before+1}–${span.through} of ${span.matching}"+if(span.complete)"" else "+",
+                            Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=12.sp,color=NexusVisual.muted)
+                        if(canReturn)DropdownMenuItem(text={Text("Earlier files")},onClick={viewMenu=false;earlier()})
                         if(automatic!=NexusFolderPolicy.PhysicalLayout.COMPACT||listOnly)DropdownMenuItem(
                             text={Text(if(listOnly)"Use media layout" else "Use compact list")},onClick={
                                 viewMenu=false;listOnly=!listOnly
@@ -555,21 +595,18 @@ internal fun NexusDeviceFolders(
                 Modifier.align(Alignment.TopStart).padding(start=8.dp,top=8.dp,end=64.dp)){
                 Row(Modifier.horizontalScroll(rememberScrollState())){
                     NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                    NexusFloatingAction("Review",selected.size.toString()+" selected; select all loaded items"){selected=shown.map(::version)}
-                    val chosen=remember(loadedVersions,selected){selected.mapNotNull{loadedVersions[it]}}
-                    Text(if(chosen.size==selected.size)"${selected.size} selected" else "${chosen.size} of ${selected.size} loaded",
-                        color=NexusVisual.text,fontSize=12.sp)
-                    if(chosen.size!=selected.size&&next&&!busy)TextButton(onClick={requestPage()}){Text("Load more")}
-                    if(chosen.size==selected.size&&NexusDeviceOrganization.hasRead(activity,tree))
-                        NexusFloatingAction("Folder","Organize selected originals"){
-                            NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
-                                NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
-                            }){selected=emptyList();refresh++}
-                        }
-                    val item=if(selected.size==1)chosen.singleOrNull() else null
-                    if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
-                        NexusFileDetails.show(activity,item.uri,item.mime,item.name)
+                    NexusFloatingAction("Review","${selected.size} selected; add every item in this window"){
+                        selected=(selected+shown.map(::version)).distinct()
                     }
+                    val visible=remember(loadedVersions,selectionLookup){loadedVersions.keys.count{it in selectionLookup}}
+                    Text(if(visible==selected.size)"${selected.size} selected" else "${selected.size} selected · $visible in view",
+                        color=NexusVisual.text,fontSize=12.sp)
+                    if(highWater>shown.size)TextButton(onClick={addAllLoaded()}){Text("Select $highWater loaded")}
+                    if(canReturn)TextButton(onClick={earlier()}){Text("Earlier")}
+                    if(canPage)TextButton(onClick={requestPage()}){Text("More")}
+                    NexusFloatingAction("Folder","Organize selected originals"){selectedAction(false)}
+                    if(selected.size==1&&loadedVersions[selected.first()]?.folder!=true)
+                        NexusFloatingAction("More","File actions"){selectedAction(true)}
                 }
             }
             DevicePath()
@@ -580,6 +617,38 @@ internal fun NexusDeviceFolders(
     }
     if(atRoots)DevicePath()
     }
+}
+
+@Composable
+private fun DeviceGallery(spool:NexusDeviceFolderSpool,spec:NexusDeviceFolderSpool.View,chosen:String,onClose:()->Unit){
+    var current by rememberSaveable(chosen){mutableStateOf(chosen)}
+    var result by remember(spool,spec,chosen){mutableStateOf<NexusDeviceFolderSpool.Images?>(null)}
+    var failed by remember(spool,spec,chosen){mutableStateOf(false)}
+    var loading by remember(spool,spec,chosen){mutableStateOf(true)}
+    var retry by remember{mutableIntStateOf(0)}
+    LaunchedEffect(spool,spec,chosen,current,retry){
+        val page=result
+        val index=page?.rows?.indexOfFirst{it.imageKey==current}?:-1
+        val ahead=page!=null&&page.more&&index>=page.rows.lastIndex-3
+        if(index>=0&&page!=null&&!failed&&!(index<4&&page.before>0)&&!ahead)return@LaunchedEffect
+        loading=true
+        try{
+            if(ahead)spool.nextImages(spec,current)
+            result=spool.images(spec,current)
+            failed=false
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(e:Exception){if(e is SecurityException)result=null;failed=true}
+        finally{loading=false}
+    }
+    val source=remember(result){result?.rows.orEmpty().associateBy{requireNotNull(it.imageKey)}}
+    val images=remember(source){
+        source.map{(key,row)->NexusGalleryItem(key,row.uri,row.resolved,row.name,row.version,
+            NexusObservedDeviceImage(row.size,row.modified))}
+    }
+    NexusGalleryDialog(images,chosen,result?.more?:true,loading,failed,
+        onMore={if(!failed)retry++},onRetry={retry++},onClose=onClose,
+        pageProgress=result?.before,indexOffset=result?.before?:0,onCurrent={current=it},
+        preview={item->source[item.key]?.let{devicePreview(it).image}})
 }
 
 private val localPreviewSlots=Dispatchers.IO.limitedParallelism(2)
@@ -596,7 +665,7 @@ private fun devicePreview(row:DeviceChild):HomePreview{
                 val tree=DocumentsContract.buildTreeDocumentUri(checkNotNull(row.uri.authority),
                     DocumentsContract.getTreeDocumentId(row.uri))
                 check(NexusDeviceOrganization.hasRead(context,tree))
-                children(context,tree,row.id,0).rows.firstOrNull{
+                deviceChildren(context,tree,row.id,0).rows.firstOrNull{
                     !it.folder&&NexusDevicePreviews.kind(it.name,it.resolved)!=null
                 }
             }else row

@@ -103,7 +103,7 @@ internal object NexusCreatorTraining {
     }
 
     private class Journal(c: Context, private val id: String, fullWriting: Boolean = false,
-                          full: NexusFullAcquisition.Route? = null) {
+                          full: NexusFullAcquisition.Route? = null,private val signal:CancellationSignal?=null) {
         private val base = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
         private val dir = File(base, id)
         private val prefix = KEY + "." + id + "."
@@ -122,6 +122,39 @@ internal object NexusCreatorTraining {
         private fun limit(step: Int) = if (step == 0) REQUEST else RESULT
         fun publicKey() = checkNotNull(store().getCertificate(KEY)) { "Original enrollment key unavailable" }.publicKey
 
+        fun checkActive(){signal?.throwIfCanceled()}
+
+        // An immutable frame is committed as one AtomicFile transaction.
+        // All aliases are still enrolled only after exact signed readback.
+        private fun publish(file:AtomicFile,length:Long,emit:(DataOutputStream)->Unit){
+            val target=file.baseFile
+            require(target.canonicalFile==target&&target.parentFile==dir)
+            checkActive()
+            if(NexusPhoneBudget.spendable(dir)<length)throw NexusCreatorSpans.StorageUnavailable()
+            val stream=file.startWrite()
+            try{
+                val guarded=NexusJournalWire.Pending(stream,length,{NexusPhoneBudget.spendable(dir)},::checkActive)
+                emit(DataOutputStream(guarded))
+                guarded.finish()
+                stream.fd.sync()
+                checkActive()
+                file.finishWrite(stream)
+            }catch(failure:Throwable){
+                file.failWrite(stream)
+                throw failure
+            }
+        }
+        private fun publishSigned(file:AtomicFile,step:Int,signed:Signed){
+            val length=NexusJournalWire.signedLength(signed.raw.size,signed.proof.size,step==0)
+            // The signed array is already resident. Requiring four more
+            // copies here could strand a complete slice before persistence.
+            if(signed.raw.size>limit(step))throw NexusResidentBudget.MemoryPressure()
+            publish(file,length){out->
+                out.writeInt(signed.raw.size);out.writeInt(signed.proof.size)
+                out.write(signed.raw);out.write(signed.proof)
+            }
+        }
+
         fun recovery():Signed?{
             val file=AtomicFile(File(dir,"recovery.signed"));val alias=prefix+"recovery"
             val exists=file.baseFile.exists()||File(file.baseFile.path+".bak").exists()
@@ -130,6 +163,7 @@ internal object NexusCreatorTraining {
             val signed=readSigned(file,1);val row=signed.json()
             require(row.getString("schema")=="asterion.embedded-learning-recovery/1"&&row.getString("job")==id)
             if(!store().containsAlias(alias)){
+                checkActive()
                 require((head()?:0)==0){"An acquired journal cannot gain a new recovery origin"}
                 val spec=KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .setDigests(KeyProperties.DIGEST_SHA256).build()
@@ -162,12 +196,8 @@ internal object NexusCreatorTraining {
             enroll()
             val raw=NexusLearningRecovery.recover(c,profile,id,spans,publicKey(),maximum,signal)
             signal.throwIfCanceled();val signed=sign(raw)
-            val file=AtomicFile(File(dir,"recovery.signed"));val out=file.startWrite()
-            try{
-                DataOutputStream(out).apply{writeInt(signed.raw.size);writeInt(signed.proof.size)
-                    write(signed.raw);write(signed.proof);flush()}
-                file.finishWrite(out)
-            }catch(failure:Throwable){file.failWrite(out);throw failure}
+            publishSigned(AtomicFile(File(dir,"recovery.signed")),1,signed)
+            checkActive()
             return checkNotNull(recovery())
         }
 
@@ -206,15 +236,24 @@ internal object NexusCreatorTraining {
         }
 
         private fun readSigned(file: AtomicFile, step: Int): Signed {
-            val result = DataInputStream(file.openRead()).use { input ->
-                val size = input.readInt(); val proof = input.readInt()
+            checkActive()
+            val result=file.openRead().use{raw->
+                val input=DataInputStream(raw)
+                val size=input.readInt();val proof=input.readInt()
+                require(raw.channel.size()==NexusJournalWire.signedLength(size,proof,step==0)){
+                    "A signed acquisition frame changed extent"
+                }
                 NexusJournalWire.admit(size,limit(step))
-                require(proof in 1..128)
-                val data = ByteArray(size).also { input.readFully(it) }
-                val signature = ByteArray(proof).also { input.readFully(it) }
-                require(input.read() == -1)
-                Signed(data, signature)
+                val data=ByteArray(size)
+                for(at in data.indices step (64 shl 10)){
+                    checkActive()
+                    input.readFully(data,at,minOf(64 shl 10,data.size-at))
+                }
+                val signature=ByteArray(proof).also{input.readFully(it)}
+                require(input.read()==-1)
+                Signed(data,signature)
             }
+            checkActive()
             result.verify(publicKey())
             return result
         }
@@ -228,9 +267,7 @@ internal object NexusCreatorTraining {
             if(approved!=null){
                 val data=p.utf8(approved)
                 require(data.size in 1..(1 shl 20)&&sha(data)==binding)
-                val stream=file.startWrite()
-                try{stream.write(data);file.finishWrite(stream)}
-                catch(e:Throwable){file.failWrite(stream);throw e}
+                publish(file,data.size.toLong()){it.write(data)}
             }
             if(!target.exists()&&!File(target.path+".bak").exists())return null
             return file.openRead().use{
@@ -293,18 +330,7 @@ internal object NexusCreatorTraining {
                 mark(alias, step)
                 return
             }
-            val dest = target(step)
-            val stream = dest.startWrite()
-            try {
-                DataOutputStream(stream).apply {
-                    writeInt(signed.raw.size); writeInt(signed.proof.size)
-                    write(signed.raw); write(signed.proof); flush()
-                }
-                dest.finishWrite(stream)
-            } catch (e: Throwable) {
-                dest.failWrite(stream)
-                throw e
-            }
+            publishSigned(target(step),step,signed)
             require(read(step).raw.contentEquals(signed.raw))
             mark(alias, step)
         }
@@ -340,16 +366,12 @@ internal object NexusCreatorTraining {
                     }
                 }
                 val signed=sign(p.utf8(p.canonical(row)))
-                val out=file.startWrite()
-                try{
-                    DataOutputStream(out).apply{writeInt(signed.raw.size);writeInt(signed.proof.size)
-                        write(signed.raw);write(signed.proof);flush()}
-                    file.finishWrite(out)
-                }catch(failure:Throwable){file.failWrite(out);throw failure}
+                publishSigned(file,0,signed)
             }
             val signed=readSigned(file,0);val row=signed.json()
             require(row.getString("schema")=="nexus.refinement-selection/1"&&row.getString("job")==id&&row.getString("profile")==profile)
             if(!store().containsAlias(alias)){
+                checkActive()
                 val spec=KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .setDigests(KeyProperties.DIGEST_SHA256).build()
                 KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec);generateKey()}
@@ -358,7 +380,7 @@ internal object NexusCreatorTraining {
                 val active=NexusIntegratedExecutables.operationalJournal(c,profile)
                 val recovered=recovery()
                 val recoveredActive=if(recovered==null)false else{
-                    val origin=recovered.json();val current=NexusIntegratedExecutables.current(c,profile,CancellationSignal())
+                    val origin=recovered.json();val current=NexusIntegratedExecutables.current(c,profile,signal?:CancellationSignal())
                     row.optString("recoverySha256")==sha(recovered.raw)&&current!=null&&
                         current.binding.namespace==origin.getString("sourceNamespace")&&
                         current.binding.revision==origin.getString("sourceRevision")
@@ -383,6 +405,7 @@ internal object NexusCreatorTraining {
         }
 
         private fun mark(alias: String, step: Int) {
+            checkActive()
             // Recover only the same verified bytes after a process death
             // between fsync and enrollment. Never overwrite an earlier step.
             val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
@@ -483,7 +506,7 @@ internal object NexusCreatorTraining {
         val request = approved.json()
         val stored = request.getString("schema") == NexusCreatorSpans.SCHEMA
         require(request.getString("job") == id && (stored || request.getString("schema") == "asterion.initial-native-acquisition/1"))
-        if (stored) NexusCreatorSpans(journal.spans).recheck(request)
+        if (stored) NexusCreatorSpans(journal.spans).recheck(request,journal::checkActive)
         val requestSha = sha(approved.raw)
         val keySha = sha(journal.publicKey().encoded)
         var previous: Signed? = null
@@ -516,7 +539,7 @@ internal object NexusCreatorTraining {
     // A restart is a refinement source only. Never hand this object to
     // lowering or pretend that the old optimizer journal is complete.
     internal fun weightParent(c:Context,id:String,profile:String,origin:JSONObject?,signal:CancellationSignal):NexusGenesisInput{
-        val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile))
+        val journal=Journal(c,id,fullWriting=profile=="E07",full=NexusFullAcquisition.route(profile),signal=signal)
         val request=journal.read(0)
         val count=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
         val terminal=journal.enrolledTerminal(count)
@@ -593,7 +616,7 @@ internal object NexusCreatorTraining {
     internal fun editionFootprint(c:Context,profile:String,origin:JSONObject,signal:CancellationSignal):NexusEditionEstimate.Tensors {
         signal.throwIfCanceled()
         val id=origin.getString("job")
-        val journal=Journal(c,id)
+        val journal=Journal(c,id,signal=signal)
         val request=journal.read(0)
         require(sha(request.raw)==origin.getString("requestSha256"))
         val step=checkNotNull(NexusGenesisInput.terminal(request.json(),id,profile))
@@ -611,7 +634,7 @@ internal object NexusCreatorTraining {
     }
 
     internal fun fullTerminal(c: Context, id: String, profile: String, signal: CancellationSignal): NexusGenesisInput? {
-        val journal = Journal(c,id)
+        val journal = Journal(c,id,signal=signal)
         val signed = journal.read(0)
         val request = signed.json()
         val step = NexusGenesisInput.terminal(request, id, profile) ?: return null
@@ -619,7 +642,7 @@ internal object NexusCreatorTraining {
         // terminal pair. Reopen every signed slice and witness on every
         // later handoff, not just when displaying acquisition status.
         if (profile == "E07" && step == NexusGenesisWriting.STEPS) {
-            val writing = Journal(c, id, fullWriting = true)
+            val writing = Journal(c, id, fullWriting = true,signal=signal)
             if (writing.head() != step) return null
             val state = writingHead(writing, id, null, signal)
             require(signed.raw.contentEquals(state.approved.raw))
@@ -627,7 +650,7 @@ internal object NexusCreatorTraining {
         }
         val full = NexusFullAcquisition.route(profile)
         if (full != null) {
-            val selected = Journal(c, id, full = full)
+            val selected = Journal(c, id, full = full,signal=signal)
             if (step != full.steps || selected.head() != step) return null
             val state = fullHead(selected, full, id, signal, signed.raw)
             val latest = checkNotNull(state.previous)
@@ -686,8 +709,8 @@ internal object NexusCreatorTraining {
         val approved = journal.read(0)
         val request = approved.json()
         require(NexusGenesisWriting.admit(request, true) == id)
-        if (expected != null) NexusGenesisWriting.same(request, expected)
-        NexusCreatorSpans(journal.spans, create = false).recheck(request)
+        if (expected != null) NexusGenesisWriting.same(request,expected,signal::throwIfCanceled)
+        NexusCreatorSpans(journal.spans, create = false).recheck(request,signal::throwIfCanceled)
         val requestSha = sha(approved.raw)
         val signer = sha(journal.publicKey().encoded)
         var previous: Signed? = null
@@ -743,7 +766,7 @@ internal object NexusCreatorTraining {
         require(dir.isDirectory)
         check(fullWritingAvailable())
         return NexusCreatorDrafts(c, job).exclusive {
-            val journal = Journal(c, job, fullWriting = true)
+            val journal = Journal(c, job, fullWriting = true,signal=signal)
             if ((journal.head() ?: 0) == 0) return@exclusive null
             NexusNativeHost.initialize(c)
             writingResult(journal, writingHead(journal, job, null, signal), signal)
@@ -766,7 +789,7 @@ internal object NexusCreatorTraining {
         approve()
         val maximum=NexusCreatorSpans.approvedMaximum(reviewed)
         NexusCreatorSpans.review(c,"E07",id,maximum,signal)
-        val journal = Journal(c, id, fullWriting = true)
+        val journal = Journal(c, id, fullWriting = true,signal=signal)
         val recovered=journal.recover(c,"E07",maximum,signal)
         NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
         val signed=journal.staged(0)?.json()
@@ -786,13 +809,13 @@ internal object NexusCreatorTraining {
             val orphan = journal.staged(0)
             if (orphan != null) {
                 val stored = orphan.json()
-                NexusGenesisWriting.same(stored, reviewed)
-                NexusCreatorSpans(journal.spans, create = false).recheck(stored)
+                NexusGenesisWriting.same(stored,reviewed,signal::throwIfCanceled)
+                NexusCreatorSpans(journal.spans, create = false).recheck(stored,signal::throwIfCanceled)
                 approve()
                 journal.commit(0, orphan)
             } else {
                 val stored = NexusCreatorSpans(journal.spans).stage(reviewed, signal::throwIfCanceled)
-                NexusGenesisWriting.same(stored, reviewed)
+                NexusGenesisWriting.same(stored,reviewed,signal::throwIfCanceled)
                 val raw = NexusSymbolicRequest.encode(stored)
                 require(raw.size in 1..REQUEST)
                 approve()
@@ -855,7 +878,7 @@ internal object NexusCreatorTraining {
      * enrollment, optimizer dispatch or URI access is permitted here. */
     internal fun campaignWritingReceipt(c:Context,id:String,parent:String,signal:CancellationSignal):JSONObject?=
         NexusCreatorDrafts(c,id).exclusive{
-            val journal=Journal(c,id,fullWriting=true)
+            val journal=Journal(c,id,fullWriting=true,signal=signal)
             if(journal.head()!=NexusGenesisWriting.STEPS)return@exclusive null
             NexusNativeHost.initialize(c)
             val state=writingHead(journal,id,null,signal)
@@ -905,7 +928,7 @@ internal object NexusCreatorTraining {
         if (expected != null) require(expected.contentEquals(approved.raw)) { "Selection or approved program changed" }
         val request = approved.json()
         NexusFullAcquisition.admit(request, route, id, true)
-        NexusCreatorSpans(journal.spans, create = false).recheck(request)
+        NexusCreatorSpans(journal.spans, create = false).recheck(request,signal::throwIfCanceled)
         val requestSha = sha(approved.raw)
         val signer = sha(journal.publicKey().encoded)
         var previous: Signed? = null
@@ -922,26 +945,35 @@ internal object NexusCreatorTraining {
     }
 
     fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
+                backgroundCampaign:String?=null,backgroundRequest:String?=null,
                 progress: (String) -> Unit): JSONObject {
+        require((backgroundCampaign==null)==(backgroundRequest==null))
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+            if(backgroundCampaign!=null)NexusImprovementCampaign.checkVisualWorker(c,intake as NexusVisualForeground,
+                backgroundCampaign,checkNotNull(backgroundRequest),signal)
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
             try {
-                val result=NexusPhoneBudget.exclusive(c,signal){advanceFull(c,intake,signal,progress)}
+                val result=NexusPhoneBudget.exclusive(c,signal){
+                    advanceFull(c,intake,signal,backgroundCampaign,backgroundRequest,progress)
+                }
                 NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
-                if(result.getBoolean("complete"))NexusIntegratedLearning.completed(c,intake.profile,signal)
+                if(result.getBoolean("complete")&&backgroundCampaign==null)
+                    NexusIntegratedLearning.completed(c,intake.profile,signal)
                 result
             } catch(failure:Throwable) {
+                val transient=NexusResidentBudget.refusal(failure)?.let{it!=NexusResidentBudget.Refusal.REVIEW&&
+                    it!=NexusResidentBudget.Refusal.UNAVAILABLE}==true
                 runCatching { NexusIntegratedExecutables.learning(c,intake.profile,intake.job,
-                    if(signal.isCanceled)"interrupted" else "failed","Learning stopped; last usable state preserved") }
+                    if(signal.isCanceled||transient)"interrupted" else "failed","Learning stopped; last usable state preserved") }
                 throw failure
             }
         }
     }
 
     private fun advanceFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
-                            progress: (String) -> Unit): JSONObject {
+                            backgroundCampaign:String?,backgroundRequest:String?,progress: (String) -> Unit): JSONObject {
         signal.throwIfCanceled()
         val route = requireNotNull(NexusFullAcquisition.route(intake.profile))
         check(fullAvailable(route.profile))
@@ -952,6 +984,8 @@ internal object NexusCreatorTraining {
             signal.throwIfCanceled()
             require(intake.profile == route.profile && intake.job == id && intake.binding == binding&&
                 intake.maximumStorageBytes==maximum)
+            if(backgroundCampaign!=null)NexusImprovementCampaign.checkVisualWorker(c,intake as NexusVisualForeground,
+                backgroundCampaign,checkNotNull(backgroundRequest),signal)
             intake.recheck(c, signal)
             signal.throwIfCanceled()
         }
@@ -959,10 +993,12 @@ internal object NexusCreatorTraining {
         NexusCreatorSpans.review(c,route.profile,id,maximum,signal)
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
-            val journal = Journal(c,id,full=route)
+            val journal = Journal(c,id,full=route,signal=signal)
             val recovered=journal.recover(c,route.profile,maximum,signal)
             NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
             val signedRequest=journal.staged(0)
+            if(backgroundCampaign!=null)require(journal.head()!=null&&signedRequest!=null&&
+                sha(signedRequest.raw)==backgroundRequest){"A charging worker cannot open a new learning request."}
             val selection=signedRequest?.json()?.getJSONObject("authority")
             val reviewed=if(intake is NexusVisualForeground){
                 val previous=signedRequest?:if(recovered!=null)null else NexusIntegratedExecutables.acquisition(c,route.profile)?.let{parent->
@@ -991,7 +1027,7 @@ internal object NexusCreatorTraining {
             NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             progress(NexusPhoneBudget.estimate(reviewed))
-            val expected = NexusFullAcquisition.manifest(reviewed)
+            val expected = NexusFullAcquisition.manifest(reviewed,signal::throwIfCanceled)
             authorize()
             NexusNativeHost.initialize(c)
             drafts.open(binding)
@@ -999,7 +1035,7 @@ internal object NexusCreatorTraining {
                 val staged = journal.staged(0)
                 if (staged != null) {
                     require(expected.contentEquals(staged.raw))
-                    NexusCreatorSpans(journal.spans, create = false).recheck(staged.json())
+                    NexusCreatorSpans(journal.spans, create = false).recheck(staged.json(),signal::throwIfCanceled)
                     authorize()
                     journal.commit(0, staged)
                 } else {
@@ -1023,7 +1059,13 @@ internal object NexusCreatorTraining {
             var step = head.step
             val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
                 parent?.checkpointSha,journal.frozenComparison(),signal)
-            while (step < route.steps && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
+            if(backgroundCampaign!=null)require(window!=null&&requestSha==backgroundRequest&&head.step<route.steps)
+            else if(intake is NexusVisualForeground&&window!=null){
+                authorize()
+                NexusImprovementCampaign.retainVisual(c,intake,requestSha,signal)
+            }
+            val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
+            while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
                 val next = step + route.slice
                 progress(route.profile + " · step " + next + "/" + route.steps + " · " +
                     route.roles[(next - 1) % route.roles.size].replace('-', ' '))
@@ -1083,7 +1125,7 @@ internal object NexusCreatorTraining {
         if(profile=="E07")return campaignWritingReceipt(c,id,parent,signal)
         val route=requireNotNull(NexusFullAcquisition.route(profile))
         return NexusCreatorDrafts(c,id).exclusive{
-            val journal=Journal(c,id,full=route)
+            val journal=Journal(c,id,full=route,signal=signal)
             if(journal.head()!=route.steps)return@exclusive null
             NexusNativeHost.initialize(c)
             val checked=fullHead(journal,route,id,signal)
@@ -1135,7 +1177,7 @@ internal object NexusCreatorTraining {
         signal.throwIfCanceled()
         require(continuationAvailable() && p.uuid.matches(id) && profile in (1..8).map { "E0" + it } &&
             p.sha.matches(approvalBinding) && p.sha.matches(digest))
-        val journal = Journal(c,id)
+        val journal = Journal(c,id,signal=signal)
         require(journal.head() == STEPS)
         val head = open(journal,STEPS,id)
         val current = checkNotNull(head.summary)
@@ -1268,7 +1310,7 @@ internal object NexusCreatorTraining {
     private fun sequence(c: Context, id: String, profile: String, binding: String, digest: String,
                          prompt: String, signal: CancellationSignal, corpus: NexusCreatorConstruction.Corpus?): JSONObject {
         signal.throwIfCanceled()
-        val journal = Journal(c,id)
+        val journal = Journal(c,id,signal=signal)
         require(journal.head() == STEPS && continuationAvailable())
         val head = open(journal, STEPS, id)
         val enrollment = head.request.json()
@@ -1292,8 +1334,8 @@ internal object NexusCreatorTraining {
     fun run(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
             progress: (String) -> Unit): JSONObject {
         val id = request.getString("job")
-        if(storedAvailable())NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request))
-        val journal = Journal(c, id)
+        if(storedAvailable())NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request),signal)
+        val journal = Journal(c, id,signal=signal)
         signal.throwIfCanceled()
         if (journal.head() == null) {
             val orphan = journal.staged(0)

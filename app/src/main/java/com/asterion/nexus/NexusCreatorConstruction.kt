@@ -201,9 +201,9 @@ internal object NexusCreatorConstruction {
         return rows.length() == STEPS && expected.length() == STEPS && (0 until STEPS).all { i ->
             val row = rows.getJSONObject(i)
             val actual = expected.getJSONObject(i)
-            val raw = p.utf8(p.canonical(actual))
-            row.getString("stage") == actual.getString("stage") && row.getString("sampleSha256") == hash(raw) &&
-                p.integer(row,"sampleBytes",1,1L shl 20) == raw.size.toLong() &&
+            val pin=NexusSymbolicRequest.sample(corpus.request,actual)
+            row.getString("stage") == actual.getString("stage") && row.getString("sampleSha256") == pin.sha &&
+                p.integer(row,"sampleBytes",1,NexusJournalWire.SAMPLE.toLong()) == pin.bytes.toLong() &&
                 p.canonical(row.getJSONArray("evidence")) == p.canonical(actual.getJSONArray("evidence"))
         }
     }

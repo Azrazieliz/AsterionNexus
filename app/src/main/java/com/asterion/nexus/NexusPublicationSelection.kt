@@ -1,0 +1,86 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.net.Uri
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.UnifiedDownloadsUi
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import org.json.JSONObject
+import java.util.Locale
+
+/** A display receipt is not a reusable cloud URL. Only an explicit Open
+ * resolves the observed provider version. Never silently fall back to a
+ * same-length file, a different account, or another copy sharing a SHA. */
+internal object NexusPublicationSelection {
+    enum class Operation {OPEN,PRIMARY,PAUSE,CANCEL}
+
+    internal fun pin(row:NduCloudQueue.NexusPublication,details:JSONObject):FgCloudRevision.Selection{
+        check(row.state=="VERIFIED"&&row.receiptValid)
+        val checksum=checkNotNull(row.md5).lowercase(Locale.ROOT)
+        check(checksum.matches(Regex("[0-9a-f]{32}"))&&details.optString("md5").lowercase(Locale.ROOT)==checksum)
+        return NexusSearchSelection.pin(checkNotNull(row.path),row.size,checkNotNull(row.fsId).toString(),0L){details}
+    }
+
+    private fun resolve(activity:Activity,row:NduCloudQueue.NexusPublication,browser:String):Uri{
+        val registry=NexusRegistry(activity)
+        val path=checkNotNull(row.path)
+        val fsId=checkNotNull(row.fsId)
+        val sha=checkNotNull(row.sha256)
+        val md5=checkNotNull(row.md5).lowercase(Locale.ROOT)
+        fun bound(){
+            check(row.state=="VERIFIED"&&row.receiptValid&&row.uri==NexusLibraryProvider.uriFor(activity,sha).toString())
+            check(NduSettings.browserForReceipt(activity,row.scope)==browser)
+            check(registry.hasVerifiedCloudLocation(browser,fsId,path,row.size,md5,sha))
+        }
+        bound()
+        val client=FgTeraboxClient.forScope(activity,browser)
+        client.requireScope(browser)
+        val pin=pin(row,client.fileDetails(path))
+        client.requireScope(browser)
+        bound()
+        val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(browser,pin.path,pin.size,pin.objectId.toString(),pin.modified)
+        check(FgTeraboxDocumentsProvider.revisionForUri(uri)?.suffix()==pin.suffix())
+        return uri
+    }
+
+    /** The archive and the live board dispatch through the same exact
+     * callback. A change to account, folder, receipt or failure invalidates
+     * the displayed action. No provider lookup runs while browsing history. */
+    suspend fun apply(activity:Activity,shown:UnifiedDownloadsUi.NexusQueueEntry,operation:Operation,
+                      stillHere:()->Boolean){
+        if(!stillHere())return
+        val id=checkNotNull(shown.publicationId)
+        val (entry,selected,observed)=runInterruptible(Dispatchers.IO){
+            val row=NduCloudQueue(activity).use{checkNotNull(it.publication(id))}
+            val entry=UnifiedDownloadsUi.publicationEntries(activity,listOf(row)).single()
+            check(entry.sameSubject(shown))
+            val selected=if(operation==Operation.OPEN){
+                check(entry.canOpenPublication)
+                resolve(activity,row,checkNotNull(entry.publicationBrowser)).also{
+                    NduCloudQueue(activity).use{queue->check(queue.publication(id)==row)}
+                }
+            }else null
+            Triple(entry,selected,row)
+        }
+        if(activity.isFinishing||activity.isDestroyed||!stillHere())return
+        when(operation){
+            Operation.OPEN->NexusFileOpen.openSaved(activity,checkNotNull(selected),entry.mime,entry.title)
+            Operation.PAUSE->runInterruptible(Dispatchers.IO){
+                NduCloudQueue(activity).use{queue->
+                    check(queue.command(observed,NduCloudQueue.PublicationAction.PAUSE))
+                }
+            }
+            Operation.CANCEL->runInterruptible(Dispatchers.IO){checkNotNull(entry.remove).invoke()}
+            Operation.PRIMARY->{
+                val action=checkNotNull(entry.perform)
+                if(entry.actionLabel=="Map destination")action()
+                else runInterruptible(Dispatchers.IO){action()}
+            }
+        }
+    }
+}

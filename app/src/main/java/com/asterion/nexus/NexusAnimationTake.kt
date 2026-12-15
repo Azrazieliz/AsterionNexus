@@ -115,6 +115,7 @@ internal data class E04Take(
         }
         val bodies=mutableMapOf<String,E04Surface>()
         for(shot in shots)shot.surface?.let{mesh->
+            require(mesh.motionMap==null||brief==null&&project.isNotBlank()){"A pivot transfer is a private project revision"}
             require(mesh.id !in identities&&bodies.getOrPut(mesh.id){mesh}.sameSource(mesh)){
                 "A shared object identity points to different geometry or artwork"
             }

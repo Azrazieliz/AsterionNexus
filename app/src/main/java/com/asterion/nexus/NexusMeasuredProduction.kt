@@ -51,6 +51,13 @@ internal object NexusMeasuredProduction {
         val checks=values(cap.getJSONArray("exactChecks"))
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
+        if(NexusCreatorReview.STRUCTURE in checks){
+            require(composition&&checks==setOf(expected.check,NexusCreatorReview.STRUCTURE)&&
+                metrics==setOf(expected.metric)&&conditions==expected.conditions){
+                "The structural comparison covers only the exact Illustration consumer and competing composition."
+            }
+            return true
+        }
         if(NexusVisualReview.CHECK in checks){
             require(profile in setOf("E01","E02")&&checks==setOf(expected.check,NexusVisualReview.CHECK)&&
                 metrics==setOf(expected.metric)&&conditions==expected.conditions){

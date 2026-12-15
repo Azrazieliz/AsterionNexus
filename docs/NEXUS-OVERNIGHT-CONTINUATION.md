@@ -105,3 +105,28 @@ An opt-in, charging-only WorkManager job resumes the signed improvement campaign
 - Episode packet and codec paths bind the exact selected Library locations as well as hashes, preserving historic hash-only receipts as historic. Staging now charges live missing packet/index bytes, bounds decoder input with an owned cross-process work lease, and retires selected-track copies only after the codec releases them. Publishing starts from a rechecked complete digest and budgets its real extra bytes. No assumptions about toolchain decoders, very large file acceptance, pause latency, downstream playback, cloud scope or devices have been measured.
 - Exact original-based E08 match discovery uses a private locator for actual retained image observations. It verifies the selected source and the observation itself before opening the same project and native edition. Older results without exact source linkage are not reconstructed by filename. E01–02 detail review follows one native pixel region at a time without reading two full canvases into resident memory. Exact registered aliases are preserved through Library, corpus snapshots and scoped Control recovery.
 - The independent-review record transport now has a separate, authorized segmented Android/JNI verification entry. The current dependency must be compiled on both sides; swapping only the Kotlin app with an older linked native library cannot qualify this source. Real envelope/heap/work budgets, typed limits, independently enrolled authority, signer revocation and historical normalization remain binding. Authored syntax, protocol and regression fixtures are not evidence they have run.
+
+### Exact in-app creative revisions and charging continuation
+
+- E05, E06 and E07 supported creative feedback can constrain one score
+  section, one phrase or one passage respectively. Exact prior output and
+  same project/edition are reopened; chosen donor PCM or a new native revision
+  alters only that interval, with actual unaffected PCM or UTF-8 bytes
+  independently compared on the disclosure path. This protects unchanged
+  work, not expressive quality or engine compatibility. An idempotent
+  private prepared signature allows the two existing Control receipt routes
+  to recover the same signed response and publish its index only after both
+  retained outputs pass readback. Temporary sharing still requires consent.
+- E01/E02 have a separate owner opt-in for charging continuation of an exact
+  already signed construction job. Under the existing improvement worker
+  it can advance a single native slice per pass, rechecking the original
+  persistent read permissions and bytes, construction signature and date,
+  unchanged job/request, immutable parent and comparison, live charging,
+  thermal, memory and storage bounds. It cannot acquire a new URI grant or
+  choose examples. No original paths or permits enter Control, WorkManager
+  data, protected evaluator material or any output. After terminal handoff
+  the targeted private locator is retired. Other Executables still need the
+  foreground for incomplete numerical learning. Check opt-out mid-slice,
+  rights expiry, revoked and replaced original, altered baseline, stale
+  work token, lost locator, pause before commit and complete-after-restart
+  on the owner-authorized Android phase; none has been run.

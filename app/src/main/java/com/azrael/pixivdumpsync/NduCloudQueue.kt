@@ -64,6 +64,7 @@ class NduCloudQueue(context: Context) :
             WHEN last_error LIKE 'TeraBox rate limited; retry at epoch ms %' THEN retry_after ELSE 0 END""")
         db.execSQL("CREATE UNIQUE INDEX jobs_ledger ON jobs(ledger_id)")
         db.execSQL("CREATE INDEX jobs_phase_history ON jobs(state,ledger_id)")
+        db.execSQL("CREATE INDEX jobs_issue_history ON jobs(ledger_id) WHERE state IN ('PENDING','VERIFY_PENDING') AND last_error IS NOT NULL")
         db.execSQL("CREATE INDEX jobs_uri_scope ON jobs(content_uri,account_scope,category,name)")
         db.execSQL("""CREATE TRIGGER jobs_insert AFTER INSERT ON jobs WHEN NEW.ledger_id IS NULL BEGIN
             UPDATE jobs SET ledger_id=(SELECT coalesce(max(ledger_id),0)+1 FROM jobs) WHERE rowid=NEW.rowid;
@@ -451,10 +452,16 @@ class NduCloudQueue(context: Context) :
     fun nexusPublications():List<NexusPublication> = publicationStates.flatMap{
         publicationRows(" AND state=?",listOf(it),false,100)
     }.distinctBy{it.ledgerId}
-    internal fun publicationPage(state:String?,edge:PublicationEdge?):PublicationPage{
-        require(state==null||state in publicationStates)
-        val stateFilter=if(state==null)"" else " AND state=?"
-        val args=listOfNotNull(state)
+    internal fun publicationPage(state:String?,edge:PublicationEdge?,name:String=""):PublicationPage{
+        require(state==null||state=="ISSUES"||state in publicationStates)
+        val search=name.trim().takeIf{it.isNotEmpty()}
+        // User text is literal. '%' and '_' in a filename are not SQL wildcards.
+        val stateFilter=when(state){
+            null->""
+            "ISSUES"->" AND state IN ('PENDING','VERIFY_PENDING') AND last_error IS NOT NULL"
+            else->" AND state=?"
+        }+(if(search==null)"" else " AND instr(lower(name),lower(?))>0")
+        val args=listOfNotNull(state?.takeUnless{it=="ISSUES"},search)
         val newer=edge?.newer==true
         val comparison=if(edge==null)"" else if(newer)" AND ledger_id>?" else " AND ledger_id<?"
         val rows=publicationRows(stateFilter+comparison,args+listOfNotNull(edge?.id?.toString()),newer,48)

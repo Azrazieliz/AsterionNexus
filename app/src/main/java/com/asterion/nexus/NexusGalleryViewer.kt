@@ -107,7 +107,8 @@ internal fun galleryWitness(value:String):String=
 internal fun NexusGalleryDialog(
     items:List<NexusGalleryItem>, initialKey:String, hasMore:Boolean, loading:Boolean,
     failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit,
-    pageProgress:Any?=null,preview:@Composable (NexusGalleryItem)->Bitmap?={null}
+    pageProgress:Any?=null,indexOffset:Int=0,onCurrent:(String)->Unit={},
+    preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
     var chrome by rememberSaveable { mutableStateOf(false) }
@@ -119,6 +120,7 @@ internal fun NexusGalleryDialog(
     var metadataUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
     val at=items.indexOfFirst{it.key==selectedKey}
+    LaunchedEffect(selectedKey,scrolling,metadataKey){if(!scrolling&&metadataKey==null)onCurrent(selectedKey)}
     if(at<0){
         // Rotation can restore a swiped-to image many pages beyond the
         // opening tile. Reload metadata until its exact key is found. Don't
@@ -198,8 +200,8 @@ internal fun NexusGalleryDialog(
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
                 // A saved numerical page can now belong to another original.
                 // Anchor by the selected revision before attaching any decoder.
-                var located by remember(pager){mutableStateOf(false)}
-                LaunchedEffect(pager){
+                var located by remember(pager,indexOffset){mutableStateOf(false)}
+                LaunchedEffect(pager,indexOffset){
                     pager.scrollToPage(at.coerceIn(items.indices))
                     located=true
                 }
@@ -308,7 +310,7 @@ internal fun NexusGalleryDialog(
             if(chrome&&!scrolling&&current!=null&&metadataItem==null){
                 Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
+                    Text("${indexOffset+(at+1).coerceIn(1,items.size)} / ${indexOffset+items.size}"+if(hasMore)"+" else "",
                         Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=15.sp,maxLines=1)
                     NexusFloatingAction("Back","Close viewer",onClose)
                     Box{
@@ -335,13 +337,13 @@ internal fun NexusGalleryDialog(
                 NexusViewerMetadata(activity,metadataItem,
                     if(bottom)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
                     else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width),
-                    bottom,"${items.indexOfFirst{it.key==metadataItem.key}+1} / ${items.size}"+if(hasMore)"+" else "",
+                    bottom,"${indexOffset+items.indexOfFirst{it.key==metadataItem.key}+1} / ${indexOffset+items.size}"+if(hasMore)"+" else "",
                     pane=pane,onPane={pane=it}){metadataKey=null}
             }
-            if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
+            if(chrome&&(loading||failed)&&(at>=items.lastIndex-1||indexOffset>0&&at<=1)){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
-                    if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
+                    if(failed)TextButton(onClick=onRetry){Text("Retry gallery")}
                     else Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                         CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
                         Spacer(Modifier.width(10.dp));Text("Loading more")

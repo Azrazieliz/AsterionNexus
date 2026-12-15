@@ -73,8 +73,10 @@ internal object AcquisitionRecoverySimulation {
             val second=batch.single{it.destination=="/Second"}
             queue.failed(first,"Not ready")
             queue.failed(second,"Not ready")
+            check(queue.publicationPage("ISSUES",null,"sample").rows.count{it.scope==scope}==2)
             val failed=queue.publicationPage("PENDING",null).rows.single{it.folderId==41L}
             check(queue.command(failed,NduCloudQueue.PublicationAction.RETRY))
+            check(queue.publicationPage("ISSUES",null).rows.single{it.scope==scope}.folderId==42L)
             check(!queue.command(failed,NduCloudQueue.PublicationAction.CANCEL))
             val current=queue.nextBatchScoped(scope,10,true).single()
             check(current.destination=="/First"){"Retry revived a sibling destination"}
@@ -91,6 +93,16 @@ internal object AcquisitionRecoverySimulation {
             check(displayed().receiptValid&&displayed().state!="VERIFIED")
             check(queue.reverified(fresh,checkNotNull(queue.retainedPublication(fresh)),proof))
             check(displayed().state=="VERIFIED"&&displayed().receiptValid)
+            val details=org.json.JSONObject().put("path",proof.path).put("size",proof.size).put("fs_id",proof.fsId)
+                .put("server_mtime",1_800_000_000L).put("isdir",0).put("md5",proof.remoteMd5)
+            fun selected()=com.asterion.nexus.NexusPublicationSelection.pin(displayed(),details)
+            check(selected().objectId==601L)
+            details.put("fs_id",602L)
+            check(runCatching{selected()}.isFailure)
+            details.put("fs_id",601L).put("md5","e".repeat(32))
+            check(runCatching{selected()}.isFailure)
+            details.put("md5",proof.remoteMd5).remove("server_mtime")
+            check(runCatching{selected()}.isFailure)
             val deadline=now+300_000L
             queue.failed(second,"Provider waiting",deadline)
             val other=queue.publicationPage("PENDING",null).rows.single{it.folderId==42L}
@@ -108,6 +120,8 @@ internal object AcquisitionRecoverySimulation {
             }finally{db.endTransaction()}
         }
         NduCloudQueue(context).use{queue->
+            check(queue.publicationPage("CANCELLED",null,"History-500.png").rows.single().name=="History-500.png")
+            check(queue.publicationPage("CANCELLED",null,"History-%.png").rows.isEmpty())
             val newest=queue.publicationPage("CANCELLED",null)
             val older=queue.publicationPage("CANCELLED",checkNotNull(newest.after))
             check(queue.publicationPage("CANCELLED",checkNotNull(older.before)).rows==newest.rows)

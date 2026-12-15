@@ -304,6 +304,15 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val (where,args)=predicate(collection.rule!!)
         return query(db,where,args,after,limit,view)
     }
+    /** Exact lookup for an owner-selected manual cover. Do not scan pages
+     * or let a deleted member borrow another picture's canonical identity. */
+    fun manualCover(id:String,imageId:Int):Entry? {
+        require(imageId>0)
+        val db=database.readableDatabase
+        check(get(db,id).kind=="manual")
+        return query(db,"m.collection_id=? AND i.image_id=?",listOf(id,imageId.toString()),
+            0,1,FusionCollectionOrder.View(),manual=true).entries.singleOrNull()
+    }
     fun previewRule(rule:Rule,after:Int,limit:Int,view:FusionCollectionOrder.View=FusionCollectionOrder.View()):Page{
         require(rule.coreRule&&after>=0&&limit in 1..100)
         val (where,args)=predicate(rule)

@@ -189,6 +189,7 @@ internal fun <T> NexusAdaptiveGallery(
     onMissingAnchor:()->Unit={},
     animationCandidate:(T)->Boolean={false},
     allowAnimation:Boolean=true,
+    deviceEdges:((Int,Int)->Unit)?=null,
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -205,7 +206,13 @@ internal fun <T> NexusAdaptiveGallery(
         catch(_:Exception){/* Stable fallback geometry; visible media still load. */}
         primed=keys
     }
-    val plannedCount=if(primed==keys)keys.size else if(keys.size>=primed.size&&keys.subList(0,primed.size)==primed)primed.size else 0
+    val plannedCount=when{
+        primed==keys->keys.size
+        keys.size>=primed.size&&keys.subList(0,primed.size)==primed->primed.size
+        // Overlapping rolling windows keep previously measured tiles on screen.
+        deviceEdges!=null&&primed.isNotEmpty()&&keys.isNotEmpty()&&(keys.first() in primed||primed.first() in keys)->keys.size
+        else->0
+    }
     val plannedKeys=keys.take(plannedCount)
     // Batch measurements instead of invalidating the list on every thumbnail.
     val previous=remember(anchorScope){arrayOfNulls<NexusGalleryRows.Layout>(1)}
@@ -281,6 +288,16 @@ internal fun <T> NexusAdaptiveGallery(
     }
     // Admit at most one sufficiently visible GIF. Release the old decoder
     // while scrolling and before a new original is opened.
+    val activeEdges by rememberUpdatedState(deviceEdges)
+    LaunchedEffect(list,rows,keys,deviceEdges!=null){
+        if(deviceEdges==null)return@LaunchedEffect
+        snapshotFlow{
+            if(pinching||list.isScrollInProgress||anchorKey?.let{it !in keys}==true)null
+            else list.layoutInfo.visibleItemsInfo.mapNotNull{visible->
+                rows.getOrNull(visible.index)?.takeIf{visible.key=="row:"+keys[it.start]}
+            }.takeIf{it.isNotEmpty()}?.let{it.first().start to it.last().end-1}
+        }.collect{edge->if(edge!=null)activeEdges?.invoke(edge.first,edge.second)}
+    }
     val animationsAllowed=NexusInlinePreviewAllowed(allowAnimation)
     val latestCandidate by rememberUpdatedState(animationCandidate)
     val latestEntries by rememberUpdatedState(entries)

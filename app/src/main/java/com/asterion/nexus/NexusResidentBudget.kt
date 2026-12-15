@@ -40,7 +40,8 @@ internal object NexusResidentBudget {
             is java.nio.channels.OverlappingFileLockException, is android.database.sqlite.SQLiteDatabaseLockedException,
             is android.database.sqlite.SQLiteTableLockedException -> return Refusal.BUSY
             is NexusCreatorSpans.StorageUnavailable, is android.database.sqlite.SQLiteFullException,
-            is java.io.InterruptedIOException -> return Refusal.REVIEW
+            is java.io.InterruptedIOException, is java.security.KeyStoreException,
+            is java.security.ProviderException, is java.security.UnrecoverableKeyException -> return Refusal.REVIEW
             is LinkageError -> return Refusal.UNAVAILABLE
             is android.system.ErrnoException -> return when(item.errno){
                 android.system.OsConstants.ENOMEM -> Refusal.MEMORY
@@ -53,6 +54,7 @@ internal object NexusResidentBudget {
         }
         val message=item.message.orEmpty()
         if(message in competingMemory)return Refusal.MEMORY
+        if(item is IllegalStateException&&message=="Original enrollment key unavailable")return Refusal.REVIEW
         if(item is IllegalStateException && message in setOf(
                 "This intelligence is updating its state",
                 "This intelligence is already learning",

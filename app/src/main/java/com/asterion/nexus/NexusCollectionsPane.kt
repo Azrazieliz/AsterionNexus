@@ -134,6 +134,26 @@ private class CollectionPages(
         return Math.addExact(artwork,registered-overlap)
     }
 
+    /** Resolve references through the normal unfiltered population, never
+     * through an owner preference alone. Automatic fallback is bounded by
+     * stores and candidates, not the position of the first visual member. */
+    fun covers(core:String,local:String,choice:NexusCollectionCover?):List<CollectionMedia>{
+        if(continued||(!manual&&choice!=null))return emptyList()
+        requireCollectionView(ctx,core,local,false)
+        check(definitions?.isCurrent(collection)!=false)
+        val artwork=when{
+            !manual||choice?.artwork==false->emptyList()
+            choice==null->checkNotNull(store).page(collection.id,limit=4).entries
+            else->listOfNotNull(checkNotNull(store).manualCover(collection.id,choice.id.toInt()))
+        }
+        val localRows=if(rule==null||choice?.artwork==true)emptyList() else
+            checkNotNull(registry).collectionCovers(rule.first,rule.second,choice?.id?:0L).map{localMedia(ctx,it)}
+        val links=localRows.filter{it.registryEntry?.boundMembership==false}.map{it.uri.toString()}
+        val hidden=if(manual&&links.isNotEmpty())checkNotNull(store).manualVisibleUris(collection.id,links,view)else emptySet()
+        requireCollectionView(ctx,core,local,false)
+        return artwork.map(::coreMedia)+localRows.filterNot{it.registryEntry?.boundMembership==false&&it.uri.toString() in hidden}
+    }
+
     private fun continuations(cursor:CollectionCursor,limit:Int):CollectionChunk{
         val history=checkNotNull(registry)
         val watching=rule?.first=="continue_watching"
@@ -252,6 +272,54 @@ private fun requireCollectionView(ctx:android.content.Context,core:String,local:
         check(local==(if(continued)registry.historyViewStamp() else registry.collectionViewStamp())){"Collection changed."}
     }
 }
+private fun coverPreferences(ctx:android.content.Context)=
+    ctx.getSharedPreferences("nexus_collection_covers_v1",android.content.Context.MODE_PRIVATE)
+
+/** A weak, unversioned location may be opened normally but cannot be
+ * retained as the owner's permanent choice. Check both sides of decode. */
+private fun ownerCoverBinding(ctx:android.content.Context,id:String,item:CollectionMedia):NexusCollectionCover {
+    val uri=requireCurrentCollectionItem(ctx,item)
+    item.registryEntry?.let{entry->
+        return NexusCollectionCover.bind(id,false,entry.locationId,item.addedAt,entry.sha256,
+            entry.length,entry.sourceKind,entry.accountKey,entry.boundMembership)
+    }
+    val artwork=checkNotNull(item.coreEntry)
+    val source=checkNotNull(StandaloneRuntime.nexusRatingSource(artwork.imageId))
+    check(source.uri==artwork.uri)
+    val revision=when(uri.authority){
+        ctx.packageName+".library"->{
+            val actual=NexusLibraryProvider.selectedOriginal(ctx,uri)
+            check(source.sha256==null||source.sha256==actual.sha256)
+            actual.sha256
+        }
+        com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY->{
+            val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+            check(file.scope==source.account&&file.path==source.path&&file.size==source.bytes)
+            com.openlocal.office.core.FgTeraboxClient.forScope(ctx,file.scope).requireScope(file.scope)
+            check(StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(
+                artwork.imageId,source.uri,file.scope,file.path,checkNotNull(source.remoteId),file.size,
+                checkNotNull(source.checksum)))
+            source.checksum
+        }
+        else->{
+            check(source.account==null)
+            val actual=checkNotNull(NexusDeviceRevision.read(ctx,uri))
+            check(source.bytes==null||source.bytes==actual.size())
+            check((source.modified?:0)<=0||source.modified==actual.modified())
+            actual.identity()
+        }
+    }
+    return NexusCollectionCover.bind(id,true,artwork.imageId.toLong(),item.addedAt,
+        source.uri,revision,source.account,source.path,source.remoteId)
+}
+
+private fun chosenCover(ctx:android.content.Context,id:String,item:CollectionMedia,
+                        expected:NexusCollectionCover):Bitmap?{
+    if(ownerCoverBinding(ctx,id,item)!=expected)return null
+    val bitmap=collectionCover(ctx,item)?:return null
+    return bitmap.takeIf{ownerCoverBinding(ctx,id,item)==expected}
+}
+
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
     val exact=requireCurrentCollectionItem(ctx,item)
     val cover=decodeCollectionCover(ctx,item,exact)
@@ -269,8 +337,12 @@ private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMed
         return com.openlocal.office.core.FgRounderVideoPreviews.local(ctx,item.uri,file?.length()?:-1L,file?.lastModified()?:0L)
             .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
     }
-    if(item.mime.startsWith("image/")||item.mime.startsWith("video/"))
-        return NexusMediaPreviews.load(ctx,item.uri)
+    if(item.mime.startsWith("image/")||item.mime.startsWith("video/")){
+        val pin=if(item.uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
+            item.imageId?.let{StandaloneRuntime.nexusRatingSource(it)}else null
+        return NexusMediaPreviews.load(ctx,item.uri,size=item.bytes,modified=item.modified,
+            objectId=pin?.remoteId?.toString().orEmpty())
+    }
     com.openlocal.office.core.ReaderCovers.open(ctx,item.uri,item.title,
         com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(item.uri),0L)
         .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
@@ -397,6 +469,42 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     else {status=collectionReadMessage(e);retryRead=true}
                 }
             }
+            finally{busy=false}
+        }
+    }
+    fun changeCover(c:FusionSmartCollections.Collection,item:CollectionMedia?){
+        if(busy||c.kind!="manual")return
+        val expectedCore=coreStamp;val expectedLocal=localStamp
+        busy=true
+        scope.launch{
+            try{
+                val choice=if(item==null)null else runInterruptible(Dispatchers.IO){
+                    requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                    val pin=ownerCoverBinding(ctx,c.id,item)
+                    checkNotNull(chosenCover(ctx,c.id,item,pin))
+                    requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                    pin
+                }
+                if(selected!=c||item!=null&&item !in entries)return@launch
+                runInterruptible(Dispatchers.IO){
+                    val pref=coverPreferences(ctx)
+                    synchronized(pref){
+                        val old=pref.getString(c.id,null)
+                        if(choice!=null)requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                        try{
+                            check(pref.edit().putString(c.id,choice?.encoded()).commit())
+                            if(choice!=null)requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                        }catch(failure:Exception){
+                            pref.edit().putString(c.id,old).commit()
+                            throw failure
+                        }
+                    }
+                }
+                previewEpoch++
+                if(selected==c)android.widget.Toast.makeText(ctx,if(item==null)"Automatic cover" else "Collection cover saved",
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){if(selected==c)status="Couldn’t save a cover. Try an accessible picture, video or book with a confirmed preview."}
             finally{busy=false}
         }
     }
@@ -563,6 +671,9 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 DropdownMenuItem(text={Text((firstPosition+pager.currentPage+1).toString()+" / "+total)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){uri->NexusFileDetails.show(ctx as android.app.Activity,uri,current.mime,current.title)}})
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
+                                if(chosen.kind=="manual")DropdownMenuItem(text={Text("Use as collection cover")},enabled=!busy,onClick={
+                                    mediaOptions=false;changeCover(chosen,current)
+                                })
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true
                                     val related=entries.filter{it.key==current.key}
@@ -640,6 +751,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 if(chosen!=null){
                     DropdownMenuItem(text={Text(chosen.name)},enabled=false,onClick={})
                     DropdownMenuItem(text={Text("All collections")},onClick={collectionOptions=false;selected=null;entries=emptyList();status=""})
+                    if(chosen.kind=="manual"&&coverPreferences(ctx).contains(chosen.id))
+                        DropdownMenuItem(text={Text("Restore automatic cover")},enabled=!busy,onClick={collectionOptions=false;changeCover(chosen,null)})
                     DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;load(true)})
                     DropdownMenuItem(text={Text(if(order=="Collection order"&&chosen.rule?.kind in setOf("continue_reading","continue_watching"))"Last opened" else order)},enabled=!busy,onClick={collectionOptions=false;orderMenu=true})
                     DropdownMenuItem(text={Text(if(metadata.active)"Filters active" else "Filter collection")},enabled=!busy,onClick={collectionOptions=false;filterDialog=true})
@@ -669,6 +782,7 @@ private data class CollectionSummary(
     val candidates:List<CollectionMedia> = emptyList(),
     val count:String = "Loading…",
     val cover:Bitmap? = null,
+    val choiceUnavailable:Boolean = false,
     val failed:Boolean = false,
     val more:Boolean = false,
     val core:String = "none",val local:String = "none"
@@ -708,14 +822,33 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,re
                     val total=reader.total(snapshot.core,snapshot.local)
                     if(total!=null)value=value.copy(count=collectionCount(total,false))
                 }
-                // Never serialize decoding or original access behind the read gate.
-                for(item in snapshot.candidates){
-                    val bitmap=runInterruptible(Dispatchers.IO){collectionCover(ctx,item)}?:continue
-                    collectionQuery{requireCollectionView(ctx,snapshot.core,snapshot.local,
-                        c.rule?.kind in setOf("continue_reading","continue_watching"))}
-                    value=value.copy(cover=bitmap)
-                    break
+                // Never serialize a decode or provider access behind the read gate.
+                val reader=collectionQuery{CollectionPages(ctx,c,FusionCollectionOrder.View())}
+                val tried=mutableSetOf<String>()
+                suspend fun attempt(items:List<CollectionMedia>,choice:NexusCollectionCover?=null):Boolean{
+                    for(item in items){
+                        if(!tried.add(item.key))continue
+                        val bitmap=try{runInterruptible(Dispatchers.IO){
+                            if(choice==null)collectionCover(ctx,item)else chosenCover(ctx,c.id,item,choice)
+                        }}catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:Exception){null}
+                        collectionQuery{requireCollectionView(ctx,snapshot.core,snapshot.local,
+                            c.rule?.kind in setOf("continue_reading","continue_watching"))}
+                        if(bitmap!=null){value=value.copy(cover=bitmap);return true}
+                    }
+                    return false
                 }
+                if(c.kind=="manual"){
+                    val raw=withContext(Dispatchers.IO){coverPreferences(ctx).getString(c.id,null)}
+                    if(raw!=null){
+                        val chosen=NexusCollectionCover.decode(raw)
+                        if(chosen!=null&&attempt(collectionQuery{reader.covers(snapshot.core,snapshot.local,chosen)},chosen))
+                            return@coroutineScope
+                        value=value.copy(choiceUnavailable=true)
+                    }
+                }
+                if(!attempt(snapshot.candidates)&&snapshot.more)
+                    attempt(collectionQuery{reader.covers(snapshot.core,snapshot.local,null)})
             }
         }catch(cancelled:CancellationException){throw cancelled}
         catch(error:Exception){value=CollectionSummary(count=collectionReadMessage(error),failed=true)}
@@ -728,6 +861,7 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,re
                 Text(c.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
                 val titles=summary.candidates.take(2).joinToString(" · "){it.title.substringAfterLast('/')}
                 if(titles.isNotBlank())Text(titles,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                if(summary.choiceUnavailable)Text("Chosen cover unavailable",style=MaterialTheme.typography.bodySmall)
                 Text(if(!c.supported||summary.failed)summary.count else summary.count+" · "+collectionContext(c),
                     style=MaterialTheme.typography.bodySmall,color=if(summary.failed)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }

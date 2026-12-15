@@ -1,0 +1,203 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.azrael.pixivdumpsync.AppPower
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.UnifiedDownloadsUi
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+
+private data class SavingWindow(
+    val page:NduCloudQueue.PublicationPage,
+    val visible:List<Pair<NduCloudQueue.NexusPublication,UnifiedDownloadsUi.NexusQueueEntry>>,
+    val enabled:Boolean
+)
+
+/** This view is the account-bound Nexus Library outbox only, not an
+ * additional transfer queue or a second count of downloaded originals. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NexusPublicationHistory(activity:Activity){
+    val filters=remember{linkedMapOf("ALL" to "All","ISSUES" to "Problems","PENDING" to "Pending",
+        "VERIFY_PENDING" to "Checks","PAUSED" to "Paused","CANCELLED" to "Cancelled","VERIFIED" to "Receipts")}
+    var group by rememberSaveable{mutableStateOf("ALL")}
+    var draft by rememberSaveable{mutableStateOf("")}
+    var search by rememberSaveable{mutableStateOf("")}
+    var anchor by rememberSaveable(group,search){mutableLongStateOf(0L)}
+    var newer by rememberSaveable(group,search){mutableStateOf(false)}
+    val edge=anchor.takeIf{it>0L}?.let{NduCloudQueue.PublicationEdge(it,newer)}
+    val scope=rememberCoroutineScope()
+    val list=rememberLazyListState()
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var present by remember{mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    var generation by remember{mutableLongStateOf(0L)}
+    var epoch by remember{mutableIntStateOf(0)}
+    var busy by remember{mutableStateOf<String?>(null)}
+    var problem by remember{mutableStateOf<String?>(null)}
+    var pending by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
+    var window by remember(group,search,edge,epoch,present){mutableStateOf<SavingWindow?>(null)}
+    var failed by remember(group,search,edge,epoch,present){mutableStateOf(false)}
+    val date=remember{DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT)}
+    DisposableEffect(lifecycle){
+        val observer=LifecycleEventObserver{_,event->
+            present=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if(event==Lifecycle.Event.ON_PAUSE){generation++;pending=null}
+            if(event==Lifecycle.Event.ON_RESUME)epoch++
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
+    LaunchedEffect(group,search,edge,epoch,present){
+        if(!present)return@LaunchedEffect
+        val state=group.takeUnless{it=="ALL"}
+        val term=search
+        try{
+            window=runInterruptible(Dispatchers.IO){
+                val page=NduCloudQueue(activity).use{it.publicationPage(state,edge,term)}
+                val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)
+                SavingWindow(page,page.rows.zip(entries),AppPower.enabled(activity)&&NduSettings.enabled(activity))
+            }
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){failed=true}
+    }
+    fun move(to:NduCloudQueue.PublicationEdge?){
+        anchor=to?.id?:0L;newer=to?.newer==true
+        problem=null;pending=null;epoch++
+        scope.launch{list.scrollToItem(0)}
+    }
+    fun find(){
+        if(busy!=null)return
+        search=draft.trim()
+        move(null)
+    }
+    fun act(row:UnifiedDownloadsUi.NexusQueueEntry,operation:NexusPublicationSelection.Operation){
+        if(busy!=null||!present)return
+        val displayed=generation
+        fun current()=generation==displayed&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        busy=row.key;problem=null
+        scope.launch{
+            try{NexusPublicationSelection.apply(activity,row,operation,::current)}
+            catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){
+                if(current())problem=if(operation==NexusPublicationSelection.Operation.OPEN)
+                    "Could not verify the saved TeraBox copy. Reconnect the original account or refresh its folder."
+                else "This request changed or is unavailable. Recheck it before trying again."
+            }finally{busy=null;epoch++}
+        }
+    }
+    val observed=window
+    val now=System.currentTimeMillis()
+    val canAct=busy==null&&present
+    LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),state=list,
+        contentPadding=PaddingValues(horizontal=20.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        item{
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text("Saving to TeraBox",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
+                TextButton(onClick={activity.finish()}){Text("Back")}
+            }
+            Text("One request for each Library original and destination, newest request first. These are separate from downloads.",
+                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(value=draft,onValueChange={draft=it.take(255)},label={Text("Find a filename")},
+                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canAct,
+                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={find()}),
+                trailingIcon={TextButton(enabled=canAct,onClick={find()}){Text("Find")}})
+            if(search.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
+                Text("Matching “"+search+"”",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                TextButton(onClick={draft="";find()},enabled=canAct){Text("Clear")}
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                filters.forEach{(key,label)->
+                    FilterChip(selected=group==key,enabled=canAct,onClick={group=key;move(null)},label={Text(label)})
+                }
+            }
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                TextButton(enabled=canAct,onClick={problem=null;epoch++}){Text("Refresh")}
+                if(edge!=null)TextButton(enabled=canAct,onClick={move(null)}){Text("Latest")}
+                observed?.page?.before?.let{before->
+                    TextButton(enabled=canAct,onClick={move(before)}){Text("Newer requests")}
+                }
+            }
+            if(observed?.enabled==false)Text("Automatic saving is off. Resuming a request does not turn it on.",
+                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+            problem?.let{Text(it,color=NexusVisual.error)}
+            when{
+                failed->Text("Saving history is unavailable. Refresh to try again.",color=NexusVisual.error)
+                observed==null->LinearProgressIndicator(Modifier.fillMaxWidth())
+                observed.visible.isEmpty()->Text(if(edge==null)"No matching requests." else "This page changed. Return to Latest.")
+            }
+        }
+        if(observed!=null){
+            items(observed.visible,key={it.first.ledgerId}){(saved,entry)->
+                HorizontalDivider(color=NexusVisual.border)
+                Spacer(Modifier.height(10.dp))
+                val label=when{
+                    entry.state=="DONE"->"Saved"
+                    entry.state=="FAILED"->"Saving failed"
+                    saved.state=="CANCELLED"->"Cancelled"
+                    saved.state=="PAUSED"->"Paused"
+                    entry.state=="HELD"->"On hold"
+                    saved.state=="VERIFY_PENDING"->"Check pending"
+                    else->"Waiting to save"
+                }
+                Text(entry.source+" · "+label,style=MaterialTheme.typography.labelMedium,
+                    color=if(entry.state=="FAILED")NexusVisual.error else NexusVisual.muted)
+                Text(entry.title,style=MaterialTheme.typography.titleMedium)
+                entry.destination?.let{Text("To "+it,style=MaterialTheme.typography.bodyMedium)}
+                Text(entry.detail,style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                val time=when{
+                    saved.receiptValid&&saved.verifiedAt>0L->"Last checked "+date.format(Date(saved.verifiedAt))
+                    saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
+                        "Retry no earlier than "+date.format(Date(saved.retryAt))
+                    else->null
+                }
+                val facts=listOfNotNull(saved.size.takeIf{it>0L}?.let{NexusDownloadMeter.size(it)},time,
+                    saved.attempts.takeIf{it>0}?.let{"Failed attempts: "+it})
+                if(facts.isNotEmpty())Text(facts.joinToString(" · "),style=MaterialTheme.typography.labelMedium)
+                if(busy==entry.key)LinearProgressIndicator(Modifier.fillMaxWidth())
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(entry.canOpenPublication)
+                        TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.OPEN)}){Text("Open")}
+                    entry.actionLabel?.let{labelText->
+                        TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.PRIMARY)}){Text(labelText)}
+                    }
+                    if(saved.state in setOf("PENDING","VERIFY_PENDING")&&entry.actionLabel!="Pause saving")
+                        TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.PAUSE)}){Text("Pause saving")}
+                    if(entry.remove!=null)TextButton(enabled=canAct,onClick={pending=entry}){Text("Cancel saving")}
+                }
+            }
+            observed.page.after?.let{after->item{
+                TextButton(enabled=canAct,onClick={move(after)}){Text("Older requests")}
+            }}
+        }
+    }
+    pending?.let{row->
+        AlertDialog(onDismissRequest={pending=null},title={Text("Cancel this saving request?")},
+            text={Text(listOfNotNull(row.title,row.destination,"This stops retries for this destination. Local originals and existing TeraBox files are not deleted.").joinToString("\n\n"))},
+            confirmButton={TextButton(enabled=canAct,onClick={pending=null;act(row,NexusPublicationSelection.Operation.CANCEL)}){Text("Cancel saving")}},
+            dismissButton={TextButton(onClick={pending=null}){Text("Keep request")}})
+    }
+}

@@ -900,15 +900,35 @@ public final class NexusRegistry {
         }finally{helper.close();}
         return rows;
     }
+    /** Exact failures for a bounded board/archive window, including rows
+     * outside the recent cleanup list. Never match an account by SHA alone. */
+    public List<CleanupFailure> publicationCleanups(Collection<String> hashes){
+        LinkedHashSet<String> unique=new LinkedHashSet<>(hashes);
+        if(unique.isEmpty())return Collections.emptyList();
+        if(unique.size()>500)throw new IllegalArgumentException("Publication window required");
+        for(String sha:unique)requireRatingIdentity(sha);
+        String marks=String.join(",",Collections.nCopies(unique.size(),"?"));
+        ArrayList<CleanupFailure> rows=new ArrayList<>();Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT sha256,account,fs_id,last_error,retry_after FROM staging_cleanup WHERE sha256 IN ("+marks+")",
+            unique.toArray(new String[0]))){
+            while(c.moveToNext())rows.add(new CleanupFailure(c.getString(0),c.getString(1),c.getLong(2),c.getString(3),c.getLong(4)));
+        }finally{helper.close();}
+        return rows;
+    }
     public long cleanupRetryAt(String sha){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT retry_after FROM staging_cleanup WHERE sha256=?",new String[]{sha})){
             return c.moveToFirst()?c.getLong(0):0L;
         }finally{helper.close();}
     }
-    public void retryCleanup(String sha){
-        requireRatingIdentity(sha);Database helper=new Database(app);
-        try{helper.getWritableDatabase().execSQL("UPDATE staging_cleanup SET retry_after=0 WHERE sha256=?",new Object[]{sha});}
+    public boolean retryCleanup(CleanupFailure shown){
+        requireRatingIdentity(shown.sha256);
+        Database helper=new Database(app);
+        ContentValues values=new ContentValues();values.put("retry_after",0L);
+        try{return helper.getWritableDatabase().update("staging_cleanup",values,
+            "sha256=? AND account=? AND fs_id=? AND retry_after=? AND last_error=?",
+            new String[]{shown.sha256,shown.account,Long.toString(shown.fsId),Long.toString(shown.retryAfter),shown.error})==1;}
         finally{helper.close();}
     }
     public void cleanupFailed(RemoteLocation remote,String error){
@@ -1024,13 +1044,17 @@ public final class NexusRegistry {
      * of recent locations sharing this SHA. Match the same binding again
      * inside the query in case publication or a move raced the initial read. */
     boolean hasVerifiedCloudLocation(RemoteLocation selected){
-        if(selected==null||selected.md5==null||!selected.md5.matches("[0-9a-f]{32}"))return false;
-        requireRatingIdentity(selected.sha256);
-        remoteIdentity(selected.account,selected.fsId,selected.path,selected.length,selected.md5);
+        return selected!=null&&hasVerifiedCloudLocation(selected.account,selected.fsId,selected.path,selected.length,
+            selected.md5,selected.sha256);
+    }
+    boolean hasVerifiedCloudLocation(String account,long fsId,String path,long bytes,String md5,String sha){
+        if(md5==null||!md5.matches("[0-9a-f]{32}"))return false;
+        requireRatingIdentity(sha);
+        remoteIdentity(account,fsId,path,bytes,md5);
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT 1 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=? AND r.sha256=? LIMIT 1",
-            new String[]{selected.account,Long.toString(selected.fsId),selected.path,Long.toString(selected.length),selected.md5,selected.sha256})){
+            new String[]{account,Long.toString(fsId),path,Long.toString(bytes),md5,sha})){
             return c.moveToFirst();
         }finally{helper.close();}
     }
@@ -1883,6 +1907,37 @@ public final class NexusRegistry {
                 (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+NexusCollectionAlias.eligible(scopes,metadata,args,manual);
             from=" FROM ("+population+") i WHERE 1=1";
         }
+    }
+    /** An exact cover is an eligible collection row, not a lookup by SHA.
+     * For mixed collections a bounded fallback can skip a long prefix of
+     * non-visual assets without decoding or retaining that prefix. */
+    List<Item> collectionCovers(String kind,String value,long location){
+        if(location<0 || (location!=0&&!"manual".equals(kind)))throw new IllegalArgumentException("Invalid cover");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            List<String> scopes=connectedHistoryScopes();
+            String before=NexusCollectionRevision.stamp(db);
+            CollectionPopulation plan=new CollectionPopulation(kind,value,new com.ailm.android.runtime.FusionCollectionOrder.View(),false,scopes);
+            String where;
+            if(location!=0){
+                where=" AND i.image_id=? LIMIT 1";
+                plan.args.add(Long.toString(location));
+            }else{
+                where=" AND (i.mime_type LIKE 'image/%' OR i.mime_type LIKE 'video/%' OR i.mime_type LIKE 'audio/%'"+
+                    " OR i.mime_type LIKE '%comic%' OR i.mime_type IN ('application/pdf','application/epub+zip','application/x-cbz','application/x-cbr'))"+
+                    " ORDER BY i.image_id ASC LIMIT 4";
+            }
+            List<Item> rows=new ArrayList<>();
+            try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at,i.selected_location"+
+                plan.from+where,plan.args.toArray(new String[0]))){
+                while(c.moveToNext())rows.add(item(c,c.getLong(7),!c.isNull(8)));
+            }
+            if(!before.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
+                throw new IllegalStateException("Collection changed while choosing a cover");
+            return rows;
+        }finally{helper.close();}
     }
     long collectionCount(String kind,String value,com.ailm.android.runtime.FusionCollectionOrder.View view,List<String> only){
         if(only!=null){
