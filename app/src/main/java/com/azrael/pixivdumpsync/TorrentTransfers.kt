@@ -516,17 +516,17 @@ class TorrentTransferService : Service() {
         stopSelfResult(startId)
     }
     override fun onBind(intent: Intent?): IBinder? = null
-    private fun notification(message: String, percent: Int = 0): Notification {
+    private fun notification(message: String, percent: Int? = null): Notification {
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Torrent transfers", NotificationManager.IMPORTANCE_LOW))
         }
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
+        val open = com.asterion.nexus.NexusDownloadNotice.source(this,com.asterion.nexus.NexusNoticeSource.TORRENTS)
         return Notification.Builder(this, CHANNEL).setContentTitle("Nexus · Torrent transfers")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentText(message.take(100)).setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(open).setOnlyAlertOnce(true)
-            .setProgress(100, percent.coerceIn(0, 100), false).build()
+            .apply{if(percent!=null&&percent in 0..100)setProgress(100,percent,false)}.build()
     }
     @Synchronized private fun startJob(id:String,folder:String,indices:String):Boolean {
         if(TorrentTransfers.isMarkedCancelled(this,id)){
@@ -969,7 +969,7 @@ class TorrentTransferService : Service() {
         super.onDestroy()
     }
 
-    private fun update(id: String, state: String, progress: Int = 0) {
+    private fun update(id: String, state: String, progress: Int? = null) {
         TorrentTransfers.record(this, "job_$id", "${id.take(8)} · $state")
         getSystemService(NotificationManager::class.java)
             .notify(NOTIFICATION, notification(state, progress))

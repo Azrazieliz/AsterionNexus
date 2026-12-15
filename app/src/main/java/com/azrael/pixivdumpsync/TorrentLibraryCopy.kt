@@ -126,8 +126,8 @@ class TorrentLibraryCopyWorker(c:Context,params:WorkerParameters):Worker(c,param
             notifications.createNotificationChannel(NotificationChannel(channel,"Library copies",NotificationManager.IMPORTANCE_LOW))
             val notice=Notification.Builder(c,channel).setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("Nexus · Saving a Library copy")
-                .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true)
-                .setContentIntent(NexusDownloadNotice.open(c,history=true))
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true)
+                .setContentIntent(NexusDownloadNotice.source(c,com.asterion.nexus.NexusNoticeSource.TORRENTS))
                 .addAction(Notification.Action.Builder(null,"Stop copy",
                     WorkManager.getInstance(c).createCancelPendingIntent(id)).build()).build()
             setForegroundAsync(ForegroundInfo(0x20000000 or (id.hashCode() and 0xfffffff),

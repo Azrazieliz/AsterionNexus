@@ -110,6 +110,27 @@ internal object NexusAnimationSequence {
                 "The continuous shot clock requires an explicitly chosen Motion revision in the general Director."
             }
         }
+        if(draft==null){
+            val recovered=NexusIntegratedResults.recoverSequenceCapture(c,pin,key,signal)
+            if(recovered!=null){
+                val record=recovered.record
+                require(p.same(recovered.take.json(),take.json())&&
+                    p.canonical(record.getJSONArray("knowledge"))==p.canonical(closure)){
+                    "The retained cut belongs to a different plan or Knowledge closure."
+                }
+                val reviewed=record.optJSONObject("measuredProduction")
+                if(route!=null){
+                    route.check(c)
+                    require(reviewed?.optString("certificate")==route.certificate&&
+                        reviewed?.optString("general")==route.general){"The retained cut belongs to distinct review authority."}
+                }else require(reviewed==null){"Reopen this cut with its exact reviewed authority."}
+                if(take.cues.isNotEmpty())NexusAnimationMovie.verified(base,recovered,signal)
+                signal.throwIfCanceled()
+                store.write(File(store.directory(base,"published"),key),p.utf8(recovered.saved.id))
+                report("Reopened the exact completed take without generating new frames.")
+                return@exclusive key
+            }
+        }
         NexusVisualKnowledge.read<Unit>(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject {
                 NexusPhoneBudget.ready(c,signal)

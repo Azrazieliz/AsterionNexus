@@ -475,6 +475,23 @@ internal object NexusIntegratedResults {
         val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
         val marker=File(base,"published/"+plan)
         require(marker.canonicalFile==marker&&marker.length()==36L&&marker.readText()==id){"Generate or resume the exact revision first"}
+        return readSequenceCapture(c,pin,take,plan,id)
+    }
+    /** Rejoin an exact finished picture receipt if only the final Director
+     * locator was lost. No native renderer or automatic publication runs. */
+    fun recoverSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String,
+                               signal:CancellationSignal):NexusAnimationResult?{
+        val base=NexusAnimationTakes.base(c,pin)
+        val take=NexusAnimationTakes.read(base,plan)
+        val id=UUID.nameUUIDFromBytes(p.utf8("E04/"+pin.sha+"/"+plan)).toString()
+        val pending=File(root(c),"pending-$id")
+        if(File(pending,"receipt.json").exists())recover(c,id,signal)
+        signal.throwIfCanceled()
+        if(!File(root(c),id).exists())return null
+        return readSequenceCapture(c,pin,take,plan,id).also{verify(it.file,it.saved,signal)}
+    }
+    private fun readSequenceCapture(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,
+                                    plan:String,id:String):NexusAnimationResult{
         val directory=File(root(c),id)
         val meta=File(directory,"receipt.json")
         require(meta.isFile&&meta.canonicalFile==meta&&meta.length() in 1..METADATA)
@@ -491,6 +508,7 @@ internal object NexusIntegratedResults {
         require(saved.project==take.project)
         require(saved.mime=="image/apng"&&saved.file=="output-0.apng"&&p.sha.matches(saved.sha)&&
             saved.bytes in 1..streamLimit("E04",saved.mime,record))
+        if(record.has("encodedApngSha256"))require(record.getString("encodedApngSha256")==saved.sha)
         val file=File(directory,saved.file)
         require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes)
         return NexusAnimationResult(take,saved,file,record)

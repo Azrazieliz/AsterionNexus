@@ -30,11 +30,12 @@ object BackfillStatusNotification {
             val notification=Notification.Builder(app,CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("Nexus · Backfill")
-                .setContentText("Background sync enabled · stop without opening the app")
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+                .setContentText("Power off stops all background jobs and closes Nexus.")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(Notification.Action.Builder(null,
-                    "STOP BACKFILL",stop).build())
+                    "Power off Nexus",stop).build())
                 .build()
             manager.notify(ID,notification)
         }

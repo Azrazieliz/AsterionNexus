@@ -42,4 +42,19 @@ class NexusPortableStageTest {
             assertArrayEquals(byteArrayOf(12),Files.readAllBytes(installed.resolve("span")))
         }finally{root.toFile().deleteRecursively()}
     }
+    @Test fun anotherWorkingMediaSessionCannotClearAWatchingCodecsBoundSource(){
+        val root=Files.createTempDirectory("leased-stage-pair").toRealPath()
+        try{
+            NexusPortableStage.open(root.toFile(),{}).use{first->
+                val media=first.directory.toPath().resolve("retained.media")
+                Files.write(media,byteArrayOf(4,5))
+                NexusPortableStage.open(root.toFile(),{}).use{second->
+                    assertNotEquals(first.directory,second.directory)
+                    NexusPortableStage.sweep(root){}
+                    assertArrayEquals(byteArrayOf(4,5),Files.readAllBytes(media))
+                }
+                assertTrue(Files.exists(media))
+            }
+        }finally{root.toFile().deleteRecursively()}
+    }
 }

@@ -157,6 +157,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(activeSection!="Transfers"){
             focusedDirectDownload=null
             downloadHistoryRequested=false
+            downloadSource=null
         }
         category=target.category
         query=target.query
@@ -216,10 +217,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         private set
     internal var downloadHistoryRequested by mutableStateOf(false)
         private set
-    private fun selectDownload(id:String?,history:Boolean=false){
+    internal var downloadSource by mutableStateOf<NexusNoticeSource?>(null)
+        private set
+    private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
         closeLinkDraft()
         focusedDirectDownload=id
         downloadHistoryRequested=id==null&&history
+        downloadSource=source.takeIf{id==null&&!history}
         downloadOpenVersion++
     }
     internal fun openDirectDownload(id:String){
@@ -314,12 +318,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)
             if(activeSection=="Transfers"){
                 focusedDirectDownload=savedInstanceState.getString("nexus_direct_focus")
+                downloadSource=NexusNoticeSource.forAddress(savedInstanceState.getString("nexus_download_group"))
                 downloadHistoryRequested=focusedDirectDownload==null&&savedInstanceState.getBoolean("nexus_download_history",false)
             }
         }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN){
             if(activeSection!="Transfers")rememberDestination(frame())
             if(activeSection!="Transfers")recordFrame()
-            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
+            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
             activeSection="Transfers";query="";showSearch=false
         }
         if(savedInstanceState==null&&intent?.action==Intent.ACTION_SEND)reviewSharedLink(intent)
@@ -455,7 +460,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         setIntent(intent)
         if(intent.action==NexusDownloadNotice.ACTION_OPEN){
-            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent))
+            selectDownload(NexusDownloadNotice.selectedJob(intent),NexusDownloadNotice.opensHistory(intent),NexusDownloadNotice.selectedSource(intent))
             navigate("Transfers")
         }
         if(intent.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)navigate("Activity")
@@ -490,6 +495,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         outState.putString("nexus_section",activeSection)
         outState.putBoolean("nexus_direct_dialog",directDialog)
         outState.putString("nexus_direct_focus",focusedDirectDownload)
+        outState.putString("nexus_download_group",downloadSource?.address)
         outState.putBoolean("nexus_download_history",downloadHistoryRequested)
         outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)

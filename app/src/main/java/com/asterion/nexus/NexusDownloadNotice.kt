@@ -15,17 +15,28 @@ internal object NexusDownloadNotice {
     private const val HISTORY="nexus-download:history"
     fun opensHistory(intent:Intent?):Boolean =
         intent?.action==ACTION_OPEN && intent.dataString==HISTORY
-    fun selectedJob(intent:Intent?):String? =
-        intent?.getStringExtra(JOB)?.let { value->
-            runCatching { UUID.fromString(value).toString() }.getOrNull()?.takeIf{it==value}
+    fun selectedJob(intent:Intent?):String?{
+        if(intent?.action!=ACTION_OPEN)return null
+        val value=intent.getStringExtra(JOB)?:return null
+        return runCatching { UUID.fromString(value).toString() }.getOrNull()?.takeIf{
+            it==value && intent.dataString=="nexus-download:"+it
         }
+    }
+    fun selectedSource(intent:Intent?):NexusNoticeSource? =
+        if(intent?.action==ACTION_OPEN)NexusNoticeSource.forAddress(intent.dataString)else null
+
+    private fun board(context:Context)=Intent(context,NexusPremiumHomeActivity::class.java).setAction(ACTION_OPEN)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    private fun pending(context:Context,intent:Intent)=PendingIntent.getActivity(context,0,intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    fun source(context:Context,group:NexusNoticeSource):PendingIntent =
+        pending(context,board(context).setData(Uri.parse(group.address)))
 
     fun open(context:Context,id:UUID?=null,history:Boolean=false):PendingIntent{
-        val intent=Intent(context,NexusPremiumHomeActivity::class.java).setAction(ACTION_OPEN)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val intent=board(context)
         if(id!=null)intent.setData(Uri.parse("nexus-download:"+id)).putExtra(JOB,id.toString())
         else if(history)intent.setData(Uri.parse(HISTORY))
-        return PendingIntent.getActivity(context,0,intent,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return pending(context,intent)
     }
 }

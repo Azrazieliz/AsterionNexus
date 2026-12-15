@@ -110,16 +110,16 @@ class NduUploadService : Service() {
         return START_NOT_STICKY
     }
     private fun notification(text:String):Notification {
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
+        val open = com.asterion.nexus.NexusDownloadNotice.source(this,com.asterion.nexus.NexusNoticeSource.UPLOADS)
         val halt=EmergencyBackfillStopReceiver.action(this)
         return Notification.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Nexus · TeraBox uploads")
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
             .setContentText(text.take(110))
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null,"Stop",halt).build())
+            .addAction(Notification.Action.Builder(null,"Power off Nexus",halt).build())
             .build()
     }
     private fun notifyNow() {

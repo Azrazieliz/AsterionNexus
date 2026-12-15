@@ -17,17 +17,33 @@ object NexusVideoInputs{
     // not this historical ceiling, determines whether a source can be read.
     const val LIMIT=8L*1024*1024*1024
     @Volatile private var leases=0
+    private var generation=0L
+    private var working:NexusPortableStage.Lease?=null
     private val staging=ReentrantLock(true)
-    private data class Proof(val length:Long,val modified:Long)
+    private data class Proof(val length:Long,val modified:Long,val device:Long,val inode:Long)
     private val prepared=ConcurrentHashMap<String,Proof>()
-    private fun dir(context:Context)=File(context.cacheDir,"nexus-video-inputs")
-    @JvmStatic @Synchronized fun begin(context:Context){
-        if(leases==0){prepared.clear();dir(context).deleteRecursively()}
-        leases++
+    private fun root(context:Context)=File(context.cacheDir.canonicalFile,"nexus-video-inputs").also{
+        require(it==it.canonicalFile&&(it.isDirectory||it.mkdirs()||it.isDirectory)){"Temporary staging unavailable"}
     }
-    @JvmStatic @Synchronized fun end(context:Context){
-        if(leases>0)leases--
-        if(leases==0){prepared.clear();dir(context).deleteRecursively()}
+    @Suppress("UNUSED_PARAMETER")
+    @JvmStatic @Synchronized fun begin(context:Context){
+        // Starting another process never deletes a codec's working inputs.
+        // The private stage is leased lazily on the existing I/O path.
+        if(leases==0){prepared.clear();generation=Math.addExact(generation,1L)}
+        leases=Math.addExact(leases,1)
+    }
+    @Suppress("UNUSED_PARAMETER")
+    @JvmStatic fun end(context:Context){
+        val prior=synchronized(this){
+            if(leases<=0)return
+            leases--
+            if(leases!=0)return
+            prepared.clear()
+            working.also{working=null}
+        }
+        // The working handle owns its exact private path. Do not use
+        // the currently supplied Context to guess a directory to delete.
+        prior?.close()
     }
     fun interface InputProgress{fun report(stage:String,bytes:Long)}
     private fun <T> locked(action:()->T):T{
@@ -35,8 +51,21 @@ object NexusVideoInputs{
         try{return action()}finally{staging.unlock()}
     }
     private fun folder(context:Context):File{
-        check(leases>0){"Cloud media requires an active editor session"}
-        return dir(context).apply{check(isDirectory||mkdirs()||isDirectory){"Temporary staging unavailable"}}
+        val token=synchronized(this){
+            check(leases>0){"Cloud media requires an active editor session"}
+            working?.let{return it.directory}
+            generation
+        }
+        val candidate=NexusPortableStage.open(root(context),::cancelled)
+        var adopted=false
+        try{
+            synchronized(this){
+                check(leases>0&&token==generation){"The selected editor session has ended"}
+                val active=working
+                if(active!=null)return active.directory
+                working=candidate;adopted=true;return candidate.directory
+            }
+        }finally{if(!adopted)candidate.close()}
     }
     private fun room(folder:File,length:Long){
         require(length>0){"Empty original"}
@@ -46,19 +75,24 @@ object NexusVideoInputs{
     private fun cancelled(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Staging cancelled")}
     private fun digest(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
     private fun remember(target:File,sha:String,length:Long):File{
-        check(target.isFile&&target.length()==length){"Temporary source extent changed"}
-        prepared[sha]=Proof(length,target.lastModified())
+        check(target.isFile&&target.length()==length&&target.name==sha+".media"&&target==target.canonicalFile){"Temporary source extent changed"}
+        val stat=android.system.Os.stat(target.path)
+        require(stat.st_size==length)
+        prepared[target.path]=Proof(length,target.lastModified(),stat.st_dev,stat.st_ino)
         return target
     }
     private fun retained(target:File,item:NexusRegistry.Item,progress:InputProgress?):File?{
         if(!target.isFile)return null
-        val proof=prepared[item.sha256]
+        val proof=prepared[target.path]
         if(proof!=null&&proof.length==item.length&&target.length()==item.length&&
-            target.lastModified()==proof.modified)return target
+            target.lastModified()==proof.modified){
+            val id=android.system.Os.stat(target.path)
+            if(id.st_dev==proof.device&&id.st_ino==proof.inode&&id.st_size==proof.length)return target
+        }
         val report=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
         if(NexusOriginalStore.matches(target,item.length,item.sha256,report))
             return remember(target,item.sha256,item.length)
-        prepared.remove(item.sha256)
+        prepared.remove(target.path)
         check(target.delete()){"Damaged temporary source could not be removed"}
         return null
     }
@@ -134,8 +168,9 @@ object NexusVideoInputs{
         cancelled()
         val registry=NexusRegistry(context)
         val hashProgress=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
-        if(leases>0){
-            val target=File(dir(context),item.sha256+".media")
+        val existing=synchronized(this){working?.directory}
+        if(existing!=null){
+            val target=File(existing,item.sha256+".media")
             retained(target,item,progress)?.let{return@locked it}
         }
         if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){

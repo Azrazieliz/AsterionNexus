@@ -159,11 +159,11 @@ object VideoEngine {
     }
     fun notification(context: Context, message: String): Notification {
         makeChannel(context)
-        val open=com.asterion.nexus.NexusDownloadNotice.open(context)
-        return Notification.Builder(context,CHANNEL).setContentTitle("Nexus · Downloads")
+        val open=com.asterion.nexus.NexusDownloadNotice.source(context,com.asterion.nexus.NexusNoticeSource.VIDEO)
+        return Notification.Builder(context,CHANNEL).setContentTitle("Nexus · Video downloads")
             .setContentText(message).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setContentIntent(open)
-            .addAction(Notification.Action.Builder(null,"STOP ALL BACKFILL",
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(open)
+            .addAction(Notification.Action.Builder(null,"Power off Nexus",
                 com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(context)).build())
             .build()
     }

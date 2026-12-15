@@ -1912,6 +1912,7 @@ private fun NexusUnifiedTransfers(){
     val focusedJob=(ctx as? NexusPremiumHomeActivity)?.focusedDirectDownload
     val openVersion=(ctx as? NexusPremiumHomeActivity)?.downloadOpenVersion?:0L
     val historyRequested=(ctx as? NexusPremiumHomeActivity)?.downloadHistoryRequested==true
+    val noticeSource=(ctx as? NexusPremiumHomeActivity)?.downloadSource
     val transferList=androidx.compose.foundation.lazy.rememberLazyListState()
     var consumedOpen by rememberSaveable{mutableStateOf(0L)}
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
@@ -2043,13 +2044,14 @@ private fun NexusUnifiedTransfers(){
         }
     }
     LaunchedEffect(filter){if(filter=="Publication")filter="Needs action"}
-    LaunchedEffect(focusedJob,openVersion,historyRequested){
+    LaunchedEffect(focusedJob,openVersion,historyRequested,noticeSource){
         if(consumedOpen!=openVersion){
             consumedOpen=openVersion
             // Aggregate sync and upload notices may have no row receiving
             // original bytes. Show the real recent ledger, never a fake job.
             filter=when{
                 focusedJob!=null->"Selected job"
+                noticeSource!=null->noticeSource.filter
                 historyRequested->"All"
                 else->"Board"
             }
@@ -2062,10 +2064,12 @@ private fun NexusUnifiedTransfers(){
     val latestReadOk=snapshot.fresh
     val loaded=snapshot.loaded
     val selectedJob=filter=="Selected job"&&focusedJob!=null
+    val sourceView=NexusNoticeSource.forFilter(filter)
     fun moving(row:UnifiedDownloadsUi.NexusQueueEntry):Boolean=
         latestReadOk&&row.isDownloading&&readings[row.key]?.moving(measuredAt)==true
     val active=snapshot.rows("Board").filter(::moving)
     val visible=if(selectedJob)snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}
+        else if(sourceView!=null)snapshot.rows("All").filter{sourceView.matches(it.source,it.isStorageStage)}
         else if(filter=="Board")active
         else snapshot.rows(filter)
     val status=when{
@@ -2133,6 +2137,7 @@ private fun NexusUnifiedTransfers(){
                                 !latestReadOk->status
                                 !powered->"Acquisition paused · existing work may be stopping"
                                 selectedJob->"Tracking your selected original"
+                                sourceView!=null->"All-source totals · recent records below"
                                 active.isNotEmpty()->"${active.size} original${if(active.size==1)"" else "s"} receiving bytes"
                                 (activeCount?:0)>0->"Active work · no recent byte movement confirmed"
                                 (snapshot.count("Queued")?:0)>0->"Waiting for a download worker"
@@ -2198,7 +2203,8 @@ private fun NexusUnifiedTransfers(){
                     }
                     HorizontalDivider(color=C_BORDER)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(filter=="Board")"Receiving originals" else if(filter=="Active")"Active work" else filter,
+                        Text(sourceView?.label?.let{it+" · recent"}?:
+                            if(filter=="Board")"Receiving originals" else if(filter=="Active")"Active work" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={selectView("Board")}){Text("Back to board")}
                     }
@@ -2343,6 +2349,7 @@ private fun NexusUnifiedTransfers(){
                     else if(filter=="Board"&&(snapshot.count("Queued")?:0)>0)
                         "No originals receiving bytes. Queued shows waiting jobs; Needs action shows blocked or interrupted work."
                     else if(filter=="Board")"No active downloads"
+                    else if(sourceView!=null)"No recent records for this source. By source shows retained totals, including jobs outside this list."
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))
             }
@@ -2389,13 +2396,22 @@ private fun NexusUnifiedTransfers(){
                             color=NexusVisual.error)
                         recorded.acquisitions.toSortedMap().forEach{(source,count)->
                             HorizontalDivider()
-                            Text(source,style=MaterialTheme.typography.titleSmall)
+                            val route=NexusNoticeSource.forLedger(source)
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                Text(source,Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                if(route!=null)TextButton(onClick={showCounts=false;selectView(route.filter)}){
+                                    Text("Recent records")
+                                }
+                            }
                             Text("Downloaded ${count.saved} · Failed ${count.failed} · Queued ${count.queued}",
                                 style=MaterialTheme.typography.bodyMedium)
                             if(count.active>0||count.paused>0||count.held>0)
                                 Text("Active work ${count.active} · Paused ${count.paused} · Held ${count.held}",
                                     style=MaterialTheme.typography.bodySmall,color=C_MUTED)
                         }
+                    }
+                    TextButton(onClick={showCounts=false;selectView(NexusNoticeSource.UPLOADS.filter)}){
+                        Text("Recent saving and recovery records")
                     }
                     TextButton(onClick={
                         performDownloadAction("Direct history could not be opened."){

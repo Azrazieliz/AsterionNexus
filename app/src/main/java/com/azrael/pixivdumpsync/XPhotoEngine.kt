@@ -190,11 +190,11 @@ object XPhotoEngine {
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(
                 CHANNEL,"Nexus X photo downloads",NotificationManager.IMPORTANCE_LOW))
-        val open = com.asterion.nexus.NexusDownloadNotice.open(context,history=true)
+        val open = com.asterion.nexus.NexusDownloadNotice.source(context,com.asterion.nexus.NexusNoticeSource.X)
         return Notification.Builder(context,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Nexus · X images")
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
             .setContentText(description.take(100)).setContentIntent(open)
             .setOngoing(true).build()
     }
