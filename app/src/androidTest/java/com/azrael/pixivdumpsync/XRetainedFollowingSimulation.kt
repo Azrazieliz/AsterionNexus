@@ -79,6 +79,43 @@ internal object XRetainedFollowingSimulation{
                 db.removeSource(another)
                 check(db.retainVerifiedProfile(handle,XFollowedIdentity("910","sharedartist"),false,true)==another)
                 check(!db.liveEnabled(another)&&db.wantsBackfill(another))
+                db.setMode(another,"live_enabled",true)
+                db.setEnabled(another,false)
+                db.backfill(another)
+                check(!db.liveEnabled(another)&&db.wantsBackfill(another))
+                db.setMode(another,"live_enabled",true)
+                check(db.addPhoto(another,"11","https://pbs.twimg.com/media/live.png",1))
+                check(db.addPhoto(another,"12","https://pbs.twimg.com/media/older.png",2))
+                val newer=checkNotNull(db.next(another,false,XPhotoRun.LIVE))
+                val older=checkNotNull(db.next(another,false,XPhotoRun.HISTORY))
+                check(newer.id!=older.id&&newer.updated>0L)
+                check(db.next(run=XPhotoRun.retry(older.id))==older)
+                check(!db.sourceAllowsTransfer(another,false,older.id,XPhotoRun.LIVE))
+                val intent=android.content.Intent()
+                XPhotoRun.retry(older.id).write(intent)
+                check(XPhotoRun.read(intent)==XPhotoRun.retry(older.id))
+                val stored=org.json.JSONObject()
+                XPhotoRun.HISTORY.write(stored)
+                check(XPhotoRun.read(stored)==XPhotoRun.HISTORY)
+                check(db.dismiss(newer.id)&&db.dismiss(older.id))
+                val retainedWatches=(1000..1089).map{number->
+                    val name="fixture"+number
+                    val profile=checkNotNull(XProfileUrlPolicy.parse("https://x.com/"+name))
+                    db.retainVerifiedProfile(profile,XFollowedIdentity(number.toString(),name),true,false)
+                }
+                val all=mutableListOf<String>()
+                var frontier=""
+                while(true){
+                    val batch=db.scanBatch(frontier,null,false,XPhotoRun.LIVE,8)
+                    if(batch.isEmpty())break
+                    check(batch.size<=8&&batch.all{it.url>frontier})
+                    frontier=batch.last().url
+                    all+=batch.map{it.url}
+                }
+                check(all.distinct()==all&&all.containsAll(retainedWatches))
+                check(db.scanBatch("",retainedWatches.last(),false,XPhotoRun.LIVE,8).single().url==retainedWatches.last())
+                check(db.scanBatch("",retainedWatches.last(),false,XPhotoRun.HISTORY,8).isEmpty())
+                check(db.scanBatch("",null,false,XPhotoRun.TRANSFERS,8).isEmpty())
                 val original=XOriginalPhotoSelection.original("https://pbs.twimg.com/media/AbC123?format=png&name=small")
                 check(original=="https://pbs.twimg.com/media/AbC123?format=png&name=orig")
                 check(runCatching{XOriginalPhotoSelection.original("https://pbs.twimg.com/profile_images/123/abc.png")}.isFailure)

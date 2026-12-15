@@ -619,7 +619,7 @@ object UnifiedDownloadsUi {
                 },state,null,item.updated,{
                     when(state){
                         State.DONE->item.saved?.let{open(a,it,"image/*",name)}
-                        State.FAILED->{XPhotoQueue(a).use{it.retry(item.id)};XPhotoEngine.start(a)}
+                        State.FAILED->XPhotoEngine.resume(a,item.id)
                         State.ACTIVE,State.QUEUED->if(item.state!="publication_pending")XPhotoEngine.pause(a,item.id)
                         State.PAUSED->XPhotoEngine.resume(a,item.id)
                         else->{}

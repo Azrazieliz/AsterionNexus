@@ -16,28 +16,34 @@ object XPhotoScheduler {
     private const val ID=28914
     internal const val IMMEDIATE=28915
     private const val JOURNAL="asterion_x_continuations_v1"
-    internal data class Ticket(val id:String,val automatic:Boolean,val source:String?)
+    internal data class Ticket(val id:String,val automatic:Boolean,val source:String?,val selection:XPhotoRun=XPhotoRun.ALL)
     private var active:Ticket?=null
     private fun load(c:Context):List<Ticket>{
         val rows=JSONArray(c.getSharedPreferences(JOURNAL,0).getString("pending","[]"))
         return (0 until rows.length()).map{
             val row=rows.getJSONObject(it)
-            Ticket(row.getString("id"),row.getBoolean("automatic"),row.optString("source").takeIf{it.isNotEmpty()})
+            Ticket(row.getString("id"),row.getBoolean("automatic"),row.optString("source").takeIf{it.isNotEmpty()},XPhotoRun.read(row))
         }
     }
     private fun save(c:Context,rows:List<Ticket>){
         val a=JSONArray()
-        rows.forEach{a.put(JSONObject().put("id",it.id).put("automatic",it.automatic).put("source",it.source.orEmpty()))}
+        rows.forEach{ticket->
+            val row=JSONObject().put("id",ticket.id).put("automatic",ticket.automatic)
+                .put("source",ticket.source.orEmpty())
+            ticket.selection.write(row)
+            a.put(row)
+        }
         check(c.getSharedPreferences(JOURNAL,0).edit().putString("pending",a.toString()).commit()){"Cannot retain X continuation"}
     }
     /** A JobScheduler job is only a wake-up. Its extras must not overwrite
      * another exact source's request. The durable journal is authoritative. */
-    @Synchronized fun requestImmediate(context:Context,automatic:Boolean=false,targetSource:String?=null):Boolean{
+    @Synchronized fun requestImmediate(context:Context,automatic:Boolean=false,targetSource:String?=null,
+                                       selection:XPhotoRun=XPhotoRun.ALL):Boolean{
         if(!AppPower.enabled(context))return false
         val rows=load(context)
-        val existing=rows.firstOrNull{it.automatic==automatic&&it.source==targetSource}
+        val existing=rows.firstOrNull{it.automatic==automatic&&it.source==targetSource&&it.selection==selection}
         if(existing==null||existing==active){
-            val next=Ticket(UUID.randomUUID().toString(),automatic,targetSource)
+            val next=Ticket(UUID.randomUUID().toString(),automatic,targetSource,selection)
             save(context,rows.filterNot{it==existing}+next)
         }
         return active!=null||scheduleNext(context)
@@ -71,22 +77,35 @@ object XPhotoScheduler {
 
     /** Stable lexical order across source updates, separate Live/explicit
      * sweeps, with a frontier advanced only after the actual batch returns. */
-    internal data class Sweep(val automatic:Boolean,val sources:List<XSourceRecord>,val more:Boolean)
-    internal fun selectSweep(context:Context,sources:List<XSourceRecord>,automatic:Boolean,batch:Int):Sweep{
-        require(batch>0)
-        val ordered=sources.distinctBy{it.url}.sortedBy{it.url}
-        val key=if(automatic)"automatic-after" else "manual-after"
+    internal data class Sweep(val automatic:Boolean,val sources:List<XSourceRecord>,val more:Boolean,
+                              val selection:XPhotoRun=XPhotoRun.ALL)
+    internal fun selectSweep(context:Context,queue:XPhotoQueue,automatic:Boolean,batch:Int,selection:XPhotoRun):Sweep{
+        require(batch in 1..128)
+        val key=cursorKey(automatic,selection)
         val after=context.getSharedPreferences("asterion_x_batch_cursor",0).getString(key,"").orEmpty()
-        val remaining=ordered.filter{it.url>after}.ifEmpty{ordered}
-        return Sweep(automatic,remaining.take(batch),remaining.size>batch)
+        val remaining=queue.scanBatch(after,null,automatic,selection,batch+1).ifEmpty{
+            if(after.isNotBlank())queue.scanBatch("",null,automatic,selection,batch+1)else emptyList()
+        }
+        return Sweep(automatic,remaining.take(batch),remaining.size>batch,selection)
     }
-    internal fun commitSweep(context:Context,sweep:Sweep){
-        val key=if(sweep.automatic)"automatic-after" else "manual-after"
+    private fun cursorKey(automatic:Boolean,selection:XPhotoRun)=
+        (if(automatic)"automatic-after" else "manual-after")+(if(selection.modes==3)"" else "-"+selection.modes)
+    /** More work on the *first* batch is still owed after the final
+     * batch returns. Persist that bit with, not ahead of, its frontier. */
+    internal fun commitSweep(context:Context,sweep:Sweep,unfinished:Boolean):Boolean{
+        val key=cursorKey(sweep.automatic,sweep.selection)
         val prefs=context.getSharedPreferences("asterion_x_batch_cursor",0)
         val edit=prefs.edit()
-        if(sweep.more&&sweep.sources.isNotEmpty())edit.putString(key,sweep.sources.last().url)
-        else edit.remove(key)
+        val anotherPass=unfinished||prefs.getBoolean(key+"-unfinished",false)
+        if(sweep.more&&sweep.sources.isNotEmpty()){
+            edit.putString(key,sweep.sources.last().url)
+            edit.putBoolean(key+"-unfinished",anotherPass)
+        }else{
+            edit.remove(key)
+            edit.remove(key+"-unfinished")
+        }
         check(edit.commit()){"Cannot retain X source scan frontier"}
+        return sweep.more||anotherPass
     }
     fun cancel(context:Context){
         context.getSystemService(JobScheduler::class.java).cancel(ID)
@@ -112,7 +131,7 @@ class XPhotoJob:JobService(){
         val ticket=if(immediate)XPhotoScheduler.claim(this,job)?:return false else null
         val cancelled=AtomicBoolean(false)
         val task=XPhotoEngine.submit(applicationContext,ticket?.automatic?:true,ticket?.source,
-            cancelled={cancelled.get()})
+            selection=ticket?.selection?:XPhotoRun.ALL,cancelled={cancelled.get()})
         val run=Run(cancelled,ticket,task)
         running[job.jobId]=run
         Thread{

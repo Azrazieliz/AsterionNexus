@@ -24,8 +24,7 @@ object XPhotoEngine {
     }
     fun resume(context:Context,id:Long){
         pausedPhotos.remove(id)
-        XPhotoQueue(context).use{it.retry(id)}
-        start(context)
+        if(XPhotoQueue(context).use{it.retry(id)})start(context,selection=XPhotoRun.retry(id))
     }
     fun isScanning(source:String)=source in scanningSources
     fun stopSource(context:Context,source:String){
@@ -33,14 +32,15 @@ object XPhotoEngine {
         // Stops historical pagination only. Existing live Sync stays unchanged.
         XPhotoQueue(context).use{it.setMode(source,"backfill_enabled",false)}
     }
-    internal fun startSelectedProfile(context:Context,source:String,history:Boolean){
+    internal fun startSelectedProfile(context:Context,source:String,history:Boolean,live:Boolean=true){
+        require(live||history)
         if(history)stoppedSources.remove(source)
-        start(context,false,source)
+        start(context,false,source,selection=if(live&&history)XPhotoRun.ALL else if(history)XPhotoRun.HISTORY else XPhotoRun.LIVE)
     }
     fun startSourceBackfill(context:Context,source:String){
         stoppedSources.remove(source)
         XPhotoQueue(context).use{it.backfill(source)}
-        start(context,false,source)
+        start(context,false,source,selection=XPhotoRun.HISTORY)
     }
     private const val CHANNEL="asterion_x_images"
     private fun json(url:String):JSONObject {
@@ -199,30 +199,29 @@ object XPhotoEngine {
             .setOngoing(true).build()
     }
     fun start(context:Context,automatic:Boolean=false,targetSource:String?=null,
-              allowJobFallback:Boolean=true):Boolean {
+              allowJobFallback:Boolean=true,selection:XPhotoRun=XPhotoRun.ALL):Boolean {
         if(!AppPower.enabled(context))return false
         val intent=Intent(context,XPhotoService::class.java)
             .putExtra("asterion_auto_sync",automatic)
             .putExtra("asterion_target_source",targetSource)
+        selection.write(intent)
         return try{
-            if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)
-            else context.startService(intent)
+            checkNotNull(if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent)
+                else context.startService(intent))
             true
         }catch(_:Exception){
-            if(allowJobFallback)XPhotoScheduler.requestImmediate(
-                context,automatic,targetSource)
-            false
+            allowJobFallback&&XPhotoScheduler.requestImmediate(context,automatic,targetSource,selection)
         }
     }
     fun submit(context:Context,automatic:Boolean=false,targetSource:String?=null,
-               cancelled:()->Boolean={false},onStatus:(String)->Unit={})=executor.submit{
+               selection:XPhotoRun=XPhotoRun.ALL,cancelled:()->Boolean={false},onStatus:(String)->Unit={})=executor.submit{
         fun stopped()=cancelled()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)
         if(stopped())return@submit
         if(!working.compareAndSet(false,true))return@submit
         try{
             XPhotoQueue(context).use{db->
                 db.recover()
-                db.retryDueFailures()
+                if(selection==XPhotoRun.ALL&&targetSource==null)db.retryDueFailures()
                 // Drain existing downloads FIRST: the previous order scanned
                 // hundreds of remote accounts before touching 2,300+ queued photos.
                 var processed=0
@@ -231,7 +230,7 @@ object XPhotoEngine {
                 fun drainQueued(max:Int){
                     while(!stopped() && processed<max &&
                         android.os.SystemClock.elapsedRealtime()<deadline){
-                        val photo=db.next(targetSource,automatic)?:break
+                        val photo=db.next(targetSource,automatic,selection)?:break
                         val uploadScope=try{
                             com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"x",photo.photo)
                         }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
@@ -245,16 +244,16 @@ object XPhotoEngine {
                             val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
                                 if(stopped()||pausedPhotos.contains(photo.id))throw java.util.concurrent.CancellationException("Photo paused")
                                 val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
-                                db.commitPublication(photo.id,uri,uploadScope,automatic,attempt,submit)
+                                db.commitPublication(photo.id,uri,uploadScope,automatic,attempt,selection,submit)
                             }
                             val saved=fetchPhoto(context,photo.photo,uploadScope,gate){
                                 pausedPhotos.contains(photo.id) ||
                                 !db.isRunning(photo.id,attempt) ||
-                                stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
+                                stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id,selection)
                             }
-                            if(pausedPhotos.contains(photo.id) || stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
+                            if(pausedPhotos.contains(photo.id) || stopped() || !db.sourceAllowsTransfer(photo.source,automatic,photo.id,selection))
                                 throw java.util.concurrent.CancellationException("Photo paused or authorization changed")
-                            db.reconcilePublications()
+                            db.markPublished(saved,uploadScope)
                             onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
                             if(t is com.asterion.nexus.ArtworkIngressDeferred){
@@ -280,27 +279,21 @@ object XPhotoEngine {
                     }
                 }
                 if(targetSource==null)drainQueued(30)
-                val watchers=db.allSources().filter{source->
-                    val liveAllowed=source.liveEnabled &&
-                        (!automatic || context.getSharedPreferences("asterion_x_live",0)
-                            .getBoolean(source.url,true))
-                    source.enabled && (liveAllowed ||
-                        (source.backfillEnabled && !source.historyComplete)) &&
-                    (targetSource==null || source.url==targetSource)
-                }
                 val unfinishedHistory=AtomicBoolean(false)
-                val sweep=if(targetSource==null)XPhotoScheduler.selectSweep(context,watchers,automatic,8)else null
-                val tasks=(sweep?.sources?:watchers).map{source->
+                val sweep=if(targetSource==null&&!selection.transfersOnly)
+                    XPhotoScheduler.selectSweep(context,db,automatic,8,selection)else null
+                val watchers=sweep?.sources?:db.scanBatch("",targetSource,automatic,selection,1)
+                val tasks=watchers.map{source->
                     BackfillAgents.submit(context,"xphotos:"+source.url){
                         if(!stopped()){
                             XPhotoQueue(context).use{worker->
                                 onStatus("Scanning X @"+source.handle)
                                 runCatching{scan(context,worker,source.url,source.handle,
-                                    source.liveEnabled &&
+                                    selection.live&&source.liveEnabled &&
                                         (!automatic ||
                                             context.getSharedPreferences("asterion_x_live",0)
                                                 .getBoolean(source.url,true)),
-                                    source.backfillEnabled,source.historyComplete,automatic,::stopped)}
+                                    selection.history&&source.backfillEnabled,source.historyComplete,automatic,::stopped)}
                                     .onSuccess{if(it)unfinishedHistory.set(true)}
                                     .onFailure{if(!stopped())worker.markSourceError(source.url,
                                         it.message?:"X scan failed")}
@@ -316,13 +309,14 @@ object XPhotoEngine {
                     }
                 }
                 if(stopped())return@submit
-                sweep?.let{XPhotoScheduler.commitSweep(context,it)}
+                val more=sweep?.let{XPhotoScheduler.commitSweep(context,it,unfinishedHistory.get())}
+                    ?:unfinishedHistory.get()
                 drainQueued(60)
                 // Continue the entire selected sweep, not just the first
                 // eight sources. Persist separate exact continuation tickets.
-                if(!stopped()&&(sweep?.more==true||unfinishedHistory.get()||
-                    !publicationDeferred&&db.next(targetSource,automatic)!=null))
-                    XPhotoScheduler.requestImmediate(context,automatic,targetSource)
+                if(!stopped()&&(more||
+                    !publicationDeferred&&db.next(targetSource,automatic,selection)!=null))
+                    XPhotoScheduler.requestImmediate(context,automatic,targetSource,selection)
 
             }
         }finally{working.set(false)}
@@ -392,19 +386,22 @@ class XPhotoService:Service(){
     private val cancelled=AtomicBoolean(false)
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
+        val selection=runCatching{XPhotoRun.read(intent)}.getOrElse{
+            stopSelfResult(startId);return START_NOT_STICKY
+        }
         try{
             startForeground(25823,XPhotoEngine.notice(this,"Checking images"))
         }catch(denied:RuntimeException){
             // Keep the exact request even when Android rejects promotion.
             XPhotoScheduler.requestImmediate(applicationContext,
                 intent?.getBooleanExtra("asterion_auto_sync",false)==true,
-                intent?.getStringExtra("asterion_target_source"))
+                intent?.getStringExtra("asterion_target_source"),selection)
             if(active==null)stopSelf()
             return START_NOT_STICKY
         }
         val automatic=intent?.getBooleanExtra("asterion_auto_sync",false)==true
         val target=intent?.getStringExtra("asterion_target_source")
-        val future=XPhotoEngine.submit(applicationContext,automatic,target,cancelled={cancelled.get()}){message->
+        val future=XPhotoEngine.submit(applicationContext,automatic,target,selection,cancelled={cancelled.get()}){message->
             getSystemService(NotificationManager::class.java)
                 .notify(25823,XPhotoEngine.notice(this,message))
         }

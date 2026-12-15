@@ -19,7 +19,7 @@ internal object XProfileAdmission {
         runCatching{CreatorNames.remember(app,"@"+observed.handle,"X",true)}
         if(live||history){
             XPhotoScheduler.ensure(app)
-            XPhotoEngine.startSelectedProfile(app,source,history)
+            XPhotoEngine.startSelectedProfile(app,source,history,live)
         }
         return source
     }

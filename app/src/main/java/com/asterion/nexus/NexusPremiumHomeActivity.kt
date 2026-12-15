@@ -1158,6 +1158,21 @@ private fun NexusHome(
                     NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                 }
                 val visible=visibleRecords
+                var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
+                fun openEntry(item:NexusRegistry.Item){
+                    if(item.mime.startsWith("image/"))gallerySelection=registeredVersion(item)
+                    else onOpen(item)
+                }
+                gallerySelection?.let{chosen->
+                    val imageRows=remember(visible){visible.filter{it.mime.startsWith("image/")}.associateBy(::registeredVersion)}
+                    val images=remember(imageRows,activity){
+                        imageRows.map{(key,item)->NexusGalleryItem(key,NexusLibraryProvider.uriForItem(activity,item),
+                            item.mime,item.displayName,key)}
+                    }
+                    NexusGalleryDialog(images,chosen,hasMore,loading,indexFailure,
+                        onMore=onMore,onRetry=onLibraryRefresh,onClose={gallerySelection=null},
+                        pageProgress=visible.size,preview={entry->imageRows[entry.key]?.let{registeredPreview(it).image}})
+                }
                 val compact=NexusFolderPolicy.compactFiles(category,visible.count{
                     NexusFolderPolicy.technicalFile(it.displayName,it.mime)
                 },visible.size)
@@ -1190,7 +1205,7 @@ private fun NexusHome(
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusCoverDeck(visible,::registeredVersion,{it.displayName},{false},
                         {registeredVersion(it) in selectionLookup},choose,
-                        {item->if(selected.isNotEmpty())choose(item)else onOpen(item)},
+                        {item->if(selected.isNotEmpty())choose(item)else openEntry(item)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete){registeredPreview(it)}
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
@@ -1204,7 +1219,7 @@ private fun NexusHome(
                         val state=registeredPreview(item)
                         val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
                         NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selectionLookup,
-                            {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
+                            {if(selected.isNotEmpty())choose(item)else openEntry(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
                             onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
                             poster=NexusPosterControls(phase,state.retry),durationKey=NexusContentThumbnail.durationKey(item))
@@ -1224,7 +1239,7 @@ private fun NexusHome(
                                     audioKey=if(item.mime.startsWith("audio/"))
                                         NexusObservedAudio.registered(item.locationId,item.sha256) else null,
                                     selected=registeredVersion(item) in selectionLookup,
-                                    onOpen={if(selected.isNotEmpty())choose(item)else onOpen(item)},
+                                    onOpen={if(selected.isNotEmpty())choose(item)else openEntry(item)},
                                     onSelect={choose(item)},onDetails={details(item)})
                             }
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)item{Text("No matching registered originals",fontSize=13.sp,
@@ -1242,13 +1257,13 @@ private fun NexusHome(
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
                         restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
-                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=selected.isEmpty(),footer={
+                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=gallerySelection==null&&selected.isEmpty(),footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)Text("No matching registered originals",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
                         }){item,cellSize,onRatio->
                             NexusContentCard(item,selected=registeredVersion(item) in selectionLookup,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
-                                if(selected.isNotEmpty())choose(item) else onOpen(item)
+                                if(selected.isNotEmpty())choose(item) else openEntry(item)
                             }
                     }
 

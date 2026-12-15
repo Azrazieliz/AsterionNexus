@@ -24,8 +24,12 @@ internal data class XRetainedFollowingSnapshot(val account:XRetainedFollowingAcc
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue internal constructor(private val context:Context,private val captureOwner:()->String?):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,12) {
+class XPhotoQueue internal constructor(private val context:Context,private val captureOwner:()->String?):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,14) {
     constructor(context:Context):this(context,XCaptureSelection::currentOwner)
+    private fun indexTransfers(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS x_photo_source_queue ON photos(source,status,id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS x_photo_publication ON photos(saved_uri,publication_scope,status,id)")
+    }
     private fun createCaptureGrants(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS x_capture_grants(
             photo_id INTEGER NOT NULL, owner TEXT NOT NULL, route TEXT NOT NULL,
@@ -60,9 +64,10 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
             source TEXT NOT NULL, post_id TEXT NOT NULL,
             photo_url TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'queued',
-            saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, automatic INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
+            saved_uri TEXT, publication_scope TEXT, publication_modes INTEGER NOT NULL DEFAULT 3, acquisition_modes INTEGER NOT NULL DEFAULT 0, automatic INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
+        indexTransfers(db)
         createFollowingJournal(db)
         createFollowingReceipts(db)
         XFollowIdentityStore.schema(db)
@@ -86,6 +91,8 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         if(oldVersion<12)XFollowIdentityStore.schema(db)
         if(oldVersion<10)XFollowIdentityStore.recoverLegacy(db)
         if(oldVersion<11)createCaptureGrants(db)
+        if(oldVersion<13)db.execSQL("ALTER TABLE photos ADD COLUMN publication_modes INTEGER NOT NULL DEFAULT 3")
+        if(oldVersion<14)indexTransfers(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -373,17 +380,46 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
             db.setTransactionSuccessful();return source
         }finally{db.endTransaction()}
     }
-    fun allSources():List<XSourceRecord> {
-        val out=ArrayList<XSourceRecord>()
-        readableDatabase.rawQuery(
-            "SELECT s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,s.live_enabled,s.backfill_enabled,s.history_complete,b.user_id FROM sources s LEFT JOIN x_source_identity b ON b.source=s.url ORDER BY s.updated DESC",null
-        ).use{c->while(c.moveToNext()){
-            val state=c.getString(3)
-            out.add(XSourceRecord(c.getString(0),c.getString(1).orEmpty(),c.getString(2),
-                state!="disabled",state,c.getString(4),c.getLong(5),
-                c.getInt(6)==1,c.getInt(7)==1,c.getInt(8)==1,c.getString(9)))
-        }}
-        return out
+    /** Read one bounded keyset at a time; scheduled passes and exact
+     * profile actions never inflate every retained cursor on the phone. */
+    internal fun visitSources(after:String="",target:String?=null,visit:(XSourceRecord)->Boolean){
+        val sql="""SELECT s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,s.live_enabled,
+            s.backfill_enabled,s.history_complete,b.user_id FROM sources s
+            LEFT JOIN x_source_identity b ON b.source=s.url WHERE """+
+            (if(target==null)"s.url>?" else "s.url=?")+" ORDER BY s.url LIMIT 64"
+        var cursor=after
+        while(true){
+            var count=0
+            readableDatabase.rawQuery(sql,arrayOf(target?:cursor)).use{c->
+                while(c.moveToNext()){
+                    val state=c.getString(3)
+                    cursor=c.getString(0)
+                    count++
+                    if(!visit(XSourceRecord(cursor,c.getString(1).orEmpty(),c.getString(2),
+                        state!="disabled",state,c.getString(4),c.getLong(5),
+                        c.getInt(6)==1,c.getInt(7)==1,c.getInt(8)==1,c.getString(9))))return
+                }
+            }
+            if(target!=null||count<64)return
+        }
+    }
+    internal fun scanBatch(after:String,target:String?,automatic:Boolean,selection:XPhotoRun,limit:Int):List<XSourceRecord>{
+        require(limit>0)
+        if(selection.transfersOnly)return emptyList()
+        val prefs=context.getSharedPreferences("asterion_x_live",0)
+        val rows=mutableListOf<XSourceRecord>()
+        visitSources(after,target){row->
+            val live=selection.live&&row.liveEnabled&&(!automatic||prefs.getBoolean(row.url,true))
+            val older=selection.history&&row.backfillEnabled&&!row.historyComplete
+            if(row.enabled&&(live||older))rows+=row
+            rows.size<limit
+        }
+        return rows
+    }
+    fun allSources():List<XSourceRecord>{
+        val rows=mutableListOf<XSourceRecord>()
+        visitSources{rows+=it;true}
+        return rows.sortedByDescending{it.updated}
     }
     internal fun identity(source:String):String?=XFollowIdentityStore.identity(readableDatabase,source)
     internal fun frontier(source:String)=XFollowIdentityStore.frontier(readableDatabase,source)
@@ -409,36 +445,44 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         }finally{db.endTransaction()}
     }
     /** Mode toggles persist independently and never erase the history cursor. */
-    fun setMode(url:String,mode:String,enabled:Boolean){
+    fun setMode(url:String,mode:String,enabled:Boolean)=changeMode(url,mode,enabled,false)
+    private fun changeMode(url:String,mode:String,enabled:Boolean,restart:Boolean){
         require(mode in setOf("live_enabled","backfill_enabled"))
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val v=ContentValues().apply{put(mode,if(enabled)1 else 0)}
-            db.update("sources",v,"url=?",arrayOf(url))
-            db.execSQL("""
-                UPDATE sources SET
-                  state=CASE WHEN live_enabled=1 OR backfill_enabled=1
-                             THEN 'queued' ELSE 'disabled' END,
-                  updated=? WHERE url=?
-            """.trimIndent(),arrayOf(System.currentTimeMillis(),url))
+            val prior=db.rawQuery("SELECT state,live_enabled,backfill_enabled FROM sources WHERE url=?",arrayOf(url)).use{r->
+                if(!r.moveToFirst())return
+                Triple(r.getString(0)!="disabled",r.getInt(1)==1,r.getInt(2)==1)
+            }
+            // Explicitly switching on one mode of a master-paused watch
+            // must not wake its formerly active sibling.
+            val keepSibling=prior.first||!enabled
+            val live=if(mode=="live_enabled")enabled else prior.second&&keepSibling
+            val older=if(mode=="backfill_enabled")enabled else prior.third&&keepSibling
+            check(db.update("sources",ContentValues().apply{
+                put("live_enabled",if(live)1 else 0)
+                put("backfill_enabled",if(older)1 else 0)
+                put("state",if((prior.first||enabled)&&(live||older))"queued" else "disabled")
+                if(restart){put("history_complete",0);putNull("last_error")}
+                put("updated",System.currentTimeMillis())
+            },"url=?",arrayOf(url))==1)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
+        if(mode=="live_enabled")context.getSharedPreferences("asterion_x_live",0)
+            .edit().putBoolean(url,enabled).apply()
     }
     fun setAllEnabled(enabled:Boolean){
-        writableDatabase.execSQL(
-            "UPDATE sources SET state=?,updated=?",
-            arrayOf(if(enabled)"queued" else "disabled",System.currentTimeMillis()))
+        writableDatabase.execSQL("""UPDATE sources SET state=CASE WHEN ?=1 AND
+            (live_enabled=1 OR backfill_enabled=1) THEN 'queued' ELSE 'disabled' END,updated=?""",
+            arrayOf(if(enabled)1 else 0,System.currentTimeMillis()))
     }
     fun setEnabled(url:String,enabled:Boolean){
-        writableDatabase.execSQL("UPDATE sources SET state=?,updated=? WHERE url=?",
-            arrayOf(if(enabled)"queued" else "disabled",System.currentTimeMillis(),url))
+        writableDatabase.execSQL("""UPDATE sources SET state=CASE WHEN ?=1 AND
+            (live_enabled=1 OR backfill_enabled=1) THEN 'queued' ELSE 'disabled' END,updated=? WHERE url=?""",
+            arrayOf(if(enabled)1 else 0,System.currentTimeMillis(),url))
     }
-    fun backfill(url:String){
-        writableDatabase.execSQL(
-            "UPDATE sources SET backfill_enabled=1,history_complete=0,state='queued',last_error=NULL,updated=? WHERE url=?",
-            arrayOf(System.currentTimeMillis(),url))
-    }
+    fun backfill(url:String)=changeMode(url,"backfill_enabled",true,true)
     internal fun liveEnabled(url:String):Boolean=readableDatabase.rawQuery(
         "SELECT live_enabled,state FROM sources WHERE url=?",arrayOf(url)).use{
         it.moveToFirst()&&it.getInt(0)==1&&it.getString(1)!="disabled"
@@ -530,7 +574,11 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                 put("photo_id",id);put("owner",observation.owner);put("route",route);put("post_url",post);put("observed_at",System.currentTimeMillis())
             }
             check(captureOwner()==observation.owner){"X capture account changed before admission"}
-            val added=db.insertWithOnConflict("x_capture_grants",null,values,SQLiteDatabase.CONFLICT_IGNORE)>0
+            // This table is WITHOUT ROWID. last_insert_rowid() can belong
+            // to a different insertion, so inspect the exact key in-transaction.
+            val added=!db.rawQuery("SELECT 1 FROM x_capture_grants WHERE photo_id=? AND owner=? AND route=? AND post_url=?",
+                arrayOf(id.toString(),observation.owner,route,post)).use{it.moveToFirst()}
+            if(added)db.insertOrThrow("x_capture_grants",null,values)
             db.setTransactionSuccessful();return added
         }finally{db.endTransaction()}
     }
@@ -542,42 +590,50 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         if(modes==0)live && backfill
         else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
 
-    fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null):Boolean {
-        if(photoId!=null&&captureAllows(photoId))return true
+    fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null,run:XPhotoRun=XPhotoRun.ALL):Boolean {
+        if(run.photo!=null&&photoId!=run.photo)return false
+        if(run.captured&&photoId!=null&&captureAllows(photoId))return true
         val modes=if(photoId==null)3 else readableDatabase.rawQuery(
             "SELECT acquisition_modes FROM photos WHERE id=? AND source=?",arrayOf(photoId.toString(),source)
         ).use{if(it.moveToFirst())it.getInt(0) else return false}
         return readableDatabase.rawQuery("SELECT state,live_enabled,backfill_enabled FROM sources WHERE url=?",arrayOf(source)).use{c->
             if(!c.moveToFirst() || c.getString(0)=="disabled")return@use false
-            val live=c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
-            val backfill=c.getInt(2)==1
+            val live=run.live&&c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
+            val backfill=run.history&&c.getInt(2)==1
             // Legacy rows have unknown provenance. Preserve them, but only
             // drain automatically if both possible authorizations are present.
             // A subsequent authorized scan records their actual provenance.
             allowsModes(modes,live,backfill)
         }
     }
-    fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
-        val owner=captureOwner()
-        readableDatabase.rawQuery("""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
+    fun next(targetSource:String?=null,automatic:Boolean=false,run:XPhotoRun=XPhotoRun.ALL):XPhotoTask? {
+        val owner=if(run.captured)captureOwner() else null
+        val sql="""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
             photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled,
             EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?)
             FROM photos LEFT JOIN sources ON sources.url=photos.source
-            WHERE photos.status='queued' AND ((sources.state!='disabled'
-                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
-                  OR EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?))
-            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id",
-            (listOf(owner.orEmpty(),owner.orEmpty())+listOfNotNull(targetSource)).toTypedArray()).use{c->
-            val prefs=context.getSharedPreferences("asterion_x_live",0)
-            val livePreferences=mutableMapOf<String,Boolean>()
-            while(c.moveToNext()){
-                val source=c.getString(1)
-                val live=c.getInt(9)==1 && (!automatic || livePreferences.getOrPut(source){prefs.getBoolean(source,true)})
-                if(c.getInt(11)!=1&&!allowsModes(c.getInt(8),live,c.getInt(10)==1))continue
-                return XPhotoTask(c.getLong(0),source,c.getString(2),
-                    c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
+            WHERE photos.status='queued' AND photos.id>? AND ((sources.state!='disabled'
+                AND ((photos.acquisition_modes=0 AND sources.live_enabled=1 AND sources.backfill_enabled=1 AND ${run.modes}=3)
+                  OR ((photos.acquisition_modes & ${run.modes} & 1)!=0 AND sources.live_enabled=1)
+                  OR ((photos.acquisition_modes & ${run.modes} & 2)!=0 AND sources.backfill_enabled=1)))
+                OR EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?))
+            """+(if(targetSource!=null)" AND photos.source=?" else "")+
+                (if(run.photo!=null)" AND photos.id=?" else "")+" ORDER BY photos.id LIMIT 96"
+        val prefs=context.getSharedPreferences("asterion_x_live",0)
+        var after=0L
+        while(true){
+            var count=0
+            val args=listOf(owner.orEmpty(),after.toString(),owner.orEmpty())+listOfNotNull(targetSource,run.photo?.toString())
+            readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+                while(c.moveToNext()){
+                    count++;after=c.getLong(0)
+                    val source=c.getString(1)
+                    val live=run.live&&c.getInt(9)==1 && (!automatic || prefs.getBoolean(source,true))
+                    if((!run.captured||c.getInt(11)!=1)&&!allowsModes(c.getInt(8),live,run.history&&c.getInt(10)==1))continue
+                    return XPhotoTask(after,source,c.getString(2),c.getString(3),c.getString(4),c.getInt(5),c.getString(6),c.getLong(7))
+                }
             }
-            return null
+            if(count<96)return null
         }
     }
     // A mode change is reversible; retain the queue record, not a permanent
@@ -602,7 +658,8 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
     /** Source changes and the final handoff contend on the SAME SQLite write
      * transaction. Network transfer runs before this short transaction. A
      * late disable or individual pause cannot register a new publication. */
-    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,attempt:Int?=null,submit:()->Unit){
+    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,attempt:Int?=null,
+                                   run:XPhotoRun=XPhotoRun.ALL,submit:()->Unit){
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -611,36 +668,53 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                 if(attempt==null)arrayOf(id.toString()) else arrayOf(id.toString(),attempt.toString())).use{
                 if(it.moveToFirst())it.getString(0) else null
             }?:throw java.util.concurrent.CancellationException("X image is no longer active")
-            if(!AppPower.enabled(context)||!sourceAllowsTransfer(source,automatic,id))
+            if(!AppPower.enabled(context)||!sourceAllowsTransfer(source,automatic,id,run))
                 throw java.util.concurrent.CancellationException("X source authorization changed before publication")
             // Write the binding before enqueue so authorization/recovery can
             // inspect it in this transaction. Rollback retains a retryable task.
             markPublicationPending(id,uri,scope)
-            db.execSQL("UPDATE photos SET automatic=? WHERE id=?",arrayOf(if(automatic)1 else 0,id))
+            db.execSQL("UPDATE photos SET automatic=?,publication_modes=? WHERE id=?",arrayOf(if(automatic)1 else 0,run.modes,id))
             submit()
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
     internal fun publicationAllowed(uri:String,scope:String):Boolean{
-        val rows=mutableListOf<Triple<Long,String,Boolean>>()
-        readableDatabase.rawQuery("SELECT id,source,automatic FROM photos WHERE saved_uri=? AND publication_scope=? AND status IN ('publication_pending','done')",
-            arrayOf(uri,scope)).use{c->while(c.moveToNext())rows.add(Triple(c.getLong(0),c.getString(1),c.getInt(2)!=0))}
-        return AppPower.enabled(context)&&rows.any{(id,source,automatic)->sourceAllowsTransfer(source,automatic,id)}
+        if(!AppPower.enabled(context))return false
+        return readableDatabase.rawQuery("SELECT id,source,automatic,publication_modes FROM photos WHERE saved_uri=? AND publication_scope=? AND status IN ('publication_pending','done')",
+            arrayOf(uri,scope)).use{c->
+            while(c.moveToNext()){
+                val modes=c.getInt(3)
+                if(modes in 1..3&&sourceAllowsTransfer(c.getString(1),c.getInt(2)!=0,c.getLong(0),XPhotoRun(modes)))
+                    return@use true
+            }
+            false
+        }
     }
-    fun markPublished(uri:String,scope:String){
-        if(NduCloudQueue(context).use{it.receiptForPublication(uri,scope,"x")}==null)return
+    fun markPublished(uri:String,scope:String)=NduCloudQueue(context).use{queue->
+        acceptReceipt(queue,uri,scope)
+    }
+    private fun acceptReceipt(queue:NduCloudQueue,uri:String,scope:String){
+        if(queue.receiptForPublication(uri,scope,"x")==null)return
         writableDatabase.update("photos",ContentValues().apply{
             put("status","done");put("updated",System.currentTimeMillis());putNull("error")
         },"saved_uri=? AND publication_scope=? AND status='publication_pending'",arrayOf(uri,scope))
     }
     fun reconcilePublications(){
-        val pending=mutableListOf<Pair<String,String>>()
-        readableDatabase.rawQuery("SELECT DISTINCT saved_uri,publication_scope FROM photos WHERE status='publication_pending' AND saved_uri IS NOT NULL AND publication_scope IS NOT NULL",null).use{c->
-            while(c.moveToNext())pending.add(c.getString(0) to c.getString(1))
+        val top=android.database.DatabaseUtils.longForQuery(readableDatabase,
+            "SELECT COALESCE(MAX(id),0) FROM photos WHERE status='publication_pending'",null)
+        if(top<=0)return
+        var after=0L
+        NduCloudQueue(context).use{queue->
+            while(after<top&&!Thread.currentThread().isInterrupted){
+                val pending=readableDatabase.rawQuery("""SELECT id,saved_uri,publication_scope FROM photos
+                    WHERE status='publication_pending' AND saved_uri IS NOT NULL AND publication_scope IS NOT NULL
+                    AND id>? AND id<=? ORDER BY id LIMIT 64""",arrayOf(after.toString(),top.toString())).use{c->
+                    buildSet{while(c.moveToNext()){after=c.getLong(0);add(c.getString(1) to c.getString(2))}}
+                }
+                if(pending.isEmpty())break
+                for((uri,scope) in pending)acceptReceipt(queue,uri,scope)
+            }
         }
-        NduCloudQueue(context).use{queue->for((uri,scope) in pending){
-            if(queue.receiptForScoped(uri,scope)!=null)markPublished(uri,scope)
-        }}
     }
     fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'");reconcilePublications()}
     /** Claim the observed queued attempt atomically. A pause/dismiss or

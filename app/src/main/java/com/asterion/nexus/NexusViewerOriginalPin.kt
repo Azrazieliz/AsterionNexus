@@ -27,6 +27,17 @@ internal class NexusViewerOriginalPin {
     }
 
     private var bound: Bound? = null
+    private var device: NexusDeviceDisplayPin? = null
+    private var document: String? = null
+
+    /** Rotation and retry must not replace the first observed device
+     * revision. A partial listing never upgrades to durable evidence here. */
+    @Synchronized
+    fun confirmDevice(address:String,listing:NexusObservedDeviceImage?,size:Long?,modified:Long?){
+        if(document!=null && document!=address)throw IOException("Selected device document changed")
+        val pin=device?:NexusDeviceDisplayPin(listing).also{device=it;document=address}
+        if(!pin.admit(size,modified))throw IOException("Selected device original changed. Reopen the folder.")
+    }
 
     @Synchronized
     fun bind(

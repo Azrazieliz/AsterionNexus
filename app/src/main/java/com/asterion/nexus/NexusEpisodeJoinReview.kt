@@ -113,7 +113,7 @@ internal object NexusEpisodeJoinReview {
             require(order.ids==ids && order.locations.isEmpty() && locations.isEmpty())
         }
         val identity=if(encoded)"video-edl-v2:"+id else {
-            val value="assembly-v2:"+order.title+":"+ids.joinToString(",")
+            val value=NexusEpisodeAssembly.identity(order.title,ids,row.optJSONArray("source_locations"))
             require(row.getString("project_id")==id && NexusOriginalStore.sourceKey(value)==id)
             value
         }

@@ -26,7 +26,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenu
@@ -93,7 +92,12 @@ import kotlin.math.max
 internal enum class NexusViewerPane { Details, Rating, Actions }
 
 internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String,
-    val geometryKey:String?=null)
+    val geometryKey:String?=null,val deviceImage:NexusObservedDeviceImage?=null)
+
+/** A large SAF document ID is not a suitable saved-state field. The full
+ * address stays in the admitting directory; never open by the witness. */
+internal fun galleryWitness(value:String):String=
+    if(value.length<=512)value else "gallery-revision:"+NexusOriginalStore.sourceKey(value)
 
 /** One original viewer for the Gallery collection and individually opened files.
  * Only the selected image is decoded; neighbouring pages retain their identities
@@ -103,15 +107,23 @@ internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,
 internal fun NexusGalleryDialog(
     items:List<NexusGalleryItem>, initialKey:String, hasMore:Boolean, loading:Boolean,
     failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit,
-    preview:@Composable (NexusGalleryItem)->Bitmap?={null}
+    pageProgress:Any?=null,preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
+    var chrome by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf("Pages") }
+    var zoomed by remember { mutableStateOf<String?>(null) }
+    var showLayouts by remember { mutableStateOf(false) }
+    var scrolling by remember { mutableStateOf(false) }
+    var metadataKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var metadataUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
     val at=items.indexOfFirst{it.key==selectedKey}
     if(at<0){
         // Rotation can restore a swiped-to image many pages beyond the
         // opening tile. Reload metadata until its exact key is found. Don't
         // silently close at the first page or substitute a nearby image.
-        LaunchedEffect(selectedKey,loading,failed,hasMore,items.size){
+        LaunchedEffect(selectedKey,loading,failed,hasMore,items.size,pageProgress){
             if(!loading&&!failed&&hasMore)onMore()
         }
         androidx.compose.material3.AlertDialog(onDismissRequest=onClose,
@@ -132,17 +144,9 @@ internal fun NexusGalleryDialog(
             },dismissButton={if(loading||failed||hasMore)TextButton(onClick=onClose){Text("Cancel")}})
         return
     }
-    var chrome by rememberSaveable { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf("Pages") }
-    var zoomed by remember { mutableStateOf<String?>(null) }
-    var showLayouts by remember { mutableStateOf(false) }
-    var scrolling by remember { mutableStateOf(false) }
-    var metadataKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var metadataUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var pane by rememberSaveable{mutableStateOf(NexusViewerPane.Details)}
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
         if(scrolling)return
-        selectedKey=item.key;metadataKey=item.key;metadataUri=item.uri.toString()
+        selectedKey=item.key;metadataKey=item.key;metadataUri=galleryWitness(item.uri.toString())
         pane=section;chrome=false;showLayouts=false
     }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -155,11 +159,11 @@ internal fun NexusGalleryDialog(
     val current=items.getOrNull(at)
     val latestItems by rememberUpdatedState(items)
     LaunchedEffect(items,metadataKey,metadataUri){
-        if(metadataKey!=null&&items.none{it.key==metadataKey&&it.uri.toString()==metadataUri}){
+        if(metadataKey!=null&&items.none{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}){
             metadataKey=null;metadataUri=null
         }
     }
-    LaunchedEffect(at,items.size,hasMore,loading,failed){
+    LaunchedEffect(at,items.size,hasMore,loading,failed,pageProgress){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
     Dialog(onDismissRequest={if(metadataKey!=null)metadataKey=null else onClose()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
@@ -171,7 +175,7 @@ internal fun NexusGalleryDialog(
         }
         // A viewport callback or refresh cannot redirect an open action pane
         // to a different file. Require both the inspected key and scoped URI.
-        val metadataItem=items.firstOrNull{it.key==metadataKey&&it.uri.toString()==metadataUri}
+        val metadataItem=items.firstOrNull{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
             val wide=maxWidth>=600.dp&&maxWidth>maxHeight
@@ -192,8 +196,15 @@ internal fun NexusGalleryDialog(
                 }){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
-                LaunchedEffect(pager,metadataKey){
-                    if(metadataKey!=null)return@LaunchedEffect
+                // A saved numerical page can now belong to another original.
+                // Anchor by the selected revision before attaching any decoder.
+                var located by remember(pager){mutableStateOf(false)}
+                LaunchedEffect(pager){
+                    pager.scrollToPage(at.coerceIn(items.indices))
+                    located=true
+                }
+                LaunchedEffect(pager,metadataKey,located){
+                    if(!located||metadataKey!=null)return@LaunchedEffect
                     snapshotFlow{
                         pager.layoutInfo.visiblePagesInfo.firstOrNull{it.index==pager.settledPage}?.key as? String
                     }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
@@ -205,8 +216,8 @@ internal fun NexusGalleryDialog(
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null),key={items[it].key}){index->
                     val item=items[index]
-                    val thumbnail=preview(item)
-                    if(index==pager.settledPage)key(item.key){
+                    val thumbnail=if(located)preview(item)else null
+                    if(located&&index==pager.settledPage)key(item.key){
                         NexusImageSurface(item,Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
                             feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
@@ -234,7 +245,7 @@ internal fun NexusGalleryDialog(
             }else{
                 // Never reuse a raw pixel offset from the old orientation. The
                 // exact selected original remains the anchor across axis changes.
-                val list=key(horizontal){rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))}
+                val list=remember(horizontal){androidx.compose.foundation.lazy.LazyListState(at.coerceIn(items.indices),0)}
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
@@ -372,6 +383,33 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
 internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,
                                  position:String?=null,pane:NexusViewerPane=NexusViewerPane.Details,
                                  onPane:(NexusViewerPane)->Unit={},onClose:()->Unit){
+    val expected=item.deviceImage
+    if(expected!=null){
+        var attempt by remember(item.key,pane){mutableIntStateOf(0)}
+        val accessible by key(item.key,pane,attempt){
+            produceState<Boolean?>(null){
+                value=try{
+                    runInterruptible(Dispatchers.IO){
+                        val current=NexusDeviceRevision.observe(activity.applicationContext,item.uri)
+                        current!=null&&expected.matches(current.size(),current.modified())
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){false}
+            }
+        }
+        if(accessible!=true){
+            Surface(modifier,color=NexusVisual.panel){
+                Column(Modifier.padding(12.dp)){
+                    Text(if(accessible==null)"Checking the selected file…" else "File changed or access expired. Reopen the device folder.")
+                    Row{
+                        if(accessible==false)TextButton(onClick={attempt++}){Text("Retry")}
+                        TextButton(onClick=onClose){Text("Close")}
+                    }
+                }
+            }
+            return
+        }
+    }
     // Replace, rather than cover, the metadata contents. The selected
     // original stays mounted with its current zoom, transform and lease.
     if(pane!=NexusViewerPane.Details){
@@ -535,7 +573,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin).also{active=it}
+                NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage).also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
@@ -741,11 +779,10 @@ internal object NexusOriginalImage {
                      deviceImage:NexusObservedDeviceImage?):Decoded{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
             val source=ImageDecoder.createSource(context.contentResolver,uri)
-            val displayPin=NexusDeviceDisplayPin(deviceImage)
             fun confirm(){
                 val observation=NexusDeviceRevision.observe(context,uri)
-                if(!displayPin.admit(observation?.size(),observation?.modified()))
-                    throw IOException("Selected device original changed")
+                if(deviceImage!=null&&observation==null)throw IOException("Reopen the folder to restore device access")
+                pin.confirmDevice(uri.toString(),deviceImage,observation?.size(),observation?.modified())
             }
             confirm()
             val decoded=decode(source,viewport)

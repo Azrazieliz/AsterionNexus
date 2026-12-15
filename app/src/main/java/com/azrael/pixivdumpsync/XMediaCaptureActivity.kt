@@ -43,10 +43,10 @@ class XMediaCaptureActivity:Activity() {
     private val handler=Handler(Looper.getMainLooper())
     private val runner=object:Runnable{
         override fun run(){
-            if(!auto || passes>=3000){auto=false;queueObserved();XPhotoEngine.start(this@XMediaCaptureActivity);update();return}
+            if(!auto || passes>=3000){auto=false;queueObserved();XPhotoEngine.start(this@XMediaCaptureActivity,selection=XPhotoRun.TRANSFERS);update();return}
             if(observed.size>previousCount){idlePasses=0;previousCount=observed.size}
             else if(passes>20)idlePasses++
-            if(idlePasses>=40){auto=false;queueObserved();XPhotoEngine.start(this@XMediaCaptureActivity);update();return}
+            if(idlePasses>=40){auto=false;queueObserved();XPhotoEngine.start(this@XMediaCaptureActivity,selection=XPhotoRun.TRANSFERS);update();return}
             capture()
             browser.evaluateJavascript("window.scrollBy(0,Math.floor(window.innerHeight*0.8));",null)
             passes++
@@ -102,7 +102,7 @@ class XMediaCaptureActivity:Activity() {
         // Always put stopping within a single tap while a collection is running.
         stop=ui.action(this,"Stop auto-collection and queue captured photos"){
             auto=false;handler.removeCallbacks(runner);queueObserved()
-            XPhotoEngine.start(this);update()
+            XPhotoEngine.start(this,selection=XPhotoRun.TRANSFERS);update()
         }.apply { visibility=android.view.View.GONE }
         outer.addView(stop,ui.lp(this,4))
         com.asterion.nexus.NexusViewRoles.install(this,outer)
@@ -116,7 +116,7 @@ class XMediaCaptureActivity:Activity() {
             }
             menu.menu.add("Download captured photos · "+pending.size).setOnMenuItemClickListener {
                 if(pending.isEmpty())Toast.makeText(this,"Capture visible photos first",Toast.LENGTH_SHORT).show()
-                else { queueObserved();XPhotoEngine.start(this);update() }
+                else { queueObserved();XPhotoEngine.start(this,selection=XPhotoRun.TRANSFERS);update() }
                 true
             }
             menu.menu.add("Auto-scroll and download photos").setOnMenuItemClickListener {
@@ -187,7 +187,7 @@ class XMediaCaptureActivity:Activity() {
             }
             if(auto){
                 queueObserved()
-                if(passes%15==0)XPhotoEngine.start(this@XMediaCaptureActivity)
+                if(passes%15==0)XPhotoEngine.start(this@XMediaCaptureActivity,selection=XPhotoRun.TRANSFERS)
             }
             update()
         }

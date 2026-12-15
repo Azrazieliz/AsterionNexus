@@ -129,6 +129,19 @@ object NexusVideoExport {
     private fun room(dir:File,bytes:Long){
         require(NexusPhoneBudget.spendable(dir)>=bytes){"Not enough private storage above the reserve for the current video phase"}
     }
+    @JvmStatic fun locationPin(item:NexusRegistry.Item,remote:NexusRegistry.RemoteLocation?):JSONObject{
+        require(item.locationId>0&&item.length>0&&NexusCorpusProtocol.sha.matches(item.sha256))
+        val pin=JSONObject().put("sha256",item.sha256).put("location",item.locationId)
+            .put("bytes",item.length).put("source",item.sourceKind)
+            .put("accountDigest",NexusCorpusProtocol.digest(item.accountKey))
+        if(remote!=null){
+            require(remote.length==item.length&&remote.sha256==item.sha256)
+            pin.put("remote",JSONObject().put("id",remote.fsId)
+                .put("pathDigest",NexusCorpusProtocol.digest(remote.path)).put("md5",remote.md5)
+                .put("accountDigest",NexusCorpusProtocol.digest(remote.account)))
+        }
+        return pin
+    }
     @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
         locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
@@ -140,6 +153,23 @@ object NexusVideoExport {
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
         val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L)}
         val sources=clips.map{inputs.getValue(it.sha)}
+        fun bound(originals:Map<String,NexusRegistry.Item>):JSONArray=JSONArray(locations.keys.sorted().map{sha->
+            val item=originals.getValue(sha)
+            require(item.locationId==locations.getValue(sha))
+            val exact=registry.exactVerifiedCloudLocation(item)
+            if(item.sourceKind=="cloud-verified")require(exact!=null){"The exact selected cloud location no longer has verified source evidence."}
+            locationPin(item,exact)
+        })
+        val exactLocations=bound(inputs.mapValues{it.value.item})
+        fun recheckSources(){
+            if(locations.isEmpty())return
+            val live=locations.mapValues{(sha,location)->
+                stopped(cancel);NexusVideoInputs.selected(context,sha,location)
+            }
+            require(NexusCorpusProtocol.canonical(bound(live))==NexusCorpusProtocol.canonical(exactLocations)){
+                "The source location or authorized object revision changed. Reopen this video selection."
+            }
+        }
         val duration=clips.zip(sources).fold(0L){total,(clip,source)->
             require(clip.startMs>=0&&clip.startMs<clip.endMs&&clip.endMs<=source.duration){"Trim outside source duration"}
             Math.addExact(total,clip.endMs-clip.startMs)
@@ -163,6 +193,7 @@ object NexusVideoExport {
         NexusSceneCutReceipt.requireValid(clips,review,profile.mute)
         NexusEpisodeProofReceipt.requireValid(clips,inputs.mapValues{it.value.duration},review,profile.mute,ownerEdit)
         if(review.length()>0)spec.put("review_evidence",review)
+        if(locations.isNotEmpty())spec.put("source_locations",exactLocations)
         val identity="video-edl-v2:"+NexusOriginalStore.sourceKey(spec.toString())
         check(identity !in draining){"Previous codec cancellation is still finishing; retry shortly"}
         val dir=File(context.filesDir,"nexus-video-projects").canonicalFile
@@ -180,7 +211,9 @@ object NexusVideoExport {
                 val item=registry.findSourceIdentity("nexus-video-edit","device",identity)
                 if(item!=null&&item.sha256==prior.optString("output_sha256")&&
                     (!prior.has("output_bytes")||item.length==prior.getLong("output_bytes"))&&
-                    runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess)return item
+                    runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess){
+                    recheckSources();stopped(cancel);return item
+                }
                 stopped(cancel)
             }
         }
@@ -212,7 +245,7 @@ object NexusVideoExport {
                 journal("VERIFIED");durableState="VERIFIED"
             }
             stopped(cancel)
-            NexusVideoInputs.recheck(context,locations)
+            recheckSources()
             stopped(cancel)
             registry.job(identity,"VERIFIED",exact.bytes(),null)
             val existing=registry.findSourceIdentity("nexus-video-edit","device",identity)
@@ -300,6 +333,7 @@ object NexusVideoExport {
                     staged[key]=target
                 }
             }
+            recheckSources()
             handler.post {
                 try{
                     if(cancel.get()||abort.get())throw IOException("Export cancelled")

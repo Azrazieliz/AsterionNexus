@@ -673,7 +673,7 @@ object AsterionAccountPanels {
         add(a,summary,ui.text(a,
             "If X metadata requests fail, open an artist's media tab and capture visible photos.",
             12f,ui.secondary))
-        pair(a,summary,"ENABLE ALL X","DISABLE ALL X",
+        pair(a,summary,"RESUME SAVED MODES","PAUSE ALL X",
             {XPhotoQueue(a).use{it.setAllEnabled(true)};refresh()},
             {XPhotoQueue(a).use{it.setAllEnabled(false)};refresh()})
         action(a,summary,"SYNC ALL X ACCOUNTS",true){
@@ -762,21 +762,22 @@ object AsterionAccountPanels {
                 "No saved pagination cursor" else "Backfill cursor saved",12f,ui.secondary))
             if(!source.error.isNullOrBlank())add(a,c,
                 ui.text(a,source.error.take(150),12f,ui.danger))
-            switch(a,c,"Automatic photo sync",source.enabled){
-                XPhotoQueue(a).use{db->db.setEnabled(source.url,it)}
+            switch(a,c,"Automatic new photos",source.enabled&&source.liveEnabled){enabled->
+                XPhotoQueue(a).use{db->db.setMode(source.url,"live_enabled",enabled)}
                 XPhotoScheduler.ensure(a)
                 refresh()
             }
-            pair(a,c,"SYNC PHOTOS","BACKFILL ALL",
+            pair(a,c,"CHECK NEW",if(source.enabled&&source.backfillEnabled&&!source.historyComplete)
+                "PAUSE HISTORY" else "BACKFILL",
                 {
-                    XPhotoQueue(a).use{db->db.setEnabled(source.url,true)}
-                    XPhotoEngine.start(a)
-                    say(a,"Checking @"+source.handle)
+                    if(!XPhotoQueue(a).use{it.liveEnabled(source.url)})say(a,"Enable new photos for this profile first")
+                    else if(XPhotoEngine.start(a,false,source.url,selection=XPhotoRun.LIVE))
+                        say(a,"New photo check requested for @"+source.handle)
+                    else say(a,"Could not start. Check download settings.")
                 },
                 {
-                    XPhotoQueue(a).use{db->db.backfill(source.url)}
-                    XPhotoEngine.start(a)
-                    say(a,"Restarted image backfill for @"+source.handle)
+                    if(source.enabled&&source.backfillEnabled&&!source.historyComplete)XPhotoEngine.stopSource(a,source.url)
+                    else XPhotoEngine.startSourceBackfill(a,source.url)
                     refresh()
                 })
             action(a,c,"OPEN X MEDIA & CAPTURE PHOTOS",false) {
@@ -785,12 +786,11 @@ object AsterionAccountPanels {
             }
             pair(a,c,"RETRY ERRORS","REMOVE ARTIST",
                 {
-                    XPhotoQueue(a).use{ db->
-                        db.clearError(source.url)
-                        db.setEnabled(source.url,true)
-                        db.retryFailed(source.url)
+                    if(!source.enabled)say(a,"Choose a sync mode before retrying")
+                    else{
+                        XPhotoQueue(a).use{it.retryFailed(source.url)}
+                        XPhotoEngine.start(a,false,source.url)
                     }
-                    XPhotoEngine.start(a)
                     refresh()
                 },
                 {

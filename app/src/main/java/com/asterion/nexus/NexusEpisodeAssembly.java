@@ -518,6 +518,30 @@ public final class NexusEpisodeAssembly {
         try{stream.write(project.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));atomic.finishWrite(stream);}
         catch(Exception e){atomic.failWrite(stream);throw e;}
     }
+    // Historic receipts without exact locations retain their original
+    // identity. New explicitly selected sources cannot borrow those receipts.
+    static String identity(String title,List<String> ids,JSONArray pins){
+        String base="assembly-v2:"+title+":"+String.join(",",ids);
+        if(pins==null||pins.length()==0)return base;
+        return base+":locations:"+NexusOriginalStore.sourceKey(NexusCorpusProtocol.INSTANCE.canonical(pins));
+    }
+    private static JSONArray sourcePins(Context app,NexusRegistry registry,List<String> ids,Map<String,Long> locations)throws Exception{
+        JSONArray pins=new JSONArray();if(locations.isEmpty())return pins;
+        for(String sha:ids){
+            checkpoint();
+            NexusRegistry.Item item=NexusVideoInputs.selected(app,sha,locations.get(sha));
+            NexusRegistry.RemoteLocation remote=registry.exactVerifiedCloudLocation(item);
+            require(!"cloud-verified".equals(item.sourceKind)||remote!=null,
+                "The selected episode location no longer has exact provider evidence");
+            pins.put(NexusVideoExport.locationPin(item,remote));
+        }
+        return pins;
+    }
+    private static void recheckSources(Context app,NexusRegistry registry,List<String> ids,Map<String,Long> locations,JSONArray pins)throws Exception{
+        JSONArray live=sourcePins(app,registry,ids,locations);
+        require(NexusCorpusProtocol.INSTANCE.canonical(live).equals(NexusCorpusProtocol.INSTANCE.canonical(pins)),
+            "An authorized episode location or its object revision changed");
+    }
     private static void requireProject(JSONObject project,String id,String name,List<String> ids,boolean complete)throws Exception{
         require(id.equals(project.getString("project_id"))&&name.equals(project.getString("title"))&&
             "exact_repeated_edges_only".equals(project.getString("policy")),"Assembly receipt belongs to another request");
@@ -534,9 +558,13 @@ public final class NexusEpisodeAssembly {
         NexusMediaOutputProof.requireExact(output,proof,()->Thread.currentThread().isInterrupted());
         checkpoint();
         registry.job(identity,"VERIFIED",proof.bytes(),null);
-        NexusRegistry.Item item;
-        try(InputStream in=new FileInputStream(output)){
-            item=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,proof.bytes(),proof.sha256());
+        NexusRegistry.Item item=registry.findSourceIdentity("nexus-assembly","device",identity);
+        if(item==null||!item.sha256.equals(proof.sha256())||item.length!=proof.bytes()||!registry.verifyOriginal(item)){
+            require(NexusPhoneBudget.INSTANCE.spendable(output.getParentFile())>=Math.addExact(proof.bytes(),1048576L),
+                "Verified output retained. Free space above the reserve for Library publication");
+            try(InputStream in=new FileInputStream(output)){
+                item=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,proof.bytes(),proof.sha256());
+            }
         }
         require(item.sha256.equals(proof.sha256())&&item.length==proof.bytes()&&registry.verifyOriginal(item),
             "Registered assembly does not match verified output");
@@ -568,7 +596,8 @@ public final class NexusEpisodeAssembly {
         Context app=context.getApplicationContext();NexusRegistry registry=new NexusRegistry(app);
         File projects=new File(app.getFilesDir(),"nexus-assemblies").getCanonicalFile();
         require(projects.isDirectory()||projects.mkdirs(),"Assembly storage unavailable");
-        String identity="assembly-v2:"+name+":"+String.join(",",ids);
+        final JSONArray pins=sourcePins(app,registry,ids,locations);
+        String identity=identity(name,ids,pins);
         String projectId=NexusOriginalStore.sourceKey(identity);
         File manifest=new File(projects,projectId+".json");
         File preparedFile=new File(projects,projectId+".complete.mp4");
@@ -578,7 +607,9 @@ public final class NexusEpisodeAssembly {
         if(previous!=null){
             String state=previous.optString("state");
             requireProject(previous,projectId,name,ids,"INDEXED".equals(state)||"VERIFIED".equals(state));
-            if("INDEXED".equals(state)||"VERIFIED".equals(state))NexusVideoInputs.recheck(app,locations);
+            if(!locations.isEmpty())require(NexusCorpusProtocol.INSTANCE.canonical(previous.getJSONArray("source_locations"))
+                .equals(NexusCorpusProtocol.INSTANCE.canonical(pins)),"The retained assembly belongs to other source locations");
+            if("INDEXED".equals(state)||"VERIFIED".equals(state))recheckSources(app,registry,ids,locations,pins);
             if("INDEXED".equals(state)){
                 NexusRegistry.Item existing=registry.findSourceIdentity("nexus-assembly","device",identity);
                 if(existing!=null&&existing.sha256.equals(previous.optString("output_sha256"))&&
@@ -599,6 +630,7 @@ public final class NexusEpisodeAssembly {
         long bytes=0;
         JSONObject project=new JSONObject().put("project_id",projectId).put("title",name)
             .put("policy","exact_repeated_edges_only").put("state","QUEUED").put("sources",sources);
+        if(!locations.isEmpty())project.put("source_locations",pins);
         journal(manifest,project);registry.job(identity,"QUEUED",0,null);
         File output=null;MediaMuxer muxer=null;boolean started=false,prepared=false;
         NexusVideoInputs.begin(app);
@@ -686,7 +718,9 @@ public final class NexusEpisodeAssembly {
                     .put("cut_evidence",unchanged(ranges,duration)?"no_proven_repeated_edge":"exact_audio_video_packet_match_with_retained_witness");
             }
             journal(manifest,project);
-            require(projects.getUsableSpace()>Math.addExact(Math.multiplyExact(bytes,2),64L*1024*1024),"Insufficient free space for verified output");
+            require(NexusPhoneBudget.INSTANCE.spendable(projects)>=Math.addExact(bytes,1048576L),
+                "Insufficient free space above the reserve for packet assembly");
+            recheckSources(app,registry,ids,locations,pins);
             output=preparedFile;
             muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int[] tracks={-1,-1};
@@ -747,7 +781,7 @@ public final class NexusEpisodeAssembly {
             journal(manifest,project);prepared=true;
             checkpoint();
             progress.report("saving",ids.size(),ids.size(),0);
-            NexusVideoInputs.recheck(app,locations);
+            recheckSources(app,registry,ids,locations,pins);
             checkpoint();
             NexusRegistry.Item result=registerPrepared(registry,identity,name,ids,output,manifest,project);
             prepared=false;return result;

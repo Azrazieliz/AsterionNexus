@@ -115,7 +115,7 @@ object AsterionUnifiedFollowing {
         },{
             a.startActivity(Intent(a,XFollowingImportActivity::class.java))
         })
-        action(a,controls,"SYNC NEW PHOTOS",true){XPhotoScheduler.ensure(a);XPhotoEngine.start(a)}
+        action(a,controls,"SYNC NEW PHOTOS",true){XPhotoScheduler.ensure(a);XPhotoEngine.start(a,selection=XPhotoRun.LIVE)}
         put(a,p,controls,8)
         val follow=ui.card(a)
         val field=CreatorNames.input(a,"@handle or X profile link","X")
@@ -179,15 +179,15 @@ object AsterionUnifiedFollowing {
                 put(a,c,ui.text(a,source.error.take(160),12f,ui.danger),5)
             toggle(a,c,"Sync new",source.enabled && source.liveEnabled){enabled->
                 XPhotoQueue(a).use{it.setMode(source.url,"live_enabled",enabled)}
-                a.getSharedPreferences("asterion_x_live",0).edit()
-                    .putBoolean(source.url,enabled).apply()
                 XPhotoScheduler.ensure(a)
             }
             pair(a,c,"CHECK NEW",
                 if(XPhotoEngine.isScanning(source.url))"STOP" else "BACKFILL",{
-                XPhotoQueue(a).use{it.clearError(source.url)}
-                XPhotoEngine.start(a,false,source.url)
-                notice(a,"Checking X @"+source.handle)
+                if(!XPhotoQueue(a).use{it.liveEnabled(source.url)})
+                    notice(a,"Enable Sync new for this profile first")
+                else if(XPhotoEngine.start(a,false,source.url,selection=XPhotoRun.LIVE))
+                    notice(a,"New photo check requested for @"+source.handle)
+                else notice(a,"Could not start. Check download settings.")
             },{
                 if(XPhotoEngine.isScanning(source.url)){
                     XPhotoEngine.stopSource(a,source.url)

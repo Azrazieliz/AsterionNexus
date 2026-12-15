@@ -580,7 +580,7 @@ internal fun NexusCloudMediaPane(
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
-            gallerySelection=item.version
+            gallerySelection=galleryWitness(item.version)
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
             NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position,
@@ -594,19 +594,17 @@ internal fun NexusCloudMediaPane(
     // Keep the directory/grid composed beneath the viewer, including scroll
     // position, original account scopes and the live metadata page cursor.
     gallerySelection?.let{chosen->
-        val images=rows.filter{it.mime.startsWith("image/")}.map{NexusGalleryItem(it.version,it.uri,it.mime,it.name,it.version)}
-        if(images.any{it.key==chosen}){
-            NexusGalleryDialog(images,chosen,hasMore,busy,failed,
-                onMore={prefetch(rows.lastIndex,rows.size,1)},
-                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
-                preview={entry->rows.firstOrNull{it.version==entry.key}?.let{original->
-                    cloudPreview(original,clients,previewDispatcher,book=false,allowOriginal=false)
-                }})
-        }else if(allPagesLoaded){
-            LaunchedEffect(chosen){gallerySelection=null}
-        }else if(!busy&&hasMore){
-            LaunchedEffect(chosen,directory.next.toMap()){more()}
+        val sources=remember(rows){
+            rows.asSequence().filter{it.mime.startsWith("image/")}.associateBy{galleryWitness(it.version)}
         }
+        val images=remember(sources){
+            sources.map{(key,entry)->NexusGalleryItem(key,entry.uri,entry.mime,entry.name,entry.version)}
+        }
+        NexusGalleryDialog(images,chosen,hasMore,busy,failed,
+            onMore=::more,onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
+            pageProgress=directory.next.toMap(),preview={entry->
+                sources[entry.key]?.let{cloudPreview(it,clients,previewDispatcher,book=false,allowOriginal=false)}
+            })
     }
 
     // Avoid scanning an unrelated large directory just because this shelf is empty.

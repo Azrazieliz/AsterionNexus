@@ -59,6 +59,11 @@ private data class DeviceChild(val id:String,val name:String,val mime:String,val
     val folder get()=mime==DocumentsContract.Document.MIME_TYPE_DIR
     val resolved=if(folder)mime else NexusFileOpen.resolveMime(mime,name)
     val version=uri.toString()+":"+modified+":"+size
+    // A path-only or weak listing cannot reselect changed bytes after reload.
+    // It may still be viewed for the lifetime of this one observation.
+    val imageKey=if(folder||!resolved.startsWith("image/"))null
+        else if(size<=0L||modified<=0L)"display:"+java.util.UUID.randomUUID()
+        else galleryWitness(version)
     fun playback():NexusFileOpen.PlaybackItem{
         val revision=NexusDeviceRevision.Observation(size,modified).revision(uri)
         return NexusFileOpen.PlaybackItem(uri,resolved,name,revision?.identity()?:uri.toString())
@@ -352,11 +357,12 @@ internal fun NexusDeviceFolders(
             var viewMenu by remember{mutableStateOf(false)}
             val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("device",folderKey,query,viewFilter)).toString())
             var selected by selectionState
+            var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
             var selectionQuery by rememberSaveable{mutableStateOf(query)}
             var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
             LaunchedEffect(query,viewFilter){
                 if(selectionQuery!=query||selectionFilter!=viewFilter){
-                    selectionQuery=query;selectionFilter=viewFilter;selected=emptyList()
+                    selectionQuery=query;selectionFilter=viewFilter;selected=emptyList();gallerySelection=null
                 }
             }
             BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
@@ -408,6 +414,16 @@ internal fun NexusDeviceFolders(
             }
             fun toggle(row:DeviceChild){requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
 
+            gallerySelection?.let{chosen->
+                val source=remember(shown){shown.filter{it.imageKey!=null}.associateBy{requireNotNull(it.imageKey)}}
+                val images=remember(source){
+                    source.map{(key,row)->NexusGalleryItem(key,row.uri,row.resolved,row.name,row.version,
+                        NexusObservedDeviceImage(row.size,row.modified))}
+                }
+                NexusGalleryDialog(images,chosen,next,busy||next&&loadedOffset!=offset,problem.isNotBlank(),
+                    onMore={requestPage()},onRetry={refresh++},onClose={gallerySelection=null},
+                    pageProgress=loadedOffset,preview={item->source[item.key]?.let{devicePreview(it).image}})
+            }
             val openingScope=rememberCoroutineScope()
             var opening by remember{mutableStateOf(false)}
             fun open(row:DeviceChild,position:Long=-1L){
@@ -418,6 +434,7 @@ internal fun NexusDeviceFolders(
                     history=history+row.id;names=names+row.name
                     return
                 }
+                row.imageKey?.let{gallerySelection=it;return}
                 val kind=row.resolved.substringBefore('/')
                 if(kind!="video"&&kind!="audio"){onOpen(row.uri,row.resolved,row.name,-1);return}
                 if(opening)return
@@ -463,7 +480,7 @@ internal fun NexusDeviceFolders(
             when{
                 layout==NexusFolderPolicy.PhysicalLayout.VIDEOS->{
                     NexusTwoColumnVideoGrid(shown,Modifier.fillMaxSize(),::version,
-                        onVisible={last=it},footer=footer,autoplayEnabled=previewEnabled&&selected.isEmpty(),
+                        onVisible={last=it},footer=footer,autoplayEnabled=gallerySelection==null&&previewEnabled&&selected.isEmpty(),
                         anchorScope=anchorContext,entriesComplete=complete,restoreCanPage=canPage,onMissingAnchor={requestPage()}){row,active->
                         if(row.folder)DeviceTile(row,row.version in selectionLookup,
                             Modifier.fillMaxWidth().aspectRatio(16f/9f),{},{toggle(row)},{open(row)})
@@ -505,7 +522,7 @@ internal fun NexusDeviceFolders(
                     anchorScope=anchorContext,entriesComplete=complete,
                     restoreCanPage=canPage,onMissingAnchor={requestPage()},
                     animationCandidate={!it.folder&&NexusAnimatedTile.isGif(it.resolved,it.name)},
-                    allowAnimation=selected.isEmpty(),footer=footer){row,cellSize,onRatio->
+                    allowAnimation=gallerySelection==null&&selected.isEmpty(),footer=footer){row,cellSize,onRatio->
                         DeviceTile(row,row.version in selectionLookup,cellSize,onRatio,{toggle(row)},{open(row)})
                     }
             }

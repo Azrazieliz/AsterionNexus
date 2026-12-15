@@ -8,6 +8,23 @@ import java.io.IOException
 import java.security.MessageDigest
 
 class NexusViewerOriginalPinTest {
+    @Test fun deviceRetryCannotForgetPreviousSizeOrRevision(){
+        val pin=NexusViewerOriginalPin()
+        val listing=NexusObservedDeviceImage(30L,0L)
+        pin.confirmDevice("tree/image",listing,30L,null)
+        assertThrows(IOException::class.java){pin.confirmDevice("tree/image",listing,31L,null)}
+        pin.confirmDevice("tree/image",listing,30L,9L)
+        assertThrows(IOException::class.java){pin.confirmDevice("tree/image",listing,null,9L)}
+        assertThrows(IOException::class.java){pin.confirmDevice("tree/image",listing,30L,10L)}
+        assertThrows(IOException::class.java){pin.confirmDevice("tree/other",listing,30L,9L)}
+    }
+    @Test fun oversizedGalleryWitnessIsStableAndRevisionSpecific(){
+        val id="document".repeat(5000)
+        assertTrue(galleryWitness(id).length<128)
+        assertEquals(galleryWitness(id),galleryWitness(id))
+        assertNotEquals(galleryWitness(id+":97"),galleryWitness(id+":98"))
+    }
+
     private val path = "/art/view.jpg"
     private val md5 = "900150983cd24fb0d6963f7d28e17f72"
     private val requested = FgCloudRevision.Selection(path, 42L, 3L, 1760000000000L)
