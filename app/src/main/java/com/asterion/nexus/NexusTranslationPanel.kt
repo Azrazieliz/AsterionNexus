@@ -188,10 +188,18 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                     NexusPhoneUploadActions.offerEdition(activity,exact)
                 })
             }
-            if(value.upload.mime!="text/plain")
+            if(value.upload.kind==NexusComicRelease.KIND)
+                label("This copy includes the visible English pages only, not the private review file.")
+            else if(value.upload.mime!="text/plain")
                 label("This sends the complete book file, including its original resources, notes and document metadata.")
         }
         if(comic && (value.output!=null || value.derivative)){
+            if(value.book.kind!=NexusComicRelease.KIND)
+                label("Review files stay private. After accepting the lettering, prepare an image-only CBZ from the page review.")
+            else if(value.upload==null){
+                label("This is an earlier or unavailable image-only copy. Open the original to review the current lettering.")
+                return
+            }
             action("Review lettering"){
                 observe(value,after={live->
                     val draft=live.output

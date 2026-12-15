@@ -430,13 +430,19 @@ object BrowserPageFetch {
                     action.click();
                 }
             }
-            const anchors=[...document.querySelectorAll('a[href],option[value]')]
+            const exactCatalogue=${exactAdaptivePage};
+            const catalogue=${if(exactAdaptivePage)RenderedCatalogueEvidence.projection() else "null"};
+            const sourceAnchors=document.querySelectorAll('a[href],option[value]');
+            if(exactCatalogue&&(!catalogue||sourceAnchors.length>10000))
+                return '${RenderedCatalogueEvidence.TOO_LARGE}';
+            const anchors=[...sourceAnchors]
                                 .slice(0,10000).map(el=>{
                                     const img=el.querySelector('img');
                                     const poster=el.querySelector('video[poster]');
                                     const keys=['src','data-src','data-original','data-lazy-src',
                                         'data-cfsrc','data-lazy','data-full','data-full-src',
                                         'data-highres','srcset','alt'];
+                                    if(catalogue)keys.push('data-orig-file','data-zoom-image');
                                     const cover=img?'<img '+keys.map(k=>k+'="'+
                                         esc(img.getAttribute(k)||'')+'"').join(' ')+'/>':
                                         poster?'<img src="'+esc(poster.getAttribute('poster'))+'"/>':'';
@@ -444,7 +450,8 @@ object BrowserPageFetch {
                                         el.getAttribute('value')||'')+'" id="'+esc(el.id||'')+
                                         '" class="'+esc(el.className||'')+'" rel="'+
                                         esc(el.getAttribute('rel')||'')+'" title="'+
-                                        esc(el.getAttribute('title')||'')+'">'+cover+
+                                        esc(el.getAttribute('title')||'')+'"'+
+                                        (catalogue?catalogue.fields(el):'')+'>'+cover+
                                         esc((el.innerText||el.textContent||'').slice(0,220))+'</a>';
                                     // Preserve enough original DOM context for
                                     // native provider-specific gallery selectors.
@@ -454,19 +461,26 @@ object BrowserPageFetch {
                                     // article selectors (including Jav Guru).
                                     const heading=el.closest('h1,h2,h3,h4');
                                     const item=heading?'<h2>'+link+'</h2>':link;
-                                    return tile?'<article class="'+esc(tile.className||'')+
+                                    const result=tile?'<article class="'+esc(tile.className||'')+
                                         '">'+item+'</article>':item;
+                                    return catalogue?catalogue.scope(el,result):result;
                                 }).join('');
                             const reader=document.querySelectorAll(
                                 '.reading-content img,.chapter-content img,#reader img,'+
                                 '.page-chapter img,.container-chapter-reader img,'+
                                 '#readerarea img,.chapter-images img,img.wp-manga-chapter-img');
-                            const images=[...(reader.length?reader:
-                                document.querySelectorAll('main img,article img,img[data-src]'))]
+                            const sourceImages=reader.length?reader:
+                                document.querySelectorAll('main img,article img,img[data-src]');
+                            if(exactCatalogue&&sourceImages.length>2500)
+                                return '${RenderedCatalogueEvidence.TOO_LARGE}';
+                            const images=[...sourceImages]
                                 .slice(0,2500).map(el=>{
+                                if(catalogue&&el.closest('nav,header,footer,aside,.related,.recommendations,'+
+                                    '.ads,.advertisement,[data-ad],.preview,.trailer,.teaser'))return '';
                                 const keys=['src','data-src','data-original','data-lazy-src',
                                     'data-cfsrc','data-lazy','data-full','data-full-src',
                                     'data-highres','srcset'];
+                                if(catalogue)keys.push('data-orig-file','data-zoom-image');
                                 return '<img class="'+esc(el.className||'')+'" '+keys.map(k=>
                                     k+'="'+esc(el.getAttribute(k)||'')+'"').join(' ')+'/>';
                             }).join('');
@@ -1379,7 +1393,7 @@ object BrowserPageFetch {
                                     '<meta name="asterion-host-list-pending" content="true">':
                                     '')+'</head><body><h1>'+esc(realH1)+
                                 '</h1><h4>'+esc(chapterTitle)+
-                                '</h4>'+anchors+'<main><div id="article">'+
+                                '</h4>'+anchors+(catalogue?catalogue.extra:'')+'<main><div id="article">'+
                                 paragraphs+'</div><div class="video-player">'+
                                 hentaibrosPlayerConfig+pornBuzSelectedHls+players+
                                 nhPlayerServer+nhAjaxVideo+embeds+'</div><div id="reader">'+images+
@@ -1391,6 +1405,11 @@ object BrowserPageFetch {
                             }.getOrNull()
                             if(!stillSelected(v.url)){
                                 error.set("The publisher changed the selected item. Reopen its original page.")
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            if(exactAdaptivePage&&observedPage==RenderedCatalogueEvidence.TOO_LARGE){
+                                error.set("The rendered page exceeds the inspection budget. Choose a narrower listing or item.")
                                 latch.countDown()
                                 return@evaluateJavascript
                             }

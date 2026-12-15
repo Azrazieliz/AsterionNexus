@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusPhoneUploadTest {
+    @Test fun onlyAnExactCleanReleaseMayUseTheComicRouteAndLegacyBooksMustBeUnique(){
+        val comic="application/vnd.comicbook+zip"
+        val book="application/epub+zip"
+        fun allowed(kind:String,mime:String,category:String,bound:Long?,unique:Long=7,name:String?=null):Boolean{
+            val source=if(mime==comic)"Original.cbz" else "Original.epub"
+            return NexusCloudPublication.editionRoute(kind,mime,category,7,bound,unique,source,name?:source)
+        }
+        assertFalse(allowed("nexus-translation",comic,"phone-upload",7))
+        assertFalse(allowed("nexus-translation",comic,"comics",7))
+        assertFalse(allowed("nexus-comic-release",comic,"comics",7))
+        assertFalse(allowed("nexus-comic-release",comic,"phone-upload",null))
+        assertFalse(allowed("nexus-comic-release",comic,"phone-upload",8))
+        assertTrue(allowed("nexus-comic-release",comic,"phone-upload",7,name="Edited.cbz"))
+        assertFalse(allowed("nexus-comic-release",comic,"phone-upload",7,name="Anything.zip"))
+        assertFalse(allowed("nexus-translation",book,"phone-upload",null))
+        assertFalse(allowed("nexus-translation",book,"books",null,unique=-1))
+        assertFalse(allowed("nexus-translation",book,"books",null,name="Lookalike.epub"))
+        assertTrue(allowed("nexus-translation",book,"books",null))
+        assertTrue(allowed("nexus-translation",book,"phone-upload",7,name="Edited.epub"))
+    }
+
     private val browser="11111111-1111-1111-1111-111111111111"
     private val upload="22222222-2222-2222-2222-222222222222"
     private val sha="a".repeat(64)

@@ -373,4 +373,16 @@ class SourceIndexTest {
         assertFalse(page.blocked)
     }
 
+    @Test fun compactRenderedEvidenceDoesNotMergeSidebarOrDisabledControls(){
+        val here="https://example.org/catalog"
+        val view="""<aside><a class="next" href="?page=4">Next</a></aside>
+            <nav class="pagination"><a href="?page=9" class="next" disabled>Next</a></nav>
+            <main><button data-next-url="?after=a%2Bb">More</button></main>"""
+        val page=SourceIndexParser.catalogueContinuation(Jsoup.parse(view,here),here,here)
+        assertEquals("$here?after=a%2Bb",page.address)
+        assertFalse(page.blocked)
+        val marker=Jsoup.parse("""<span data-next-cursor="present"></span>""",here)
+        assertTrue(SourceIndexParser.catalogueContinuation(marker,here,here).blocked)
+    }
+
 }

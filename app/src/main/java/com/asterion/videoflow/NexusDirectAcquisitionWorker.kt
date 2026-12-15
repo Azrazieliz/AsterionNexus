@@ -226,7 +226,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry."
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
                 e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
-                e is com.azrael.galleryflow.AdaptiveInspectionLimit->"This selection exceeds the inspection budget. Choose a narrower item."
+                e is com.azrael.galleryflow.AdaptiveInspectionLimit||message.contains("inspection budget",true)||
+                    message.contains("inspection size limit",true)->"This selection exceeds the inspection budget. Choose a narrower item."
                 message.contains("redirected away from the selected item",true)->"The publisher opened another item. Check the original link."
                 e is com.asterion.nexus.GalleryDestinationDeferred->"Check TeraBox access and the saved destination, then retry."
                 http==401||http==403||e is com.azrael.galleryflow.InteractiveProviderRequiredException->

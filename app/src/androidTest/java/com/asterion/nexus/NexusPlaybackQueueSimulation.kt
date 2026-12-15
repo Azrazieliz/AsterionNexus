@@ -30,6 +30,7 @@ internal object NexusPlaybackQueueSimulation {
         check(next.single().locationId==first.locationId)
         check(registry.episodeSelectionPage("",-next.first().locationId,2).reversed().map{it.locationId}==page.map{it.locationId})
         check(registry.episodeSelectionPage("alias selected",0L,2).single().locationId==alternate.locationId)
+        check(registry.episodeSelectionPage("ＡＬＩＡＳ selected",0L,2).single().locationId==alternate.locationId)
         check(registry.episodeSelectionPage("%",0L,2).isEmpty())
         check(registry.episodeSelections(mapOf(first.sha256 to alternate.locationId))[first.sha256]?.locationId==alternate.locationId)
         check(registry.episodeSelections(mapOf(first.sha256 to second.locationId)).isEmpty())

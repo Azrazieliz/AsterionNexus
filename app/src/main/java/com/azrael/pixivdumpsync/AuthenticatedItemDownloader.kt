@@ -1,27 +1,12 @@
 package com.azrael.pixivdumpsync
 
 import android.app.Activity
-import android.app.AlertDialog
-import android.content.Intent
 import android.widget.Toast
-import com.asterion.videoflow.VideoDb
-import com.asterion.videoflow.VideoEngine
-import com.azrael.galleryflow.SiteLoginActivity
-import com.azrael.galleryflow.SiteSession
-import org.json.JSONObject
+import com.asterion.nexus.NexusCloudPublication
 import kotlin.concurrent.thread
 
 /** Shared authorized retrieval. Access checks never invent subscriber credentials. */
 object AuthenticatedItemDownloader {
-    private const val PREF="asterion_access_retry"
-    private const val PENDING="pending_item"
-    private fun preferences(a:android.content.Context)=a.getSharedPreferences(PREF,Activity.MODE_PRIVATE)
-    private fun clearPending(context:android.content.Context,url:String){
-        val prefs=preferences(context)
-        val pending=prefs.getString(PENDING,null)?:return
-        if(runCatching{JSONObject(pending).optString("url")==url}.getOrDefault(false))
-            prefs.edit().remove(PENDING).apply()
-    }
     /** A selected publisher watch page is NOT itself a direct video file.
      * The generic image/archive resolver previously looked for static <a
      * download> and emitted "No verified original" before VideoFlow was
@@ -32,6 +17,10 @@ object AuthenticatedItemDownloader {
         SelectedVideoRouter.isSelectedVideo(item.area,item.url,item.kind)
 
     fun download(a:Activity,item:IndexedItem){
+        if(!AppPower.enabled(a)){
+            Toast.makeText(a,"Resume Nexus before adding a download",Toast.LENGTH_SHORT).show()
+            return
+        }
         if(XXXClubTorrentSource.isDetail(item.url)){
             ResourceDownloads.openTorrentSource(a,item.url,"Videos")
             return
@@ -72,53 +61,91 @@ object AuthenticatedItemDownloader {
             return
         }
         if(usesVideoEngine(item)){
-            val wasNew=VideoDb(a).use{
-                it.addVideo(item.url,item.title,origin="user")
-            }
-            if(wasNew)VideoEngine.launch(a,false)
-            Toast.makeText(a,
-                if(wasNew)"Selected video queued for provider extraction"
-                else "Video already queued or saved",Toast.LENGTH_LONG).show()
+            SelectedVideoRouter.request(a,item.url,item.title,item.area)
             return
         }
         if(item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
                 BookEntryPolicy.series(item.url))){
-            val added=ChapterQueue(a).use{it.enqueue(item.url,item.title)}
-            if(added)ChapterArchives.start(a)
-            Toast.makeText(a,if(added)"Complete edition queued in reading order"
-                else "Already in Links & queue · progress retained",Toast.LENGTH_SHORT).show()
+            val app=a.applicationContext
+            val selected=NexusCloudPublication.acquisitionDestination(app,"comics")
+            val accepted=ModuleOriginalAgents.submitUser(app,item.area,item.url){
+                val result=runCatching{
+                    check(AppPower.enabled(app)&&NexusCloudPublication.acquisitionDestination(app,"comics")==selected)
+                    require(com.azrael.galleryflow.GalleryListing.retainable(item.url.trim()))
+                    val added=ChapterQueue(app).use{it.enqueue(item.url,item.title)}
+                    if(added)ChapterArchives.start(app)
+                    if(added)"Complete edition queued in reading order" else "Already in Links & queue · progress retained"
+                }
+                a.runOnUiThread{
+                    if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,
+                        result.getOrDefault("Could not confirm the edition. Check Downloads and the selected destination."),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+            if(!accepted)Toast.makeText(a,"Edition request busy or downloads paused",Toast.LENGTH_SHORT).show()
             return
         }
-        Toast.makeText(a,"Resolving accessible original…",Toast.LENGTH_SHORT).show()
+        resolve(a,item,null,null)
+    }
+
+    internal fun retry(a:Activity,request:PublisherAccessReview.Request,ticket:PublisherAccessReview.Ticket){
+        resolve(a,request.item,request.scope,ticket)
+    }
+
+    private fun resolve(a:Activity,item:IndexedItem,expectedScope:String?,retry:PublisherAccessReview.Ticket?){
         val app=a.applicationContext
-        val selectedScope=com.asterion.nexus.NexusCloudPublication.uploadScope(app)
+        val selectedScope=try{NexusCloudPublication.uploadScope(app)}catch(_:Exception){
+            Toast.makeText(a,"Check your TeraBox connection first.",Toast.LENGTH_LONG).show();return
+        }
+        if(expectedScope!=null&&expectedScope!=selectedScope){
+            Toast.makeText(a,"Reconnect the originally selected TeraBox account before retrying.",Toast.LENGTH_LONG).show()
+            return
+        }
+        val pending=retry?:PublisherAccessReview.capture(app,item,selectedScope)
+        val videoDestination=NexusCloudPublication.videoDestination(app)
+        Toast.makeText(a,"Resolving accessible original…",Toast.LENGTH_SHORT).show()
         val accepted=ModuleOriginalAgents.submitUser(app,item.area,item.url){
-            val found=runCatching{AuthorizedOriginalResolver.resolve(item.url,item.area,app)}
+            val found=runCatching{
+                check(AppPower.enabled(app))
+                AuthorizedOriginalResolver.resolve(item.url,item.area,app)
+            }
             // Ordinary file submission belongs to the accepted request, not
             // the Activity. Navigating away must not discard the resolved file.
             val file=found.getOrNull()
-            if(file!=null&&file.kind!="video"&&!file.filename.endsWith(".torrent",true)){
+            if(file!=null&&(file.kind=="video"||!file.filename.endsWith(".torrent",true))){
                 val outcome=runCatching{
                     val area=SelectedOriginalDestination.areaForName(file.filename,item.area)
                         ?:item.area.takeIf{it in ModuleOriginalAgents.MODULES}
                         ?:error("Original destination could not be verified")
                     check(AppPower.enabled(app)){"Downloads paused"}
+                    if(file.kind=="video"){
+                        check(NexusCloudPublication.videoDestination(app)==videoDestination){"Video destination changed"}
+                        val status=SelectedVideoRouter.enqueueOriginal(app,file.url,item.title)
+                        PublisherAccessReview.remove(app,pending)
+                        return@runCatching status
+                    }
                     val id=NexusDownloadStaging.enqueue(app,file.url,ModuleOriginalAgents.folder(area),
                         file.filename,file.referer,uploadScope=selectedScope)
-                    clearPending(app,item.url)
+                    PublisherAccessReview.remove(app,pending)
                     if(id!=null)"Acquisition queued for TeraBox" else "This original is already tracked"
                 }
                 a.runOnUiThread{
                     if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,
-                        outcome.getOrElse{"Acquisition could not be queued: "+it.message.orEmpty().take(120)},
+                        outcome.getOrElse{"Could not confirm this acquisition. Check Downloads and the TeraBox destination."},
                         Toast.LENGTH_LONG).show()
                 }
                 return@submitUser
             }
+            val failure=found.exceptionOrNull() as? OriginalAccessException
+            val accountRequired=(failure?.reason==OriginalAccessCause.SIGN_IN||failure?.reason==OriginalAccessCause.ENTITLEMENT)&&
+                SourceIndexParser.safe(item.source)&&SourceIndexParser.safe(item.url)
+            val ticket=if(accountRequired)runCatching{
+                PublisherAccessReview.save(app,PublisherAccessReview.Request(
+                    item,selectedScope,failure?.reason==OriginalAccessCause.ENTITLEMENT))
+            }.getOrNull() else null
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 found.onSuccess{file->
-                    clearPending(a,item.url)
                     val area=SelectedOriginalDestination.areaForName(file.filename,item.area)
                         ?:item.area.takeIf{it in ModuleOriginalAgents.MODULES}
                     if(area==null){
@@ -126,47 +153,18 @@ object AuthenticatedItemDownloader {
                         return@onSuccess
                     }
                     val folder=ModuleOriginalAgents.folder(area)
-                    if(file.kind=="video"){
-                        val wasNew=VideoDb(a).use{it.addVideo(file.url,item.title)}
-                        if(wasNew)VideoEngine.launch(a,false)
-                        Toast.makeText(a,if(wasNew)"Video queued" else
-                            "Already in downloads",Toast.LENGTH_SHORT).show()
-                    }else if(file.filename.endsWith(".torrent",true)){
-                        ResourceDownloads.route(a,file.url,folder)
-                    }else{
-                        ResourceDownloads.downloadFile(a,file.url,folder,
-                            file.filename,file.referer)
+                    if(!AppPower.enabled(app)||!PublisherAccessReview.foreground(a))return@onSuccess
+                    runCatching{ResourceDownloads.route(a,file.url,folder)}.onFailure{
+                        Toast.makeText(a,"Could not open this torrent selection.",Toast.LENGTH_LONG).show()
                     }
-                }.onFailure{error->
-                    val message=error.message.orEmpty()
-                    val failure=error as? OriginalAccessException
+                }.onFailure{
                     // A public gallery without a direct-file link is a
                     // parser gap, not proof the user needs an account.
                     // Only an explicit authentication response may prompt login.
-                    val requiresLogin=failure?.reason==OriginalAccessCause.SIGN_IN
-                    val restricted=failure?.reason==OriginalAccessCause.ENTITLEMENT
-                    if((requiresLogin || restricted) && SourceIndexParser.safe(item.source)){
-                        val data=JSONObject().apply{
-                            put("url",item.url);put("source",item.source)
-                            put("title",item.title);put("area",item.area)
-                            put("kind",item.kind);put("preview",item.preview)
-                        }
-                        preferences(a).edit().putString(PENDING,data.toString()).apply()
-                        AlertDialog.Builder(a).setTitle(if(restricted)
-                            "Access not granted by provider" else "Account session required")
-                            .setMessage(if(restricted)
-                                "The current account has no permission for this original. "+
-                                "Use an account with the appropriate subscription, "+
-                                "purchase or creator permission.\n\n"+message.take(180)
-                                else "Connect an authorized account and retry the "+
-                                    "original-file retrieval.\n\n"+message.take(180))
-                            .setPositiveButton("CONNECT ACCOUNT"){_,_->
-                                a.startActivity(Intent(a,SiteLoginActivity::class.java)
-                                    .putExtra(SiteLoginActivity.EXTRA_URL,item.source))
-                            }
-                            .setNegativeButton("Close"){_,_->
-                                preferences(a).edit().remove(PENDING).apply()
-                            }.show()
+                    if(accountRequired){
+                        if(ticket!=null&&a.hasWindowFocus())PublisherAccessReview.open(a,ticket)
+                        else Toast.makeText(a,if(ticket==null)"Could not retain the publisher sign-in request. Select the item again."
+                            else "Sign-in needed · Downloads → Options → Publisher sign-ins",Toast.LENGTH_LONG).show()
                     }else{
                         val summary=when(failure?.reason){
                             OriginalAccessCause.RATE_LIMIT->
@@ -177,7 +175,7 @@ object AuthenticatedItemDownloader {
                                 "Original no longer exists on the provider."
                             OriginalAccessCause.NO_ORIGINAL->
                                 "No verified original found on this page; provider adapter needs a gallery/original parser."
-                            else->"Original unavailable: "+message.take(180)
+                            else->"Original unavailable. Check your connection and try again."
                         }
                         Toast.makeText(a,summary,Toast.LENGTH_LONG).show()
                     }
@@ -188,21 +186,5 @@ object AuthenticatedItemDownloader {
             "Original already being retrieved or this module is unavailable",
             Toast.LENGTH_SHORT).show()
     }
-    fun resumeIfConnected(a:Activity){
-        val saved=preferences(a).getString(PENDING,null)?:return
-        val item=runCatching{
-            val v=JSONObject(saved)
-            IndexedItem(v.getString("url"),v.getString("title"),
-                v.optString("preview").takeIf{it.isNotBlank()},
-                v.getString("source"),v.getString("area"),v.optString("kind"),
-                System.currentTimeMillis(),false)
-        }.getOrElse{
-            preferences(a).edit().remove(PENDING).apply();return
-        }
-        if(!SiteSession.bound(a,item.source))return
-        AlertDialog.Builder(a).setTitle("Account connected")
-            .setMessage("Retry original-file retrieval for "+item.title+"?")
-            .setPositiveButton("RETRY"){_,_->download(a,item)}
-            .setNegativeButton("Later",null).show()
-    }
+    fun resumeIfConnected(a:Activity)=PublisherAccessReview.resume(a)
 }

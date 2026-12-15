@@ -141,6 +141,8 @@ class NexusTranslationQueue(context:Context){
             }
         }
         internal fun language(text:String):String?=scriptEvidence(text).language
+        private fun derived(item:NexusRegistry.Item)=
+            item.sourceKind=="nexus-translation" || item.sourceKind=="nexus-comic-release"
         internal fun supportsEdition(mime:String):Boolean=
             mime in setOf("text/plain","application/epub+zip",NexusDocxEdition.MIME)||
                 NexusComicEdition.supports(mime)||NexusRasterEdition.supports(mime)
@@ -158,7 +160,7 @@ class NexusTranslationQueue(context:Context){
     fun enqueue(sha:String,mime:String,sample:String,declaredLanguages:String,location:Long){
         if(!hasCjk(sample))return
         val source=registry.findLocation(location,sha)?:return
-        if(source.sourceKind=="nexus-translation" || source.mime!=mime)return
+        if(derived(source) || source.mime!=mime || registry.hasTranslationSource(sha))return
         val raw=org.json.JSONArray(declaredLanguages)
         val scripts=scriptEvidence(sample)
         val evidence=NexusEpubLanguage.choose(raw,scripts.language,scripts.mixed)
@@ -274,7 +276,7 @@ class NexusTranslationQueue(context:Context){
     fun confirmLanguage(sha:String,language:String,location:Long){
         require(language in setOf("ja","ko","zh")){"Unsupported source language"}
         val item=registry.findLocation(location,sha)?:throw IOException("Verified original unavailable")
-        require(item.sourceKind!="nexus-translation"&&NexusBookIndex.supported(item.mime)){"Choose an original book"}
+        require(!derived(item)&&NexusBookIndex.supported(item.mime)&&!registry.hasTranslationSource(sha)){"Choose an original book"}
         val helper=DB(app)
         try{
             val db=helper.writableDatabase
@@ -316,7 +318,7 @@ class NexusTranslationQueue(context:Context){
     }
     fun retry(sha:String,location:Long){
         val item=checkNotNull(registry.findLocation(location,sha)){"Restore the selected original first."}
-        check(item.sourceKind!="nexus-translation" && supportsEdition(item.mime)){"Choose a supported original book."}
+        check(!derived(item) && supportsEdition(item.mime) && !registry.hasTranslationSource(sha)){"Choose a supported original book."}
         DB(app).use{h->
             val row=ContentValues().apply{
                 put("source_location",location);put("state","queued");putNull("error")
@@ -936,7 +938,7 @@ class NexusTranslationQueue(context:Context){
         // output buffer or OCR tile. No transaction spans model execution.
         val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
         val item=if(job.location>0)registry.findLocation(job.location,job.sha) else registry.find(job.sha)
-        if(item==null || item.mime!=job.mime || item.sourceKind=="nexus-translation"){
+        if(item==null || item.mime!=job.mime || derived(item) || registry.hasTranslationSource(job.sha)){
             update(job,"failed","Restore the original Library copy selected for this translation.")
             return hasPending()
         }
@@ -1051,10 +1053,9 @@ class NexusTranslationQueue(context:Context){
                 // even if Android stops delivery. A newer owner token wins.
                 if(!update(job,"draft_verified",seal.review(comic!=null),model=revision,output=edition.sha256,
                     pair=Locations(source.locationId,edition.locationId)))return hasPending()
-                // Publish the independent, visibly labelled draft through the
-                // established verified cloud ledger. This is not a quality
-                // acceptance claim and never overwrites the original edition.
-                NexusCloudPublication.enqueueIfConnected(app,edition)
+                // A verified draft is for local review. Accepted prose may
+                // use the existing automatic grant; lettering review files
+                // also contain private evidence and never leave this path.
                 work.deleteRecursively()
             }else if(update(job,"queued"))slice.retain(current,cursorState(job.sha))
         }catch(e:NexusProseWording.Waiting){

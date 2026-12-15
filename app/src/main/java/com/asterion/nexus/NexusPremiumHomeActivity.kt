@@ -542,7 +542,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Scheduling is independent of browsing and never waits on the catalogue.
         NexusLibraryInventoryJob.ensureMaintenance(applicationContext)
         previewEnabled=true
-        com.azrael.pixivdumpsync.AuthenticatedItemDownloader.resumeIfConnected(this)
+        if(!directDialog)com.azrael.pixivdumpsync.AuthenticatedItemDownloader.resumeIfConnected(this)
         if(activeSection=="Library:DeviceFolders"&&records.isNotEmpty())loadPage(reset=true,preserveWindow=true)
     }
 
@@ -560,7 +560,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onPause(){homeHandoff.cancel();retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
+    override fun onPause(){
+        com.azrael.pixivdumpsync.PublisherAccessReview.pause(this)
+        homeHandoff.cancel();retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false
+        previewEnabled=false;super.onPause()
+    }
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
@@ -1071,6 +1075,10 @@ private fun NexusHome(
                                 }
                                 "Downloading"->{
                                     DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
+                                    if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
+                                        DropdownMenuItem(text={Text("Publisher sign-ins")},onClick={done{
+                                            com.azrael.pixivdumpsync.PublisherAccessReview.open(activity)
+                                        }})
                                     if(acquisitionModule==null&&section=="Modules")
                                         DropdownMenuItem(text={Text("Manage registered websites")},onClick={done{
                                             onRoute("Indexed sources")

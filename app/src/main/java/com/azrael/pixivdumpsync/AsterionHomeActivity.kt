@@ -397,6 +397,10 @@ class AsterionHomeActivity:Activity(){
             AuthenticatedItemDownloader.resumeIfConnected(this)
         }
     }
+    override fun onPause(){
+        PublisherAccessReview.pause(this)
+        super.onPause()
+    }
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
         if(intent?.getBooleanExtra("nexus_module_context",false)==true&&history.isEmpty())finish()

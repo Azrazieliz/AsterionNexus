@@ -124,7 +124,7 @@ internal object NexusPhoneUploadActions {
 
     fun offerEdition(a:Activity,uri:Uri){
         task(a,"Upload to TeraBox","Checking the finished edition…",
-            "Reopen the completed local MP4 or the accepted English book. Drafts cannot be uploaded here.",{_,_->
+            "Reopen the completed MP4, accepted English book or clean comic release. Drafts cannot be uploaded here.",{_,_->
             NexusPhoneUpload.edition(a.applicationContext,uri)
         }){item->chooseName(a,item)}
     }
@@ -202,6 +202,8 @@ internal object NexusPhoneUploadActions {
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
             if(files.any{it.edition&&it.mime in setOf("application/epub+zip",NexusDocxEdition.MIME)})
                 append("Sends the whole document, including embedded resources, comments and metadata. ")
+            if(files.any{it.edition&&it.mime=="application/vnd.comicbook+zip"})
+                append("Sends the clean CBZ release, not the lettering draft or its private review records. ")
             append("Only these files may be sent and retried in the background. Automatic saving settings stay unchanged. ")
             append("No overwrites. Saved means the remote bytes were verified.")
         }
@@ -219,6 +221,7 @@ internal object NexusPhoneUploadActions {
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
         row.state=="CANCELLED"->"Previously cancelled · not restarted. Choose a new remote name or folder to send a separate copy."
         row.state=="PAUSED"->"Paused · resume in Upload history"
+        row.error==NduCloudQueue.EDITION_HOLD->"Held · check this edition in Translation before retrying"
         row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
         row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"
         row.state=="PENDING"->"In upload queue"

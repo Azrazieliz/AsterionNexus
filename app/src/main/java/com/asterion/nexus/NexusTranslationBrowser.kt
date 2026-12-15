@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.azrael.pixivdumpsync.NocturneDesign as Design
+import com.openlocal.office.core.FgFilenameSearch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -72,14 +73,13 @@ internal object NexusTranslationBrowser {
         val keys=batch.joinToString(" OR "){
             if(it.second>0)"(sha256=? AND id=?)" else "sha256=?"
         }
-        val args=buildList<String>{
-            batch.forEach{add(it.first);if(it.second>0)add(it.second.toString())}
-            add(query)
-        }
+        val args=ArrayList<String>()
+        batch.forEach{args.add(it.first);if(it.second>0)args.add(it.second.toString())}
+        val match=FgFilenameSearch.Field.REGISTERED.match(query,args)
         val titles=mutableMapOf<String,Pair<Long,String>>()
-        db.rawQuery("""SELECT sha256,id,display_name FROM locations
-            WHERE id IN (SELECT MIN(id) FROM locations WHERE ($keys)
-            AND instr(lower(display_name),lower(?))>0 GROUP BY sha256)""",
+        db.rawQuery("""SELECT l.sha256,l.id,l.display_name FROM locations l
+            WHERE l.id IN (SELECT MIN(id) FROM locations WHERE ($keys) GROUP BY sha256)
+            AND $match""",
             args.toTypedArray()).use{c->while(c.moveToNext())
                 titles[c.getString(0)]=c.getLong(1) to c.getString(2)
         }

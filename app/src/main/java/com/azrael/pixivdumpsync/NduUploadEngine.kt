@@ -188,6 +188,7 @@ object NduUploadEngine {
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
                     var job=queue.nextBatchScoped(account.scope,1,nexusOnly,oneOff).firstOrNull()?:continue
                     advanced=true;attempted++
+                    var edition:com.asterion.nexus.NexusCloudPublication.EditionLease?=null
                     val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
                     fun sourceAllowed():Boolean{
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
@@ -200,8 +201,12 @@ object NduUploadEngine {
                             else->true
                         }
                     }
-                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job,oneOff)||!sourceAllowed()
+                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job,oneOff)||
+                        edition?.current()==false||!sourceAllowed()
                     try{
+                        if(!queue.isRunnable(job,oneOff))continue
+                        edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account)
+                        if(edition?.current(true)==false)continue
                         if(oneOff>0L)check(job.category=="phone-upload")
                         if(job.category=="phone-upload"){
                             check(job.destinationFolderId!=null&&job.destination!=null)
@@ -260,7 +265,7 @@ object NduUploadEngine {
                             // Retain a late verified receipt even if the source,
                             // account or worker authorization was withdrawn.
                             // Do not acknowledge completion in that case.
-                            val allowed=!stopped()
+                            val allowed=!stopped()&&edition?.current(true)!=false
                             accepted=if(retained!=null)queue.reverified(job,retained,proof,allowed) else queue.completed(job,proof,allowed)
                             if(accepted){
                                 observePublication(context,account.browserScope,proof)
@@ -271,7 +276,7 @@ object NduUploadEngine {
                             context,uri,account,retained,::stopped,::record,oneOff,::observe)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
-                            oneOff,job.category=="phone-upload",::observe)
+                            oneOff,job.category=="phone-upload",::observe,edition)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,::bind,::record)
                         if(!accepted)continue
@@ -293,6 +298,8 @@ object NduUploadEngine {
                         queue.failed(job,reason,throttle?:0L)
                         if(throttle!=null||!clients.containsKey(account.scope)||NexusPublicationIssue.needsReconnect(reason))
                             failedAccounts[account.scope]=throttle?:System.currentTimeMillis()+120_000L
+                    }finally{
+                        if(edition?.denied==true)queue.holdEdition(job)
                     }
                 }
                 if(!advanced)break

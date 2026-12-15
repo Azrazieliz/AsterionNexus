@@ -215,6 +215,7 @@ object NexusCloudPublication {
                 if(current==null||current.originKey!=route.originKey||current.destination!=route.destination||
                     current.accountScope!=scope||current.category!=category)return@withArtworkIntakeLock
             }else if(current!=null||targetUploadScope(context,item)!=scope)return@withArtworkIntakeLock
+            if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock
             if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock
             if(category=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{
                     it.publicationAllowed(key,scope)})return@withArtworkIntakeLock
@@ -238,7 +239,13 @@ object NexusCloudPublication {
                 else -> queue.hasAnyPublication(key)
             }
             if(!active())return@withArtworkIntakeLock
-            if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination)
+            if(item.sourceKind=="nexus-comic-release")return@withArtworkIntakeLock
+            val book=item.takeIf{it.sourceKind=="nexus-translation"}
+            if(book!=null){
+                if(targetUploadScope(context,book)!=scope)return@withArtworkIntakeLock
+                queue.approvedBook(scope,key,book.displayName,book.locationId,registry.publicationEdition(book.sha256)==book.locationId)
+            }
+            if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination,editionLocation=book?.locationId)
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
         }
@@ -552,7 +559,7 @@ object NexusCloudPublication {
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
-        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,"nexus-extraction-folder","device-direct","torrent-local",
+        if(item.sourceKind in setOf(NexusPhoneUpload.KIND,"nexus-comic-release","nexus-extraction-folder","device-direct","torrent-local",
                 "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
@@ -562,16 +569,17 @@ object NexusCloudPublication {
             if(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")return null
             return uploadScope(context)
         }
+        if(!NduSettings.enabled(context)||!isProse(item.mime))return null
         val registry=NexusRegistry(context)
         if(!registry.hasTranslationSource(item.sha256))return null
         val sourceAccounts=registry.translationSourceAccounts(item.sha256)
         if(sourceAccounts.size>1)return null // Do not guess which source account owns the edition.
-        if(sourceAccounts.size==1){
+        val target=if(sourceAccounts.size==1){
             val account=NduSettings.uploadAccount(context,sourceAccounts.single())?:return null
-            return account.scope.takeIf{NduSettings.stillAuthorized(context,account)}
-        }
-        // Device-only sources follow the owner's already selected publication account.
-        return uploadScope(context)
+            account.scope.takeIf{NduSettings.stillAuthorized(context,account)}
+        }else uploadScope(context)
+        val browser=NduSettings.browserForReceipt(context,target?:return null)?:return null
+        return target.takeIf{acceptedFor(context,item,browser)}
     }
 
     private fun independentEdition(item:NexusRegistry.Item)=item.sourceKind in setOf(
@@ -579,26 +587,36 @@ object NexusCloudPublication {
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit","pdf-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
         // This intake must never follow an automatic category mapping.
-        if(item.sourceKind==NexusPhoneUpload.KIND)return@withArtworkIntakeLock false
+        if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release")return@withArtworkIntakeLock false
         if(item.sourceKind=="nexus-extraction-folder"||
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
+        if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock false
         if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock false
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
             NduCloudQueue(context).use{queue->
+                val book=item.takeIf{it.sourceKind=="nexus-translation"}
+                val approved=if(book==null)null else (targetUploadScope(context,book)?:return@withArtworkIntakeLock false)
                 // A recovered derivative is not a new account selection.
                 // Keep its exact content/category/name obligations, including
                 // paused or temporarily disconnected destinations.
-                if(route==null&&independentEdition(item)&&
-                    queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()){
+                val prior=if(route==null&&independentEdition(item))
+                    queue.publicationScopes(uri.toString(),category(item),item.displayName) else emptyList()
+                if(prior.isNotEmpty()){
+                    if(book!=null){
+                        if(approved==null||approved !in prior)return@withArtworkIntakeLock false
+                        queue.approvedBook(approved,uri.toString(),book.displayName,book.locationId,
+                            registry.publicationEdition(book.sha256)==book.locationId)
+                    }
                     NduCloudScheduler.requestImmediate(context)
                     return@withArtworkIntakeLock true
                 }
-                val scope=route?.accountScope?:targetUploadScope(context,item)?:return@withArtworkIntakeLock false
-                queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)
+                val scope=route?.accountScope?:approved?:targetUploadScope(context,item)?:return@withArtworkIntakeLock false
+                if(approved!=null&&approved!=scope)return@withArtworkIntakeLock false
+                queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination,editionLocation=book?.locationId)
             }
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
@@ -610,6 +628,7 @@ object NexusCloudPublication {
         }.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
+        if(item.sourceKind=="nexus-comic-release")return "Local comic release · direct transfers are in Upload history"
         if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · manual transfers are in Upload history"
         if(item.sourceKind=="nexus-extraction-folder")return "Archive member · review exact destination receipts in Activity"
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
@@ -617,6 +636,9 @@ object NexusCloudPublication {
         return runCatching{
             NduCloudQueue(context).use{
                 val assigned=if(route==null&&independentEdition(item))it.publicationScopes(uri,category(item),item.displayName)else emptyList()
+                if(assigned.isEmpty()&&item.sourceKind=="nexus-translation"&&
+                    (!isProse(item.mime)||!NexusMediaEditionUpload.allowedForPublication(context,item)))
+                    return@use "Local review copy · direct releases are available from Translation"
                 if(assigned.size>1){
                     val verified=assigned.count{scope->publicationProven(
                         it.receiptForPublication(uri,scope,category(item),item.displayName),item.sha256,item.length)}
@@ -637,6 +659,66 @@ object NexusCloudPublication {
             }
         }.getOrDefault("TeraBox publication status unavailable")
     }
+    private fun isProse(mime:String)=mime in setOf("text/plain","application/epub+zip",NexusDocxEdition.MIME)
+    private fun acceptedFor(context:Context,item:NexusRegistry.Item,browser:String):Boolean{
+        if(!NexusMediaEditionUpload.allowedForPublication(context,item))return false
+        return runCatching{NexusMediaEditionUpload.requireDestination(context,item,browser)}.isSuccess
+    }
+
+    /** A Library SHA may have unrelated aliases. Neither a filename nor
+     * a direct-upload grant over some other location can release a draft. */
+    internal fun editionRoute(kind:String,mime:String,category:String,location:Long,bound:Long?,
+                              unique:Long,sourceName:String,remoteName:String):Boolean{
+        if(location<=0L||bound!=null&&bound!=location)return false
+        return when(kind){
+            "nexus-comic-release"->category==NexusPhoneUpload.CATEGORY&&bound==location&&
+                mime=="application/vnd.comicbook+zip"&&remoteName.endsWith(".cbz",true)
+            "nexus-translation"->isProse(mime)&&when(category){
+                "books"->sourceName==remoteName&&(bound==location||unique==location)
+                NexusPhoneUpload.CATEGORY->bound==location
+                else->false
+            }
+            else->false
+        }
+    }
+
+    /** Refresh before every provider mutation and receipt. During long
+     * hash/read loops, use a short check interval, not a DB reopen for
+     * every 128 KiB. Once withdrawn the current lease cannot revive. */
+    internal class EditionLease(val job:NduCloudQueue.Job,private val authorize:()->Boolean){
+        private var nextCheck=0L
+        var denied=false
+            private set
+        fun current(fresh:Boolean=false):Boolean{
+            if(denied)return false
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(fresh||now>=nextCheck){
+                denied=!runCatching(authorize).getOrDefault(false)
+                nextCheck=now+750L
+            }
+            return !denied
+        }
+    }
+
+    internal fun editionLease(context:Context,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):EditionLease?{
+        val uri=Uri.parse(job.uri)
+        if(uri.authority!=context.packageName+".library"){
+            require(job.editionLocation==null)
+            return null
+        }
+        val registry=NexusRegistry(context)
+        val sha=checkNotNull(uri.lastPathSegment)
+        val id=job.editionLocation?:registry.publicationEdition(sha)
+        if(id==0L&&job.editionLocation==null)return null
+        return EditionLease(job){
+            val selected=registry.findLocation(id,sha)
+            selected!=null&&uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
+                editionRoute(selected.sourceKind,selected.mime,job.category,selected.locationId,job.editionLocation,
+                    if(job.editionLocation==null)registry.publicationEdition(sha) else id,selected.displayName,job.name)&&
+                acceptedFor(context,selected,account.browserScope)
+        }
+    }
+
     /** Stage in a content-identified remote folder and use the accepted
      * Rounder fail-on-conflict move. A collision never overwrites an original.
      */
@@ -661,13 +743,13 @@ object NexusCloudPublication {
                 account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
                 destinationFolderId:Long?,bind:()->Long?,record:(NduRemoteReceipt)->Unit,
                 oneOff:Long=0L,phoneSource:Boolean=false,
-                observe:(TransferPhase,Long,Long)->Unit={_,_,_->}):NduRemoteReceipt{
+                observe:(TransferPhase,Long,Long)->Unit={_,_,_->},edition:EditionLease?=null):NduRemoteReceipt{
         require(oneOff==0L||phoneSource&&destinationFolderId!=null)
         fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
             val id=bind()
             check(destinationFolderId==null||id==destinationFolderId){"Reserved folder changed"}
-            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe).also(record)
+            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource,observe,edition).also(record)
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
@@ -675,11 +757,17 @@ object NexusCloudPublication {
     }
     private fun publishRegisteredLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,
-                destinationFolderId:Long?,phoneSource:Boolean,observe:(TransferPhase,Long,Long)->Unit):NduRemoteReceipt{
+                destinationFolderId:Long?,phoneSource:Boolean,observe:(TransferPhase,Long,Long)->Unit,edition:EditionLease?):NduRemoteReceipt{
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
         val item=NexusRegistry(context).find(sha)?:throw IllegalArgumentException("Original unavailable")
         val registry=NexusRegistry(context)
+        fun requireEdition(){
+            if(edition==null)check(registry.publicationEdition(sha)==0L){"Translation review required"}
+            else check(edition.job.uri==uri.toString()&&edition.job.accountScope==account.scope&&
+                edition.job.name==name&&edition.current(true)){"Edition approval changed"}
+        }
+        requireEdition()
         val local=registry.localPresent(item)
         // A Library URI can ordinarily resolve an evicted original in the
         // cloud. Direct uploads authorize the local bytes only, including
@@ -712,6 +800,7 @@ object NexusCloudPublication {
                 check(expected>0&&cloud.directoryIdentity(account.browserScope,folder)==expected){"Reserved TeraBox folder was replaced or moved"}
             }
             check(!stop()){"Publication authorization changed"}
+            requireEdition()
         }
         folderCheck()
         val safeName=NduTeraboxClient.safeFileName(name)

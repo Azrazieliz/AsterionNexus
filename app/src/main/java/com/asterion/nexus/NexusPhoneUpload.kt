@@ -144,6 +144,10 @@ internal object NexusPhoneUpload {
         val selected=NexusMediaEditionUpload.resolve(c,uri)
         return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId,true)
     }
+    private fun requireEditionRoute(registry:NexusRegistry,item:Original){
+        if(!item.edition&&registry.publicationEdition(item.sha)!=0L)
+            throw Refused("Open this edition in Translation. Send an accepted English book or its clean comic release, not a draft.")
+    }
 
     /** In-place sharing never registers another local location or changes
      * a prior edition's publication/retention status. Reopen this exact
@@ -166,9 +170,11 @@ internal object NexusPhoneUpload {
     fun review(c:Context,folder:Folder,originals:List<Original>):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
         if(firstNameToEdit(originals.map{it.name})!=-1)throw Refused("Choose a distinct valid TeraBox filename for each document.")
+        val registry=NexusRegistry(c)
         var total=0L
         for(item in originals){
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
+            requireEditionRoute(registry,item)
             if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder)
             if(runCatching{
                 NexusCloudOperations.target(folder.path,item.name)
@@ -235,6 +241,7 @@ internal object NexusPhoneUpload {
         try{
             return NexusCloudPublication.withArtworkIntakeLock(c){
                 checkGrant()
+                requireEditionRoute(registry,item)
                 // A fresh picker selection must never silently restart an
                 // interrupted grant, restage an already saved copy or turn a
                 // cancelled request into a new one under the same name.
@@ -257,12 +264,18 @@ internal object NexusPhoneUpload {
                     })
                     checkGrant()
                     selectedLocal(c,item,folder)
+                    val editionLocation=selected.locationId.takeIf{item.edition&&
+                        selected.sourceKind in setOf("nexus-translation","nexus-comic-release")}
                     val uri=NexusLibraryProvider.uriFor(c,item.sha)
                     return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
                         queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)
                         checkGrant()
                         runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
-                        queue.enqueueScoped(CATEGORY,item.name,uri,owner.scope,folder.path,folder.id)
+                        try{queue.enqueueScoped(CATEGORY,item.name,uri,owner.scope,folder.path,folder.id,editionLocation)}
+                        catch(e:IllegalStateException){
+                            if(old!=null)throw Refused("An earlier edition uses this upload name. Choose a new remote name.")
+                            throw e
+                        }
                         checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id))
                     }
                 }

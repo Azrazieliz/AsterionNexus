@@ -9,6 +9,7 @@ import java.util.zip.ZipOutputStream
 /** Checks selection of a late review receipt without loading every page object. */
 object NexusComicArchiveReportFixture {
     fun verify(context:Context){
+        release(context)
         val zip=File.createTempFile("comic-proof-", ".zip",context.cacheDir)
         val hash="1".repeat(64)
         try{
@@ -36,5 +37,62 @@ object NexusComicArchiveReportFixture {
             write(true)
             ZipFile(zip).use{file->check(runCatching{NexusComicArchiveReport.read(file,{false})}.isFailure)}
         }finally{zip.delete()}
+    }
+
+    /** Exercise the real projector without a provider, global Registry,
+     * owner decisions or a model. Hidden fields must not cross the cut. */
+    private fun release(context:Context){
+        val raw=File.createTempFile("comic-review-", ".cbz",context.cacheDir)
+        val clean=File.createTempFile("comic-release-", ".cbz",context.cacheDir)
+        try{
+            val text="PRIVATE_DRAFT_DIALOGUE"
+            val bitmap=android.graphics.Bitmap.createBitmap(1,1,android.graphics.Bitmap.Config.ARGB_8888)
+            val image=java.io.ByteArrayOutputStream().use{out->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out));out.toByteArray()
+            }
+            bitmap.recycle()
+            val sha=NexusTranslationCheckpoint.sha(image.inputStream()){false}
+            val secret="""{"original":"$text"}""".toByteArray()
+            val receipt=NexusTranslationCheckpoint.sha(secret.inputStream()){false}
+            val source="2".repeat(64)
+            val expected=NexusComicArchiveReport.Summary(source,"rev",1,1,0)
+            val sequence=NexusComicAcceptance.Sequence().apply{add(0,receipt)}.finish()
+            fun draft(hash:String){
+                ZipOutputStream(raw.outputStream()).use{zip->
+                    zip.setComment(text)
+                    zip.putNextEntry(ZipEntry("00001.png").apply{
+                        method=ZipEntry.STORED;size=image.size.toLong();compressedSize=size
+                        crc=java.util.zip.CRC32().apply{update(image)}.value;comment=text
+                    })
+                    zip.write(image);zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("nexus-review/pages/00001.json"))
+                    zip.write(secret);zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("nexus-review.json"))
+                    zip.write("""{"status":"visual_review_required","source":"$source","revision":"rev",
+                      "receipt_format":2,"page_count":1,"pages":[{"page":0,"width":1,"height":1,
+                      "page_sha256":"$hash","receipt_sha256":"$receipt"}],"unresolved":0,"replaced_bubbles":1}""".toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            draft(sha)
+            ZipFile(raw).use{input->
+                val proof=clean.outputStream().use{NexusComicRelease.project(input,expected,sequence,it){false}}
+                check(proof.bytes==clean.length() && proof.sha==NexusTranslationCheckpoint.sha(clean.inputStream()){false})
+                check(NexusComicRelease.project(input,expected,sequence,null){false}==proof)
+                check(text !in String(clean.readBytes(),Charsets.ISO_8859_1))
+                ZipFile(clean).use{out->
+                    NexusComicRelease.readback(input,out,expected){false}
+                    check(out.getEntry("nexus-review.json")==null && out.getEntry("nexus-review/pages/00001.json")==null)
+                    out.getInputStream(out.getEntry("00001.png")).use{check(it.readBytes().contentEquals(image))}
+                }
+                check(runCatching{NexusComicRelease.project(input,expected,source,null){false}}.isFailure)
+                check(runCatching{NexusComicRelease.project(input,expected.copy(unresolved=1),sequence,null){false}}.isFailure)
+                check(runCatching{NexusComicRelease.project(input,expected,sequence,null){true}}.isFailure)
+            }
+            draft("0".repeat(64))
+            ZipFile(raw).use{input->
+                check(runCatching{NexusComicRelease.project(input,expected,sequence,null){false}}.isFailure)
+            }
+        }finally{raw.delete();clean.delete()}
     }
 }

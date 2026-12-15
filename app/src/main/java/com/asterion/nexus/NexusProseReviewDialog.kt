@@ -450,7 +450,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                 confirm("Apply saved wording?", "Create a separate English draft with all saved corrections. Review that draft before accepting it.", "Queue") { decide(Action.REBUILD) }
             } }
             if (page.canAccept) button("Accept reviewed wording…") { unchanged {
-                confirm("Accept this wording?", "Recheck both full files, including any cloud copies in use. This approves the English passages of this edition only, not layout or OCR quality.", "Verify and accept") { decide(Action.ACCEPT) }
+                confirm("Accept this wording?", "Recheck both full files, including any cloud copies in use. Approval covers the English passages only, not layout or OCR. If automatic TeraBox saving is enabled, the entire accepted file can be saved there. EPUB and DOCX can include images, comments and document metadata.", "Verify and accept") { decide(Action.ACCEPT) }
             } }
         } else if (page.accepted && page.current) {
             button("Reopen wording review") { decide(Action.REOPEN) }

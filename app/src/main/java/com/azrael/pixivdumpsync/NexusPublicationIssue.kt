@@ -37,6 +37,7 @@ internal object NexusPublicationIssue {
      * exception text containing a document URI, private path or signed URL.
      * Only the known account failures use the resettable renewal marker. */
     fun storable(reason:String):String{
+        if(reason==NduCloudQueue.EDITION_HOLD)return reason
         if(reason==SOURCE)return SOURCE
         if(reason.startsWith("Download destination:"))return MAPPING
         if(reason==RENEW||reason.startsWith("NDUS is expired or the account is not signed in on ")||
@@ -69,6 +70,7 @@ internal object NexusPublicationIssue {
             RENEW,AUTH_HINT->"Reconnect the original TeraBox account, then retry this request."
             MAPPING->"Choose an existing TeraBox folder for this category."
             SOURCE->"This source is paused or no longer authorized."
+            NduCloudQueue.EDITION_HOLD->"Check this edition's approval in Translation. Raw drafts stay local."
             else->rejection.find(safe.lowercase(Locale.ROOT))?.let{
                 "TeraBox rejected this operation (code "+it.groupValues[1]+"). Check access before retrying."
             }?:safe

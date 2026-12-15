@@ -44,17 +44,7 @@ internal object NexusMediaEditionUpload {
         check(item.displayName.endsWith(ext,true))
         val edition=NexusTranslationQueue.DB(context).use{helper->
             val db=helper.readableDatabase
-            db.rawQuery("""SELECT e.source_sha,e.revision,e.policy,e.language,t.source_location,e.run,e.mime
-                FROM translation_locations t JOIN jobs j ON j.sha=t.source_sha
-                    AND j.output=t.draft AND j.model=t.revision AND j.source_location=t.source_location
-                JOIN prose_editions e ON e.source_sha=t.source_sha AND e.revision=t.revision
-                    AND e.draft=t.draft AND e.language=j.language AND e.mime=j.mime
-                WHERE t.draft=? AND t.draft_location=? AND j.language IN ('ja','ko')
-                    AND j.run_token IS NULL AND e.passages>0 AND e.parts=j.total
-                    AND (${NexusTranslationQueue.REVIEW_DECISION})='wording'
-                    AND (SELECT d.address='' AND d.decision='accepted' FROM prose_decisions d
-                         WHERE d.run=e.run AND d.draft=e.draft ORDER BY d.id DESC LIMIT 1)
-                LIMIT 2""",arrayOf(item.sha256,item.locationId.toString())).use{row->
+            db.rawQuery(ACCEPTED_WORDING,arrayOf(item.sha256,item.locationId.toString())).use{row->
                 check(row.moveToFirst()){"Review and accept this exact edition first."}
                 val source=row.getString(0)
                 val revision=row.getString(1)
@@ -74,15 +64,35 @@ internal object NexusMediaEditionUpload {
             edition.source+":"+edition.revision+":draft-v2")?.locationId==item.locationId)
     }
 
+    internal val ACCEPTED_WORDING="""SELECT e.source_sha,e.revision,e.policy,e.language,t.source_location,e.run,e.mime
+                FROM translation_locations t JOIN jobs j ON j.sha=t.source_sha
+                    AND j.output=t.draft AND j.model=t.revision AND j.source_location=t.source_location
+                JOIN prose_editions e ON e.source_sha=t.source_sha AND e.revision=t.revision
+                    AND e.draft=t.draft AND e.language=j.language AND e.mime=j.mime
+                WHERE t.draft=? AND t.draft_location=? AND j.language IN ('ja','ko')
+                    AND j.run_token IS NULL AND e.passages>0 AND e.parts=j.total
+                    AND (${NexusTranslationQueue.REVIEW_DECISION})='wording'
+                    AND (SELECT d.address='' AND d.decision='accepted' FROM prose_decisions d
+                         WHERE d.run=e.run AND d.draft=e.draft ORDER BY d.id DESC LIMIT 1)
+                LIMIT 2"""
+
     private data class Book(val source:String,val revision:String,val policy:String,val location:Long,val mime:String)
 
     /** Visibility is not approval. Re-open on the command and again in
      * the reviewed upload flow, never relying on this display-time result. */
     fun available(context:Context,item:NexusRegistry.Item):Boolean=try{
         val current=resolve(context,NexusLibraryProvider.uriForItem(context,item))
-        current.displayName==item.displayName && current.length==item.length &&
+        current.locationId==item.locationId && current.sha256==item.sha256 &&
+            current.displayName==item.displayName && current.length==item.length &&
             current.mime==item.mime && current.accountKey==item.accountKey && current.sourceKind==item.sourceKind
     }catch(_:Exception){false}
+
+    /** Additional review veto, never an upload grant. Resolve the exact
+     * issued location, not the first alias with these bytes. No file read. */
+    @JvmStatic fun allowedForPublication(context:Context,item:NexusRegistry.Item):Boolean=when(item.sourceKind){
+        "nexus-translation","nexus-comic-release"->available(context,item)
+        else->true
+    }
 
     fun resolve(context:Context,uri:Uri):NexusRegistry.Item {
         val registry=NexusRegistry(context)
@@ -95,6 +105,7 @@ internal object NexusMediaEditionUpload {
                 check(indexedVideo(it.readableDatabase,item)){"Reopen the completed MP4."}
             }
             "nexus-translation"->acceptedBook(context,registry,item)
+            "nexus-comic-release"->NexusComicRelease.requireCurrent(context,registry,item)
             else->error("Not an independently issued edition")
         }
         return item
@@ -107,15 +118,15 @@ internal object NexusMediaEditionUpload {
         check(account.browserScope==browserScope && NduSettings.stillAuthorized(context,account))
         val registry=NexusRegistry(context)
         registry.retainedResultIndex().use{helper->
-            helper.readableDatabase.rawQuery("""WITH lineage(sha) AS (
-                SELECT ? UNION SELECT source_sha FROM content_relations
-                  WHERE output_sha=? AND kind IN ('translated_from','assembled_from','derived_from'))
+            helper.readableDatabase.rawQuery("""WITH RECURSIVE lineage(sha) AS (
+                SELECT ? UNION SELECT c.source_sha FROM content_relations c JOIN lineage l ON c.output_sha=l.sha
+                  WHERE c.kind IN ('translated_from','assembled_from','derived_from'))
                 SELECT 1 FROM remote_locations WHERE sha256 IN (SELECT sha FROM lineage) AND account<>?
                 UNION ALL SELECT 1 FROM locations WHERE sha256 IN (SELECT sha FROM lineage)
                     AND ((source_kind='cloud-verified' AND account_key<>?) OR
                         ((source_kind LIKE 'downloader/%' OR source_kind='downloader-direct')
                             AND account_key<>'device' AND account_key<>?)) LIMIT 1""",
-                arrayOf(item.sha256,item.sha256,browserScope,browserScope,account.scope)).use{
+                arrayOf(item.sha256,browserScope,browserScope,account.scope)).use{
                 check(!it.moveToFirst()){"This edition belongs to a different TeraBox account."}
             }
         }

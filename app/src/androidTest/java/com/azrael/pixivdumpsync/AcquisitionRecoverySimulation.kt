@@ -62,6 +62,7 @@ internal object AcquisitionRecoverySimulation {
             publicationHistory(context)
             publicationIntake(context)
             confirmedPhoneOnly(context)
+            heldTranslation(context)
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
@@ -290,6 +291,37 @@ internal object AcquisitionRecoverySimulation {
             val sibling=checkNotNull(queue.phonePublication(uri.toString(),scope,name,41L))
             check(queue.command(sibling,NduCloudQueue.PublicationAction.CANCEL))
             check(queue.nextBatchScoped(scope,10,true,epoch+4).isEmpty())
+        }
+    }
+
+    private fun heldTranslation(context:IsolatedContext){
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,"1".repeat(64))
+        val scope=UUID.randomUUID().toString()
+        val name="English.epub"
+        NduCloudQueue(context).use{queue->
+            queue.enqueueScoped("books",name,uri,scope,"/Books",7L,91L)
+            check(runCatching{queue.enqueueScoped("books",name,uri,scope,"/Books",7L,92L)}.isFailure)
+            val first=queue.nextBatchScoped(scope,1,true).single()
+            check(first.editionLocation==91L&&!queue.isRunnable(first.copy(editionLocation=92L)))
+            var approved=true
+            val lease=com.asterion.nexus.NexusCloudPublication.EditionLease(first){approved}
+            check(lease.current(true))
+            approved=false;check(!lease.current(true))
+            approved=true;check(!lease.current(true))
+            queue.holdEdition(first)
+            check(queue.waitingScoped(scope,true).dueAt==null&&!queue.isRunnable(first))
+        }
+        NduCloudQueue(context).use{queue->
+            queue.approvedBook(scope,uri.toString(),name,92L,true)
+            check(queue.nextBatchScoped(scope,1,true).isEmpty())
+            queue.approvedBook(scope,uri.toString(),name,91L,true)
+            val restored=queue.nextBatchScoped(scope,1,true).single()
+            check(restored.editionLocation==91L)
+            queue.holdEdition(restored)
+            val row=queue.publicationPage("PENDING",null).rows.single{it.scope==scope}
+            check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
+            queue.approvedBook(scope,uri.toString(),name,91L,true)
+            check(queue.nextBatchScoped(scope,1,true).isEmpty())
         }
     }
 

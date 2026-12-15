@@ -543,6 +543,15 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                 ?: load(db,e,books,memory.policy,Move.HERE,next))
         }
         if (action==Action.REBUILD) NexusTranslationQueue(app).schedule()
+        // Outside the review transaction. A paused or unavailable provider
+        // must never undo a committed acceptance or grant a new destination.
+        if (action==Action.ACCEPT && result.accepted && result.current) runCatching {
+            val edition=result.books.draft
+            if (NexusCloudPublication.canPublish(app) &&
+                NexusMediaEditionUpload.allowedForPublication(app,edition)) {
+                NexusCloudPublication.enqueueIfConnected(app,edition)
+            }
+        }
         return result
     }
 }

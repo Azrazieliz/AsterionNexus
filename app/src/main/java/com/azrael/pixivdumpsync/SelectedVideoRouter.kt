@@ -5,11 +5,11 @@ import com.asterion.videoflow.WebDiscovery
 import com.asterion.videoflow.HentaiHavenEpisodeSource
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
+import com.asterion.nexus.NexusCloudPublication
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.widget.Toast
-import kotlin.concurrent.thread
 import java.net.URI
 
 /** Only an explicit selected page on an approved provider enters VideoFlow.
@@ -26,14 +26,20 @@ internal object SelectedVideoRouter {
      */
     fun request(a:Activity,url:String,title:String,area:String):Boolean {
         if(!isSelectedVideo(area,url,"video"))return false
+        val lane=when(area.uppercase()){
+            "ADULT","PORN"->"ADULT"
+            "HENTAI"->"HENTAI"
+            else->"VIDEOS"
+        }
         if(HentaiHavenEpisodeSource.isSeries(url)){
-            thread(name="asterion-selected-series-episodes"){
+            val accepted=ModuleOriginalAgents.submitUser(a.applicationContext,lane,url){
                 val result=runCatching {
+                    check(AppPower.enabled(a)){"Resume downloads first"}
                     val doc=WebDiscovery.selectedDocument(url,a.applicationContext)
                     HentaiHavenEpisodeSource.episodes(doc,url)
                 }
                 a.runOnUiThread{
-                    if(a.isFinishing || a.isDestroyed)return@runOnUiThread
+                    if(!PublisherAccessReview.foreground(a))return@runOnUiThread
                     result.onSuccess{episodes->
                         if(episodes.isEmpty()){
                             AlertDialog.Builder(a)
@@ -50,29 +56,42 @@ internal object SelectedVideoRouter {
                             AlertDialog.Builder(a)
                                 .setTitle(title.take(90)+" · Select episode")
                                 .setItems(labels){_,index->
-                                    queueVideo(a,episodes[index],title+" · "+
+                                    queueVideo(a,lane,episodes[index],title+" · "+
                                         labels[index].substringBefore(" · "))
                                 }
                                 .setNegativeButton("Cancel",null).show()
                         }
-                    }.onFailure{failure->
+                    }.onFailure{
                         AlertDialog.Builder(a)
                             .setTitle("Episode list unavailable")
-                            .setMessage(failure.message?:
-                                "Selected publisher did not return episodes")
+                            .setMessage("Check the publisher connection and retry the selected series.")
                             .setPositiveButton("Close",null).show()
                     }
                 }
             }
+            if(!accepted)busy(a)
             return true
         }
-        queueVideo(a,url,title)
+        queueVideo(a,lane,url,title)
         return true
     }
-    private fun queueVideo(a:Activity,url:String,title:String){
-        val result=runCatching{enqueueOriginal(a.applicationContext,url,title)}
-        Toast.makeText(a,result.fold({it},{it.message?:"Video could not be queued"}),
-            Toast.LENGTH_SHORT).show()
+    private fun busy(a:Activity)=Toast.makeText(a,
+        if(AppPower.enabled(a))"Request already in progress" else "Resume downloads first",Toast.LENGTH_SHORT).show()
+    private fun queueVideo(a:Activity,lane:String,url:String,title:String){
+        val app=a.applicationContext
+        val selected=NexusCloudPublication.videoDestination(app)
+        val accepted=ModuleOriginalAgents.submitUser(app,lane,url){
+            val result=runCatching{
+                check(AppPower.enabled(app)&&NexusCloudPublication.videoDestination(app)==selected)
+                enqueueOriginal(app,url,title)
+            }
+            a.runOnUiThread{
+                if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,
+                    result.getOrDefault("Could not confirm the selected video. Check Downloads and the TeraBox destination."),
+                    Toast.LENGTH_LONG).show()
+            }
+        }
+        if(!accepted)busy(a)
     }
 
     fun enqueueOriginal(context:Context,url:String,title:String):String{

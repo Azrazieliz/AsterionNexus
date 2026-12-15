@@ -69,7 +69,11 @@ internal object NexusComicReviewDialog{
         check(supports(opened.mime))
         val queue=NexusTranslationQueue(context)
         val fromOriginal=!registry.hasTranslationSource(opened.sha256)
-        val item=if(fromOriginal)issuedDraft(registry,queue,opened) else opened
+        val item=when{
+            opened.sourceKind==NexusComicRelease.KIND->NexusComicRelease.requireCurrent(context,registry,opened)
+            fromOriginal->issuedDraft(registry,queue,opened)
+            else->opened
+        }
         val ranged=NexusComicPageIndex.read(context,item,page){stop.get()}
         return try{
             compare(context,opened,item,fromOriginal,expectedSource,page,ranged,stop)
@@ -386,7 +390,40 @@ internal object NexusComicReviewDialog{
                         else->panel.addView(label(state.pageBlock.orEmpty()))
                     }
                     when{
-                        state.accepted->action("Withdraw edition acceptance"){decide(NexusComicAcceptance.Action.REOPEN)}
+                        state.accepted->{
+                            if(p.issued && state.current && state.volumeBlock==null){
+                                action("Prepare image-only CBZ for TeraBox…"){
+                                    AlertDialog.Builder(activity).setTitle("Keep an image-only English copy?")
+                                        .setMessage("Save the "+scope.book.count+" accepted pages in a separate Library book. Everything visible on those pages is included. The private review notes, dialogue records and checks are not. You’ll choose a folder and confirm the upload separately.")
+                                        .setNegativeButton("Cancel",null)
+                                        .setPositiveButton("Prepare copy"){_,_->
+                                            if(stop.get() || !panel.isEnabled || activity.isFinishing || activity.isDestroyed)
+                                                return@setPositiveButton
+                                            panel.isEnabled=false
+                                            clear()
+                                            panel.addView(label("Checking the accepted pages and saving the image-only book…"))
+                                            panel.addView(ProgressBar(activity))
+                                            panel.addView(label("Close to stop. No upload has been authorized."))
+                                            scroll.scrollTo(0,0)
+                                            work.submit{
+                                                val result=runCatching{NexusComicRelease.prepare(app,scope,state){stop.get()}}
+                                                activity.runOnUiThread{
+                                                    if(stop.get() || activity.isDestroyed || activity.isFinishing)return@runOnUiThread
+                                                    panel.isEnabled=true
+                                                    render()
+                                                    result.onSuccess{edition->
+                                                        NexusPhoneUploadActions.offerEdition(activity,
+                                                            NexusLibraryProvider.uriForItem(activity,edition))
+                                                    }.onFailure{
+                                                        Toast.makeText(activity,it.message?:"Could not prepare this image-only book.",Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            }
+                                        }.show()
+                                }
+                            }
+                            action("Withdraw edition acceptance"){decide(NexusComicAcceptance.Action.REOPEN)}
+                        }
                         state.canAccept->{
                             panel.addView(label("Acceptance will verify both complete files. It records your judgment of this lettering only."))
                             action("Verify and accept this edition’s lettering"){decide(NexusComicAcceptance.Action.ACCEPT)}
@@ -499,7 +536,7 @@ internal object NexusComicReviewDialog{
             val result=runCatching{load(app,selectedUri,page,expectedSource,stop)}
             activity.runOnUiThread{
                 if(stop.get()||activity.isDestroyed){result.getOrNull()?.let{it.original.recycle();it.translated.recycle()};return@runOnUiThread}
-                result.onSuccess{data=it;wholePage=it.fromOriginal;render()}.onFailure{
+                result.onSuccess{data=it;wholePage=it.fromOriginal || it.status?.accepted==true;render()}.onFailure{
                     clear()
                     panel.addView(label(it.message?:"Review evidence unavailable"))
                     if(it is NoEdition)action("Offline translation"){
