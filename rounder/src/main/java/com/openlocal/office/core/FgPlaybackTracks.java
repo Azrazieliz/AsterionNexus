@@ -28,7 +28,7 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
     private final Activity host;
     private final Player player;
     private final SharedPreferences preferences;
-    private final String originalDigest;
+    private final String sourceKey;
     private String audioChoice, textChoice;
     private AlertDialog popup;
     private boolean closed;
@@ -37,25 +37,46 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         this.host = host;
         this.player = player;
         preferences = host.getSharedPreferences("nexus_video_tracks", Context.MODE_PRIVATE);
-        // Persist only for content-addressed Nexus originals, never for a mutable
-        // provider path, temporary stream, filename, URL or unconfirmed revision.
-        List<String> path = original.getPathSegments();
-        originalDigest = "content".equals(original.getScheme())
-            && (host.getPackageName() + ".library").equals(original.getAuthority())
-            && path.size() == 2 && "original".equals(path.get(0))
-            && path.get(1).matches("[a-f0-9]{64}") ? path.get(1) : null;
+        sourceKey = sourceKey(host.getPackageName(), original);
         audioChoice = read(C.TRACK_TYPE_AUDIO);
         textChoice = read(C.TRACK_TYPE_TEXT);
         player.addListener(this);
     }
 
-    private String key(int type) { return originalDigest + ":" + type; }
+    private static String sourceKey(String packageName, Uri original) {
+        if (!"content".equals(original.getScheme())) return null;
+        List<String> path = original.getPathSegments();
+        // Keep the existing key for immutable Nexus Library originals.
+        if ((packageName + ".library").equals(original.getAuthority()) &&
+            path.size() == 2 && "original".equals(path.get(0)) &&
+            path.get(1).matches("[a-f0-9]{64}")) return path.get(1);
+        if (!FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority())) return null;
+        try {
+            var file = FgTeraboxDocumentsProvider.scopedFile(original);
+            return cloudSourceKey(file.scope, file.path, file.size,
+                FgTeraboxDocumentsProvider.revisionForUri(original));
+        } catch (java.io.IOException | IllegalArgumentException unpinned) {
+            return null;
+        }
+    }
+
+    /** No filename/layout reuse: preserve a dub and subtitle only for the
+     * account and exact revision the player validates before reading. */
+    static String cloudSourceKey(String scope, String path, long size, FgCloudRevision.Selection revision) {
+        if (scope == null || !scope.matches("[0-9a-f-]{36}") || revision == null ||
+            !revision.path.equals(path) || size <= 0L || size != revision.size) return null;
+        return "tb-v1:" + digestFields(scope, path, revision.suffix());
+    }
+
+    private String key(int type) { return sourceKey + ":" + type; }
 
     private String read(int type) {
-        if (originalDigest == null) return null;
-        Object raw = preferences.getAll().get(key(type));
-        if (!(raw instanceof String)) return null;
-        String[] parts = ((String) raw).split(":", 2);
+        if (sourceKey == null) return null;
+        String raw;
+        try { raw = preferences.getString(key(type), null); }
+        catch (ClassCastException malformed) { return null; }
+        if (raw == null) return null;
+        String[] parts = raw.split(":", 2);
         if (parts.length != 2) return null;
         String value = parts[1];
         return value.matches("[a-f0-9]{64}") || (type == C.TRACK_TYPE_TEXT && OFF.equals(value)) ? value : null;
@@ -71,7 +92,7 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
     private void save(int type, String choice) {
         if (type == C.TRACK_TYPE_AUDIO) audioChoice = choice;
         else textChoice = choice;
-        if (originalDigest == null) return;
+        if (sourceKey == null) return;
         String selectedKey = key(type);
         SharedPreferences.Editor edit = preferences.edit();
         if (choice == null) { edit.remove(selectedKey).apply(); return; }
@@ -86,9 +107,12 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
 
     private static String identity(Tracks.Group group, int index) {
         Format f = group.getTrackFormat(index);
-        String[] fields = {group.getMediaTrackGroup().id, f.id, f.label, f.language,
+        return digestFields(group.getMediaTrackGroup().id, f.id, f.label, f.language,
             f.sampleMimeType, f.codecs, Integer.toString(f.roleFlags), Integer.toString(f.selectionFlags),
-            Integer.toString(f.channelCount), Integer.toString(f.sampleRate)};
+            Integer.toString(f.channelCount), Integer.toString(f.sampleRate));
+    }
+
+    private static String digestFields(String... fields) {
         try {
             MessageDigest hash = MessageDigest.getInstance("SHA-256");
             for (String field : fields) {

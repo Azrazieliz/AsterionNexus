@@ -8,6 +8,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusDownloadMeterTest {
+    @Test fun homeLinksOnlyRetainedNonzeroDownloadStatesToExistingViews(){
+        val history=NexusLedgerRead(mapOf(
+            "Video" to NexusQueueTotals(1,1,7,5,4,3),
+            "TeraBox" to NexusQueueTotals(1,8,2,9,2,1),
+            "TeraBox downloads" to NexusQueueTotals(0,0,0,1,0,2)
+        ),setOf("Unavailable"),123L,false)
+        val statuses=homeDownloadStatuses(history)
+        assertEquals(mapOf("Active" to 6L,"Queued" to 7L,"Needs action" to 9L,"Failed" to 1L),
+            statuses.associate{it.view to it.count})
+        for(status in statuses)assertEquals(status.view,NexusNavigationFrame.checkedFocus("Transfers",status.view))
+        assertEquals(emptyList<HomeDownloadStatus>(),homeDownloadStatuses(history.copy(
+            counts=mapOf("Video" to NexusQueueTotals(170,0,0,0,0)))))
+    }
     @Test fun liveByteRateNeverCrossesAJobRevisionOrAPause() {
         val first=NexusDownloadMeter.observe(emptyMap(),listOf(Bytes("a",0,4096)),100L)
         val next=NexusDownloadMeter.observe(first,listOf(Bytes("a",1024,4096),Bytes("b",400,500)),1100L)

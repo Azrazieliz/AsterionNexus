@@ -442,8 +442,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
          * renew the identical request in place. Never enqueue a replacement,
          * unpause a row, or infer a legacy request from its display name. */
         internal fun restoreQueuedAfterPowerOn(context:Context){
+            val ticket=com.azrael.pixivdumpsync.AppPower.ticket()
             val app=context.applicationContext
-            fun enabled()=!Thread.currentThread().isInterrupted&&com.azrael.pixivdumpsync.AppPower.enabled(app)
+            fun enabled()=!Thread.currentThread().isInterrupted&&com.azrael.pixivdumpsync.AppPower.current(app,ticket)
+            if(!enabled())return
             val work=WorkManager.getInstance(app)
             DirectTransferIndex(app).use{index->
                 index.wakeCandidates(::enabled){row->
@@ -483,7 +485,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         if(!allowed()||index.pending(root)||index.exact(job)?.finished!=false)return@wakeCandidates
                         // updateWork cannot revive cancelled or finished work;
                         // a racing active run is not stopped or replaced.
-                        val updated=work.updateWork(buildDirect(plan.address,sealed,job,root,row.stamp))
+                        val existing=buildDirect(plan.address,sealed,job,root,row.stamp)
+                        if(!allowed())return@wakeCandidates
+                        val updated=work.updateWork(existing)
                             .get(8,TimeUnit.SECONDS)
                         if(updated!=WorkManager.UpdateResult.NOT_APPLIED)index.changed(job)
                     }catch(_:InterruptedException){Thread.currentThread().interrupt()}

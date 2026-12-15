@@ -35,6 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -76,6 +78,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -158,6 +161,20 @@ private fun homeHistory(registry:NexusRegistry,watching:Boolean,enabled:Boolean,
 private fun homeShelf(kind:String)=when(kind){"image"->"image";"video"->"video";else->"reading"}
 private fun homeCloudLocation(entry:FgTeraboxSearchIndex.HomeMedia)=entry.scope+":"+entry.objectId
 
+internal data class HomeDownloadStatus(val view:String,val label:String,val count:Long)
+/** Retained acquisition states only. An upload is not a second download,
+ * and an active worker is not evidence that bytes are arriving. */
+internal fun homeDownloadStatuses(ledger:UnifiedDownloadsUi.NexusLedgerRead):List<HomeDownloadStatus>{
+    val sources=ledger.acquisitions.values
+    return listOf(
+        HomeDownloadStatus("Active","Active work",sources.sumOf{it.active.toLong()}),
+        HomeDownloadStatus("Queued","Queued",sources.sumOf{it.queued.toLong()}),
+        HomeDownloadStatus("Needs action","Paused or held",sources.sumOf{it.paused.toLong()+it.held}),
+        HomeDownloadStatus("Failed","Failed",sources.sumOf{it.failed.toLong()})
+    ).filter{it.count>0L}
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NexusLibraryHome(
     modifier: Modifier,
@@ -179,7 +196,8 @@ internal fun NexusLibraryHome(
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent_media", true)) }
     val firstChoices=linkedMapOf("art" to "Artwork","video" to "Videos","books" to "Books & comics",
-        "continue" to "Continue","shortcuts" to "Shortcuts","locations" to "Folders")
+        "continue" to "Continue","shortcuts" to "Shortcuts","locations" to "Folders",
+        "downloads" to "Downloads & uploads")
     var firstShelf by remember{mutableStateOf(prefs.getString("first_shelf","art")
         ?.takeIf{it in firstChoices}?:"art")}
     var showAcquisition by remember{mutableStateOf(prefs.getBoolean("home_downloads",true))}
@@ -313,51 +331,55 @@ internal fun NexusLibraryHome(
         catch(_:Exception){android.widget.Toast.makeText(activity,"Could not open TeraBox saving history.",
             android.widget.Toast.LENGTH_SHORT).show()}
     }
-    var downloadActivityUnavailable by remember{mutableStateOf(false)}
-    var downloadPartial by remember{mutableStateOf(false)}
-    val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(
-        emptyMap(),refresh,resumeEpoch,showAcquisition,lifecycle){
-        downloadActivityUnavailable=false;downloadPartial=false
-        if(!refresh||!showAcquisition){value=emptyMap();return@produceState}
+    var downloadActivityUnavailable by remember(refresh,resumeEpoch,showAcquisition){mutableStateOf(false)}
+    var downloadActivity by remember(refresh,resumeEpoch,showAcquisition){
+        mutableStateOf<UnifiedDownloadsUi.NexusLedgerRead?>(null)
+    }
+    androidx.compose.runtime.LaunchedEffect(refresh,resumeEpoch,showAcquisition,lifecycle){
+        if(!refresh||!showAcquisition)return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED){
-        // Coalesce the existing cross-process invalidation signal rather than
-        // rebuild Home at every transfer byte checkpoint.
-        val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
-            override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
-        }
-        try{
-            runCatching{activity.contentResolver.registerContentObserver(
-                com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)}
-            // Also refresh periodically while Home is composed: a provider
-            // observer failure or missed cross-process notification must not
-            // leave a stale or falsely empty Downloads card indefinitely.
-            updates.trySend(Unit)
-            while(true){
-                kotlinx.coroutines.withTimeoutOrNull(15000L){updates.receive()}
-                // Same foreground wake, independent ledger and error state.
-                // No provider lookup, restart, or claim that an upload is live.
-                try{
-                    publicationWork=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        NduCloudQueue(activity).use{it.publicationWork()}
-                    }
-                    publicationFailed=false
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){publicationWork=null;publicationFailed=true}
-                try{
-                    val counts=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        com.azrael.pixivdumpsync.UnifiedDownloadsUi.sourceLedgerForNexus(activity)
-                    }
-                    value=counts.acquisitions
-                    downloadPartial=counts.unavailable.isNotEmpty()
-                    downloadActivityUnavailable=value.isEmpty()
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){downloadActivityUnavailable=true}
-                kotlinx.coroutines.delay(2000L)
+            // Share only the invalidation signal. An OS download-manager
+            // read can block, but must not freeze TeraBox queue updates.
+            val saves=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val downloads=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
+                override fun onChange(selfChange:Boolean){saves.trySend(Unit);downloads.trySend(Unit)}
             }
-        }finally{
-            updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}
-        }
+            val observing=runCatching{activity.contentResolver.registerContentObserver(
+                com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)}.isSuccess
+            suspend fun watch(updates:kotlinx.coroutines.channels.Channel<Unit>,read:suspend ()->Unit){
+                while(true){
+                    read()
+                    kotlinx.coroutines.delay(2000L)
+                    kotlinx.coroutines.withTimeoutOrNull(15000L){updates.receive()}
+                }
+            }
+            try{
+                kotlinx.coroutines.coroutineScope{
+                    launch{watch(saves){
+                        try{
+                            publicationWork=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                                NduCloudQueue(activity).use{it.publicationWork()}
+                            }
+                            publicationFailed=false
+                        }catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:Exception){publicationWork=null;publicationFailed=true}
+                    }}
+                    watch(downloads){
+                        try{
+                            val snapshot=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                                com.azrael.pixivdumpsync.UnifiedDownloadsUi.sourceLedgerForNexus(activity)
+                            }
+                            downloadActivity=snapshot
+                            downloadActivityUnavailable=snapshot.acquisitions.isEmpty()
+                        }catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:Exception){downloadActivity=null;downloadActivityUnavailable=true}
+                    }
+                }
+            }finally{
+                saves.close();downloads.close()
+                if(observing)runCatching{activity.contentResolver.unregisterContentObserver(observer)}
+            }
         }
     }
     var readingRetry by remember{mutableIntStateOf(0)}
@@ -557,7 +579,7 @@ internal fun NexusLibraryHome(
         title={Text("Home content")},
         text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
             Text("Show first when available",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            FlowRow(Modifier.fillMaxWidth(),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 firstChoices.forEach{(id,label)->
                     androidx.compose.material3.FilterChip(selected=firstShelf==id,label={Text(label)},onClick={
@@ -568,6 +590,8 @@ internal fun NexusLibraryHome(
                             continuation=true;prefs.edit().putBoolean("continuation",true).apply()
                         }else if(id=="locations"){
                             showLocations=true;prefs.edit().putBoolean("frequent_locations",true).apply()
+                        }else if(id=="downloads"){
+                            showAcquisition=true;prefs.edit().putBoolean("home_downloads",true).apply()
                         }
                     })
                 }
@@ -665,7 +689,7 @@ internal fun NexusLibraryHome(
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){accountsUnavailable=true}
     }
-    val mediaLead=firstShelf !in setOf("continue","shortcuts","locations")
+    val mediaLead=firstShelf !in setOf("continue","shortcuts","locations","downloads")
     fun NexusHomeRows.locationShelf(){
         if(locations.isEmpty())return
         item(key="locations"){
@@ -753,12 +777,66 @@ internal fun NexusLibraryHome(
             }
         }
     }
+    fun NexusHomeRows.transfers(){
+        if(!refresh||!showAcquisition)return
+        val snapshot=downloadActivity
+        val unavailable=downloadActivityUnavailable
+        if(unavailable||snapshot?.unavailable?.isNotEmpty()==true)item(key="download-unavailable"){
+            TextButton(onClick={onRoute("Transfers")}){Text(if(unavailable)"Download status unavailable · open queue"
+                else "Some download sources unavailable · check counts")}
+        }
+        if(!unavailable&&snapshot!=null){
+            val statuses=homeDownloadStatuses(snapshot)
+            if(statuses.isNotEmpty())item(key="download-activity"){
+                Column{
+                    HomeShelfHeader("Downloads","Open board"){onRoute("Transfers")}
+                    val time=android.text.format.DateFormat.getTimeFormat(activity).format(java.util.Date(snapshot.at))
+                    Text("Retained records · "+time+" · choose a status to see recent jobs",fontSize=12.sp,color=NexusVisual.muted)
+                    FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        statuses.forEach{status->
+                            TextButton(onClick={
+                                if(activity is NexusPremiumHomeActivity)activity.openDownloadStatus(status.view)
+                                else onRoute("Transfers")
+                            }){
+                                Text(status.label+" · "+status.count,
+                                    color=if(status.view=="Failed")NexusVisual.error else NexusVisual.silver)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if(showAcquisition&&publicationFailed)item(key="uploads-unavailable"){
+            TextButton(onClick={savingHistory(false)}){Text("Upload status unavailable · open saving history")}
+        }
+        publicationWork?.takeIf{showAcquisition&&it.total>0L}?.let{work->
+            item(key="home-saving"){
+                Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="Review unfinished uploads"){
+                    savingHistory(true)
+                }.heightIn(min=56.dp).padding(horizontal=12.dp,vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    NexusActionMark("Cloud",NexusVisual.accent,24)
+                    Column(Modifier.weight(1f).padding(horizontal=12.dp)){
+                        Text("TeraBox uploads",fontWeight=FontWeight.Medium)
+                        Text(listOfNotNull(
+                            "${work.waiting} pending".takeIf{work.waiting>0L},
+                            "${work.checks} awaiting checks".takeIf{work.checks>0L},
+                            "${work.paused} paused".takeIf{work.paused>0L},
+                            "${work.problems} with issues".takeIf{work.problems>0L}
+                        ).joinToString(" · "),fontSize=12.sp,color=NexusVisual.muted)
+                    }
+                    Text("Review",color=NexusVisual.silver,fontSize=12.sp)
+                }
+            }
+        }
+    }
     NexusHomeViewport(homeList,modifier,firstShelf,refresh,resumeEpoch){
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
         if(firstShelf=="shortcuts")ownerLinks()
         if(firstShelf=="locations")locationShelf()
+        if(firstShelf=="downloads")transfers()
         if(mediaLead)recentShelves()
         // Pending, unavailable and no eligible progress are distinct states.
         // A missing Continue shelf is otherwise indistinguishable from a
@@ -893,9 +971,6 @@ internal fun NexusLibraryHome(
         if(showCreative&&refresh)item(key="retained-creation"){
             NexusRetainedWorkShelf(NexusResultIndex.Filter(),"Recent creations",hideEmpty=true,epoch=resumeEpoch)
         }
-        val active=downloadActivity.values.sumOf{it.active.toLong()}
-        val queued=downloadActivity.values.sumOf{it.queued.toLong()}
-        val paused=downloadActivity.values.sumOf{it.paused.toLong()+it.held}
         if(showNativeWork&&refresh&&nativeWorkUnavailable)item(key="native-work-unavailable"){
             TextButton(onClick={openNativeWork()}){
                 Text("Native work status unavailable — open retained jobs")
@@ -917,45 +992,7 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(showAcquisition&&(downloadActivityUnavailable||downloadPartial))item(key="download-unavailable"){
-            TextButton(onClick={onRoute("Transfers")}){Text(if(downloadActivityUnavailable)"Download status unavailable · open queue"
-                else "Some download sources unavailable · check counts")}
-        }
-        if(showAcquisition&&!downloadActivityUnavailable&&active+queued+paused>0)item(key="download-activity"){
-            Surface(Modifier.fillMaxWidth().clickable{onRoute("Transfers")},color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
-                Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f)){
-                        Text("Downloads",fontWeight=FontWeight.Medium)
-                        Text(listOfNotNull("$active active".takeIf{active>0},"$queued queued".takeIf{queued>0},
-                            "$paused paused or held".takeIf{paused>0}).joinToString(" · "),color=NexusVisual.muted,fontSize=12.sp)
-                    }
-                    Text("Open",color=NexusVisual.silver,fontSize=12.sp)
-                }
-            }
-        }
-        if(showAcquisition&&publicationFailed)item(key="uploads-unavailable"){
-            TextButton(onClick={savingHistory(false)}){Text("Upload status unavailable · open saving history")}
-        }
-        publicationWork?.takeIf{showAcquisition&&it.total>0L}?.let{work->
-            item(key="home-saving"){
-                Row(Modifier.fillMaxWidth().clickable(role=Role.Button,onClickLabel="Review unfinished uploads"){
-                    savingHistory(true)
-                }.heightIn(min=56.dp).padding(horizontal=12.dp,vertical=8.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    NexusActionMark("Cloud",NexusVisual.accent,24)
-                    Column(Modifier.weight(1f).padding(horizontal=12.dp)){
-                        Text("TeraBox uploads",fontWeight=FontWeight.Medium)
-                        Text(listOfNotNull(
-                            "${work.waiting} pending".takeIf{work.waiting>0L},
-                            "${work.checks} awaiting checks".takeIf{work.checks>0L},
-                            "${work.paused} paused".takeIf{work.paused>0L},
-                            "${work.problems} with issues".takeIf{work.problems>0L}
-                        ).joinToString(" · "),fontSize=12.sp,color=NexusVisual.muted)
-                    }
-                    Text("Review",color=NexusVisual.silver,fontSize=12.sp)
-                }
-            }
-        }
+        if(firstShelf!="downloads")transfers()
         if(assemblyUnavailable)item(key="assembly-unavailable"){
             TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Episode assembly status unavailable — open queue")}
         }

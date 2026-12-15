@@ -251,6 +251,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         downloadFocus=NexusNavigationFrame.checkedFocus("Transfers",view)?:"Board"
         persistNavigation()
     }
+    /** A Home count selects one existing status, never a request to
+     * resume a paused job. Do not retain an old sample's scroll position. */
+    internal fun openDownloadStatus(view:String){
+        if(activeSection!="Home"||view !in NexusDownloadBoardPolicy.filters)return
+        navigate("Transfers")
+        showDownloadView(view)
+        downloadOpenVersion++
+    }
     private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
         // A notification only selects the ledger underneath. It must not
         // erase a signed-link draft or cancel an in-flight admission.
