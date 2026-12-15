@@ -21,12 +21,30 @@ object NexusCloudRetention{
     class ProcessingFile internal constructor(val file:File,private val temporary:Boolean):Closeable{
         override fun close(){if(temporary)file.delete()}
     }
-    fun candidates(context:Context,sha:String):List<NexusRegistry.RemoteLocation>{
+    internal data class Choices(val item:NexusRegistry.Item,val release:Boolean,val rows:List<NexusRegistry.RemoteLocation>,
+        val previous:Boolean,val next:Boolean,val labels:Map<String,String>)
+
+    internal fun choices(context:Context,uri:Uri,previous:Choices?=null,backwards:Boolean=false):Choices {
         val registry=NexusRegistry(context)
-        val item=registry.find(sha)?:return emptyList()
-        if(!registry.localPresent(item))return emptyList()
-        val authorized=FgTeraboxClient.accounts(context).map{it.scope}.toSet()
-        return registry.cleanupCandidates(sha).filter{it.account in authorized}
+        val item=NexusLibraryProvider.selectedOriginal(context,uri)
+        val release=registry.localPresent(item)
+        val labels=FgTeraboxClient.accounts(context).filter { FgTeraboxClient.scopeActive(context,it.scope) }
+            .associate { it.scope to it.label }
+        if(item.sourceKind=="cloud-verified"){
+            val exact=if(release)null else registry.exactVerifiedCloudLocation(item)?.takeIf{it.account in labels}
+            return Choices(item,release,listOfNotNull(exact),false,false,labels)
+        }
+        val anchor=previous?.let {
+            check(it.item.locationId==item.locationId && it.item.sha256==item.sha256 &&
+                it.item.length==item.length && it.item.accountKey==item.accountKey &&
+                it.release==release && it.labels.keys==labels.keys) { "Storage selection changed" }
+            if(backwards) it.rows.first() else it.rows.last()
+        }
+        val found=registry.storageChoices(item,labels.keys,release,anchor,backwards,21)
+        val page=found.take(20)
+        check(previous==null || page.isNotEmpty()) { "Storage selection changed" }
+        return if(backwards) Choices(item,release,page.reversed(),found.size>20,true,labels)
+            else Choices(item,release,page,anchor!=null,found.size>20,labels)
     }
     /** Resolve once to the exact provider revision. Never preflight an
      * account/path and then give a path-only descriptor to a deferred reader. */
@@ -281,17 +299,20 @@ object NexusCloudRetention{
 
     /** Restore what the owner saw. A second verified alias is not a grant
      * to switch folders/accounts when a formerly available copy goes away. */
-    internal fun restore(context:Context,item:NexusRegistry.Item,selected:NexusRegistry.RemoteLocation):NexusRegistry.Item{
+    internal fun restore(context:Context,item:NexusRegistry.Item,selected:NexusRegistry.RemoteLocation,
+                         stop:()->Boolean={false}):NexusRegistry.Item{
         val registry=NexusRegistry(context)
         fun current():Boolean {
-            if(Thread.currentThread().isInterrupted||!FgTeraboxClient.scopeActive(context,selected.account))return false
+            if(stop() || Thread.currentThread().isInterrupted || !FgTeraboxClient.scopeActive(context,selected.account))return false
             val exact=registry.findLocation(item.locationId,item.sha256)?:return false
             if(exact.length!=item.length||exact.sourceKind!=item.sourceKind||exact.accountKey!=item.accountKey||
                 registry.localPresent(exact))return false
-            val candidates=if(item.sourceKind=="cloud-verified")listOfNotNull(registry.exactVerifiedCloudLocation(exact))
-                else locations(registry,exact)
-            return candidates.any{it.account==selected.account&&it.fsId==selected.fsId&&it.path==selected.path&&
-                it.sha256==selected.sha256&&it.length==selected.length&&it.md5==selected.md5}
+            if(selected.sha256!=item.sha256 || selected.length!=item.length)return false
+            fun same(remote:NexusRegistry.RemoteLocation?)=remote!=null && remote.account==selected.account &&
+                remote.fsId==selected.fsId && remote.path==selected.path && remote.sha256==selected.sha256 &&
+                remote.length==selected.length && remote.md5==selected.md5
+            return if(item.sourceKind=="cloud-verified")same(registry.exactVerifiedCloudLocation(exact))
+                else same(registry.evictedLocation(exact)) || registry.hasVerifiedCloudLocation(selected)
         }
         check(current()){"Selected cloud copy changed"}
         return NexusCloudOperations.restoreDuplicate(context,item,selected,::current)

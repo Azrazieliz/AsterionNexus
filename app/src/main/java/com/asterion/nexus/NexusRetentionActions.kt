@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
 import android.text.format.Formatter
-import com.openlocal.office.core.FgTeraboxClient
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -16,45 +15,76 @@ object NexusRetentionActions{
     }
     fun show(a:Activity,uri:Uri){
         if(!NexusArchiveOperation.available(a,uri))return
-        val sha=uri.lastPathSegment?:return
+        choose(a,uri)
+    }
+    private fun choose(a:Activity,uri:Uri,previous:NexusCloudRetention.Choices?=null,backwards:Boolean=false){
+        val context=a.applicationContext
         worker.execute{
-            val ctx=a.applicationContext
-            val result=runCatching{
-                val registry=NexusRegistry(ctx)
-                val item=NexusLibraryProvider.selectedOriginal(ctx,uri)
-                val remote=if(registry.localPresent(item))null else if(item.sourceKind=="cloud-verified")
-                    checkNotNull(registry.exactVerifiedCloudLocation(item))
-                else registry.evictedLocation(item)?:registry.verifiedCloudLocations(sha).firstOrNull()
-                Triple(item,remote,NexusCloudRetention.candidates(ctx,sha))
-            }
+            val result=runCatching{NexusCloudRetention.choices(context,uri,previous,backwards)}
             a.runOnUiThread{
                 if(!alive(a))return@runOnUiThread
-                result.onFailure{notice(a,"Storage status unavailable",it.javaClass.simpleName)}
-                result.onSuccess{(item,evicted,candidates)->
-                    if(evicted!=null){
-                        AlertDialog.Builder(a).setTitle("Cloud-only original")
-                            .setMessage(item.displayName+"\n"+evicted.path+"\nThe verified remote original is retained. Restore an offline copy if needed.")
-                            .setPositiveButton("Restore offline"){_,_->
-                                worker.execute{
-                                    val outcome=runCatching{NexusCloudRetention.restore(ctx,item,evicted)}
-                                    a.runOnUiThread{notice(a,"Offline restoration",if(outcome.isSuccess)"Verified original restored and pinned." else "Restoration incomplete; remote copy unchanged.")}
-                                }
-                            }.setNegativeButton("Close",null).show()
-                    }else if(candidates.isEmpty())notice(a,"Local copy retained",
-                        "No eligible, independently verifiable remote copy. Pinned files, book processing sources and independent local originals are retained.")
-                    else{
-                        val labels=FgTeraboxClient.accounts(ctx).associate{it.scope to it.label}
-                        AlertDialog.Builder(a).setTitle("Choose surviving cloud copy")
-                            .setItems(candidates.map{(labels[it.account]?:"TeraBox")+" · "+it.path}.toTypedArray()){_,index->
-                                val chosen=candidates[index]
-                                AlertDialog.Builder(a).setTitle("Verify cloud copy")
-                                    .setMessage("Read back all "+Formatter.formatFileSize(a,item.length)+" from this exact account and compare SHA-256. No local bytes are removed during verification.")
-                                    .setPositiveButton("Verify"){_,_->verify(a,item,chosen)}
-                                    .setNegativeButton("Cancel",null).show()
-                            }.setNegativeButton("Close",null).show()
+                result.onFailure{
+                    notice(a,"Storage status unavailable","The selected original or account changed. Reopen Storage and integrity.")
+                }.onSuccess{page->
+                    val item=page.item
+                    if(page.rows.isEmpty()){
+                        if(page.release)notice(a,"Local copy retained",
+                            "There is no eligible cloud copy on a connected account. Pinned files and independent originals stay on this device.")
+                        else notice(a,"Offline copy unavailable",
+                            "No matching verified location is connected. Reconnect TeraBox and check this original again.")
+                        return@onSuccess
                     }
+                    val labels=page.rows.map{remote->
+                        checkNotNull(page.labels[remote.account])+" · "+remote.path
+                    }
+                    fun selected(index:Int){
+                        val remote=page.rows[index]
+                        val title=if(page.release)"Verify cloud copy" else "Restore offline?"
+                        val size=Formatter.formatFileSize(a,item.length)
+                        val details=if(page.release)
+                            "Read back all $size from this location and compare SHA-256. No local bytes are removed during verification."
+                        else "Verify and pin $size from this location on your device. The cloud original is not removed."
+                        AlertDialog.Builder(a).setTitle(title)
+                            .setMessage(item.displayName+"\n"+labels[index]+"\n\n"+details)
+                            .setPositiveButton(if(page.release)"Verify" else "Restore offline"){_,_->
+                                if(page.release)verify(a,item,remote) else restore(a,item,remote)
+                            }.setNegativeButton("Cancel",null).show()
+                    }
+                    if(page.rows.size==1 && !page.next && !page.previous){
+                        selected(0)
+                        return@onSuccess
+                    }
+                    val chooser=AlertDialog.Builder(a)
+                        .setTitle(if(page.release)"Choose surviving cloud copy" else "Choose copy to restore")
+                        .setItems(labels.toTypedArray()){_,index->selected(index)}
+                        .setNegativeButton("Close",null)
+                    if(page.previous)chooser.setNeutralButton("Previous"){_,_->choose(a,uri,page,true)}
+                    if(page.next)chooser.setPositiveButton("Next"){_,_->choose(a,uri,page)}
+                    chooser.show()
                 }
             }
+        }
+    }
+
+    private fun restore(a:Activity,item:NexusRegistry.Item,remote:NexusRegistry.RemoteLocation){
+        val stop=AtomicBoolean(false)
+        val progress=AlertDialog.Builder(a).setTitle("Restoring offline")
+            .setMessage("Checking the selected location and reading the complete original.")
+            .setNegativeButton("Stop",null).setCancelable(false).show()
+        val future=worker.submit{
+            val result=runCatching{NexusCloudRetention.restore(a.applicationContext,item,remote){stop.get()}}
+            a.runOnUiThread {
+                if(!alive(a) || stop.get())return@runOnUiThread
+                progress.dismiss()
+                notice(a,"Offline restoration",if(result.isSuccess)"Verified original restored and pinned."
+                    else "Restoration incomplete. The cloud copy was not removed.")
+            }
+        }
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            stop.set(true)
+            future.cancel(true)
+            progress.dismiss()
+            notice(a,"Stop requested","Reopen Storage and integrity to check whether the copy had already finished.")
         }
     }
     private fun verify(a:Activity,item:NexusRegistry.Item,remote:NexusRegistry.RemoteLocation){

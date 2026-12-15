@@ -67,8 +67,7 @@ object NexusVideoCloudEdit{
         }
         val selection=names.indices.toList()
         val plan=NexusEpisodeOrder.plan(names)
-        val title=plan.title?.takeIf{it.length in 1..150&&it.none{c->c=='/'||c=='\\'||c.isISOControl()}}
-            ?:"Assembled episodes"
+        val title=plan.outputTitle?:"Assembled episodes"
         var ordered=selection
         val inset=(16*a.resources.displayMetrics.density).toInt()
         val content=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;setPadding(inset,inset/2,inset,inset)}

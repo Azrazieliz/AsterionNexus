@@ -50,6 +50,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var anchor by rememberSaveable { mutableLongStateOf(0L) }
     var chosen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var beforeNumbers by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var locations by rememberSaveable { mutableStateOf(android.os.Bundle()) }
     var starting by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
@@ -169,8 +170,10 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 }, onRetry = { retained -> enqueue { retained } })
             }
             item {
-                OutlinedTextField(title, { title = it }, label = { Text("Series title") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+                val badTitle=title.isNotBlank()&&!NexusEpisodeOrder.validTitle(title.trim())
+                OutlinedTextField(title, { if(it.length<=150)title = it }, label = { Text("Series title") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy,isError=badTitle)
+                if(badTitle)Text("Use a title without slashes or control characters.",color=MaterialTheme.colorScheme.error)
             }
             if (chosen.isNotEmpty()) item {
                 val plan=if(selectionReady&&chosen.size>=2)
@@ -179,9 +182,17 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("Playback order · ${chosen.size} episodes",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                     if(plan?.changesOrder==true)TextButton(enabled=!busy,onClick={
+                        beforeNumbers=ArrayList(chosen)
                         chosen=ArrayList(plan.indices.map{chosen[it]})
-                        if(title.isBlank())title=plan.title.orEmpty()
+                        if(title.isBlank())title=plan.outputTitle.orEmpty()
                     }){Text("Use episode numbers")}
+                    else if(beforeNumbers.isNotEmpty()&&beforeNumbers.size==chosen.size&&beforeNumbers.toSet()==selectionIds)
+                        TextButton(enabled=!busy,onClick={
+                            chosen=ArrayList(beforeNumbers);beforeNumbers=arrayListOf()
+                        }){Text("Restore my order")}
+                }
+                if(title.isBlank())plan?.outputTitle?.let{suggestion->
+                    TextButton(enabled=!busy,onClick={title=suggestion}){Text("Use title: $suggestion")}
                 }
                 plan?.notes?.forEach{Text(it,style=MaterialTheme.typography.bodyMedium)}
                 if(plan!=null)Text(NexusEpisodeOrder.mp4Policy,style=MaterialTheme.typography.bodySmall)
@@ -210,12 +221,15 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(enabled = !busy && index > 0, onClick = {
+                                beforeNumbers=arrayListOf()
                                 chosen = ArrayList(chosen).apply { removeAt(index); add(index - 1, sha) }
                             }) { Text("Move up") }
                             TextButton(enabled = !busy && index < chosen.lastIndex, onClick = {
+                                beforeNumbers=arrayListOf()
                                 chosen = ArrayList(chosen).apply { removeAt(index); add(index + 1, sha) }
                             }) { Text("Move down") }
                             TextButton(enabled = !busy, onClick = {
+                                beforeNumbers=arrayListOf()
                                 chosen = ArrayList(chosen).apply { remove(sha) }
                                 selected = selected - sha
                                 locations=android.os.Bundle(locations).apply{remove(sha)}
@@ -252,6 +266,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     TextButton(enabled = !busy && chosen.size < 100,
                         onClick = {
                             if (entry.sha256 !in chosen) {
+                                beforeNumbers=arrayListOf()
                                 locations=android.os.Bundle(locations).apply{putLong(entry.sha256,entry.locationId)}
                                 selected = selected + (entry.sha256 to entry)
                                 chosen = ArrayList(chosen).apply { add(entry.sha256) }
@@ -277,7 +292,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         }
         if (!busy) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(enabled = title.trim().length in 1..150 && chosen.size >= 2 && selectionReady,
+                Button(enabled = NexusEpisodeOrder.validTitle(title.trim()) && chosen.size >= 2 && selectionReady,
                     onClick = {
                         val requestedTitle = title.trim()
                         val requestedOrder = chosen.toList()

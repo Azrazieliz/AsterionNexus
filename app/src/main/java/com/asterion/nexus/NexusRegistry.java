@@ -1595,17 +1595,49 @@ public final class NexusRegistry {
             }
         }finally{helper.close();}
     }
-    public List<RemoteLocation> cleanupCandidates(String sha){
-        requireRatingIdentity(sha);
-        Database helper=new Database(app);ArrayList<RemoteLocation> rows=new ArrayList<>();
+    /** Page only the owner's currently authorized accounts, before LIMIT.
+     * Release candidates need a new full readback; restoring an absent local
+     * copy requires an earlier exact proof or the recorded eviction survivor. */
+    List<RemoteLocation> storageChoices(Item item,Set<String> accounts,boolean release,
+            RemoteLocation anchor,boolean backwards,int limit){
+        requireRatingIdentity(item.sha256);
+        if("cloud-verified".equals(item.sourceKind))throw new IllegalArgumentException("Exact cloud selection required");
+        Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
-            if(!eligibleForEviction(db,sha))return rows;
-            try(Cursor c=db.rawQuery("SELECT account,fs_id,path,bytes,remote_md5,sha256,pinned,verified_at FROM remote_locations WHERE sha256=? AND pinned=0 AND length(remote_md5)=32 ORDER BY verified_at DESC LIMIT 20",new String[]{sha})){
-                while(c.moveToNext())rows.add(new RemoteLocation(c));
-            }
+            if(release&&!eligibleForEviction(db,item.sha256))return Collections.emptyList();
+            return storageChoices(db,item.sha256,item.length,accounts,release,anchor,backwards,limit);
         }finally{helper.close();}
-        return rows;
+    }
+    static List<RemoteLocation> storageChoices(SQLiteDatabase db,String sha,long bytes,Set<String> accounts,
+            boolean release,RemoteLocation anchor,boolean backwards,int limit){
+        if(limit<1||limit>101||bytes<=0||(backwards&&anchor==null))
+            throw new IllegalArgumentException("Invalid storage page");
+        List<String> scopes=new ArrayList<>(accounts);
+        Collections.sort(scopes);
+        if(backwards)Collections.reverse(scopes);
+        String condition=release?"r.pinned=0":
+            "(EXISTS(SELECT 1 FROM remote_content_proofs p WHERE p.account=r.account AND p.fs_id=r.fs_id "+
+            "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5) OR "+
+            "EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.account=r.account AND e.fs_id=r.fs_id "+
+            "AND e.bytes=r.bytes AND e.remote_md5=r.remote_md5 AND e.state IN ('PREPARED','EVICTED')))";
+        ArrayList<RemoteLocation> result=new ArrayList<>();
+        for(String scope:scopes){
+            if(anchor!=null&&(backwards?scope.compareTo(anchor.account)>0:scope.compareTo(anchor.account)<0))continue;
+            boolean resume=anchor!=null&&scope.equals(anchor.account);
+            String suffix=resume?(backwards?" AND r.fs_id<?":" AND r.fs_id>?"):"";
+            String remaining=Integer.toString(limit-result.size());
+            String[] args=resume?new String[]{scope,sha,Long.toString(bytes),Long.toString(anchor.fsId),remaining}:
+                new String[]{scope,sha,Long.toString(bytes),remaining};
+            try(Cursor c=db.rawQuery("SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
+                "FROM remote_locations r WHERE r.account=? AND r.sha256=? AND r.bytes=? "+
+                "AND length(r.remote_md5)=32 AND r.remote_md5 NOT GLOB '*[^a-f0-9]*' AND "+condition+suffix+
+                " ORDER BY r.fs_id "+(backwards?"DESC":"ASC")+" LIMIT ?",args)){
+                while(c.moveToNext())result.add(new RemoteLocation(c));
+            }
+            if(result.size()==limit)break;
+        }
+        return result;
     }
     public RemoteLocation evictedLocation(Item item){
         if(item==null||localPresent(item))return null;
