@@ -106,7 +106,8 @@ internal object NexusSealedCases {
     // Parse RIFF in a single pass. The immutable data page holds only the
     // stereo samples. Hash both the complete source and the actual sample
     // stream so a change of container metadata cannot create independence.
-    private fun wave(c: Context, uri: Uri, rate: Int, signal: CancellationSignal): Pair<String, JSONObject> {
+    private fun wave(c: Context, uri: Uri, rate: Int, signal: CancellationSignal,
+                     pause:LongRange?=null): Pair<String, JSONObject> {
         val dir = mediaDirectory(c)
         val tmp = File.createTempFile("sealed-", ".pending", dir)
         val source = MessageDigest.getInstance("SHA-256")
@@ -150,6 +151,7 @@ internal object NexusSealedCases {
                             input.readFully(block, 0, n)
                             if (key == "data") {
                                 if (remaining % (4*MIB) < block.size) require(NexusPhoneBudget.spendable(dir) >= remaining)
+                                NexusVoiceReview.checkPause(pause,size-remaining,block,n)
                                 pcm.update(block, 0, n)
                                 out.write(block, 0, n)
                             }
@@ -545,11 +547,12 @@ internal object NexusSealedCases {
                     key to JSONObject().put("target",JSONObject().put("apng",key).put("bytes",size))
                 } else {
                     val rate=if(profile=="E05")16000 else if(whole)checkNotNull(vocalRate).also{require(it in 8000..48000)}else 8000
-                    val (digest, samples) = wave(c,uri,rate,signal)
+                    val plan=if(profile=="E06"&&whole)row.getJSONObject("contrast").optJSONObject("phrasePlan")else null
+                    val (digest, samples) = wave(c,uri,rate,signal,NexusVoiceReview.pauseBytes(plan,"positive",rate))
                     if(profile=="E06"&&whole){
                         val pair=row.getJSONObject("contrast")
                         val rival=checkNotNull(before)
-                        val (key,other)=wave(c,filesByName.getValue(rival),rate,signal)
+                        val (key,other)=wave(c,filesByName.getValue(rival),rate,signal,NexusVoiceReview.pauseBytes(plan,"negative",rate))
                         same(rival,key)
                         require(originalHashes.add(key)&&other.getString("pcm")!=samples.getString("pcm")){"Use distinct vocal recordings"}
                         NexusVoiceReview.checkSpan(pair,"positive",samples)

@@ -65,6 +65,25 @@ class NexusCreatorReviewTest {
         checks.put(NexusCreatorReview.PROPOSALS)
         assertFalse(NexusCreatorReview.complete(contract))
     }
+    @Test fun liveReviewUsesOnlyTheOriginalRequestAndAnExactConfirmation(){
+        val pin=NexusPrivateReviewSource.Binding("integrated","a".repeat(64),"a3fea864-b5d0-4fd7-8768-c7bd57c52c53",
+            "E09","b".repeat(64),"a".repeat(64),201)
+        val interpreter="c".repeat(64)
+        fun request(kind:String,text:String,draft:NexusCreatorProposals.Draft?)=
+            NexusCreatorProposals.request(pin,interpreter,kind,text,draft)
+        val input="Propose a taxonomy for these references"
+        val preview=request("K07",input,null)
+        assertEquals("nativeMeasuredCreator",preview.getString("method"))
+        assertEquals(setOf("method","expected","namespace","producerSha256","resolver","utterance","kind"),
+            preview.keys().asSequence().toSet())
+        val checked=NexusCreatorProposals.Draft("K07",input,"classify","f".repeat(64))
+        val produce=request("K07",input,checked)
+        assertEquals(checked.confirmation,produce.remove("confirmation"))
+        assertTrue(NexusCorpusProtocol.same(preview,produce))
+        assertTrue(runCatching{request("K06",input,checked)}.isFailure)
+        assertTrue(runCatching{request("K07",input+" today",checked)}.isFailure)
+        assertTrue(runCatching{request("K08",input,null)}.isFailure)
+    }
     @Test fun productionStudyRequiresANonOverlappingReferenceAndExplicitConsumer(){
         val row=decode(fields)
         assertEquals("K03",row.getString("target"))

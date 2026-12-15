@@ -19,7 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * here. The operator signs control state; it is never evidence of competence.
  * Only intake can start an acquisition. An additional opt-in can reopen an
  * already signed construction intake while charging, under its unchanged grants.
- * Only the evaluator can release qualification.
+ * Creator intake can additionally preapprove one fresh job, conditional on
+ * the exact monitored parent. Only the evaluator can release qualification.
  */
 internal object NexusImprovementCampaign {
     private const val SCHEMA="nexus.improvement-campaign/1"
@@ -227,7 +228,10 @@ internal object NexusImprovementCampaign {
                     require(s.getString("id")==id)
                     signal.throwIfCanceled()
                     val retired=s.optString("job").takeIf{it.isNotEmpty()&&s.has("visualLocator")}
+                    NexusCreatorAdvance.releaseWorkload(c,s,signal)
+                    val future=withdraw(s)
                     val status=save(file,s,"closed","Campaign closed. Signed checkpoints, trials and existing routes were kept.")
+                    NexusCreatorAdvance.retire(file,future)
                     if(retired!=null)opening(c,retired).delete()
                     status
                 }
@@ -271,9 +275,66 @@ internal object NexusImprovementCampaign {
         return limit-round
     }
 
+    fun creatorOffer(c:Context):NexusCreatorAdvance.Offer? {
+        val guard=guards.getValue("E09")
+        return synchronized(guard){
+            if(guard.busy.get())null else transaction(c,"E09"){_,row->
+                current(row)?.let{live(it);NexusCreatorAdvance.offer(it)}
+            }
+        }
+    }
+
+    /** The independent trial is untouched: save the successor's signed
+     * source pointer and case set first, then commit its digest in this
+     * campaign. An orphaned file alone never authorizes learning. */
+    fun approveCreator(c:Context,offer:NexusCreatorAdvance.Offer,intake:NexusCreatorForeground.Review,
+                       cases:List<NexusCreatorAdvance.Case>,signal:CancellationSignal):String=
+        store.learningLease(c,"E09"){
+            NexusPhoneBudget.exclusive(c,signal){
+                transaction(c,"E09"){file,row->
+                    val s=checkNotNull(current(row))
+                    live(s);origin(c,s)
+                    val voucher=NexusCreatorAdvance.prepare(c,s,offer,intake,cases,signal)
+                    try {
+                        signal.throwIfCanceled()
+                        live(s)
+                        save(file,s.put(NexusCreatorAdvance.PENDING,voucher),"review",
+                            "One fresh Creator job is approved only if this exact trial passes independent review, activation and matched monitoring. End this campaign to withdraw it.")
+                    } catch(failure:Throwable){
+                        // A failed readback need not mean the atomic write
+                        // failed. Retire only a positively unreferenced grant.
+                        runCatching {
+                            val saved=checkNotNull(NexusPhoneReview.load(file))
+                            if(!saved.has(NexusCreatorAdvance.PENDING))NexusCreatorAdvance.retire(file,voucher)
+                        }
+                        throw failure
+                    }
+                }
+            }
+        }
+
+    private fun charge(c:Context){
+        if(c.getSystemService(android.os.BatteryManager::class.java)?.isCharging!=true)
+            throw NexusPhoneBudget.NotReady(NexusPhoneBudget.Readiness.POWER)
+    }
+
+    internal fun checkCreatorStart(c:Context,source:NexusCreatorForeground,voucher:JSONObject,signal:CancellationSignal){
+        signal.throwIfCanceled()
+        charge(c)
+        transaction(c,"E09"){_,row->
+            val s=checkNotNull(current(row))
+            live(s);origin(c,s)
+            NexusCreatorAdvance.requireSuccessor(s,voucher)
+            require(p.same(s.getJSONObject(NexusCreatorAdvance.START),voucher)&&
+                p.digest(source.continuation())==voucher.getString("locator")&&
+                suite(c,"E09")==voucher.getString("comparison"))
+        }
+        signal.throwIfCanceled()
+    }
+
     /** Called under the original learning lease, after explicit source approval
      * and before signing. An old journal cannot take a new campaign's grant. */
-    fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal):JSONObject?{
+    fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal,creatorStart:JSONObject?=null):JSONObject?{
         val profile=q.getString("profile")
         return transaction(c,profile){f,row->
             val s=current(row)?:return@transaction null
@@ -283,6 +344,13 @@ internal object NexusImprovementCampaign {
             val approval=q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
                 .getString("approvalBinding")
             val maximum=NexusCreatorSpans.approvedMaximum(q)
+            require(s.has(NexusCreatorAdvance.START)==(creatorStart!=null)){"Resume or withdraw the approved Creator follow-up first."}
+            if(creatorStart!=null){
+                NexusCreatorAdvance.requireSuccessor(s,creatorStart)
+                require(p.same(s.getJSONObject(NexusCreatorAdvance.START),creatorStart)&&
+                    job==creatorStart.getString("job")&&approval==creatorStart.getString("binding")&&
+                    maximum==creatorStart.getLong("maximum")&&suite(c,profile)==creatorStart.getString("comparison"))
+            }
             origin(c,s)
             val originals=auth.getJSONArray("originals")
             if(s.getString("phase")=="ready"){
@@ -316,7 +384,7 @@ internal object NexusImprovementCampaign {
                 if(comparison.isNotEmpty()&&planned!=null)require((0 until planned.length()).none{
                     planned.getJSONObject(it).optString("comparison")==comparison
                 }){"Freeze a new prospective workload for this follow-up. An earlier comparison cannot certify another intervention."}
-                if(s.getInt("round")>1)s.put("settings",NexusLearningExperiment.campaignSettings(profile))
+                if(s.getInt("round")>1&&creatorStart==null)s.put("settings",NexusLearningExperiment.campaignSettings(profile))
                 s.put("job",job).put("approval",approval).put("storage",maximum).put("originals",originals)
                     .put("comparison",comparison)
                 signal.throwIfCanceled()
@@ -352,6 +420,7 @@ internal object NexusImprovementCampaign {
                 "The signed learning request or its predecessor does not match the campaign."
             }
             signal.throwIfCanceled()
+            s.optJSONObject(NexusCreatorAdvance.START)?.let{require(it.getString("request")==sha)}
             if(!s.has("request"))save(f,s.put("request",sha),"learning",
                 "Learning under the approved limits. Resume with the same files or continue the retained checkpoint.")
             val start=s.getLong("created")
@@ -388,9 +457,20 @@ internal object NexusImprovementCampaign {
             val old=NexusPhoneReview.load(locator)
             if(old==null)NexusPhoneReview.save(locator,pinned)else require(p.same(old,pinned))
             require(p.same(checkNotNull(NexusPhoneReview.load(locator)),pinned))
-            if(!s.has("visualLocator"))save(file,s.put("visualLocator",digest),"learning",
-                "The approved construction job can resume one signed slice at a time while charging.")
-            else require(s.getString("visualLocator")==digest)
+            if(!s.has("visualLocator")){
+                val future=s.optJSONObject(NexusCreatorAdvance.START)
+                if(future!=null){
+                    charge(c)
+                    NexusCreatorAdvance.requireSuccessor(s,future)
+                    require(p.digest(source)==future.getString("locator"))
+                    s.remove(NexusCreatorAdvance.START)
+                    s.put("advancedBy",future.getString("grant"))
+                }
+                signal.throwIfCanceled()
+                save(file,s.put("visualLocator",digest),"learning",
+                    "The approved construction job can resume one signed slice at a time while charging.")
+                NexusCreatorAdvance.retire(file,future)
+            }else require(s.getString("visualLocator")==digest)
         }
     }
 
@@ -502,7 +582,16 @@ internal object NexusImprovementCampaign {
         true
     }
 
-    private fun complete(f:AtomicFile,s:JSONObject,text:String)=save(f,s,"finished",text)
+    private fun withdraw(s:JSONObject):JSONObject? {
+        require(!s.has(NexusCreatorAdvance.PENDING)||!s.has(NexusCreatorAdvance.START))
+        return (s.remove(NexusCreatorAdvance.PENDING)?:s.remove(NexusCreatorAdvance.START)) as? JSONObject
+    }
+    private fun complete(f:AtomicFile,s:JSONObject,text:String):String{
+        val future=withdraw(s)
+        val message=save(f,s,"finished",text)
+        NexusCreatorAdvance.retire(f,future)
+        return message
+    }
     private fun trial(c:Context,s:JSONObject,pin:NexusPrivateReviewSource.Binding){
         val row=store.evidence(c,pin)
         val journal=row.getJSONObject("journal")
@@ -560,7 +649,10 @@ internal object NexusImprovementCampaign {
         s.remove("originals");s.remove("storage")
         val retired=s.remove("visualLocator")!=null
         s.remove("lastSlice")
+        val future=withdraw(s)
+        s.remove("advancedBy")?.let{prior.put("advancedBy",it)}
         val message=save(f,s,"ready","Controlled intervention selected from the unchanged parent. Freeze a fresh workload and approve new originals for trial $nextRound.")
+        NexusCreatorAdvance.retire(f,future)
         if(retired)opening(c,prior.getString("job")).delete()
         return message
     }
@@ -602,8 +694,11 @@ internal object NexusImprovementCampaign {
                 NexusCreatorSuccession.requireParent(c,next)
                 signal.throwIfCanceled()
                 live(next)
+                val continuation=if(next.has(NexusCreatorAdvance.START))
+                    "The approved lessons will start while charging. Another independent review is required."
+                    else "Freeze a new workload and approve fresh lessons. Production permissions are unchanged."
                 val message=save(f,next,"ready","Creator trial "+s.getInt("round")+" passed matched monitoring. "+
-                    "Trial "+next.getInt("round")+" uses the accepted checkpoint. Freeze a new workload and approve fresh lessons. Production permissions are unchanged by this continuation.")
+                    "Trial "+next.getInt("round")+" uses the accepted checkpoint. "+continuation)
                 if(s.has("visualLocator"))opening(c,s.getString("job")).delete()
                 message
             }
@@ -641,7 +736,8 @@ internal object NexusImprovementCampaign {
                 require(phase!="comparing"){"The bound qualification was removed."}
                 origin(c,s)
                 if(store.diagnosis(c,pin)==null){
-                    val waiting="Approve a sealed review in Results. No independent outcome has been released."
+                    val waiting="Approve a sealed review in Results. No independent outcome has been released."+
+                        if(s.has(NexusCreatorAdvance.PENDING))" One conditional follow-up is saved. End this campaign to withdraw it." else ""
                     return@transaction if(s.getString("message")==waiting)waiting else save(file,s,"review",waiting)
                 }
                 return@transaction NexusPhoneBudget.exclusive(c,signal){follow(c,file,s,pin,signal)}
@@ -681,6 +777,30 @@ internal object NexusImprovementCampaign {
             }
         }
         val phase=s.getString("phase")
+        if(s.has(NexusCreatorAdvance.START)){
+            require(profile=="E09")
+            if(!background)return "This specific Creator follow-up needs charging and enabled background continuation."
+            val voucher=s.getJSONObject(NexusCreatorAdvance.START)
+            store.learningLease(c,profile){
+                NexusPhoneBudget.exclusive(c,signal){
+                    val intake=transaction(c,profile){_,row->
+                        require(p.same(s,checkNotNull(current(row))))
+                        live(s);origin(c,s);charge(c)
+                        NexusCreatorAdvance.open(c,s,signal)
+                    }
+                    // Release the campaign transaction before entering the
+                    // existing claim, request and locator transactions.
+                    NexusCreatorTraining.stageCreator(c,intake,voucher,signal)
+                    transaction(c,profile){_,row->
+                        val enrolled=checkNotNull(current(row))
+                        require(enrolled.getString("id")==id&&!enrolled.has(NexusCreatorAdvance.START)&&
+                            enrolled.getString("advancedBy")==voucher.getString("grant")&&
+                            enrolled.has("visualLocator")&&enrolled.getString("request")==voucher.getString("request"))
+                    }
+                }
+            }
+            return resume(c,profile,id,signal,background=true)
+        }
         if(phase in setOf("ready","claimed"))return s.getString("message")
         var terminal=false
         if(phase=="learning"&&store.candidates(c,profile).isEmpty()){
@@ -816,7 +936,8 @@ internal fun NexusImprovementCampaignUi(profile:String){
         Text("Continue signed preparation, comparison and monitoring while charging. Nexus will never choose originals or act as your independent reviewer.")
         if(background&&profile in NexusRetainedTrainingIntake.supported){
             Switch(checked=continueRetained,onCheckedChange={continueRetained=it})
-            Text("Resume approved learning while charging. Only an already started signed job can continue. Nexus rechecks the same original read access, exact bytes, permit, comparison and budget before each further slice. Opt out or end the campaign to stop it.")
+            Text("Resume approved learning while charging. Nexus rechecks the same original read access, exact bytes, permit, comparison and budget before each further slice. Opt out or end the campaign to stop it.")
+            if(advanceCreator&&continueRetained)Text("While a Creator trial awaits review, you can separately approve one set of next lessons and new cases under Creator. Otherwise only an already started signed job can continue.")
         }
         OutlinedTextField(prepMiB,{prepMiB=it.take(10)},label={Text("Optional edition preparation limit (MiB)")},
             supportingText={Text("Authorize this campaign to estimate and prepare one candidate at a time within this storage limit. Learned bytes, the current edition and Writing are checked again before use. Leave blank for standard preparation.")})

@@ -56,6 +56,18 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var latest by remember { mutableStateOf<NexusCreatorStudy.Selection?>(null) }
     var needsWriting by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
+    var followUp by remember { mutableStateOf<NexusCreatorAdvance.Offer?>(null) }
+    val version=NexusPhoneBudget.version("E09")
+    LaunchedEffect(refresh,version,review) {
+        if(host is NexusExecutableLearningActivity){
+            followUp=try { withContext(Dispatchers.IO){NexusImprovementCampaign.creatorOffer(app)} }
+                catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){null}
+        }
+    }
+    var cases by remember(followUp){
+        mutableStateOf(listOf("novel","novel","difficult","difficult").map{ NexusCreatorAdvance.Case(it) })
+    }
 
     // Only the locator on entry. Full signed span and package readback is
     // expensive and requires the explicit foreground action below.
@@ -232,6 +244,38 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
+    fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer){
+        if(active!=null||review!==approved||followUp!=offer||picking != -1||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        val documents=selected.filterNotNull()
+        val fingerprint=owner
+        val signedCases=cases.toList()
+        val signal=CancellationSignal()
+        active=signal
+        message="Checking the next lessons, comparison and private storage limit…"
+        scope.launch {
+            try {
+                message=withContext(Dispatchers.IO){
+                    require(approved.owner==fingerprint&&documents==listOf(approved.sheet)+approved.media)
+                    NexusImprovementCampaign.approveCreator(app,offer,approved,signedCases,signal)
+                }
+                review=null
+                owner=""
+                selected=List(4){null}
+                matchMedia=false
+            } catch(cancel:CancellationException){throw cancel}
+            catch(_:LinkageError){message="The native Creator runtime is unavailable."}
+            catch(_:Exception){
+                message=if(signal.isCanceled)"Stopped. Check the campaign for any saved approval."
+                    else "Check the pending trial, fresh source permissions and four distinct cases. Reopen Improvement campaign for the current status."
+            } finally {
+                signal.cancel()
+                if(active===signal)active=null
+                refresh++
+            }
+        }
+    }
+
     val current = review
     val free = active == null && picking == -1
     Column {
@@ -252,6 +296,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 Text("Creator learning history is unavailable. Check it before starting a new run.")
                 OutlinedButton(enabled = free, onClick = { refresh++ }) { Text("Refresh history") }
             }
+            followUp?.let{Text("A Creator trial is in review. You can choose fresh lessons for trial ${it.round}. They will only start if the current trial is independently approved, activated and checked for regression.")}
             Text("The signed lesson sheet includes geometry and text. Choose its three separate originals as little-endian 32-bit floats in channel-first order, from −1 to 1. Compressed media won’t match.")
             OutlinedTextField(value = owner, onValueChange = { owner = it.trim().lowercase().take(65); message = "" }, enabled = free, singleLine = true,
                 label = { Text("Independent owner key SHA-256") })
@@ -288,10 +333,28 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             Text("Expires " + DateFormat.getDateTimeInstance().format(Date(current.approval.end)) +
                 " · excluded sources: " + current.approval.heldCount)
             Text("Selection SHA-256: " + current.approval.scopeSha, style = MaterialTheme.typography.bodySmall)
-            Text("Start or resume 16 local steps. Retains the lessons, original observations and learned parameters privately. " +
-                "Checkpoints every four steps. With Writing available, Nexus can prepare a signed private File Creator revision. " +
-                "This does not certify its quality or authorize external publication.")
-            Button(onClick = { run(current) }) { Text("Approve and acquire E09") }
+            val offer=followUp
+            if(offer==null){
+                Text("Start or resume 16 local steps. Retains the lessons, original observations and learned parameters privately. " +
+                    "Checkpoints every four steps. With Writing available, Nexus can prepare a signed private File Creator revision. " +
+                    "This does not certify its quality or authorize external publication.")
+                Button(onClick = { run(current) }) { Text("Approve and acquire E09") }
+            }else{
+                Text("Prepare trial ${offer.round}",style=MaterialTheme.typography.titleMedium)
+                Text("Only after ${offer.candidate.take(12)} passes all seven proposals, the downstream comparison, activation and matched monitoring. Keep every case and the Illustration controls from ${offer.comparison.take(12)}.")
+                Text("Add four new development cases, not evaluator examples. Use one field/path=value per line. A relation can use field=@same other/path. K06 means digital motion only.")
+                cases.forEachIndexed { index,case ->
+                    fun edit(updated:NexusCreatorAdvance.Case){ cases=cases.toMutableList().apply{set(index,updated)} }
+                    Text((if(case.purpose=="novel")"Unfamiliar" else "Difficult")+" "+(index%2+1))
+                    OutlinedTextField(case.kind,{edit(case.copy(kind=it.trim().uppercase().take(3)))},
+                        label={Text("Knowledge type K01 to K07")},singleLine=true)
+                    OutlinedTextField(case.brief,{edit(case.copy(brief=it))},label={Text("Creator request")})
+                    OutlinedTextField(case.expected,{edit(case.copy(expected=it))},label={Text("Expected fields or relations")})
+                }
+                Text("Approve one private 16-step job on this phone, four steps per charging window, under this sheet and campaign limit. No experimental settings carry over. The next trial still requires independent review. Allow activation only on verified gains. End the campaign to withdraw.")
+                Button(enabled=cases.all{it.kind.matches(Regex("K0[1-7]"))&&it.brief.isNotBlank()&&it.expected.isNotBlank()},
+                    onClick={approveNext(current,offer)}) { Text("Approve one conditional follow-up") }
+            }
             OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
         }
     }

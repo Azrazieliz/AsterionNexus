@@ -1,0 +1,79 @@
+package com.asterion.nexus
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusCreatorAdvanceTest {
+    private val advance=NexusCreatorAdvance
+    private val policy=NexusCreatorSuccession
+    private val p=NexusCorpusProtocol
+    private fun h(label:String)=p.digest(label)
+    private fun campaign()=JSONObject().put("profile","E09").put("follow",true).put("maximumTrials",3)
+        .put("round",1).put("id","campaign").put(policy.FIELD,policy.POLICY)
+        .put("phase","review").put("background",true).put("continueRetained",true)
+        .put("trial",h("candidate")).put("comparison",h("comparison"))
+
+    @Test fun noChargePermissionNoPendingTrialOrNoRemainingRoundMeansNoOffer(){
+        val offer=checkNotNull(advance.offer(campaign()))
+        assertEquals(2,offer.round)
+        assertEquals(h("candidate"),offer.candidate)
+        for(state in listOf(campaign().put("background",false),campaign().put("continueRetained",false),
+            campaign().put("phase","learning"),campaign().put("round",3),campaign().put("comparison",""),
+            campaign().apply{remove(policy.FIELD)},campaign().put(advance.PENDING,JSONObject()),
+            campaign().put(advance.START,JSONObject())))assertNull(advance.offer(state))
+    }
+
+    private fun row(name:String,purpose:String)=NexusCreatorAdvance.Case(purpose,"K06",name,
+        "clock/ticks=24\nclock/end=@different clock/start").row()
+    private fun retained()=JSONObject().put("baseline",h("old")).put("automatic",true).put("activate",true)
+        .put(NexusCreatorReview.FIELD,JSONObject().put("consumer",h("illustration")))
+        .put("cases",JSONArray().put(row("kept","novel")).put(row("retained","difficult")))
+    private fun incoming()=JSONArray().put(row("first","novel")).put(row("second","novel"))
+        .put(row("third","difficult")).put(row("fourth","difficult"))
+
+    @Test fun prospectiveWorkloadIsDeterministicProtectsAllOldCasesAndNeverAppendsTwice(){
+        val old=retained()
+        val signature=p.digest(old)
+        val next=advance.projected(old,h("new"))
+        val afterCrash=advance.projected(old,h("new"))
+        val additional=incoming()
+        NexusProductionComparison.creatorWorkload(next,additional)
+        NexusProductionComparison.creatorWorkload(afterCrash,additional)
+        assertTrue(p.same(afterCrash,next))
+        assertEquals(signature,p.digest(old))
+        assertEquals(2,next.getInt("protectedCases"))
+        assertEquals(6,next.getJSONArray("cases").length())
+        assertTrue(next.getBoolean("automatic")&&next.getBoolean("activate"))
+        for(i in 0..1)assertEquals("preserve",next.getJSONArray("cases").getJSONObject(i).getString("purpose"))
+        assertTrue(runCatching { NexusProductionComparison.creatorWorkload(next,additional) }.isFailure)
+        assertTrue(runCatching { advance.projected(old,h("old")) }.isFailure)
+        assertTrue(runCatching { advance.projected(old.put("activate",false),h("new")) }.isFailure)
+    }
+
+    @Test fun omittedFamiliesAndRepeatedInstructionsCannotStartAutomaticLearning(){
+        for(input in listOf(incoming().apply{remove(0)},incoming().put(row("  KEPT  ","novel")),
+            incoming().put(row("First","difficult")),incoming().put(row("more","preserve")))){
+            assertTrue(runCatching {
+                NexusProductionComparison.creatorWorkload(advance.projected(retained(),h("new")),input)
+            }.isFailure)
+        }
+    }
+
+    @Test fun enrollmentRequiresSameMonitoredParentComparisonAndFreshPermit(){
+        val next=campaign().put("phase","ready").put("round",2).put("settings",JSONObject())
+            .put("origin",JSONObject().put("baseline",h("candidate")).put("parent",h("checkpoint")).put("request",h("request")))
+            .put("monitoredParent",JSONObject().put("trial",h("candidate")).put("comparison",h("comparison")))
+        val voucher=JSONObject().put("schema","nexus.next-creator-acquisition/1").put("campaign","campaign")
+            .put("round",2).put("parent",h("candidate")).put("earlier",h("comparison"))
+            .put("parentCheckpoint",h("checkpoint")).put("parentRequest",h("request")).put("expires",Long.MAX_VALUE)
+        advance.requireSuccessor(next,voucher)
+        for(field in listOf("campaign","parent","earlier","parentCheckpoint","parentRequest"))
+            assertTrue(runCatching { advance.requireSuccessor(next,p.copy(voucher).put(field,h("wrong"))) }.isFailure)
+        for(state in listOf(p.copy(next).put("round",3),p.copy(next).put("continueRetained",false),
+            p.copy(next).put("phase","review"),p.copy(next).put("settings",JSONObject().put("extra",true))))
+            assertTrue(runCatching { advance.requireSuccessor(state,voucher) }.isFailure)
+        assertTrue(runCatching { advance.requireSuccessor(next,voucher.put("expires",1L)) }.isFailure)
+    }
+}

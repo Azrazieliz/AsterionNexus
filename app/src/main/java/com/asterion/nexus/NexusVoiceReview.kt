@@ -56,6 +56,23 @@ internal object NexusVoiceReview {
         return JSONObject().put("wordBreak",word).put("phoneBreak",phone).put("pauseMs",pause)
             .put("positiveEnd",positive).put("negativeEnd",negative)
     }
+    /** Check the submitted stereo PCM16 bytes while the intake stream is
+     * already open. Reject a mislabel before exposing either edition. */
+    fun pauseBytes(plan:JSONObject?,name:String,rate:Int):LongRange?{
+        if(plan==null||plan.getInt("pauseMs")==0)return null
+        require(name=="positive"||name=="negative")
+        val end=plan.getLong(name+"End")
+        val frames=(plan.getLong("pauseMs")*rate+500)/1000
+        return (4L*end) until (4L*(end+frames))
+    }
+    fun checkPause(range:LongRange?,offset:Long,block:ByteArray,count:Int){
+        if(range==null||offset>range.last||offset+count<=range.first)return
+        val from=maxOf(0L,range.first-offset).toInt()
+        val limit=minOf(count.toLong(),range.last+1-offset).toInt()
+        for(i in from until limit)require(block[i]==0.toByte()){
+            "The annotated pause contains sound. Check both first-phrase end frames and the requested pause."
+        }
+    }
     fun checkBoundary(row:JSONObject,name:String,wave:JSONObject){
         val pair=row.getJSONObject("contrast")
         val plan=pair.optJSONObject("phrasePlan")?:return
@@ -65,6 +82,13 @@ internal object NexusVoiceReview {
         val end=plan.getLong(name+"End")
         val start=end+(plan.getLong("pauseMs")*wave.getInt("sampleRate")+500)/1000
         val span=pair.getJSONArray(name)
+        val notes=row.getJSONObject("case").getJSONArray("notes")
+        if(name=="positive"&&notes.length()!=0){
+            val all=(0 until notes.length()).sumOf{notes.getJSONObject(it).getLong("samples")}
+            require(all+start-end==wave.getJSONArray("shape").getLong(2)){
+                "The complete wanted WAV must last exactly the sung notes plus the requested pause."
+            }
+        }
         require(end>=128&&start+128<=wave.getJSONArray("shape").getLong(2)&&
             (if(first)span.getLong(1)<=end else span.getLong(0)>=start)){
             "Each recording needs both full phrases and the requested pause. Place the labelled phone inside its own phrase."

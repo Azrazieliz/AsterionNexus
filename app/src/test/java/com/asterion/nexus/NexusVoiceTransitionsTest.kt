@@ -22,6 +22,18 @@ class NexusVoiceTransitionsTest {
         check(runCatching{form.encode("Paused automatic speech",data+("pause" to "0"))}.isFailure)
     }
 
+    @Test fun intakeChecksBothSidesOfEveryChunkAndTheRoundedPauseClock(){
+        val plan=JSONObject().put("pauseMs",5).put("positiveEnd",128).put("negativeEnd",160)
+        val wanted=NexusVoiceReview.pauseBytes(plan,"positive",44100)
+        val rival=NexusVoiceReview.pauseBytes(plan,"negative",44100)
+        check(wanted==(512L until 1396L)&&rival==(640L until 1524L))
+        NexusVoiceReview.checkPause(wanted,511L,byteArrayOf(1,0),2)
+        NexusVoiceReview.checkPause(wanted,1395L,byteArrayOf(0,1),2)
+        check(runCatching{NexusVoiceReview.checkPause(wanted,511L,byteArrayOf(0,1),2)}.isFailure)
+        check(runCatching{NexusVoiceReview.checkPause(wanted,1395L,byteArrayOf(1,0),2)}.isFailure)
+        check(NexusVoiceReview.pauseBytes(plan.put("pauseMs",0),"positive",44100)==null)
+    }
+
     @Test fun earlierContractsCannotSupplyASecondLineOrOverrideTiming(){
         val inv=NexusVoiceInventory.Snapshot(4,1536,8000,listOf(NexusVoiceInventory.Phone("ja",1,"a")),16)
         fun checkScript(script:String,pause:Int,scope:Boolean)=NexusVoiceScore.bounds(

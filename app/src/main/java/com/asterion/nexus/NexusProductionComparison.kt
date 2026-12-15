@@ -111,6 +111,39 @@ internal object NexusProductionComparison {
         require(facts.length()>0)
         return facts
     }
+    /** Identical input validation for a single Creator case and a
+     * conditionally approved workload. Neither operation grants training. */
+    internal fun creatorCase(purpose:String,brief:String,arg:String,truth:String):JSONObject {
+        require(purpose in setOf("preserve","novel","difficult")&&brief.isNotBlank()&&
+            arg.trim().matches(Regex("K0[1-7]"))&&truth.isNotBlank())
+        require(listOf(brief,arg,truth).sumOf{p.utf8(it).size.toLong()}<=NexusJournalWire.request/4L)
+        return JSONObject().put("purpose",purpose).put("brief",brief.trim()).put("argument",arg.trim())
+            .put("truth",knowledgeAssertions(truth.trim().lines()))
+    }
+
+    private fun append(spec:JSONObject,row:JSONObject) {
+        val cases=spec.getJSONArray("cases")
+        require(!spec.optBoolean("automatic"))
+        val seen=spec.optJSONArray("used")?.strings()?.toSet().orEmpty()
+        val key=normalized(row.getString("brief"))
+        require(p.digest(key) !in seen&&row.optString("source") !in seen){"Choose a fresh instruction and reference"}
+        require(cases.rows().none{normalized(it.getString("brief"))==key||
+            row.has("source")&&it.optString("source")==row.optString("source")}){"Choose distinct instructions and references"}
+        cases.put(row)
+    }
+
+    internal fun creatorWorkload(spec:JSONObject,additional:JSONArray) {
+        require(!spec.optBoolean("automatic")&&spec.has(NexusCreatorReview.FIELD)&&
+            spec.getInt("protectedCases")==spec.getJSONArray("cases").length()&&
+            spec.getJSONArray("cases").rows().all{it.getString("purpose")=="preserve"})
+        for(i in 0 until additional.length()){
+            val row=additional.getJSONObject(i)
+            require(row.getString("purpose") in setOf("novel","difficult"))
+            append(spec,p.copy(row))
+        }
+        applyConfiguration("E09",spec,true,true)
+        NexusComparisonRecord.admit(spec,"E09")
+    }
     fun reserve(c:Context,profile:String,purpose:String,brief:String,arg:String,truth:String,statement:String,
                 uri:Uri?,signal:CancellationSignal):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
@@ -153,9 +186,8 @@ internal object NexusProductionComparison {
                 row.put("truth",JSONArray(box))
             }
             "E09"->{
-                require(arg.trim().matches(Regex("K0[1-7]")))
-                val facts=knowledgeAssertions(text(truth,maximum).lines())
-                row.put("argument",arg.trim()).put("truth",facts)
+                val creator=creatorCase(purpose,brief,arg,truth)
+                row.put("argument",creator.getString("argument")).put("truth",creator.getJSONArray("truth"))
             }
             else->error("Unsupported comparison")
         }
@@ -172,13 +204,7 @@ internal object NexusProductionComparison {
         row.put("caseId",NexusPairedDecision.caseId(row))
         signal.throwIfCanceled()
         return store.updateProbeReview(c,profile,baseline.binding.sha){spec->
-            val cases=spec.getJSONArray("cases")
-            require(!spec.optBoolean("automatic"))
-            val seen=spec.optJSONArray("used")?.strings()?.toSet().orEmpty()
-            require(p.digest(normalized(brief)) !in seen&&row.optString("source") !in seen){"Choose a fresh instruction and reference"}
-            require(cases.rows().none{normalized(it.getString("brief"))==normalized(brief)||
-                row.has("source")&&it.optString("source")==row.optString("source")}){"Choose distinct instructions and references"}
-            cases.put(row)
+            append(spec,row)
             NexusComparisonRecord.admit(spec,profile)
         }
     }
@@ -196,6 +222,9 @@ internal object NexusProductionComparison {
     }
     fun configure(c:Context,profile:String,old:JSONObject,freeze:Boolean,activate:Boolean=false)=store.updateProbeReview(c,profile,old.getString("baseline")){spec->
         require(p.same(old,spec))
+        applyConfiguration(profile,spec,freeze,activate)
+    }
+    private fun applyConfiguration(profile:String,spec:JSONObject,freeze:Boolean,activate:Boolean){
         val a=spec.getJSONArray("cases")
         if(freeze)require(a.rows().map{it.getString("purpose")}.toSet()==setOf("preserve","novel","difficult")){
             "Include a preservation case, an unfamiliar case and a difficult or ambiguous case"

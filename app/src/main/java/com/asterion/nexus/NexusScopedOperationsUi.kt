@@ -138,6 +138,24 @@ internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false,proj
         Text("Create · "+capability.replace('-',' ')+if(routed)" · independently routed" else "")
     }
     if(!expanded)return
+    if(profile=="E09"){
+        var selected by remember{mutableStateOf<NexusMeasuredProduction.Route?>(null)}
+        val available by produceState<NexusMeasuredProduction.Route?>(null,version,message,selected){
+            value=if(selected!=null)null else withContext(Dispatchers.IO){
+                try{NexusCreatorProposals.current(c)}catch(cancel:CancellationException){throw cancel}catch(_:Exception){null}
+            }
+        }
+        val measured=selected
+        if(measured!=null){
+            NexusCreatorProposalsUi(measured,project){selected=null}
+            return
+        }
+        available?.let{route->
+            OutlinedButton(enabled=active==null,onClick={selected=route}){
+                Text("Use reviewed Creator · K01–K07 proposals · "+route.pin.revision.take(12))
+            }
+        }
+    }
     Text("Uses the reviewed fixed seed without additional Knowledge. The full edition remains available for custom work.")
     if(profile=="E09")Text("Saves the complete proposal. Issue Knowledge separately.")
     if(profile=="E08")Text("Saves all foreground mask logits. Identity and taxonomy are unchanged.")

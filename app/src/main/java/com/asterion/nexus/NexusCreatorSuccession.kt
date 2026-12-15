@@ -143,7 +143,17 @@ internal object NexusCreatorSuccession {
             for (i in 0 until rows.length()) require(used.add(rows.getString(i)))
         for (field in listOf("originals", "visualLocator", "lastSlice", "action", "diagnosis", "backgroundStop"))
             result.remove(field)
-        // No matrix, optimizer, storage enlargement or teaching grant transfers.
+        result.remove("advancedBy")?.let{prior.put("advancedBy",it)}
+        // No matrix, optimizer, storage enlargement or prior teaching grant
+        // transfers. Only a separate, prospective, exact-parent opt-in may run.
+        val approved=result.remove(NexusCreatorAdvance.PENDING) as? JSONObject
+        if(approved!=null){
+            require(approved.getString("campaign")==state.getString("id")&&
+                approved.getString("parent")==candidate&&approved.getString("earlier")==state.getString("comparison")&&
+                approved.getString("parentRequest")==request&&approved.getString("parentCheckpoint")==checkpoint&&
+                approved.getInt("round")==state.getInt("round")+1)
+            result.put(NexusCreatorAdvance.START,approved)
+        }
         return result.put("previousTrials", history.put(prior)).put("prior", prior)
             .put("monitoredParent", prior).put("origin", next).put("used", JSONArray(used.toList()))
             .put("settings", JSONObject()).put("round", state.getInt("round") + 1)

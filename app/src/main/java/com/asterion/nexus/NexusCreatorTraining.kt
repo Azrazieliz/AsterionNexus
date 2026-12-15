@@ -984,8 +984,43 @@ internal object NexusCreatorTraining {
         }
     }
 
+    /** Commit in advance to the *bytes* of exactly one potential next
+     * request. This does not open a draft, consume current experiment
+     * options, seal a journal or invoke an optimizer. */
+    internal fun projectCreator(c:Context,intake:NexusCreatorForeground,parent:JSONObject,
+                                signal:CancellationSignal):String {
+        val route=checkNotNull(NexusFullAcquisition.route("E09"))
+        require(parent.getString("profile")=="E09"&&parent.getString("job")!=intake.job)
+        val signed=Journal(c,parent.getString("job"),full=route,signal=signal).read(0)
+        require(sha(signed.raw)==parent.getString("requestSha256"))
+        val future=Journal(c,intake.job,full=route,signal=signal)
+        require(future.head()==null&&future.staged(0)==null&&future.recovery()==null)
+        val reviewed=intake.prepare(c,signal)
+        NexusArchitectureEvolution.adapt(c,"E09",reviewed,signed.json(),null,signal)
+        NexusFullAcquisition.admit(reviewed,route,intake.job,false,intake.binding)
+        return sha(NexusFullAcquisition.manifest(reviewed,signal::throwIfCanceled))
+    }
+
+    /** Caller holds the learning and phone leases. No new background job
+     * can enter runFull: this path stops at the enrolled, signed step zero.
+     * Only the ordinary retained-intake worker may perform the first slice. */
+    internal fun stageCreator(c:Context,intake:NexusCreatorForeground,voucher:JSONObject,signal:CancellationSignal) {
+        val store=NexusIntegratedExecutables
+        NexusImprovementCampaign.checkCreatorStart(c,intake,voucher,signal)
+        store.learning(c,"E09",intake.job,"running","Reopening the approved next Creator lessons")
+        try {
+            val enrolled=advanceFull(c,intake,signal,null,null,{},voucher)
+            require(enrolled.getString("requestSha256")==voucher.getString("request")&&enrolled.getInt("step")==0)
+            store.learning(c,"E09",intake.job,"paused","Next Creator request signed. Waiting for the first charging slice.")
+        } catch (failure:Throwable) {
+            runCatching { store.learning(c,"E09",intake.job,"interrupted","Follow-up interrupted before learning") }
+            throw failure
+        }
+    }
+
     private fun advanceFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
-                            backgroundCampaign:String?,backgroundRequest:String?,progress: (String) -> Unit): JSONObject {
+                            backgroundCampaign:String?,backgroundRequest:String?,progress: (String) -> Unit,
+                            creatorStart:JSONObject?=null): JSONObject {
         signal.throwIfCanceled()
         val route = requireNotNull(NexusFullAcquisition.route(intake.profile))
         check(fullAvailable(route.profile))
@@ -998,6 +1033,10 @@ internal object NexusCreatorTraining {
                 intake.maximumStorageBytes==maximum)
             if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,intake,
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
+            if(creatorStart!=null){
+                require(intake is NexusCreatorForeground&&backgroundCampaign==null&&backgroundRequest==null)
+                NexusImprovementCampaign.checkCreatorStart(c,intake,creatorStart,signal)
+            }
             intake.recheck(c, signal)
             signal.throwIfCanceled()
         }
@@ -1006,9 +1045,12 @@ internal object NexusCreatorTraining {
         val drafts = NexusCreatorDrafts(c, id)
         return drafts.exclusive {
             val journal = Journal(c,id,full=route,signal=signal)
-            val recovered=journal.recover(c,route.profile,maximum,signal)
+            val recovered=if(creatorStart==null)journal.recover(c,route.profile,maximum,signal)
+                else journal.recovery().also{require(it==null)}
             NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,maximum,signal)
             val signedRequest=journal.staged(0)
+            if(creatorStart!=null)require((journal.head()?:0)==0&&journal.staged(route.slice)==null&&
+                (signedRequest==null||sha(signedRequest.raw)==creatorStart.getString("request")))
             if(backgroundCampaign!=null)require(journal.head()!=null&&signedRequest!=null&&
                 sha(signedRequest.raw)==backgroundRequest){"A charging worker cannot open a new learning request."}
             val selection=signedRequest?.json()?.getJSONObject("authority")
@@ -1035,11 +1077,13 @@ internal object NexusCreatorTraining {
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
             val storedSelection=signedRequest?.json()
-            val campaign=NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal)
-            NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
+            val campaign=NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart)
+            if(creatorStart==null)NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
+            else require(campaign!=null&&campaign.length()==0&&focus==null)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)
             progress(NexusPhoneBudget.estimate(reviewed))
             val expected = NexusFullAcquisition.manifest(reviewed,signal::throwIfCanceled)
+            if(creatorStart!=null)require(sha(expected)==creatorStart.getString("request"))
             authorize()
             NexusNativeHost.initialize(c)
             drafts.open(binding)
@@ -1075,6 +1119,10 @@ internal object NexusCreatorTraining {
             else if(window!=null){
                 authorize()
                 NexusImprovementCampaign.retainTrainingSource(c,intake,requestSha,signal)
+            }
+            if(creatorStart!=null){
+                require(window!=null&&step==0&&requestSha==creatorStart.getString("request"))
+                return@refinement JSONObject().put("requestSha256",requestSha).put("step",0)
             }
             val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
