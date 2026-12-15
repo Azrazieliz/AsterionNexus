@@ -1,0 +1,79 @@
+name: Isolated licensed QAIRT runtime linkage
+on:
+  push:
+    branches: [work/nexus-qairt-licensed-linkage-20261215]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nexus-qairt-licensed-linkage
+  cancel-in-progress: false
+jobs:
+  licensed-android-link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify the exact engineering dependency before SDK provisioning
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = 16ea4808d9110da1edeca6350f21138287db728e
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 16ea4808d9110da1edeca6350f21138287db728e
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = f8c58a0d7a3666174e4db54571ebbc987a349526
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+      - name: Acquire the official pinned QAIRT SDK with owner licence acknowledgement
+        env:
+          ASTERION_QAIRT_LOCAL_LICENSE_ACK: ${{ vars.ASTERION_QAIRT_LOCAL_LICENSE_ACK }}
+        run: |
+          set -euo pipefail
+          if [[ "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:-}" != 1 ]]; then
+            echo '::error::BLOCKED: Review the SDK LICENSE.pdf and applicable local packaging terms, then set the repository Actions variable ASTERION_QAIRT_LOCAL_LICENSE_ACK=1. The software download and licensed build will not run without this acknowledgement.'
+            exit 1
+          fi
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/asterion-qairt.XXXXXX")
+          printf 'ASTERION_QAIRT_PRIVATE_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          archive="$work/v2.50.40.260831.zip"
+          curl --fail --location --retry 2 --retry-delay 2 --proto '=https' --proto-redir '=https' --max-time 1800 --output "$archive" 'https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/2.50.40.260831/v2.50.40.260831.zip'
+          printf '%s  %s\n' 'e821833cff67b0c55a413c920658cf9132a92e06309b6c26900149fd1a8809da' "$archive" | sha256sum --check
+          # Use the existing owner-pinned, bounded V81 extractor. No SDK files are added to source control.
+          python3 vendor/asterion-format/native/android/package_qairt.py extract "$archive" "$work/sdk"
+          rm -f -- "$archive"
+          printf 'QNN_SDK_ROOT=%s\n' "$work/sdk" >> "$GITHUB_ENV"
+          printf 'ASTERION_QAIRT_LOCAL_LICENSE_ACK=1\n' >> "$GITHUB_ENV"
+      - name: Licensed integrated Android runtime gate
+        run: |
+          set -euo pipefail
+          if [[ -z "${QNN_SDK_ROOT:-}" || ! -d "${QNN_SDK_ROOT:-/nonexistent}" || "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:-}" != 1 ]]; then
+            echo "::error::BLOCKED: Licensed QAIRT 2.50.40.260831 SDK (QNN_SDK_ROOT) and explicit ASTERION_QAIRT_LOCAL_LICENSE_ACK=1 are required on the isolated runner. No substitute runtime was built."
+            exit 1
+          fi
+          python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;27.3.13750724"
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add --toolchain 1.100.1 aarch64-linux-android x86_64-linux-android
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export ASTERION_ANDROID_HOST=ndk
+          export RUSTUP_TOOLCHAIN=1.100.1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/files-android-target"
+          # The NDK admission contract requires BOTH ABIs. The phone-only
+          # receipt cannot be issued by an x86_64 Linux NDK host.
+          bash vendor/asterion-format/native/android/build.sh "$RUNNER_TEMP/files-android-runtime" arm64-v8a x86_64
+          python3 scripts/admit_asterion_runtime.py record "$PWD" "$RUNNER_TEMP/files-android-runtime" ndk
+          python3 scripts/admit_asterion_runtime.py verify "$PWD" "$RUNNER_TEMP/files-android-runtime" ndk
+      - name: Remove private SDK and linked runtime material
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          case "${ASTERION_QAIRT_PRIVATE_WORK:-}" in
+            "$RUNNER_TEMP"/asterion-qairt.*) rm -rf -- "$ASTERION_QAIRT_PRIVATE_WORK" ;;
+          esac
+          rm -rf -- "$RUNNER_TEMP/files-android-runtime"
