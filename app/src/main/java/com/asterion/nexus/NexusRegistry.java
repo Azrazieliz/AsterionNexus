@@ -656,7 +656,7 @@ public final class NexusRegistry {
     /** An explicit reader/series selection is a location, not just a title or a
      * digest. Filter by the requested format before paging; keep distinct
      * copies and walk their durable row ids in either direction. */
-    List<Item> bookSelectionPage(String query,String format,long boundary,boolean newer,int limit,String cloudAccount){
+    List<Item> bookSelectionPage(String query,String format,long boundary,boolean newer,int limit,String cloudAccount,String requiredSha){
         if(query==null||query.length()>180||query.indexOf(0)>=0||limit<1||limit>100||boundary<0||
            cloudAccount==null||(!"EPUB".equals(format)&&!"ZIP".equals(format)))
             throw new IllegalArgumentException("Invalid book selection");
@@ -666,6 +666,7 @@ public final class NexusRegistry {
         ArrayList<String> args=new ArrayList<>();
         String filter="";
         if(!query.isBlank()){filter+=match;args.add(query.trim());}
+        if(requiredSha!=null){requireRatingIdentity(requiredSha);filter+=" AND l.sha256=?";args.add(requiredSha);}
         if(boundary!=0){filter+=newer?" AND l.id>?":" AND l.id<?";args.add(Long.toString(boundary));}
         args.add(cloudAccount);args.add(Integer.toString(limit));
         ArrayList<Item> found=new ArrayList<>();
@@ -768,6 +769,23 @@ public final class NexusRegistry {
             "l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope WHERE l.id=?",
             new String[]{Long.toString(id)})){
             return c.moveToFirst()?new GalleryRoute(c):null;
+        }finally{helper.close();}
+    }
+    /** A digest alone cannot identify whose permission a queued upload
+     * uses. Stream only the matching source routes, not the whole catalogue. */
+    public String firstGalleryOwner(String sha,String category,String scope,String name,
+                                    java.util.function.Function<GalleryRoute,String> owner){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.origin_key,r.category,r.account_scope,r.destination FROM locations l JOIN gallery_routes r "+
+            "ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
+            "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.display_name=? ORDER BY l.id",
+            new String[]{sha,"downloader/"+category,scope,name})){
+            while(c.moveToNext()){
+                String grant=owner.apply(new GalleryRoute(c));
+                if(grant!=null)return grant;
+            }
+            return null;
         }finally{helper.close();}
     }
     public void markGalleryRouteQueued(GalleryRoute route,long locationId){
@@ -1603,34 +1621,74 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    public void bindRounderBookmark(String exportSha,String key,String sha,int chapter,double fraction,long location){
+    /** The bookmark remains content-keyed. The separate exact location is
+     * only a reopening receipt. Changing it cannot overwrite reading progress,
+     * adopt a different edition or choose the first same-name result. */
+    void bindRounderBookmark(String exportSha,String key,String sha,int chapter,double fraction,long location,
+                             String selection,boolean alreadyBound,String previousSelection){
         requireRatingIdentity(exportSha);requireRatingIdentity(sha);validateBookmark(chapter,fraction);
-        if(key==null||key.length()>1024||!key.startsWith("fg.book.preferences.v2.")||!key.endsWith(".position"))
-            throw new IllegalArgumentException("Invalid legacy bookmark key");
+        if(key==null||key.length()>1024||!key.startsWith("fg.book.preferences.v2.")||!key.endsWith(".position")||
+           location<=0||selection==null||selection.isEmpty()||selection.length()>65536||(!alreadyBound&&previousSelection!=null))
+            throw new IllegalArgumentException("Invalid legacy bookmark link");
         Database helper=new Database(app);
         try{
-            ContentValues row=new ContentValues();
-            row.put("sha256",sha);row.put("chapter",chapter);row.put("fraction",fraction);
-            row.put("legacy_export",exportSha);row.put("legacy_key",key);row.put("updated_at",System.currentTimeMillis());
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransaction();
             try{
+                db.execSQL("CREATE TABLE IF NOT EXISTS rounder_bookmark_sources("+
+                    "sha256 TEXT PRIMARY KEY REFERENCES reader_bookmarks(sha256) ON DELETE CASCADE,selection TEXT NOT NULL)");
                 try(Cursor c=db.rawQuery("SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
                         "WHERE l.id=? AND l.sha256=? AND o.mime='application/epub+zip'",
                         new String[]{Long.toString(location),sha})){
                     if(!c.moveToFirst())throw new IllegalStateException("Selected EPUB changed");
                 }
-                // No overwrite of an existing bookmark or previously bound legacy key.
-                db.insertOrThrow("reader_bookmarks",null,row);
+                if(alreadyBound){
+                    try(Cursor c=db.rawQuery("SELECT b.sha256,s.selection FROM reader_bookmarks b "+
+                            "LEFT JOIN rounder_bookmark_sources s ON s.sha256=b.sha256 WHERE b.legacy_export=? AND b.legacy_key=?",
+                            new String[]{exportSha,key})){
+                        if(!c.moveToFirst()||!sha.equals(c.getString(0))||!Objects.equals(previousSelection,c.getString(1)))
+                            throw new IllegalStateException("Bookmark selection changed");
+                    }
+                }else{
+                    ContentValues row=new ContentValues();
+                    row.put("sha256",sha);row.put("chapter",chapter);row.put("fraction",fraction);
+                    row.put("legacy_export",exportSha);row.put("legacy_key",key);row.put("updated_at",System.currentTimeMillis());
+                    // Never overwrite any existing bookmark or bound historical key.
+                    db.insertOrThrow("reader_bookmarks",null,row);
+                }
+                db.execSQL("INSERT OR REPLACE INTO rounder_bookmark_sources(sha256,selection) VALUES(?,?)",
+                           new Object[]{sha,selection});
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    public String rounderBookmarkBinding(String exportSha,String key){
+    static final class RounderBinding {
+        final String sha,selection;
+        RounderBinding(String sha,String selection){this.sha=sha;this.selection=selection;}
+    }
+    /** One bound page, not one registry open per legacy key. A database
+     * predating the location receipt exposes the binding but no guessed locator. */
+    Map<String,RounderBinding> rounderBindings(String exportSha,List<String> keys){
         requireRatingIdentity(exportSha);
+        if(keys.size()>48)throw new IllegalArgumentException("Invalid bookmark page");
+        Map<String,RounderBinding> values=new LinkedHashMap<>();
+        if(keys.isEmpty())return values;
+        ArrayList<String> args=new ArrayList<>();args.add(exportSha);args.addAll(keys);
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT sha256 FROM reader_bookmarks WHERE legacy_export=? AND legacy_key=?",new String[]{exportSha,key})){
-            return c.moveToFirst()?c.getString(0):null;
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            boolean sources;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rounder_bookmark_sources'",null)){
+                sources=c.moveToFirst();
+            }
+            String selection=sources?"s.selection":"NULL";
+            String join=sources?" LEFT JOIN rounder_bookmark_sources s ON s.sha256=b.sha256 ":" ";
+            String filter=String.join(",",Collections.nCopies(keys.size(),"?"));
+            try(Cursor c=db.rawQuery("SELECT b.legacy_key,b.sha256,"+selection+" FROM reader_bookmarks b"+join+
+                    "WHERE b.legacy_export=? AND b.legacy_key IN ("+filter+")",args.toArray(new String[0]))){
+                while(c.moveToNext())values.put(c.getString(0),new RounderBinding(c.getString(1),c.getString(2)));
+            }
+            return values;
         }finally{helper.close();}
     }
     public boolean hasRounderBindings(String exportSha){

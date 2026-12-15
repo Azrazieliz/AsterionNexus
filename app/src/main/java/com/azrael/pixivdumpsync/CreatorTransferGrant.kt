@@ -1,6 +1,9 @@
 package com.azrael.pixivdumpsync
 
 import android.content.ContentValues
+import android.content.Context
+import com.asterion.nexus.NexusOriginalStore
+import com.asterion.nexus.NexusRegistry
 import android.database.sqlite.SQLiteDatabase
 import com.asterion.videoflow.VideoDb
 
@@ -29,6 +32,51 @@ internal object CreatorTransferGrant {
         db.execSQL("""CREATE UNIQUE INDEX creator_current_grant ON creator_transfer_grants(owner,mode,ticket)
             WHERE retired=0""")
         db.execSQL("CREATE INDEX creator_queue_owner ON videos(request_origin,state)")
+    }
+
+    fun installRoutes(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE creator_attachment_routes(
+            origin_key TEXT PRIMARY KEY, grant_id INTEGER NOT NULL)""")
+    }
+    private fun grant(videos:VideoDb,key:String):Long?=videos.readableDatabase.rawQuery(
+        "SELECT grant_id FROM creator_attachment_routes WHERE origin_key=?",arrayOf(key)).use{
+            if(it.moveToFirst())it.getLong(0)else null
+        }
+
+    /** This claim precedes any Registry commit. A crash between verified
+     * storage and outbox/queue recovery cannot turn it into a global grant. */
+    fun bind(videos:VideoDb,value:String,creator:ArchiveCreator,source:String){
+        val key=NexusOriginalStore.sourceKey(source)
+        val holder=checkNotNull(id(value))
+        val db=videos.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            check(state(videos,value,creator)==State.ACTIVE)
+            db.insertWithOnConflict("creator_attachment_routes",null,ContentValues().apply{
+                put("origin_key",key);put("grant_id",holder)
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            check(grant(videos,key)==holder)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
+    /** Resolve once per NDU job, then recheck the live decision at every
+     * transfer checkpoint. Identical bytes in a different category, name,
+     * account or folder are not a matching publication obligation. */
+    fun publicationOwner(app:Context,videos:VideoDb,job:NduCloudQueue.Job):String?{
+        if(job.category !in setOf("images","kyora","books","comics","assets","audio","games"))return null
+        val sha=job.uri.removePrefix("content://"+app.packageName+".library/original/")
+        if(sha.length!=64||sha.any{it !in 'a'..'f'&&it !in '0'..'9'})return null
+        var blocked:String?=null
+        val active=NexusRegistry(app).firstGalleryOwner(sha,job.category,job.accountScope,job.name){route->
+            if(route.destination!=job.destination&&
+                NduCloudQueue.publicationObligation(job.name,route.destination,null)!=job.obligationKey)null
+            else grant(videos,route.originKey)?.let{n->
+                val value=origin(n)
+                if(videos.allowed(value))value else{blocked=value;null}
+            }
+        }
+        return active?:blocked
     }
 
     fun origin(id:Long):String{

@@ -12,7 +12,7 @@ import com.azrael.pixivdumpsync.CreatorTransferGrant
 
 data class Video(val id: Long, val url: String, val title: String, val status: String, val progress: Int, val savedUri: String?, val error: String?, val watchId: Long, val updated: Long = 0L, val lease:Long=0L)
 
-class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 8) {
+class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", null, 9) {
     private val appContext = context.applicationContext
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
@@ -52,6 +52,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         db.execSQL("CREATE INDEX video_queue ON videos(state, updated)")
         VideoPublication.install(db)
         CreatorTransferGrant.install(db)
+        CreatorTransferGrant.installRoutes(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion<2) {
@@ -84,6 +85,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         }
         if(oldVersion<7)VideoPublication.install(db)
         if(oldVersion<8)CreatorTransferGrant.install(db)
+        if(oldVersion<9)CreatorTransferGrant.installRoutes(db)
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()

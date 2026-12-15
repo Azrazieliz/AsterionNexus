@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 /** Shared by legacy bookmark recovery and work-specific volume matching.
  * Choosing a row is a preview; the owner reviews the exact edition next. */
 @Composable
-internal fun NexusBookPicker(format: String, initial: String, onClose: () -> Unit, choose: (NexusBookChoice) -> Unit) {
+internal fun NexusBookPicker(format: String, initial: String, onClose: () -> Unit, requiredSha: String? = null, choose: (NexusBookChoice) -> Unit) {
     val app = LocalContext.current.applicationContext
     var text by remember { mutableStateOf(initial.take(180)) }
     var query by remember { mutableStateOf(text) }
@@ -33,7 +33,7 @@ internal fun NexusBookPicker(format: String, initial: String, onClose: () -> Uni
         val request = Triple(query, boundary, newer)
         try {
             shown = withContext(Dispatchers.IO) {
-                NexusBookChoice.page(app, format, request.first, request.second, request.third)
+                NexusBookChoice.page(app, format, request.first, request.second, request.third, requiredSha)
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -43,6 +43,7 @@ internal fun NexusBookPicker(format: String, initial: String, onClose: () -> Uni
     AlertDialog(onDismissRequest = onClose, title = { Text("Find a " + if (format == "ZIP") "comic archive" else "book · EPUB") },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                requiredSha?.let { Text("Only copies of the linked edition · " + it.take(12)) }
                 OutlinedTextField(text, { text = it.take(180) }, label = { Text("Title or part of the filename") }, singleLine = true)
                 Row {
                     TextButton(onClick = { go() }) { Text("Search") }

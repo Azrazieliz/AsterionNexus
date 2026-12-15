@@ -212,6 +212,11 @@ object CreatorArchiveUi {
                     }
                 },ui.lp(a,6))
                 c.addView(progress,ui.lp(a,4))
+                CreatorArchiveScheduler.reviewOffset(a,creator)?.let{offset->
+                    c.addView(ui.action(a,"Review attachment formats · page "+(offset/50L+1),false){
+                        openCreator(creator,offset)
+                    },ui.lp(a,6))
+                }
                 c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
                 c.addView(ui.action(a,"Unfollow",false){
                     change("Unfollowed. Saved originals were kept.",::renderSaved){
@@ -234,6 +239,11 @@ object CreatorArchiveUi {
                 c.addView(ui.text(a,creator.name,15f,ui.white,true),ui.lp(a,4))
                 c.addView(ui.text(a,"${creator.host.title} · ${creator.service}",
                     12f,ui.secondary),ui.lp(a,5))
+                CreatorArchiveScheduler.reviewOffset(a,creator)?.let{offset->
+                    c.addView(ui.action(a,"Review attachment formats · page "+(offset/50L+1),false){
+                        openCreator(creator,offset)
+                    },ui.lp(a,6))
+                }
                 c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
                 c.addView(ui.action(a,"Follow",false){
                     change("Saved "+creator.name+". Choose new or older originals in Saved creators.",::renderSaved){

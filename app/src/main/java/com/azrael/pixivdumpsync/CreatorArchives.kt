@@ -1,6 +1,8 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
+import com.asterion.videoflow.NexusDirectAcquisitionWorker
+import com.azrael.galleryflow.CreatorAttachment
 import android.net.Uri
 import android.util.JsonReader
 import android.util.JsonToken
@@ -316,7 +318,8 @@ object CreatorArchiveStore {
 }
 
 object CreatorArchiveDownloads {
-    data class Result(val queued:Int,val skipped:Int,val failed:Int,val deferred:Int=0)
+    data class Result(val queued:Int,val skipped:Int,val failed:Int,val deferred:Int=0,
+                      val manualPost:String?=null,val reason:String?=null)
     private fun filename(s:String):String=s.substringAfterLast('/').replace(
         Regex("[^\\p{L}\\p{N}._ -]"),"_").trim().take(85).ifBlank{"file"}
     fun enqueue(context:Context,posts:List<ArchivePost>,maxFiles:Int=40,
@@ -328,6 +331,8 @@ object CreatorArchiveDownloads {
         if(!AppPower.enabled(context))return Result(0,0,posts.sumOf{it.files.size})
         var queued=0;var skipped=0;var failed=0;var deferred=0
         var videoQueued=false
+        var manualPost:String?=null
+        var problem:String?=null
         CrossSourceDedup(context).use{claims->
             com.asterion.videoflow.VideoDb(context).use{videos->
                 for(post in posts)for((index,file) in post.files.withIndex()){
@@ -353,24 +358,40 @@ object CreatorArchiveDownloads {
                         }else failed++
                         continue
                     }
-                    // A process-local or recycled manager row alone is not proof
-                    // of ownership. The shared claim must have a transfer ID or a
-                    // completed receipt bound to this attachment.
-                    if(claims.alreadyHandled(file.url)){skipped++;continue}
-                    if(queued>=maxFiles){deferred++;continue}
-                    val name="${post.id}_${index+1}_${filename(file.title)}"
+                    // Keep user-selected original actions explicit. A scan
+                    // must never issue unrestricted DownloadManager requests
+                    // that would outlive a source pause or Unfollow.
                     current()
                     try{
-                        val id=NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)
-                        if(id!=null)queued++
+                        NexusDirectAcquisitionWorker.recoverOffer(context,claims,file.url)
+                        if(origin==null)claims.requestDismissed(file.url)
+                        if(claims.alreadyHandled(file.url)){skipped++;continue}
+                        if(queued>=maxFiles){deferred++;continue}
+                        current()
+                        val accepted=if(origin==null){
+                            val name="${post.id}_${index+1}_${filename(file.title)}"
+                            NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)!=null
+                        }else{
+                            val entry=CreatorAttachment.from(post,file,origin)
+                            if(entry==null){
+                                if(manualPost==null)manualPost=post.id
+                                continue
+                            }
+                            NexusDirectAcquisitionWorker.submitAttachment(context,file.url,entry,claims)!=null
+                        }
+                        if(accepted)queued++
                         else if(claims.alreadyHandled(file.url))skipped++
-                        else deferred++ // provisional reservation; no accepted transfer yet
+                        else deferred++
                     }catch(stopped:InterruptedException){throw stopped}
-                    catch(_:Exception){failed++}
+                    catch(_:NexusDirectAcquisitionWorker.Unconfirmed){deferred++}
+                    catch(_:com.asterion.nexus.GalleryDestinationDeferred){
+                        problem="Reconnect the selected TeraBox upload destination and retry this page."
+                        failed++
+                    }catch(_:Exception){failed++}
                 }
             }
         }
         if(videoQueued)com.asterion.videoflow.VideoEngine.launch(context,false)
-        return Result(queued,skipped,failed,deferred)
+        return Result(queued,skipped,failed,deferred,manualPost,problem)
     }
 }

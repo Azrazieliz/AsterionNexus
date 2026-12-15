@@ -140,8 +140,10 @@ object NduUploadEngine {
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
                     var job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
+                    val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
                     fun sourceAllowed():Boolean{
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
+                        attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
                             "videos"->videos.publicationAllowed(job)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}

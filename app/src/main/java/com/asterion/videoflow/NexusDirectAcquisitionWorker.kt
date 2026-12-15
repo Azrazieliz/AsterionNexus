@@ -21,6 +21,9 @@ import com.asterion.nexus.NexusLibraryProvider
 import com.asterion.nexus.NexusRegistry
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.DirectRetryVault
+import com.azrael.pixivdumpsync.CrossSourceDedup
+import com.azrael.pixivdumpsync.CreatorTransferGrant
+import com.azrael.galleryflow.CreatorAttachment
 import com.azrael.galleryflow.SelectedPageTransfer
 import java.net.URI
 import java.util.UUID
@@ -50,6 +53,15 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
         if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
         return try{
+            selected?.creator?.let{entry->
+                val accepted=CrossSourceDedup(app).use{it.acceptWorker(selected.address,root)}
+                if(!accepted)return Result.failure(workDataOf("problem" to "Attachment request changed. Check the selected post."))
+                when(VideoDb(app).use{CreatorTransferGrant.state(it,entry.grant,entry.creator)}){
+                    CreatorTransferGrant.State.ACTIVE->Unit
+                    CreatorTransferGrant.State.PAUSED->throw SelectedPageTransfer.SourcePaused()
+                    CreatorTransferGrant.State.RETIRED->throw SelectedPageTransfer.SourceRetired()
+                }
+            }
             val manager=app.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
             val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
@@ -70,6 +82,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         DownloadStateSignals.changed(app)
                     }
                 }
+                if(selected.creator!=null)check(CrossSourceDedup(app).use{it.completeWorker(selected.address,root)})
                 return Result.success(workDataOf("uri" to saved.first.contentUri,"mime" to saved.first.mimeType,
                     "bytes" to saved.bytes,"publication" to
                         "${saved.count} verified · check TeraBox publication separately"))
@@ -122,6 +135,12 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 NexusCloudPublication.status(app,item)
             }.getOrDefault("Original verified; storage publication status unavailable.")
             Result.success(workDataOf("uri" to location,"mime" to item.mime,"bytes" to item.length,"publication" to publication.take(200)))
+        }catch(_:SelectedPageTransfer.SourcePaused){
+            // Retain the same work ID, range journal and original account.
+            Result.retry()
+        }catch(_:SelectedPageTransfer.SourceRetired){
+            CrossSourceDedup(app).use{it.dismissWorker(root)}
+            Result.failure(workDataOf("problem" to "Creator request ended. Choose the original again in View posts."))
         }catch(e:java.util.concurrent.CancellationException){
             // WorkManager owns the cancelled state. Do not misreport a
             // stopped request as a provider or integrity failure.
@@ -214,6 +233,46 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val value=SelectedPageTransfer.request(context,address,area).encoded()
             return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job)
         }
+        /** No manager-id surrogate: an attachment has one sealed request
+         * and a real WorkManager root retained through every retry. */
+        internal fun submitAttachment(context:Context,address:String,entry:CreatorAttachment,
+                                      claims:CrossSourceDedup):UUID?{
+            val scope=NexusCloudPublication.uploadScope(context)
+                ?:throw com.asterion.nexus.GalleryDestinationDeferred("Reconnect the chosen TeraBox destination")
+            val selected=SelectedPageTransfer.Request(address,entry.area,scope,entry)
+            selected.validate()
+            val root=UUID.randomUUID()
+            val value=selected.encoded()
+            val sealed=DirectRetryVault.protect(DirectSubmission(root,value,null).encode())
+            require(sealed.length<=8192)
+            if(!claims.offerWorker(address,root))return null
+            try{
+                check(enqueue(context,value,sealed,root,root)==root)
+                check(claims.acceptWorker(address,root))
+                return root
+            }catch(e:Unconfirmed){
+                // The scheduler may still commit after a timeout. Leave the
+                // offer recoverable instead of risking a second submission.
+                throw e
+            }catch(e:Exception){
+                if(claims.abandonOffer(address,root))DirectTransferControl.release(context,root)
+                throw e
+            }
+        }
+
+        /** Repair a process death between scheduler admission and the
+         * acknowledgement. Never replace a pending/known WorkInfo. */
+        internal fun recoverOffer(context:Context,claims:CrossSourceDedup,address:String){
+            val offer=claims.claim(address)?:return
+            if(offer.state!="offered")return
+            val root=offer.worker?:return
+            val job=WorkManager.getInstance(context).getWorkInfoById(root).get(5,TimeUnit.SECONDS)
+            if(job!=null){
+                check(TAG in job.tags&&logicalId(job)==root)
+                claims.acceptWorker(address,root)
+            }else if(System.currentTimeMillis()-offer.created>=2*60*60*1000L&&claims.abandonOffer(address,root))
+                DirectTransferControl.release(context,root)
+        }
         internal fun phase(context:Context,info:WorkInfo)=
             if(DirectTransferControl.held(context,info))"PAUSED"
             else state(info.state,info.outputData.getBoolean("routeBlocked",false))
@@ -226,8 +285,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             return info
         }
         /** An older notification cannot stop, hide or change a newer attempt. */
+        private fun attemptsFor(context:Context,root:UUID)=
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(uniqueName(root)).get(5,TimeUnit.SECONDS)
+                .filter{TAG in it.tags&&logicalId(it)==root}.sortedByDescending(::order)
         private fun latest(context:Context,info:WorkInfo):Boolean=
-            history(context).firstOrNull{logicalId(it)==logicalId(info)}?.id==info.id
+            attemptsFor(context,logicalId(info)).firstOrNull()?.id==info.id
 
         @Synchronized internal fun retry(context:Context,previous:UUID,sealed:String):UUID{
             val prior=current(context,previous)
@@ -246,7 +308,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
 
         private fun repeat(context:Context,prior:WorkInfo,sealed:String):UUID{
             val root=logicalId(prior)
-            val visible=history(context).firstOrNull{logicalId(it)==root}
+            val visible=attemptsFor(context,root).firstOrNull()
             checkNotNull(visible){"Selected request no longer visible"}
             if(visible.id!=prior.id){
                 check(!visible.state.isFinished||visible.state==WorkInfo.State.SUCCEEDED){
@@ -287,10 +349,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 cancel(context,job)
                 check(current(context,job).state==WorkInfo.State.CANCELLED){"Cancellation unconfirmed"}
             }
-            val attempts=attempts(context).filter{logicalId(it)==root}
+            val attempts=attemptsFor(context,root)
             check(attempts.all{it.state.isFinished}&&attempts.firstOrNull()?.id==job)
             val locator=runCatching{DirectTransferControl.read(context,job,root)}
                 .getOrNull()?:info.outputData.getString("retrySealedAddress")
+            if(info.state!=WorkInfo.State.SUCCEEDED)CrossSourceDedup(context).use{it.dismissWorker(root)}
             DirectTransferControl.dismiss(context,root,attempts.map{it.id})
             DownloadStateSignals.changed(context)
             // Dismissing a job must not remove an indexed file, a verified

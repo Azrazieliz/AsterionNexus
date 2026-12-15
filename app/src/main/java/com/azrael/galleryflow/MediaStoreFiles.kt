@@ -58,7 +58,7 @@ class MediaStoreFiles @JvmOverloads constructor(
     )
     private data class StagedMember(val media:MediaRef,val staged:StagedFile)
 
-    private fun sourceIdentity(media:MediaRef)=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
+    internal fun sourceIdentity(media:MediaRef)=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
     private fun category(media:MediaRef)=if(media.source==SourceId.ADAPTIVE)
         media.publicationArea?.let(com.azrael.pixivdumpsync.CloudOriginalRouting::category)
             ?:com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind,media.mimeHint)
@@ -305,7 +305,16 @@ class MediaStoreFiles @JvmOverloads constructor(
         }
     }
 
-    fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
+    fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome = download(gallery,media,false)
+
+    /** A single attachment grants only the original package, not a
+     * separate gallery publication of every photo inside it. */
+    internal fun downloadAttachment(gallery:GalleryMeta,media:MediaRef):DownloadOutcome{
+        require(media.source==SourceId.ADAPTIVE&&media.illustratedPages.isEmpty()&&
+            !media.archiveVideosOnly&&media.expectedArchivePhotos==null)
+        return download(gallery,media,true)
+    }
+    private fun download(gallery:GalleryMeta,media:MediaRef,originalOnly:Boolean):DownloadOutcome {
         if (!checkpoint()) throw SyncCancelledException()
         if(media.source==SourceId.ADAPTIVE){
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.requireAdaptive(media.publicationArea,media.kind,media.mimeHint)
@@ -318,7 +327,7 @@ class MediaStoreFiles @JvmOverloads constructor(
         GalleryTransferJournal.open(context,media).use{journal->
             retained(media,destination)?.let{primary->
                 report("Recovering verified original receipt · "+gallery.title.take(70))
-                val members=if(media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
+                val members=if(!originalOnly&&media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
                 journal.complete()
                 return DownloadOutcome(primary,members)
             }
@@ -352,10 +361,10 @@ class MediaStoreFiles @JvmOverloads constructor(
                 }
                 val primary=StagedFile(file,received.name,received.mime,received.bytes,received.sha,
                     if(received.mime.startsWith("image/"))averageHash64(file) else null)
-                if(media.kind==MediaKind.ARCHIVE)
+                if(!originalOnly&&media.kind==MediaKind.ARCHIVE)
                     report("Verifying and extracting selected archive · "+gallery.title.take(90))
                 extracted=when{
-                    media.kind!=MediaKind.ARCHIVE->emptyList()
+                    originalOnly||media.kind!=MediaKind.ARCHIVE->emptyList()
                     isZip(primary.name,primary.mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
                     isSevenZip(primary.name,primary.mime)->extractSevenZip(media,{file.inputStream()},verifiedFile=file)
                     isRar(primary.name,primary.mime)->extractRar(media,{file.inputStream()},verifiedFile=file)

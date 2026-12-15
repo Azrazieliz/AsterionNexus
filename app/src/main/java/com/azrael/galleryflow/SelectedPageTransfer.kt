@@ -5,6 +5,8 @@ import android.util.AtomicFile
 import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusSelectedLink
 import com.azrael.pixivdumpsync.AdaptiveProviderRouting
+import com.azrael.pixivdumpsync.CreatorTransferGrant
+import com.asterion.videoflow.VideoDb
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.NduSettings
@@ -25,14 +27,22 @@ internal object SelectedPageTransfer {
     private const val PREFIX="nexus-selected-item:1\n"
     class FragmentUnavailable:Exception("Selected fragment could not be resolved")
     class SelectionChanged:Exception("Selected page changed")
-    class Request(val address:String,val area:String,val account:String){
-        fun encoded()=PREFIX+account+"\n"+area+"\n"+address
+    class SourcePaused:Exception("Creator source is paused")
+    class SourceRetired:Exception("Creator source was removed")
+    class Request(val address:String,val area:String,val account:String,val creator:CreatorAttachment?=null){
+        fun encoded()=creator?.encode(address,account)?: (PREFIX+account+"\n"+area+"\n"+address)
         fun validate(){
             require(UUID.fromString(account).toString()==account&&area in AdaptiveProviderRouting.areas)
+            if(creator!=null){
+                require(area==creator.area)
+                creator.validate(address)
+                return
+            }
             val plan=NexusSelectedLink.plan(address)
             require(plan.route==NexusSelectedLink.Route.ONE_OFF&&(plan.area==null||plan.area==area))
         }
-        fun label()=AdaptiveProviderRouting.modules.getValue(area)+" · "+URI(address).host.take(72)
+        fun label()=if(creator!=null)"Creator · "+AdaptiveProviderRouting.modules.getValue(area)
+            else AdaptiveProviderRouting.modules.getValue(area)+" · "+URI(address).host.take(72)
     }
     fun request(context:Context,address:String,area:String):Request{
         val scope=NexusCloudPublication.uploadScope(context)
@@ -40,7 +50,7 @@ internal object SelectedPageTransfer {
         return Request(address,area,scope).also{it.validate()}
     }
     fun parse(value:String):Request?{
-        if(!value.startsWith(PREFIX))return null
+        if(!value.startsWith(PREFIX))return CreatorAttachment.parse(value)
         val fields=value.removePrefix(PREFIX).split('\n',limit=3)
         require(fields.size==3)
         return Request(fields[2],fields[1],fields[0]).also{it.validate()}
@@ -69,6 +79,12 @@ internal object SelectedPageTransfer {
         val seed=checkNotNull(AdaptiveProviderUrl.parse(address)).toString()
         val fragment=URI(address).fragment
         val source=AdaptiveProviderTransport(app,seed,active)
+        request.creator?.let{attachment->
+            val confirmed=source.verify(attachment.candidate(address))
+                ?:throw AdapterException("The selected attachment could not be verified")
+            require(confirmed.candidate.kind==attachment.kind&&confirmed.candidate.fileFormat==attachment.format)
+            return listOf(confirmed)
+        }
         val filename=SelectedOriginalDestination.exactFilename(address)
         if(filename!=null){
             require(fragment==null)
@@ -135,6 +151,11 @@ internal object SelectedPageTransfer {
     fun acquire(app:Context,request:Request,root:UUID,stopped:()->Boolean,
                 bytes:(Long,Long?)->Unit):Receipt{
         request.validate()
+        val grants=if(request.creator==null)null else VideoDb(app)
+        return try{acquireChecked(app,request,root,stopped,bytes,grants)}finally{grants?.close()}
+    }
+    private fun acquireChecked(app:Context,request:Request,root:UUID,stopped:()->Boolean,
+                               bytes:(Long,Long?)->Unit,grants:VideoDb?):Receipt{
         val address=request.address
         val binding=digest(root.toString()+"\n"+request.encoded())
         val host=checkNotNull(AdaptiveProviderUrl.parse(address)).host
@@ -143,10 +164,21 @@ internal object SelectedPageTransfer {
         fun active()=!stopped()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(app)
         fun checkActive(){
             if(!active())throw SyncCancelledException()
+            request.creator?.let{entry->
+                when(CreatorTransferGrant.state(checkNotNull(grants),entry.grant)){
+                    CreatorTransferGrant.State.PAUSED->throw SourcePaused()
+                    CreatorTransferGrant.State.RETIRED->throw SourceRetired()
+                    CreatorTransferGrant.State.ACTIVE->Unit
+                }
+            }
             if(!NduSettings.stillAuthorized(app,authorized))
                 throw com.asterion.nexus.GalleryDestinationDeferred("Selected destination changed")
         }
         checkActive()
+        request.creator?.let{entry->
+            if(CreatorTransferGrant.state(checkNotNull(grants),entry.grant,entry.creator)!=CreatorTransferGrant.State.ACTIVE)
+                throw SourceRetired()
+        }
         val directory=File(app.noBackupFilesDir,"nexus-selected-originals")
         check(directory.isDirectory||directory.mkdirs())
         val saved=AtomicFile(File(directory,"$root.selection"))
@@ -165,6 +197,10 @@ internal object SelectedPageTransfer {
             val kind=MediaKind.valueOf(row.getString("kind"))
             val mime=row.getString("mime")
             val hint=AdaptiveFileFormat.fromMime(mime)
+            request.creator?.let{entry->
+                require(originals.length()==1&&url==address&&page==address&&kind==entry.kind&&
+                    (kind!=MediaKind.FILE||hint==entry.format))
+            }
             val area=if(hint==AdaptiveFileFormat.PDF&&request.area=="COMICS")"COMICS" else hint?.area
             require(AdaptiveProviderRouting.accepts(request.area,kind,area))
             val tag=row.optString("tag").takeIf{it.isNotBlank()}
@@ -182,7 +218,12 @@ internal object SelectedPageTransfer {
         var total=0L
         for(item in outputs){
             checkActive()
-            val result=files.download(gallery,item).primary
+            val result=if(request.creator==null)files.download(gallery,item).primary else{
+                val entry=request.creator
+                CreatorTransferGrant.bind(checkNotNull(grants),entry.grant,entry.creator,
+                    files.sourceIdentity(item))
+                files.downloadAttachment(gallery,item).primary
+            }
             if(first==null)first=result
             total=Math.addExact(total,result.bytes)
         }

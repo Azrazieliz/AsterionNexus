@@ -12,9 +12,12 @@ import java.security.MessageDigest
  * No cloud credential, old SAF permission or foreign URI is activated. */
 class NexusRounderMigration(context:Context){
     private val app=context.applicationContext
-    private val root=File(app.noBackupFilesDir,"rounder-migrations").apply{check(isDirectory||mkdirs()||isDirectory)}
+    private val root get()=File(app.noBackupFilesDir,"rounder-migrations").apply{check(isDirectory||mkdirs()||isDirectory)}
     data class Staged(val sha:String,val file:File,val records:Int,val bookmarks:Int,val recent:Int)
-    data class Bookmark(val exportSha:String,val key:String,val name:String,val chapter:Int,val fraction:Double,val boundSha:String?)
+    data class Bookmark(val exportSha:String,val key:String,val name:String,val chapter:Int,val fraction:Double,val boundSha:String?,val selection:String?=null)
+    internal data class Window<T>(val rows:List<T>,val previous:String?,val next:String?)
+    internal data class Receipt(val sha:String,val accepted:Long,val records:Int?,val bookmarks:Int?,val recent:Int?)
+    internal data class Snapshot(val retained:Staged,val bound:Boolean,val recent:List<String>,val bookmarks:Window<Bookmark>)
     companion object{
         private val decisions=Any()
         const val SCHEMA="asterion.rounder.reader-export.v1"
@@ -22,6 +25,30 @@ class NexusRounderMigration(context:Context){
         private const val MAX=4*1024*1024
         private val controlKeys=setOf("fg.controls.bg","fg.controls.ink","fg.controls.size","fg.controls.font",
             "fg.controls.mode:epub","fg.controls.mode:pdf","fg.controls.mode:comic","fg.controls.mode:text")
+        /** Keep at most one page of keys even for the oldest installations.
+         * The cursor uses a strict edge, never a row offset or mutable binding state. */
+        internal fun keys(values:Sequence<String>,cursor:String,limit:Int):Window<String>{
+            require(limit in 1..48)
+            val previous=cursor.startsWith("-")
+            require(cursor.isEmpty()||((previous||cursor.startsWith("+"))&&cursor.length>1))
+            val boundary=cursor.drop(1)
+            val selected=java.util.TreeSet<String>()
+            var earlier=false;var later=false
+            for(value in values){
+                if(cursor.isNotEmpty()){
+                    if(previous&&value>=boundary){later=true;continue}
+                    if(!previous&&value<=boundary){earlier=true;continue}
+                }
+                selected.add(value)
+                if(selected.size>limit){
+                    if(previous){selected.pollFirst();earlier=true}
+                    else{selected.pollLast();later=true}
+                }
+            }
+            val rows=selected.toList()
+            return Window(rows,if(earlier&&rows.isNotEmpty())"-"+rows.first()else null,
+                if(later&&rows.isNotEmpty())"+"+rows.last()else null)
+        }
         internal fun validate(raw:String):JSONObject{
             val doc=JSONObject(raw)
             require(doc.getString("schema")==SCHEMA){"Not a Rounder reader export"}
@@ -38,6 +65,7 @@ class NexusRounderMigration(context:Context){
                     key.startsWith(PREFIX)&&key.endsWith(".position")->{
                         val pos=JSONObject(value)
                         val chapter=pos.getInt("chapter");val percent=pos.getDouble("percent")
+                        require(key.length>PREFIX.length+".position".length && pos.getDouble("chapter")==chapter.toDouble())
                         require(chapter in 0..1000000&&percent.isFinite()&&percent in 0.0..1.0){"Invalid legacy bookmark"}
                     }
                     key.startsWith(PREFIX)->JSONObject(value) // appearance record, retained without applying unchecked values
@@ -84,66 +112,139 @@ class NexusRounderMigration(context:Context){
         val recent=records.optString("asterion-rounder-recent-v1","[]").let{JSONArray(it).length()}
         return Staged(sha,File(root,sha+".json"),records.length(),n,recent)
     }
-    @Synchronized fun stage(uri:Uri):Staged{
-        val bytes=bounded(uri);val doc=validate(decode(bytes));val sha=digest(bytes)
-        val staged=report(sha,doc)
-        if(staged.file.exists())read(sha) else atomic(staged.file,bytes)
-        return staged
+    fun stage(uri:Uri):Staged{
+        val bytes=bounded(uri)
+        val doc=validate(decode(bytes))
+        val sha=digest(bytes)
+        val selected=report(sha,doc)
+        return synchronized(decisions){
+            if(!selected.file.exists()){
+                require(NexusPhoneBudget.spendable(root)>=bytes.size.toLong())
+                atomic(selected.file,bytes)
+            }
+            // Read the actual retained file even on first selection.
+            check(report(sha,read(sha))==selected)
+            selected
+        }
     }
-    @Synchronized fun apply(staged:Staged):Staged{
-        val doc=read(staged.sha)
-        val actual=report(staged.sha,doc)
-        require(actual.file.canonicalFile==staged.file.canonicalFile)
+
+    private fun receipt(sha:String):Receipt{
+        require(sha.matches(Regex("[0-9a-f]{64}")))
+        val marker=File(root,sha+".accepted")
+        require(marker.isFile&&marker.length() in 1L..2048L)
+        val row=JSONObject(decode(marker.readBytes()))
+        require(row.getString("schema")==SCHEMA&&row.getString("sha256")==sha)
+        val count=row.getInt("records")
+        val bookmarks=row.getInt("bookmarks")
+        val recent=row.getInt("recent")
+        require(count in 0..10000&&bookmarks in 0..count&&recent in 0..24)
+        return Receipt(sha,marker.lastModified(),count,bookmarks,recent)
+    }
+
+    private fun accepted(sha:String):JSONObject{
+        val marker=receipt(sha)
+        val doc=read(sha)
+        val actual=report(sha,doc)
+        require(marker.records==actual.records&&marker.bookmarks==actual.bookmarks&&marker.recent==actual.recent)
+        return doc
+    }
+
+    internal fun staged(sha:String)=report(sha,read(sha))
+
+    fun apply(staged:Staged):Staged=synchronized(decisions){
+        val actual=report(staged.sha,read(staged.sha))
+        require(actual==staged)
         val marker=File(root,staged.sha+".accepted")
         if(!marker.exists())atomic(marker,JSONObject().put("schema",SCHEMA).put("sha256",staged.sha)
             .put("records",actual.records).put("bookmarks",actual.bookmarks).put("recent",actual.recent).toString().toByteArray(Charsets.UTF_8))
-        return actual
+        accepted(staged.sha)
+        actual
     }
-    private fun imports():List<String> = root.listFiles().orEmpty().filter{it.name.matches(Regex("[0-9a-f]{64}\\.accepted"))}
-        .map{it.nameWithoutExtension}.sorted()
-    data class Receipt(val sha:String,val records:Int,val bookmarks:Int,val recent:Int,val bound:Boolean)
-    fun receipts():List<Receipt>{val registry=NexusRegistry(app);return imports().map{sha->val r=report(sha,read(sha));Receipt(sha,r.records,r.bookmarks,r.recent,registry.hasRounderBindings(sha))}}
-    fun recentNames(sha:String):List<String>{require(sha in imports());val rows=JSONArray(read(sha).getJSONObject("records").optString("asterion-rounder-recent-v1","[]"));return (0 until rows.length()).map{rows.getJSONObject(it).getString("name")}}
-    fun list():List<Bookmark>{
-        val registry=NexusRegistry(app)
-        val rows=mutableListOf<Bookmark>()
-        for(sha in imports()){
-            val records=read(sha).getJSONObject("records")
-            for(key in records.keys().asSequence().filter{it.startsWith(PREFIX)&&it.endsWith(".position")}.sorted()){
-                val pos=JSONObject(records.getString(key))
-                rows.add(Bookmark(sha,key,key.removePrefix(PREFIX).removeSuffix(".position"),
-                    pos.getInt("chapter"),pos.getDouble("percent"),registry.rounderBookmarkBinding(sha,key)))
-                require(rows.size<=20000){"Bookmark display limit"}
+
+    /** A damaged snapshot has its own unavailable row. Opening this list
+     * never parses every imported book, nor hides other readable snapshots. */
+    internal fun receipts(cursor:String):Window<Receipt>{
+        val window=java.nio.file.Files.newDirectoryStream(root.toPath(),"*.accepted").use{directory->
+            val names=directory.asSequence().mapNotNull{path->
+                val file=path.toFile()
+                val sha=file.nameWithoutExtension
+                if(!sha.matches(Regex("[0-9a-f]{64}")))null
+                else (Long.MAX_VALUE-file.lastModified().coerceAtLeast(0L)).toString().padStart(19,'0')+":"+sha
             }
+            keys(names,cursor,16)
         }
-        return rows
+        val rows=window.rows.map{key->
+            val sha=key.substringAfter(':')
+            try{receipt(sha)}
+            catch(_:Exception){Receipt(sha,Long.MAX_VALUE-key.substringBefore(':').toLong(),null,null,null)}
+        }
+        return Window(rows,window.previous,window.next)
     }
-    internal fun bind(bookmark:Bookmark,book:NexusBookChoice):NexusRegistry.Item {
-        require(File(root,bookmark.exportSha+".accepted").isFile){"Apply the export first"}
-        val records=read(bookmark.exportSha).getJSONObject("records")
+
+    internal fun snapshot(sha:String,cursor:String,query:String):Snapshot{
+        require(query.length<=180)
+        val doc=accepted(sha)
+        val records=doc.getJSONObject("records")
+        val window=keys(records.keys().asSequence().filter{key->
+            key.startsWith(PREFIX)&&key.endsWith(".position")&&
+                key.removePrefix(PREFIX).removeSuffix(".position").contains(query,ignoreCase=true)
+        },cursor,32)
+        val registry=NexusRegistry(app)
+        val bindings=registry.rounderBindings(sha,window.rows)
+        val rows=window.rows.map{key->
+            val pos=JSONObject(records.getString(key))
+            val binding=bindings[key]
+            Bookmark(sha,key,key.removePrefix(PREFIX).removeSuffix(".position"),
+                pos.getInt("chapter"),pos.getDouble("percent"),binding?.sha,binding?.selection)
+        }
+        val recent=JSONArray(records.optString("asterion-rounder-recent-v1","[]"))
+        return Snapshot(report(sha,doc),registry.hasRounderBindings(sha),
+            (0 until recent.length()).map{recent.getJSONObject(it).getString("name")},
+            Window(rows,window.previous,window.next))
+    }
+
+    private fun requireCurrent(bookmark:Bookmark){
+        val records=accepted(bookmark.exportSha).getJSONObject("records")
         require(bookmark.key.startsWith(PREFIX)&&bookmark.key.endsWith(".position"))
         val actual=JSONObject(records.getString(bookmark.key))
-        val registry=NexusRegistry(app)
-        val chapter=actual.getInt("chapter")
-        val fraction=actual.getDouble("percent")
         require(bookmark.name==bookmark.key.removePrefix(PREFIX).removeSuffix(".position")&&
-            bookmark.chapter==chapter&&bookmark.fraction==fraction&&bookmark.boundSha==null){"Select the original bookmark again"}
+            bookmark.chapter==actual.getInt("chapter")&&bookmark.fraction==actual.getDouble("percent"))
+        val current=NexusRegistry(app).rounderBindings(bookmark.exportSha,listOf(bookmark.key))[bookmark.key]
+        check(current?.sha==bookmark.boundSha&&current?.selection==bookmark.selection)
+    }
+
+    internal fun bind(bookmark:Bookmark,book:NexusBookChoice):NexusRegistry.Item {
+        requireCurrent(bookmark)
+        require(bookmark.boundSha==null||bookmark.boundSha==book.sha)
+        val registry=NexusRegistry(app)
         val uri=book.requireCurrent(app,"EPUB")
         com.openlocal.office.core.BookArchive(app,uri,true).use{archive->
-            require(chapter in 0 until archive.chapterCount()){ "Bookmark chapter is outside the selected EPUB" }
+            require(bookmark.chapter in 0 until archive.chapterCount()){ "Bookmark chapter is outside the selected EPUB" }
         }
         check(book.requireCurrent(app,"EPUB")==uri){"Selected book changed"}
         val item=registry.findLocation(book.location,book.sha)?.takeIf(book::matches)?:error("Selected EPUB changed")
         synchronized(decisions){
-            require(File(root,bookmark.exportSha+".accepted").isFile){"Import no longer applied"}
-            registry.bindRounderBookmark(bookmark.exportSha,bookmark.key,book.sha,chapter,fraction,book.location)
+            requireCurrent(bookmark)
+            registry.bindRounderBookmark(bookmark.exportSha,bookmark.key,book.sha,bookmark.chapter,bookmark.fraction,
+                book.location,NexusBookChoice.encode(book),bookmark.boundSha!=null,bookmark.selection)
         }
         return item
     }
+
+    /** Do not fall back to a different alias or cloud account after recovery. */
+    internal fun reopen(bookmark:Bookmark):NexusRegistry.Item{
+        requireCurrent(bookmark)
+        val book=NexusBookChoice.decode(checkNotNull(bookmark.selection))
+        check(book.sha==bookmark.boundSha)
+        book.requireCurrent(app,"EPUB")
+        requireCurrent(bookmark)
+        return NexusRegistry(app).findLocation(book.location,book.sha)?.takeIf(book::matches)?:error("Linked edition changed")
+    }
+
     fun rollback(sha:String)=synchronized(decisions){
-        require(sha.matches(Regex("[0-9a-f]{64}"))&&File(root,sha+".accepted").isFile){"Import not applied"}
-        // Bound bookmarks may already have been used; never erase them silently.
-        require(!NexusRegistry(app).hasRounderBindings(sha)){"Remove explicit bookmark bindings before rollback"}
+        accepted(sha)
+        // Reading progress remains authoritative even if a location has since disappeared.
+        require(!NexusRegistry(app).hasRounderBindings(sha)){"This snapshot has bound reading positions"}
         check(File(root,sha+".accepted").delete()){"Migration receipt could not be revoked"}
     }
 }

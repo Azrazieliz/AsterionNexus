@@ -51,8 +51,37 @@ internal object AcquisitionRecoverySimulation {
             xAttemptRecovery(context)
             monitoredSources(context)
             creatorTransfers(context)
+            attachmentClaims(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun attachmentClaims(context:IsolatedContext){
+        val address="https://example.org/data/neutral.png"
+        val first=UUID.randomUUID()
+        val next=UUID.randomUUID()
+        CrossSourceDedup(context).use{claims->
+            check(claims.offerWorker(address,first))
+            check(!claims.alreadyHandled(address))
+            check(!claims.offerWorker(address,next))
+            check(!claims.acceptWorker(address,next))
+            check(claims.acceptWorker(address,first))
+            check(claims.alreadyHandled(address))
+            check(!claims.abandonOffer(address,first))
+            check(runCatching{claims.attach(address,901L)}.isFailure)
+            claims.release(address)
+        }
+        CrossSourceDedup(context).use{claims->
+            check(claims.claim(address)?.worker==first)
+            claims.dismissWorker(first)
+            check(claims.alreadyHandled(address)&&!claims.completeWorker(address,first))
+            check(claims.requestDismissed(address))
+            check(claims.offerWorker(address,next))
+            check(!claims.completeWorker(address,first))
+            check(claims.acceptWorker(address,next)&&claims.completeWorker(address,next))
+            claims.dismissWorker(next)
+            check(!claims.requestDismissed(address))
+            check(claims.claim(address)?.state=="complete")
+        }
     }
     private fun creatorTransfers(context:IsolatedContext){
         val creator=ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon","123","Neutral")

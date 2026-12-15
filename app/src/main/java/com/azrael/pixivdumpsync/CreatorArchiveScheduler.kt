@@ -44,7 +44,8 @@ object CreatorArchiveScheduler {
         prefs(context).edit().putString(key+"revision",revision()).putBoolean(key+"choice",true)
             .remove(key+"manualHistory").remove(key+"manualLatest")
             .remove(key+"latestPending").remove(key+"olderPending")
-            .remove(key+"latestError").remove(key+"olderError").retain()
+            .remove(key+"latestError").remove(key+"olderError")
+            .remove(key+"reviewOffset").remove(key+"reviewPost").retain()
         SiteControls.recurring(context,creator.url,false,false)
         persist()
     }
@@ -285,14 +286,22 @@ object CreatorArchiveScheduler {
                 VideoDb(context).use{CreatorTransferGrant.issue(it,creator,history,ticket)}
             }
         }
-        fun queue(rows:List<ArchivePost>):Boolean{
+        fun queue(rows:List<ArchivePost>,offset:Long=0L):Boolean{
             checkpoint()
             if(rows.none{it.files.isNotEmpty()})return true
             val result=CreatorArchiveDownloads.enqueue(context,rows,40,::valid,origin)
             checkpoint()
             queued+=result.queued
             deferred+=result.deferred
-            if(result.failed>0)problem="Some attachments were not accepted. Retry this page."
+            val held=p.getString(k+"reviewPost",null)
+            val review=result.manualPost
+            if(review!=null&&(held==null||rows.any{it.id==held})){
+                val page=if(offset==0L&&rows.indexOfFirst{it.id==review}>=50)50L else offset
+                retain{putLong(k+"reviewOffset",page);putString(k+"reviewPost",review)}
+            }else if(held!=null&&rows.any{it.id==held}&&result.failed==0&&result.deferred==0){
+                retain{remove(k+"reviewOffset");remove(k+"reviewPost")}
+            }
+            if(result.failed>0)problem=result.reason?:"Some attachments were not accepted. Retry this page."
             return result.failed==0&&result.deferred==0
         }
         try{
@@ -350,7 +359,7 @@ object CreatorArchiveScheduler {
                         retain()
                         return
                     }
-                    if(!queue(page.posts)){retain();return}
+                    if(!queue(page.posts,offset)){retain();return}
                     val next=page.advance(offset)
                     val reached=next==null
                     val anchor=head
@@ -384,6 +393,8 @@ object CreatorArchiveScheduler {
         if(valid())runCatching{retain()}
     }
 
+    internal fun reviewOffset(context:Context,creator:ArchiveCreator)=
+        prefs(context).getLong(key(creator)+"reviewOffset",-1L).takeIf{it>=0L&&it%50L==0L}
     fun status(context:Context,creator:ArchiveCreator):String{
         val p=prefs(context)
         val k=key(creator)
@@ -394,6 +405,7 @@ object CreatorArchiveScheduler {
         val pending=p.getInt(k+"olderPending",0)+p.getInt(k+"latestPending",0)
         return buildList{
             if(errors.isNotEmpty())addAll(errors)
+            if(reviewOffset(context,creator)!=null)add("Some attachment formats need individual review")
             if(requested(context,creator))add("Manual request retained")
             if(pending>0)add("$pending attachments deferred")
             if(last==0L)add("Not yet checked")else add("Last checked "+java.util.Date(last))

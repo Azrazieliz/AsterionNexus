@@ -4,8 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.asterion.nexus.NexusBookChoice
-import com.asterion.nexus.NexusCloudOperations
-import org.json.JSONObject
 
 /** A relationship to one Library location, not another copy of the book.
  * No external JSON reader populates this table. */
@@ -19,29 +17,8 @@ internal data class Mp4VolumeLink(val record: String, val book: NexusBookChoice)
                 PRIMARY KEY(work_id,volume), UNIQUE(work_id,sha256))""")
         }
 
-        fun encode(item: NexusBookChoice): String = JSONObject().apply {
-            put("location", item.location); put("sha", item.sha); put("title", item.title)
-            put("kind", item.kind); put("account", item.account); put("length", item.length); put("mime", item.mime)
-            item.remote?.let { remote ->
-                put("scoped", JSONObject().put("account", remote.account).put("id", remote.fsId)
-                    .put("path", remote.path).put("md5", remote.md5).put("bytes", remote.bytes))
-            }
-        }.toString()
-
-        fun decode(record: String): NexusBookChoice {
-            val row = JSONObject(record)
-            val remote = if (!row.has("scoped")) null else row.getJSONObject("scoped").let {
-                NexusCloudOperations.Remote(it.getString("account"), it.getLong("id"), it.getString("path"),
-                    it.getLong("bytes"), it.getString("md5"))
-            }
-            return NexusBookChoice(row.getLong("location"), row.getString("sha"), row.getString("title"),
-                row.getString("mime"), row.getLong("length"), row.getString("kind"), row.getString("account"), remote)
-                .also {
-                    require(it.location > 0L && it.length > 0L && it.sha.matches(Regex("[a-f0-9]{64}")))
-                    require(it.kind != "cloud-verified" || (remote != null && remote.account == it.account))
-                    if (remote != null) require(remote.bytes == it.length && remote.md5.matches(Regex("[a-f0-9]{32}")))
-                }
-        }
+        fun encode(item: NexusBookChoice): String = NexusBookChoice.encode(item)
+        fun decode(record: String): NexusBookChoice = NexusBookChoice.decode(record)
 
         fun find(db: SQLiteDatabase, work: Mp4Follow, number: Int): Mp4VolumeLink? =
             db.rawQuery("""SELECT sha256,selection FROM volume_match
