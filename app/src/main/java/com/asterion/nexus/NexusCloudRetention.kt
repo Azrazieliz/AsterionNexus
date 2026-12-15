@@ -9,14 +9,14 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.security.MessageDigest
+import com.openlocal.office.core.FgCloudRevision
 import java.util.function.BooleanSupplier
 
 /** Only an independently read-back remote SHA-256 can authorize removal
  * of a staged local acquisition. Remote path, account, fsId and checksum
  * are checked again at confirmation and every subsequent remote reopen. */
 object NexusCloudRetention{
-    data class Proof internal constructor(val sha:String,val remote:NexusRegistry.RemoteLocation,val verifiedAt:Long)
+    data class Proof internal constructor(val sha:String,val remote:NexusRegistry.RemoteLocation,val verifiedAt:Long,internal val revision:FgCloudRevision.Selection)
     class SourceUnavailable(cause:Throwable?=null):IOException("Verified TeraBox original is temporarily unavailable",cause)
     class ProcessingFile internal constructor(val file:File,private val temporary:Boolean):Closeable{
         override fun close(){if(temporary)file.delete()}
@@ -28,17 +28,45 @@ object NexusCloudRetention{
         val authorized=FgTeraboxClient.accounts(context).map{it.scope}.toSet()
         return registry.cleanupCandidates(sha).filter{it.account in authorized}
     }
-    private fun requireRemote(context:Context,remote:NexusRegistry.RemoteLocation):FgTeraboxClient{
+    /** Resolve once to the exact provider revision. Never preflight an
+     * account/path and then give a path-only descriptor to a deferred reader. */
+    private class ReadBinding(context:Context,private val remote:NexusRegistry.RemoteLocation,
+                              private val requested:FgCloudRevision.Selection?=null){
         val client=FgTeraboxClient.forScope(context,remote.account)
-        client.requireScope(remote.account)
-        val current=NexusCloudOperations.inspect(context,remote.account,remote.path)
-        check(current.fsId==remote.fsId&&current.bytes==remote.length&&current.md5==remote.md5&&remote.md5.matches(Regex("[0-9a-f]{32}"))){"Cloud object changed or checksum unavailable"}
-        client.requireScope(remote.account)
-        return client
+        private val pin=NexusViewerOriginalPin()
+        fun confirm():FgCloudRevision.Selection {
+            if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original read cancelled")
+            client.requireScope(remote.account)
+            val row=client.fileDetails(remote.path)
+            client.requireScope(remote.account)
+            val bound=pin.bind(remote.account,remote.path,remote.length,requested,row)
+            bound.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)
+            return bound.revision
+        }
+        val revision=confirm()
+        fun uri():Uri=FgTeraboxDocumentsProvider.uriForAccountVersion(remote.account,remote.path,
+            revision.size,revision.objectId.toString(),revision.modified)
+        fun checkPrefix(){
+            val count=minOf(4096L,revision.size).toInt()
+            check(client.readRange(remote.path,0,count,revision.size,revision).size==count){
+                "Cloud original returned incomplete bytes"
+            }
+            client.requireScope(remote.account)
+        }
+        fun open(context:Context):ParcelFileDescriptor {
+            val descriptor=context.contentResolver.openFileDescriptor(uri(),"r")?:throw SourceUnavailable()
+            try {
+                client.requireScope(remote.account)
+                return descriptor
+            } catch(error:Exception){descriptor.close();throw error}
+        }
     }
-    fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean={false}):Proof=
-        verify(context,sha,account,fsId,stop,false)
-    private fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean,interrupted:Boolean):Proof{
+    internal fun verify(context:Context,expected:NexusRegistry.RemoteLocation,stop:()->Boolean):Proof=
+        verify(context,expected,stop,false)
+    private fun verify(context:Context,expected:NexusRegistry.RemoteLocation,stop:()->Boolean,interrupted:Boolean):Proof{
+        val sha=expected.sha256
+        val account=expected.account
+        val fsId=expected.fsId
         val registry=NexusRegistry(context)
         val item=registry.find(sha)?:error("Original not registered")
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification cancelled")
@@ -52,24 +80,24 @@ object NexusCloudRetention{
             check(!missing&&registry.verifyOriginal(item)){"Local original changed"}
             checkNotNull(registry.cleanupCandidate(sha,account,fsId)){"No authorized cleanup candidate"}
         }
-        val client=requireRemote(context,remote)
-        val digest=MessageDigest.getInstance("SHA-256")
-        val md5=MessageDigest.getInstance("MD5")
-        var count=0L
-        client.open(remote.path).use{input->
-            val buffer=ByteArray(262144)
-            while(true){
-                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification cancelled")
-                val n=input.read(buffer);if(n<0)break;if(n==0)throw IOException("No cloud readback progress")
-                if(n>remote.length-count)throw IOException("Cloud stream exceeded expected length")
-                digest.update(buffer,0,n);md5.update(buffer,0,n);count+=n
-                client.requireScope(remote.account)
+        check(remote.path==expected.path&&remote.md5==expected.md5&&remote.length==expected.length&&
+            remote.sha256==sha&&item.length==expected.length){"Selected surviving copy changed"}
+        val binding=ReadBinding(context,remote)
+        val client=binding.client
+        val bounded=remote.length<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        val digest=NexusCloudReadback.retryFresh(
+            allowed=bounded,
+            stop=stop,confirm={binding.confirm()}){complete->
+            val source=if(complete||!bounded)client.openCompleteVerificationStream(remote.path,binding.revision)
+                else client.openVerificationStream(remote.path,remote.length,binding.revision)
+            source.use{input->
+                NexusCloudReadback.read(input,remote.length,remote.md5,null,stop){client.requireScope(remote.account)}
             }
         }
-        fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
-        check(count==item.length&&hex(digest.digest())==item.sha256&&hex(md5.digest())==remote.md5){"Complete remote bytes do not match the local original"}
-        requireRemote(context,remote)
-        return Proof(sha,remote,System.currentTimeMillis())
+        check(remote.length==item.length&&digest==item.sha256){"Complete remote bytes do not match the local original"}
+        binding.confirm()
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
+        return Proof(sha,remote,System.currentTimeMillis(),binding.revision)
     }
     fun evict(context:Context,proof:Proof)=evict(context,proof,false)
 
@@ -81,7 +109,7 @@ object NexusCloudRetention{
         val candidate=registry.cleanupCandidate(proof.sha,proof.remote.account,proof.remote.fsId)
             ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
-        requireRemote(context,candidate)
+        ReadBinding(context,candidate,proof.revision)
         registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly,BooleanSupplier{
             !stop()&&FgTeraboxClient.scopeActive(context,candidate.account)
         })
@@ -91,7 +119,7 @@ object NexusCloudRetention{
         val registry=NexusRegistry(context)
         val item=registry.find(location.sha256)?:error("Original not registered")
         val interrupted=!registry.localPresent(item)
-        val proof=verify(context,location.sha256,location.account,location.fsId,stop,interrupted)
+        val proof=verify(context,location,stop,interrupted)
         NexusCloudPublication.withArtworkIntakeLock(context){
             if(!stop()&&canRelease()){
                 if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt)
@@ -102,17 +130,12 @@ object NexusCloudRetention{
     private fun locations(registry:NexusRegistry,item:NexusRegistry.Item)=
         (listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256))
             .distinctBy{it.account to it.fsId}
-    private fun uri(remote:NexusRegistry.RemoteLocation)=
-        FgTeraboxDocumentsProvider.uriForAccount(remote.account,remote.path,remote.length)
 
     @JvmStatic fun requireProcessingSource(context:Context,item:NexusRegistry.Item){
         val registry=NexusRegistry(context)
         if(item.sourceKind=="cloud-verified"){
             val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-            val client=requireRemote(context,exact)
-            val count=minOf(4096L,item.length).toInt()
-            check(count>0&&client.readRange(exact.path,0,count).size==count){"Cloud original returned incomplete bytes"}
-            client.requireScope(exact.account)
+            ReadBinding(context,exact).checkPrefix()
             return
         }
         if(registry.localPresent(item)){
@@ -123,9 +146,7 @@ object NexusCloudRetention{
         if(recorded.isEmpty())throw IOException("Verified original unavailable")
         var failure:Exception?=null
         for(remote in recorded)try{
-            val client=requireRemote(context,remote)
-            val count=minOf(4096L,item.length).toInt()
-            check(count>0&&client.readRange(remote.path,0,count).size==count){"Cloud original returned incomplete bytes"}
+            ReadBinding(context,remote).checkPrefix()
             return
         }catch(error:Exception){failure=error}
         throw SourceUnavailable(failure)
@@ -133,13 +154,12 @@ object NexusCloudRetention{
 
     @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook=openRar(context,item,false)
     internal fun openRar(context:Context,item:NexusRegistry.Item,cover:Boolean):NexusRarBook{
-        fun openCloud(remote:NexusRegistry.RemoteLocation)=if(cover)NexusRarBook.scopedCloudCover(context,uri(remote))
-            else NexusRarBook.scopedCloud(context,uri(remote))
+        fun openCloud(binding:ReadBinding)=if(cover)NexusRarBook.scopedCloudCover(context,binding.uri())
+            else NexusRarBook.scopedCloud(context,binding.uri())
         val registry=NexusRegistry(context)
         if(item.sourceKind=="cloud-verified"){
             val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
-            requireRemote(context,exact)
-            return openCloud(exact)
+            return openCloud(ReadBinding(context,exact))
         }
         if(registry.localPresent(item))try{
             check(registry.verifyOriginal(item)){"CBR source verification failed"}
@@ -150,9 +170,9 @@ object NexusCloudRetention{
         var failure:Exception?=null
         var archiveError:Exception?=null
         for(remote in recorded){
-            try{requireRemote(context,remote)}
+            val binding=try{ReadBinding(context,remote)}
             catch(error:Exception){failure=error;continue}
-            try{return openCloud(remote)}
+            try{return openCloud(binding)}
             catch(error:Exception){archiveError=error}
         }
         archiveError?.let{throw IOException("Could not read the verified TeraBox CBR original",it)}
@@ -220,43 +240,42 @@ object NexusCloudRetention{
                 throw SourceUnavailable()
             return actual
         }
-        val client=requireRemote(context,current())
-        val result=(context.contentResolver.openFileDescriptor(uri(expected),"r")?:throw SourceUnavailable()).use {
-            client.requireScope(expected.account)
-            block(it)
-        }
-        requireRemote(context,current()).requireScope(expected.account)
+        val binding=ReadBinding(context,current())
+        val result=binding.open(context).use(block)
+        binding.confirm()
+        current()
         return result
     }
 
     @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
-        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)
-            ?:throw SourceUnavailable()
-        val client=requireRemote(context,remote)
-        val descriptor=context.contentResolver.openFileDescriptor(uri(remote),"r")
-            ?:throw SourceUnavailable()
-        try{
-            client.requireScope(remote.account)
-            return descriptor
-        }catch(error:Exception){descriptor.close();throw error}
+        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
+        return ReadBinding(context,remote).open(context)
     }
 
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val registry=NexusRegistry(context)
         for(remote in locations(registry,item)){
-            val opened=runCatching{
-                requireRemote(context,remote)
-                context.contentResolver.openFileDescriptor(uri(remote),"r")
-            }.getOrNull()
+            val opened=runCatching{ReadBinding(context,remote).open(context)}.getOrNull()
             if(opened!=null)return opened
         }
         throw SourceUnavailable()
     }
-    fun restore(context:Context,item:NexusRegistry.Item):NexusRegistry.Item{
+
+    /** Restore what the owner saw. A second verified alias is not a grant
+     * to switch folders/accounts when a formerly available copy goes away. */
+    internal fun restore(context:Context,item:NexusRegistry.Item,selected:NexusRegistry.RemoteLocation):NexusRegistry.Item{
         val registry=NexusRegistry(context)
-        val remote=(listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256))
-            .distinctBy{it.account to it.fsId}.firstOrNull{runCatching{requireRemote(context,it)}.isSuccess}
-            ?:error("No accessible verified cloud-only location")
-        return NexusCloudOperations.pin(context,remote.account,remote.path,item.displayName,item.mime,item.length).also{check(it.sha256==item.sha256){"Restored identity mismatch"}}
+        fun current():Boolean {
+            if(Thread.currentThread().isInterrupted||!FgTeraboxClient.scopeActive(context,selected.account))return false
+            val exact=registry.findLocation(item.locationId,item.sha256)?:return false
+            if(exact.length!=item.length||exact.sourceKind!=item.sourceKind||exact.accountKey!=item.accountKey||
+                registry.localPresent(exact))return false
+            val candidates=if(item.sourceKind=="cloud-verified")listOfNotNull(registry.exactVerifiedCloudLocation(exact))
+                else locations(registry,exact)
+            return candidates.any{it.account==selected.account&&it.fsId==selected.fsId&&it.path==selected.path&&
+                it.sha256==selected.sha256&&it.length==selected.length&&it.md5==selected.md5}
+        }
+        check(current()){"Selected cloud copy changed"}
+        return NexusCloudOperations.restoreDuplicate(context,item,selected,::current)
     }
 }

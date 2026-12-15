@@ -78,6 +78,17 @@ internal object NexusProseWording {
             arrayOf(source,language,request.revision,updated.toString()))==1)
     }
 
+    /**
+     * The owner can replace an earlier correction which no longer matches the
+     * glossary. The new answer is *only* for the occurrence shown in this run.
+     * Caller binds the live edit and edition epoch. Keep the saved correction
+     * and every other draft intact. SQL aliases: s = segment, x = live edit.
+     */
+    const val ANSWER_FOR_EDIT="""EXISTS(SELECT 1 FROM prose_wording_holds w
+        WHERE w.run=s.run AND w.address=s.address AND w.part=s.part AND w.sequence=s.sequence
+        AND w.member=s.member AND w.original=s.original AND w.original=x.original
+        AND w.suggestion=x.english AND w.answer=s.english AND w.answered IS NOT NULL)"""
+
     fun verifyPublication(db:SQLiteDatabase,run:String){
         check(db.rawQuery("""SELECT 1 FROM prose_wording_holds w LEFT JOIN prose_segments s
             ON s.run=w.run AND s.address=w.address AND s.part=w.part AND s.member=w.member

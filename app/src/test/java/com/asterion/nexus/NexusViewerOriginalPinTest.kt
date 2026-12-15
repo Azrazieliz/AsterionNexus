@@ -32,6 +32,22 @@ class NexusViewerOriginalPinTest {
     private fun details() = JSONObject().put("path", path).put("isdir", 0)
         .put("fs_id", 42L).put("size", 3L).put("server_mtime", 1760000000L).put("md5", md5)
 
+    @Test fun retainedCopyRequiresBothTheObservedRevisionAndTheRegistryChecksum() {
+        val pin = NexusViewerOriginalPin()
+        val bound = pin.bind("scope",path,3L,null,details())
+        bound.requireRetained("scope",path,42L,3L,md5)
+        assertThrows(IOException::class.java){bound.requireRetained("other",path,42L,3L,md5)}
+        assertThrows(IOException::class.java){bound.requireRetained("scope","/art/alias.jpg",42L,3L,md5)}
+        assertThrows(IOException::class.java){bound.requireRetained("scope",path,43L,3L,md5)}
+        assertThrows(IOException::class.java){bound.requireRetained("scope",path,42L,4L,md5)}
+        assertThrows(IOException::class.java){bound.requireRetained("scope",path,42L,3L,"f".repeat(32))}
+        val weak = NexusViewerOriginalPin().bind("scope",path,3L,null,details().apply{remove("md5")})
+        assertThrows(IOException::class.java){weak.requireRetained("scope",path,42L,3L,"")}
+        assertThrows(IOException::class.java){
+            NexusViewerOriginalPin().bind("scope",path,3L,bound.revision,details().put("server_mtime",1760000010L))
+        }
+    }
+
     @Test fun selectedRevisionNeverOpensSameSizeReplacement() {
         for (row in listOf(details().put("fs_id", 43L), details().put("server_mtime", 1760000001L),
             details().put("path", "/art/other.jpg"), details().put("isdir", 1))) {

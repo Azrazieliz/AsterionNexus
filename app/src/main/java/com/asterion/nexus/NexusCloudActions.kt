@@ -27,8 +27,7 @@ object NexusCloudActions {
         }
     }
     fun pin(a:Activity,uri:Uri,title:String,mime:String){
-        val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
-        run(a,"Pin offline",{NexusCloudOperations.pin(a.applicationContext,selected.scope,selected.path,title,mime,selected.size)}){item->
+        run(a,"Pin offline",{NexusCloudOperations.pin(a.applicationContext,uri,title,mime)}){item->
             AlertDialog.Builder(a).setTitle("Pinned offline").setMessage(item.displayName+"\nVerified local copy retained.")
                 .setPositiveButton("Open"){_,_->NexusFileOpen.open(a,NexusLibraryProvider.uriFor(a,item.sha256),item.mime,item.displayName)}
                 .setNegativeButton("Close",null).show()
@@ -66,9 +65,11 @@ object NexusCloudActions {
         val future=worker.submit{
             val result=runCatching{
                 val context=a.applicationContext
-                val registry=NexusRegistry(context)
-                val existing=NexusCloudIdentity.known(context,uri)?.let{registry.find(it)}
-                val item=existing?:NexusCloudIdentity.verify(context,uri,title,mime,
+                // Content equality is not permission to process a different
+                // location. Reuse only this exact verified account and fs_id.
+                val requested=NexusCloudIdentity.selected(context,uri)
+                val existing=NexusCloudIdentity.verifiedRegistration(context,requested)
+                val item=existing?:NexusCloudIdentity.verifySelected(context,uri,title,mime,requested,
                     {stop.get()||a.isDestroyed||a.isFinishing}){read,total->
                     a.runOnUiThread{
                         if(active(a)&&progress.isShowing)progress.setMessage(

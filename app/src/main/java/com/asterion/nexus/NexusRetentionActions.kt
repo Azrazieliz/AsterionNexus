@@ -21,8 +21,11 @@ object NexusRetentionActions{
             val ctx=a.applicationContext
             val result=runCatching{
                 val registry=NexusRegistry(ctx)
-                val item=registry.find(sha)?:error("Original unavailable")
-                Triple(item,if(registry.localPresent(item))null else registry.evictedLocation(item)?:registry.verifiedCloudLocations(sha).firstOrNull(),NexusCloudRetention.candidates(ctx,sha))
+                val item=NexusLibraryProvider.selectedOriginal(ctx,uri)
+                val remote=if(registry.localPresent(item))null else if(item.sourceKind=="cloud-verified")
+                    checkNotNull(registry.exactVerifiedCloudLocation(item))
+                else registry.evictedLocation(item)?:registry.verifiedCloudLocations(sha).firstOrNull()
+                Triple(item,remote,NexusCloudRetention.candidates(ctx,sha))
             }
             a.runOnUiThread{
                 if(!alive(a))return@runOnUiThread
@@ -33,7 +36,7 @@ object NexusRetentionActions{
                             .setMessage(item.displayName+"\n"+evicted.path+"\nThe verified remote original is retained. Restore an offline copy if needed.")
                             .setPositiveButton("Restore offline"){_,_->
                                 worker.execute{
-                                    val outcome=runCatching{NexusCloudRetention.restore(ctx,item)}
+                                    val outcome=runCatching{NexusCloudRetention.restore(ctx,item,evicted)}
                                     a.runOnUiThread{notice(a,"Offline restoration",if(outcome.isSuccess)"Verified original restored and pinned." else "Restoration incomplete; remote copy unchanged.")}
                                 }
                             }.setNegativeButton("Close",null).show()
@@ -60,7 +63,7 @@ object NexusRetentionActions{
             .setNegativeButton("Cancel"){_,_->stop.set(true)}.setCancelable(false).show()
         val future=worker.submit{
             val ctx=a.applicationContext
-            val outcome=runCatching{NexusCloudRetention.verify(ctx,item.sha256,remote.account,remote.fsId){stop.get()}}
+            val outcome=runCatching{NexusCloudRetention.verify(ctx,remote){stop.get()}}
             a.runOnUiThread{
                 if(!alive(a)||stop.get())return@runOnUiThread
                 progress.dismiss()

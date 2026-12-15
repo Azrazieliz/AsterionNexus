@@ -2894,7 +2894,7 @@ private fun NexusUnifiedCloud(
                         when{
                             entry.path!=null&&entry.folder->{accountScope=entry.account;folder=entry.path;page=1;rows=emptyList()}
                             entry.path!=null&&entryClient!=null&&entry.size>=0->
-                                onOpen(FgTeraboxDocumentsProvider.uriForAccount(entry.account,entry.path,entry.size),entry.mime,entry.title,-1)
+                                onOpen(FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,entry.path,entry.size,entry.objectId,entry.modified),entry.mime,entry.title,-1)
                             entry.uri!=null&&!entry.folder->onOpen(entry.uri,entry.mime,entry.title,-1)
                             else->status="Select the folder in the authorized source list"
                         }
@@ -2914,7 +2914,7 @@ private fun NexusUnifiedCloud(
                 TextButton(onClick={
                     selected=null
                     val path=entry.path?:return@TextButton
-                    if(entry.size>=0)onOpen(FgTeraboxDocumentsProvider.uriForAccount(entry.account,path,entry.size),
+                    if(entry.size>=0)onOpen(FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,path,entry.size,entry.objectId,entry.modified),
                         entry.mime,entry.title,-1)
                 }){Text("Open")}
             },
@@ -2923,7 +2923,7 @@ private fun NexusUnifiedCloud(
                     selected=null
                     val path=entry.path?:return@TextButton
                     if(entry.size>=0)NexusFileDetails.show(ctx as Activity,
-                        FgTeraboxDocumentsProvider.uriForAccount(entry.account,path,entry.size),entry.mime,entry.title)
+                        FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,path,entry.size,entry.objectId,entry.modified),entry.mime,entry.title)
                 }){Text("Details")}
                 TextButton(onClick={
                     selected=null
@@ -2931,7 +2931,9 @@ private fun NexusUnifiedCloud(
                     scope.launch{
                         status="Verifying selected offline pin"
                         runCatching{withContext(Dispatchers.IO){
-                            NexusCloudOperations.pin(ctx,entry.account,path,entry.title,entry.mime,entry.size)
+                            val selection=FgTeraboxDocumentsProvider.uriForAccountVersion(
+                                entry.account,path,entry.size,entry.objectId,entry.modified)
+                            NexusCloudOperations.pin(ctx,selection,entry.title,entry.mime)
                         }}.onSuccess{status="Pinned: "+it.displayName;onRefresh()}
                             .onFailure{status="Offline copy incomplete. Retry without changing the original."}
                     }

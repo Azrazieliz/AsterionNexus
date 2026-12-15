@@ -6,6 +6,8 @@ import android.util.AtomicFile
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
 import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import org.json.JSONObject
 import java.io.*
@@ -319,37 +321,52 @@ object NexusCloudOperations {
     }
     /** Only the explicitly selected object is downloaded. Bytes are checked
      * against remote MD5 when supplied, then independently SHA-256 registered. */
-    @Synchronized fun pin(context:Context,account:String,location:String,title:String,mime:String,expectedSize:Long):NexusRegistry.Item =
-        pinChecked(context,account,location,title,mime,expectedSize,null){true}
+    @Synchronized fun pin(context:Context,uri:Uri,title:String,mime:String):NexusRegistry.Item {
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        return pinChecked(context,file.scope,file.path,title,mime,file.size,null,
+            FgTeraboxDocumentsProvider.revisionForUri(uri)){true}
+    }
 
     @Synchronized internal fun restoreDuplicate(context:Context,item:NexusRegistry.Item,selected:NexusRegistry.RemoteLocation,
             current:()->Boolean):NexusRegistry.Item =
         NexusPublicationLock.withFolderLock(context.filesDir,selected.account,parent(selected.path),{!current()}){
             check(item.sha256==selected.sha256 && item.length==selected.length &&
                 !NexusCloudTreeOrganization.conflicts(context,selected.account,listOf(selected.path)))
-            pinChecked(context,selected.account,selected.path,item.displayName,item.mime,item.length,selected,current)
+            pinChecked(context,selected.account,selected.path,item.displayName,item.mime,item.length,selected,current=current)
         }
 
     private fun pinChecked(context:Context,account:String,location:String,title:String,mime:String,expectedSize:Long,
-            selected:NexusRegistry.RemoteLocation?,current:()->Boolean):NexusRegistry.Item{
+            selected:NexusRegistry.RemoteLocation?,requested:FgCloudRevision.Selection?=null,
+            current:()->Boolean):NexusRegistry.Item{
         val client=FgTeraboxClient.forScope(context,account)
-        val remote=inspect(client,account,location)
-        if(selected!=null)check(selected.fsId==remote.fsId && selected.md5==remote.md5 && selected.path==remote.path &&
-            selected.account==remote.account && selected.length==remote.bytes && current())
-        check(expectedSize<0||remote.bytes==expectedSize){"Cloud file changed"}
+        val pin=NexusViewerOriginalPin()
+        fun confirm():NexusViewerOriginalPin.Bound {
+            if(Thread.currentThread().isInterrupted||!current())throw InterruptedIOException("Pin cancelled")
+            client.requireScope(account)
+            val row=client.fileDetails(path(location))
+            client.requireScope(account)
+            val bound=pin.bind(account,location,expectedSize,requested,row)
+            if(selected!=null)bound.requireRetained(selected.account,selected.path,selected.fsId,selected.length,selected.md5)
+            return bound
+        }
+        val selection=confirm()
+        val revision=selection.revision
+        val remote=Remote(account,revision.objectId,location,revision.size,selection.md5)
         val registry=NexusRegistry(context)
         val existing=registry.remote(account,remote.fsId)
         if(selected!=null)check(existing?.sha256==selected.sha256 && !registry.localPresent(checkNotNull(registry.find(selected.sha256))))
         if(existing!=null){
             check(existing.length==remote.bytes&&(existing.md5.isEmpty()||remote.md5.isEmpty()||existing.md5==remote.md5)){"Stored remote identity changed"}
             val local=registry.find(existing.sha256)
-            if(selected==null&&local!=null&&registry.verifyOriginal(local)&&remote.md5.isNotEmpty()){
+            if(selected==null&&local!=null&&registry.verifyOriginal(local)&&remote.md5.isNotEmpty()&&
+                existing.path==location&&existing.md5==remote.md5&&registry.hasVerifiedCloudLocation(existing)){
                 val digest=MessageDigest.getInstance("MD5")
                 registry.original(local).inputStream().use{input->
                     val buf=ByteArray(131072)
                     while(true){val n=input.read(buf);if(n<0)break;if(n>0)digest.update(buf,0,n)}
                 }
                 if(digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}==remote.md5){
+                    confirm()
                     registry.bindRemote(local,account,remote.fsId,location,remote.bytes,remote.md5,true)
                     return local
                 }
@@ -366,11 +383,17 @@ object NexusCloudOperations {
             val md5=MessageDigest.getInstance("MD5")
             val sha=MessageDigest.getInstance("SHA-256")
             var count=0L
-            client.open(location).use{input->FileOutputStream(staged).use{out->
+            val stream=try{client.openVerificationStream(location,remote.bytes,revision)}
+                catch(prefix:FgCloudRevision.IncompleteInitialRange){
+                    confirm()
+                    client.openCompleteVerificationStream(location,revision)
+                }
+            stream.use{input->FileOutputStream(staged).use{out->
                 val buffer=ByteArray(131072)
                 while(true){
                     if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Pin cancelled")
-                    val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                    client.requireScope(account)
+                    val n=input.read(buffer);if(n<0)break;if(n==0)throw IOException("Cloud pin stalled")
                     check(n<=remote.bytes-count){"Remote byte count exceeded"}
                     out.write(buffer,0,n);md5.update(buffer,0,n);sha.update(buffer,0,n);count+=n
                 }
@@ -380,15 +403,15 @@ object NexusCloudOperations {
             registry.job(job,"BYTES_COMPLETE",count,null)
             val downloadedMd5=md5.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(remote.md5.isEmpty()||downloadedMd5==remote.md5){"Remote checksum mismatch"}
-            val after=inspect(client,account,location)
-            check(remote.same(after)&&(after.md5.isEmpty()||downloadedMd5==after.md5)){"Remote changed during pin"}
+            confirm()
             val digest=sha.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(existing==null||existing.sha256==digest){"Previously verified content identity changed"}
-            if(selected!=null)check(selected.sha256==digest && after==remote && current())
+            if(selected!=null)check(selected.sha256==digest && current())
             registry.job(job,"VERIFIED",count,null)
             val item=staged.inputStream().use{registry.ingest(it,title,mime,"terabox",account,
                 "terabox:"+account+":"+remote.fsId,count,digest)}
-            registry.bindRemote(item,account,remote.fsId,location,count,after.md5,true)
+            client.requireScope(account)
+            registry.bindRemote(item,account,remote.fsId,location,count,remote.md5,true)
             registry.job(job,"INDEXED",count,null)
             return item
         }catch(e:Exception){registry.job(job,"FAILED",0,e.javaClass.simpleName);throw e}

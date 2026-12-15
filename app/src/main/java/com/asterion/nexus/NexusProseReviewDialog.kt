@@ -187,7 +187,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
             imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         panel.addView(wording)
-        note("This wording is for this occurrence and draft only. It won’t change your glossary or accept the finished edition.")
+        note("This replaces any rejected correction here only. It won’t change future drafts, your glossary or the review status.")
         button("Use wording and resume draft") {
             val answer=wording.text.toString()
             runWorker({ store.answer(source,answer){closed.get() || Thread.currentThread().isInterrupted} }) {

@@ -43,6 +43,10 @@ internal class NexusMarianEngine private constructor(
     private fun completed(text:String,stop:()->Boolean,all:Boolean=true):List<Candidate>{
         val input=ids(text)
         require(input.isNotEmpty()&&input.size<=224){"Translation segment exceeds model input budget"}
+        // Do not decode a passage with missing input or publish a truncated
+        // beam. Only the aligned prose route can stop at an exact occurrence
+        // and obtain owner wording; other callers still fail closed.
+        if(all && input.any{it==unknown})throw NexusProseWording.Missing("")
         require(input.none{it==unknown}){"Translation would discard unknown source tokens"}
         val tokens=sourcePrefix+input+eos
         OnnxTensor.createTensor(env,arrayOf(tokens)).use{sourceIds->
@@ -98,6 +102,7 @@ internal class NexusMarianEngine private constructor(
                         beams=candidates.sortedByDescending{it.total}.take(width)
                         if(beams.isEmpty()||(completed.size>=width&&beams.maxOf{it.rank}<=completed.last().rank))break
                     }
+                    if(all && completed.isEmpty())throw NexusProseWording.Missing("")
                     check(completed.isNotEmpty()){"Model did not complete within bounded generation budget"}
                     return (if(all)completed else completed.take(1)).map { beam->
                         val targetIds=beam.ids.drop(targetPrefix.size).dropLast(1)

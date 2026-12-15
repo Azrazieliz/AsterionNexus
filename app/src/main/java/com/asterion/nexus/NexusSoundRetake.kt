@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -71,72 +72,109 @@ internal object NexusSoundRetake{
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-sound-retake/"+work)
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"sound.wav")
+        val prefix=AtomicFile(File(dir,"exact-prefix.signed").also{require(it.canonicalFile==it)})
         if(NexusAudioPublication.recover(c,pin,dir,wave,work,base.saved.project,signal,::current)){
+            prefix.delete()
             progress("Recovered the exact saved Sound edit.");return@learningLease
         }
         NexusAudioPublication.beforeWriting(wave)
         val reserve=Math.addExact(p.utf8(base.record.toString()).size.toLong(),131072L)
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-        require(NexusPhoneBudget.spendable(dir)>=NexusPhoneBudget.privateAudioPeak(extent,reserve,oneCopy))
-        val stage=NexusPortableStage.open(dir,signal::throwIfCanceled)
-        val output=File(stage.directory,"sound.wav")
-        try{
-            require(output.createNewFile())
-            val buffer=ByteArray(65536)
-            val comparison=ByteArray(buffer.size)
-            val hash=MessageDigest.getInstance("SHA-256")
-            val delta=MessageDigest.getInstance("SHA-256")
-            var changed=false
-            RandomAccessFile(output,"rw").use{out->
-                RandomAccessFile(base.wave,"r").use{left->
-                    RandomAccessFile(donor.wave,"r").use{right->
-                        var thermalAt=0L;var window=0L
-                        val floor=Math.addExact(reserve,if(oneCopy)0L else extent)
-                        fun copy(reader:RandomAccessFile,at:Long,length:Long,replacement:Boolean=false){
-                            require(at>=0&&length>=0&&at<=reader.length()-length)
-                            reader.seek(at);var remaining=length
-                            if(replacement)left.seek(begin)
-                            while(remaining>0){
-                                signal.throwIfCanceled()
-                                val now=SystemClock.elapsedRealtime()
-                                if(now>=thermalAt){current();NexusPhoneBudget.ready(c,signal);thermalAt=now+750;window=0}
-                                val n=minOf(remaining,buffer.size.toLong()).toInt()
-                                if(window<n){window=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-floor);require(window>=n)}
-                                reader.readFully(buffer,0,n)
-                                if(replacement){
-                                    left.readFully(comparison,0,n)
-                                    if(!java.util.Arrays.equals(comparison,0,n,buffer,0,n))changed=true
-                                    delta.update(buffer,0,n)
-                                }
-                                out.write(buffer,0,n);hash.update(buffer,0,n);remaining-=n;window-=n
-                            }
-                        }
-                        copy(left,0,begin)
-                        progress("Copying the selected section without changing its timing.")
-                        copy(right,incoming,end-begin,true)
-                        copy(left,end,extent-end)
-                    }
-                }
-                require(changed&&out.length()==extent){"The selected Sound section is unchanged."}
-                out.fd.sync()
-            }
-            require(!wave.exists()||wave.isFile&&wave.delete())
-            require(output.renameTo(wave))
-            val record=p.copy(base.record).put("audioWork",work).put("waveSha256",p.hex(hash.digest()))
-                .put("maximumWaveBytes",maxOf(1L shl 20,extent)).put("nativeSoundRetake",origin.put("replacementPcm",p.hex(delta.digest())))
-            for(key in listOf("plan","choices")){
-                val sections=JSONArray(record.getJSONArray(key).toString())
-                sections.put(target,donor.record.getJSONArray(key).get(source))
-                record.put(key,sections)
-            }
-            // These earlier optimizer/recurrence decisions are not evidence for the edit.
-            for(k in listOf("alternatives","globalSearch","sectionSource","streamPolicy"))record.remove(k)
+        val floor=Math.addExact(reserve,if(oneCopy)0L else extent)
+        val savedPrefix=NexusPhoneReview.load(prefix)
+        val verifiedLength=if(savedPrefix==null)0L else{
+            require(savedPrefix.get("schema")=="nexus.sound-retake-prefix/1"&&savedPrefix.get("work")==work&&
+                savedPrefix.getLong("extent")==extent)
+            savedPrefix.getLong("bytes").also{require(it in 1..extent&&wave.isFile&&wave.length()>=it)}
+        }
+        require(NexusPhoneBudget.spendable(dir)>=Math.addExact(extent-verifiedLength,floor)){
+            "Free space for the remaining WAV bytes. The private prefix remains available."
+        }
+        val buffer=ByteArray(65536)
+        val previous=ByteArray(buffer.size)
+        val retained=ByteArray(buffer.size)
+        val hash=MessageDigest.getInstance("SHA-256")
+        val delta=MessageDigest.getInstance("SHA-256")
+        var changed=false
+        RandomAccessFile(wave,"rw").use{out->
+            // Retire only a private unlinked tail written after the signed cursor.
             current()
-            NexusAudioPublication.seal(dir,wave,work,record,signal)
-            NexusIntegratedResults.retainSound(c,pin,wave,record,signal,base.saved.project)
+            out.setLength(verifiedLength)
+            RandomAccessFile(base.wave,"r").use{left->
+                RandomAccessFile(donor.wave,"r").use{right->
+                    var position=0L;var committed=verifiedLength
+                    var thermalAt=0L;var allowance=0L
+                    fun commitPrefix(){
+                        current()
+                        out.fd.sync()
+                        NexusPhoneReview.save(prefix,JSONObject().put("schema","nexus.sound-retake-prefix/1")
+                            .put("work",work).put("extent",extent).put("bytes",position))
+                        committed=position
+                    }
+                    fun copy(reader:RandomAccessFile,start:Long,length:Long,replacement:Boolean=false){
+                        require(start>=0&&length>=0&&start<=reader.length()-length)
+                        reader.seek(start)
+                        if(replacement)left.seek(begin)
+                        var remaining=length
+                        while(remaining>0){
+                            signal.throwIfCanceled()
+                            val now=SystemClock.elapsedRealtime()
+                            if(now>=thermalAt){current();NexusPhoneBudget.ready(c,signal);thermalAt=now+750;allowance=0}
+                            val previousOutput=position<verifiedLength
+                            val n=minOf(remaining,buffer.size.toLong(),
+                                if(previousOutput)verifiedLength-position else Long.MAX_VALUE).toInt()
+                            reader.readFully(buffer,0,n)
+                            if(replacement){
+                                left.readFully(previous,0,n)
+                                if(!java.util.Arrays.equals(previous,0,n,buffer,0,n))changed=true
+                                delta.update(buffer,0,n)
+                            }
+                            if(previousOutput){
+                                out.readFully(retained,0,n)
+                                require(java.util.Arrays.equals(retained,0,n,buffer,0,n)){
+                                    "The private WAV prefix does not match the authorized originals."
+                                }
+                            }else{
+                                if(allowance<n){
+                                    allowance=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-floor)
+                                    require(allowance>=n)
+                                }
+                                out.write(buffer,0,n);allowance-=n
+                            }
+                            hash.update(buffer,0,n);position+=n;remaining-=n
+                            if(!previousOutput&&position-committed>=(4L shl 20))commitPrefix()
+                        }
+                    }
+                    if(verifiedLength>0)progress("Rechecking the private Sound edit before resuming.")
+                    copy(left,0,begin)
+                    copy(right,incoming,end-begin,true)
+                    copy(left,end,extent-end)
+                    require(position==extent&&out.length()==extent)
+                    if(committed<extent)commitPrefix()
+                }
+            }
+        }
+        if(!changed){
+            prefix.delete()
             NexusAudioPublication.releaseWorkAlias(wave)
-            progress("New arrangement saved. Listen across both joins; this is an abrupt sample edit, not a blend.")
-        }finally{stage.close()}
+            error("The selected Sound section is unchanged.")
+        }
+        val record=p.copy(base.record).put("audioWork",work).put("waveSha256",p.hex(hash.digest()))
+            .put("maximumWaveBytes",maxOf(1L shl 20,extent)).put("nativeSoundRetake",origin.put("replacementPcm",p.hex(delta.digest())))
+        for(key in listOf("plan","choices")){
+            val sections=JSONArray(record.getJSONArray(key).toString())
+            sections.put(target,donor.record.getJSONArray(key).get(source))
+            record.put(key,sections)
+        }
+        // These earlier optimizer/recurrence decisions are not evidence for the edit.
+        for(k in listOf("alternatives","globalSearch","sectionSource","streamPolicy"))record.remove(k)
+        current()
+        NexusAudioPublication.seal(dir,wave,work,record,signal)
+        NexusIntegratedResults.retainSound(c,pin,wave,record,signal,base.saved.project)
+        NexusAudioPublication.releaseWorkAlias(wave)
+        prefix.delete()
+        progress("New arrangement saved. Listen across both joins; this is an abrupt sample edit, not a blend.")
+
     }
 
     fun fits(base:Take,donor:Take,target:Int,source:Int)=compatible(base,donor,target,source)

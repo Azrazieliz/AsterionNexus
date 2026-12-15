@@ -20,6 +20,15 @@ internal class NexusViewerOriginalPin {
                 throw NexusCloudReadback.ChecksumMismatch("Original image checksum mismatch")
         }
 
+        /** A Library readback receipt includes a content checksum and an
+         * exact object, not just the current file at a path. Missing checksum
+         * must never downgrade a retained selection into a listing-only one. */
+        fun requireRetained(scope:String, path:String, objectId:Long, length:Long, checksum:String) {
+            requireSame(scope, checksum)
+            if (!hasChecksum || revision.path != path || revision.objectId != objectId || revision.size != length)
+                throw IOException("The verified cloud copy changed; reopen its details")
+        }
+
         fun requireSame(scope: String, checksum: String) {
             if (scope != account || checksum != md5)
                 throw IOException("Selected cloud original changed; reopen the folder")

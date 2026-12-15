@@ -268,10 +268,15 @@ internal object NexusProseReview {
                 arrayOf(key)).use{!it.moveToFirst()}){"Text offsets are incomplete."}
         }
         check(revision.endsWith(":passages-v1:$language:"+epoch(db,source,language)))
-        check(db.rawQuery("""SELECT 1 FROM prose_edits e WHERE source_sha=? AND language=? AND e.english<>'' AND
-            e.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=e.source_sha AND v.language=e.language AND v.address=e.address)
-            AND NOT EXISTS(SELECT 1 FROM prose_segments s WHERE s.run=? AND s.address=e.address
-                AND s.original=e.original AND s.english=e.english) LIMIT 1""",arrayOf(source,language,key)).use{!it.moveToFirst()}) {
+        // An answer to the exact rejected edit is authoritative only here.
+        // Never waive an absent, moved or differently corrected occurrence.
+        val supplied=if(revision.contains(NexusProseContext.MARKER+":"))
+            NexusProseWording.ANSWER_FOR_EDIT else "0"
+        check(db.rawQuery("""SELECT 1 FROM prose_edits x WHERE source_sha=? AND language=? AND x.english<>'' AND
+            x.id=(SELECT MAX(id) FROM prose_edits v WHERE v.source_sha=x.source_sha AND v.language=x.language AND v.address=x.address)
+            AND NOT EXISTS(SELECT 1 FROM prose_segments s WHERE s.run=? AND s.address=x.address
+                AND s.original=x.original AND (s.english=x.english OR $supplied)) LIMIT 1""",
+            arrayOf(source,language,key)).use{!it.moveToFirst()}) {
             "An approved passage no longer matches its text location. Review the source before retrying."
         }
         val policy=revision.substringAfter(":lore-v1:").substringBefore(':')

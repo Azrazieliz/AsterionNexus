@@ -54,7 +54,7 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
         val folder=selected.path.substringBeforeLast('/').ifEmpty{"/"}
         NexusPublicationLock.withFolderLock(context.filesDir,selected.account,folder,{!active()}){
             check(!NexusCloudTreeOrganization.conflicts(context,selected.account,listOf(selected.path)))
-            val proof=NexusCloudRetention.verify(context,item.sha256,selected.account,selected.fsId){!active()}
+            val proof=NexusCloudRetention.verify(context,selected){!active()}
             check(matches(copies,proof.remote))
             NexusCloudPublication.withArtworkIntakeLock(context) {
                 check(active() && copies.current())

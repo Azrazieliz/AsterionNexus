@@ -219,8 +219,14 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             Move.FIRST -> ""
         }
         val order = if (step==Move.PREVIOUS) "DESC" else "ASC"
+        // A later saved correction must stay visible even when it happens
+        // to repeat a rejected suggestion from this draft's earlier epoch.
+        val editionEpoch=e.revision.substringAfterLast(':').toLongOrNull() ?: -1L
+        val supplied=if(e.revision.contains(NexusProseContext.MARKER+":"))
+            "x.id <= $editionEpoch AND "+NexusProseWording.ANSWER_FOR_EDIT else "0"
         return db.rawQuery("""SELECT s.part,s.sequence,s.member,s.address,s.original,s.english,
-            x.english,d.decision,t.source_first,t.source_after,t.source_char,t.source_end,
+            CASE WHEN $supplied THEN NULL ELSE x.english END,d.decision,
+            t.source_first,t.source_after,t.source_char,t.source_end,
             t.draft_first,t.draft_after,t.draft_char,t.draft_end FROM prose_segments s
             LEFT JOIN prose_text_offsets t ON t.run=s.run AND t.part=s.part
             LEFT JOIN prose_decisions d ON d.id=(SELECT MAX(p.id) FROM prose_decisions p
