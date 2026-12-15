@@ -619,7 +619,9 @@ internal object NexusIntegratedExecutables {
                 require(p.sha.matches(token)&&token==link.getString("competenceProfile"))
                 limited=NexusMeasuredProduction.Route(head.binding,token,previous,pins,
                     NexusMeasuredProduction.carriedWriting(contract),NexusMeasuredProduction.drawnInterval(contract),
-                    NexusMeasuredProduction.openSetRoster(contract))
+                    NexusMeasuredProduction.openSetRoster(contract),NexusMeasuredProduction.approvedEarlierWriting(contract),
+                    profile=="E05"&&NexusSoundReview.fullArrangement(contract),NexusMeasuredProduction.spatialIdentification(contract),
+                    profile=="E06"&&NexusVoiceReview.phraseSequence(contract))
             }
             selected=revision(dir,previous,profile)
             require(selected.binding.namespace==head.binding.namespace&&selected.binding.revision==check.getString("baseline"))
@@ -1024,6 +1026,29 @@ internal object NexusIntegratedExecutables {
         require(body.getString("schema")=="nexus.campaign-replay/1"&&body.getString("token")==token&&body.getString("profile")==profile)
         body.getString("summary")
     }
+    /** Reopening a successful monitor does not re-execute any observations.
+     * Its signed receipt, live identity and current trust must still agree. */
+    internal fun creatorCampaignReplay(c:Context,token:String,candidate:String,certificate:String):JSONObject?=
+        locked(c,"E09"){dir->
+            require(listOf(token,candidate,certificate).all{p.sha.matches(it)})
+            val identity=state(dir,"E09")
+            val receipt=identity.optJSONObject("campaignReplay")?:return@locked null
+            val body=receipt.getJSONObject("body")
+            NexusPairedDecision.verify(body)
+            val seal=body.optJSONObject(NexusCreatorSuccession.FIELD)?:return@locked null
+            val active=identity.optJSONObject("activation")?:return@locked null
+            val list=identity.getJSONArray("revisions")
+            if(receipt.getString("token")!=token||body.getString("token")!=token||
+                body.getString("schema")!="nexus.campaign-replay/1"||body.getString("profile")!="E09"||
+                body.getString("candidate")!=candidate||list.optString(list.length()-1)!=candidate||
+                active.getString("candidate")!=candidate||active.optString("competenceProfile")!=certificate||
+                active.optString("reportDigest")!=body.getString("report")||
+                seal.getString("schema")!=NexusCreatorSuccession.POLICY||seal.getString("certificate")!=certificate||
+                identity.optJSONObject("monitorResult")?.let{p.digest(it)}!=body.getString("observation")||
+                identity.optJSONObject("competenceAuthorities")?.let{p.digest(it)}!=seal.getString("authorities"))
+                return@locked null
+            body
+        }
     fun monitor(c:Context,profile:String,signal:CancellationSignal,expected:String?=null,campaign:String?=null,campaignState:JSONObject?=null):String{
         // Campaign entry already owns the phone reservation. Manual replay
         // must also reserve it before touching the historical evaluator.
@@ -1092,6 +1117,10 @@ internal object NexusIntegratedExecutables {
                 val body=JSONObject().put("schema","nexus.campaign-replay/1").put("profile",profile)
                     .put("token",campaign).put("candidate",active.sha).put("report",NexusComparisonRecord.digest(report))
                     .put("observation",p.digest(result)).put("summary",result.getString("summary"))
+                if(profile=="E09"&&!regression&&campaignState?.has(NexusCreatorSuccession.FIELD)==true){
+                    NexusCreatorSuccession.attest(campaignState,report,result,state.getJSONObject("competenceAuthorities"))
+                        ?.let{body.put(NexusCreatorSuccession.FIELD,it)}
+                }
                 NexusPairedDecision.seal(body)
                 state.put("campaignReplay",JSONObject().put("token",campaign).put("body",body))
             }

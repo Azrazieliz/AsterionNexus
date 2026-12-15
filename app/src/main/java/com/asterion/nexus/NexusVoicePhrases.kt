@@ -75,13 +75,8 @@ internal object NexusVoicePhrases {
         }else null
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
-            require(lines.size==1&&character==null&&gapMs==0&&seed=="0"){
-                "Only a single fixed-seed phrase with its reviewed Knowledge is available here."
-            }
-            val first=lines.single()
-            require(first.getJSONArray("phones").length()>0||first.getString("language").isBlank()){
-                "For automatic speech supply the words only. A specific language requires its signed phone IDs."
-            }
+            require(character==null&&seed=="0"){"Only seed 0 and the reviewed Knowledge are available here."}
+            NexusVoiceScore.reviewedScript(lines,gapMs,route.phraseSequence)
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E06",listOfNotNull(character),signal)
         val identity=JSONObject().put("revision",pin.revision).put("executable",pin.sha)
@@ -113,7 +108,7 @@ internal object NexusVoicePhrases {
             val inventory=NexusVoiceInventory.read(limits,pin.revision)
             val rate=inventory.rate
             val maximum=inventory.samples.toLong()
-            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled)
+            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled,route?.phraseSequence==true)
             val gap=clock.gap
             val lower=clock.minimumWave
             require(lower<=maximumWave){"Allow at least ${clock.minimumMiB} MiB for the notes and pauses."}
@@ -126,6 +121,7 @@ internal object NexusVoicePhrases {
             var channels=0
             var frames=0
             var chain=key
+            var firstLanguage:String?=null
             RandomAccessFile(wave,"rw").use{out->
                 var offset=44L
                 for((index,line) in lines.withIndex()){
@@ -150,6 +146,13 @@ internal object NexusVoicePhrases {
                     val count=record.getInt("channels")
                     require(n in 1..maximum&&count in 1..8&&record.getInt("sampleRate")==rate&&record.getString("revision")==pin.revision)
                     if(route!=null)require(count==2&&rate in 8000..48000&&n>=128){"This vocal output falls outside the signed review conditions."}
+                    if(route!=null&&lines.size==2){
+                        val language=record.getString("language")
+                        require(language.isNotBlank()&&(index==0||language==firstLanguage)){
+                            "The reviewed pair requires one language. Use the general edition to change languages."
+                        }
+                        firstLanguage=language
+                    }
                     if(index==0)channels=count
                     require(count==channels){"Vocal channel layout changed"}
                     val pause=if(index==0)0 else gap.toInt()
@@ -264,6 +267,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var retaking by remember(pin.sha){mutableStateOf(false)}
     val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val measured=permit!=null
+    var phraseSequence by remember(pin,permit){mutableStateOf(false)}
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
     var listening by remember{mutableStateOf(false)}
     var gap by remember{mutableStateOf(if(measured)"0" else "120")}
@@ -291,13 +295,15 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     LaunchedEffect(inspect){
         inventory=null
         try{
-            inventory=withContext(Dispatchers.IO){
-                NexusMeasuredProduction.current(c,pin,permit)
+            val (read,sequence)=withContext(Dispatchers.IO){
+                val route=NexusMeasuredProduction.current(c,pin,permit)
                 NexusVisualKnowledge.read(c,pin,inspect){native->
                     val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
                     NexusVoiceInventory.read(info,pin.revision)
-                }
+                } to (route?.phraseSequence==true)
             }
+            inventory=read
+            phraseSequence=sequence
         }catch(e:CancellationException){throw e}
         catch(e:Exception){inspectNotice=NexusAudioReadiness.advice(e)?:"Voice inventory unavailable. Recheck this edition or reopen an already saved take."}
         catch(_:LinkageError){inspectNotice="The native Voice runtime is unavailable."}
@@ -314,17 +320,19 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
         }
         NexusVoiceInventoryPanel(inventory,idle,measured){line->
-            script=NexusVoiceScore.insert(script,line,measured)
+            script=NexusVoiceScore.insert(script,line,measured,phraseSequence)
             suggested=null
             status="Phrase inserted. Review the draft before rendering."
         }
         if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
-        Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
+        Text(if(phraseSequence)"Reviewed production: one phrase or two lines in the same language and delivery mode. Set the pause to 0 for a direct join or single line. Only seed 0 and reviewed Knowledge are used. Listen to check the words and performance." else if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->
             if(next.length<=131072){script=next;suggested=null}
             else status="That text exceeds this workspace’s allowance. Your earlier draft was kept."
-        },enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
+        },enabled=idle,singleLine=measured&&!phraseSequence,minLines=if(phraseSequence)2 else if(measured)1 else 4,
+            label={Text(if(phraseSequence)"One or two phrases" else if(measured)"One phrase" else "Phrases")})
+        if(phraseSequence)OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Between lines · 0–5000 milliseconds")})
         if(!measured){
             val signedBytes=inventory?.textBytes
             TextButton(enabled=idle&&script.isNotBlank()&&signedBytes!=null,onClick={
@@ -376,15 +384,15 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(limit==null)Text("Use a WAV limit from 1 to 4,096 MiB.",color=MaterialTheme.colorScheme.error)
         val checked=inventory
         val needsCheck=checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null
-        var forecast by remember(script,checked,pause,limit,measured,listening){mutableStateOf<NexusVoiceScore.Preview?>(null)}
-        LaunchedEffect(script,checked,pause,limit,measured,listening){
+        var forecast by remember(script,checked,pause,limit,measured,listening,phraseSequence){mutableStateOf<NexusVoiceScore.Preview?>(null)}
+        LaunchedEffect(script,checked,pause,limit,measured,listening,phraseSequence){
             if(checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null){
                 val text=script
                 val retainWords=listening
                 delay(120)
                 forecast=withContext(Dispatchers.Default){
                     val task=currentCoroutineContext()
-                    NexusVoiceScore.preview(text,checked,pause,limit,measured,retainWords,task::ensureActive)
+                    NexusVoiceScore.preview(text,checked,pause,limit,measured,retainWords,task::ensureActive,phraseSequence)
                 }
             }
         }

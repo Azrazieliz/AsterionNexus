@@ -8,13 +8,30 @@ import org.json.JSONObject
 internal object NexusVoiceScore {
     data class Bounds(val gap:Long,val minimum:Long,val maximum:Long,val sung:Int,
                       val minimumWave:Long,val minimumMiB:Long)
+    fun reviewedScript(lines:List<JSONObject>,pause:Int,phraseSequence:Boolean){
+        require((lines.size==1&&pause==0)||(phraseSequence&&lines.size==2&&pause in 0..5000)){
+            if(phraseSequence)"Choose two lines, or one line without a pause." else "This review covers one phrase with no pause."
+        }
+        for(line in lines)require(line.getJSONArray("phones").length()>0||line.getString("language").isEmpty()){
+            "For automatic speech supply the words only. A specific language requires its signed phone IDs."
+        }
+        if(lines.size==2){
+            val modes=lines.map{NexusVoiceReview.condition(it.getJSONArray("phones").length()==0,it.getJSONArray("notes").length()>0,pause)}
+            require(modes.distinct().size==1&&lines.map{it.getString("language")}.distinct().size==1){
+                "Use the same language and delivery on both lines: automatic speech, corrected speech or singing."
+            }
+        }
+    }
     fun bounds(lines:List<JSONObject>,inventory:NexusVoiceInventory.Snapshot,pause:Int,
-               measured:Boolean,check:()->Unit={}):Bounds {
+               measured:Boolean,check:()->Unit={},phraseSequence:Boolean=false):Bounds {
         val rate=inventory.rate
         require(rate in 1..384000&&inventory.capacity>0&&inventory.samples>0&&inventory.textBytes>0)
         require(lines.size in 1..1024&&pause in 0..5000)
-        if(measured)require(lines.size==1&&pause==0&&rate in 8000..48000&&inventory.samples>=128){
-            "Reviewed Voice needs one phrase at 8–48 kHz, with at least 128 frames."
+        if(measured){
+            reviewedScript(lines,pause,phraseSequence)
+            require(rate in 8000..48000&&inventory.samples>=128){
+                "Reviewed Voice needs 8–48 kHz and at least 128 frames per phrase."
+            }
         }
         val gap=(pause.toLong()*rate+500)/1000
         var low=gap*(lines.size-1)
@@ -123,8 +140,10 @@ internal object NexusVoiceScore {
         return line
     }
 
-    fun insert(script:String,line:String,reviewed:Boolean):String{
-        require(!reviewed||script.isBlank()){"The reviewed route allows only one phrase. Your current phrase was kept."}
+    fun insert(script:String,line:String,reviewed:Boolean,phraseSequence:Boolean=false):String{
+        require(!reviewed||script.isBlank()||phraseSequence&&script.lineSequence().count{it.isNotBlank()}<2){
+            if(phraseSequence)"Both reviewed lines are filled. Your draft was kept." else "The reviewed route allows only one phrase. Your current phrase was kept."
+        }
         require(line.isNotBlank()&&line.none{it=='\n'||it=='\r'})
         val next=if(script.isBlank())line else script+(if(script.endsWith('\n')||script.endsWith('\r'))"" else "\n")+line
         require(next.length<=131072&&NexusCorpusProtocol.utf8(next).size<=131072&&
@@ -136,11 +155,11 @@ internal object NexusVoiceScore {
 
     data class Preview(val text:String,val issue:String?=null)
     fun preview(script:String,inventory:NexusVoiceInventory.Snapshot,pause:Int,limit:Long,
-                measured:Boolean,listening:Boolean,check:()->Unit={}):Preview{
+                measured:Boolean,listening:Boolean,check:()->Unit={},phraseSequence:Boolean=false):Preview{
         return try{
             val rows=NexusVoicePhrases.scriptRows(script)
             if(listening)NexusListeningReview.requireReference(rows.joinToString(" "){it.getString("text")})
-            val clock=bounds(rows,inventory,pause,measured,check)
+            val clock=bounds(rows,inventory,pause,measured,check,phraseSequence)
             fun ms(n:Long)=(1000*n+inventory.rate/2)/inventory.rate
             val timing=if(clock.minimum==clock.maximum)"${clock.minimum} frames · ${ms(clock.minimum)} ms"
                 else "Up to ${ms(clock.maximum)} ms including pauses. Speech timing depends on the voice."

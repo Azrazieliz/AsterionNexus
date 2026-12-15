@@ -82,6 +82,17 @@ internal class NexusReviewDraft : ViewModel(){
             "Use distinct references with unique filenames for every case."
         }
         require(copy.distinctBy{it.row}.size==copy.size){"This case is already listed."}
+        if(form.profile=="E09"&&form.edition&&variant==NexusCreatorReview.PROPOSAL_MODE){
+            val name=answers.getValue("proposalAnchor").trim()
+            val kind=answers.getValue("kind")
+            val linked=copy.singleOrNull{it.sources["after"]?.name==name}
+            require(linked!=null&&linked.answers.getValue("family").trim()==answers.getValue("family").trim()){
+                "Choose the same family and target filename as the composition study."
+            }
+            require(copy.count{it.answers["proposalAnchor"]?.trim()==name&&it.answers["kind"]==kind}==1){
+                "There is already a "+kind+" check for this study. Edit that entry instead."
+            }
+        }
         NexusReviewIntake.check(copy.sumOf{it.bytes}+copy.size-1,copy.sumOf{it.columns},copy.size.toLong())
         cases=copy;page=index;reset()
         notice="Case "+(index+1)+" saved to this draft. Nothing is frozen yet."
@@ -210,7 +221,10 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
         }
     }
     DisposableEffect(draft){onDispose{loading?.cancel();if(loading!=null)draft.pending=null}}
-    Text("Independent cases · "+draft.cases.size,style=main.titleMedium)
+    if(profile=="E09"&&draft.edition){
+        val checks=draft.cases.count{it.mode==NexusCreatorReview.PROPOSAL_MODE}
+        Text("Composition studies · "+(draft.cases.size-checks)+" · proposal checks · "+checks,style=main.titleMedium)
+    }else Text("Independent cases · "+draft.cases.size,style=main.titleMedium)
     Text("Edits stay in memory unless you save a private draft. Use only fresh, permitted references. Neither edition supplies the answers.")
     val missing=remember(draft.cases){draft.missing}
     if(missing.isNotEmpty()){
@@ -225,6 +239,22 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
     if(draft.cases.isNotEmpty()){
         val selected=draft.cases[draft.page]
         Text("Case "+(draft.page+1)+" of "+draft.cases.size+" · "+selected.mode+" · "+selected.answers.getValue("family"))
+        if(profile=="E09"&&draft.edition&&!draft.expanded){
+            val anchor=selected.sources["after"]?.name?:selected.answers["proposalAnchor"]?.trim()
+            val study=anchor?.let{name->draft.cases.firstOrNull{it.sources["after"]?.name==name}}
+            if(study!=null){
+                val present=draft.cases.filter{it.answers["proposalAnchor"]?.trim()==anchor}.mapNotNull{it.answers["kind"]}.toSet()
+                val remaining=NexusCreatorReview.kinds.filterNot(present::contains)
+                Text(if(remaining.isEmpty())"All seven proposal checks listed for "+anchor
+                    else "Still needed for succession · "+anchor+": "+remaining.joinToString(),style=main.bodySmall)
+                if(remaining.isNotEmpty())OutlinedButton(enabled=enabled&&!draft.changing,onClick={
+                    draft.reset();draft.mode=NexusCreatorReview.PROPOSAL_MODE
+                    draft.answers=mapOf("family" to study.answers.getValue("family"),
+                        "proposalAnchor" to study.sources.getValue("after").name,"kind" to remaining.first())
+                    draft.expanded=true
+                }){Text("Add "+remaining.first()+" check to this study")}
+            }else Text("The linked study is missing. Restore the study or edit this check before sealing.")
+        }
         Row(Modifier.horizontalScroll(rememberScrollState())){
             TextButton(enabled=enabled&&!draft.changing&&draft.page>0,onClick={draft.page--}){Text("Previous")}
             TextButton(enabled=enabled&&!draft.changing&&draft.page<draft.cases.lastIndex,onClick={draft.page++}){Text("Next")}
@@ -273,7 +303,7 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
                         singleLine=!field.multiline,minLines=if(field.multiline)2 else 1,maxLines=if(field.multiline)6 else 1)
                 }
             }
-            if(profile=="E09"&&draft.edition){
+            if(profile=="E09"&&draft.edition&&variant!=NexusCreatorReview.PROPOSAL_MODE){
                 val subjects=draft.sources.filterKeys{it.startsWith("study")}.values
                 OutlinedButton(enabled=enabled,onClick={
                     draft.pending="studies"

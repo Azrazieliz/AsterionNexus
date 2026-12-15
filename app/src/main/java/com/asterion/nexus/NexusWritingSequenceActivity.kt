@@ -56,6 +56,8 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var parent by remember{mutableStateOf<NexusWritingSequence.Parent?>(null)}
         var signedSection by remember{mutableStateOf<Int?>(null)}
         var allowCarry by remember{mutableStateOf(false)}
+        var allowRecall by remember{mutableStateOf(false)}
+        var recall by remember{mutableStateOf(false)}
         var carryToEnd by remember{mutableStateOf(false)}
         var status by remember{mutableStateOf("")}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
@@ -74,6 +76,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     require(target==null||target in 1..last.directions.size+1)
                     parent=base?:last.parent;signedSection=target
                     earlier=last.earlier.joinToString(", ")
+                    recall=allowRecall&&NexusWritingContinuity.supports(last)
                     revise=if(base==null)last.section?.toString().orEmpty() else target?.toString().orEmpty()
                     correction=if(base==null)last.correction else requested.orEmpty()
                     through=if(permit==null&&base==null)last.through?.toString().orEmpty() else ""
@@ -88,9 +91,11 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         }
         LaunchedEffect(pin.sha,project,permit){
             if(permit!=null)try{
-                allowCarry=withContext(Dispatchers.IO){
-                    NexusMeasuredProduction.current(applicationContext,pin,permit)?.carriedWriting==true
+                val permission=withContext(Dispatchers.IO){
+                    checkNotNull(NexusMeasuredProduction.current(applicationContext,pin,permit))
                 }
+                allowCarry=permission.carriedWriting
+                allowRecall=permission.earlierWriting
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){status="This reviewed route changed. Reopen Writing.";return@LaunchedEffect}
             if(intent.hasExtra(NexusControlAssetWork.EXTRA))ready=true
@@ -144,12 +149,20 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                         enabled=idle,label={Text("Earlier passages to remember, optional")},
                         isError=!validEarlier,supportingText={Text("Use ascending section numbers, such as 2, 4. A passage is used only when it is earlier than the previous section. The opening and previous passage are already included.")})
                 }
+                val continuations=sections.lineSequence().count{it.isNotBlank()}
+                if(permit!=null&&allowRecall){
+                    Text("Recall the third-to-last section in the conclusion · at least four sections, without an edit")
+                    Switch(checked=recall,onCheckedChange={recall=it},
+                        enabled=idle&&revise.isBlank()&&correction.isBlank()&&!carryToEnd)
+                    if(recall)Text(if(continuations>=3)"The conclusion can use a verified excerpt of section "+(continuations-1)+". Ask for one line beginning with Recall: and the exact phrase. Check the returned wording."
+                        else "Add enough continuations to separate the earlier passage from the opening and previous section.")
+                }
                 HorizontalDivider()
                 Text("Revise a section",style=MaterialTheme.typography.titleMedium)
                 Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
                 OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
-                    enabled=idle&&signedSection==null,label={Text("Section number")},singleLine=true)
-                OutlinedTextField(correction,{correction=it},enabled=idle,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
+                    enabled=idle&&!recall&&signedSection==null,label={Text("Section number")},singleLine=true)
+                OutlinedTextField(correction,{correction=it},enabled=idle&&!recall,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
                 if(permit==null&&signedSection==null){
                     OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
                         label={Text("Carry into later sections through (optional)")},singleLine=true)
@@ -162,13 +175,13 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
-                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
+                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(!recall||continuations>=3)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
                     val signal=CancellationSignal()
                     val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
                         if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
                         if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1
                         else if(permit!=null||signedSection!=null||through.isBlank())null else through.toIntOrNull()?:0,parent,
-                        if(permit==null)ordered else emptyList())
+                        if(permit==null)ordered else if(allowRecall&&recall)listOf(continuations-1) else emptyList())
                     job=signal
                     scope.launch{
                         try{

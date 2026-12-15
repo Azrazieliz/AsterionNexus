@@ -23,7 +23,8 @@ internal object NexusWritingReview {
         }
         val plan=JSONObject().put("directions",JSONArray(directions))
         val truth=JSONObject().put("events",JSONArray(events))
-        if(f[5]=="keep")require(f[6]=="-"&&f[7]=="-"){guide}
+        if(f[5]==NexusWritingContinuity.ACTION)NexusWritingContinuity.bind(f,plan,truth,directions)
+        else if(f[5]=="keep")require(f[6]=="-"&&f[7]=="-"){guide}
         else{
             val number=f[5].substringBefore(':').trim().toIntOrNull()?:error(guide)
             val instruction=f[5].substringAfter(':',"").trim()
@@ -50,6 +51,7 @@ internal object NexusWritingReview {
             val sample=row(line.split('\t'),maximum)
             val plan=sample.getJSONObject("writing")
             val condition=when{
+                plan.has("earlierSection")->NexusWritingContinuity.CONDITION
                 plan.has("carryDigests")->NexusWritingConsequences.CONDITION
                 plan.has("edit")->revision
                 else->report
@@ -58,12 +60,15 @@ internal object NexusWritingReview {
             labels.add(sample.getInt("target"))
             rows.put(sample)
         }
-        require(groups.values.all{it.size>=12}&&labels.size==3){"Include 12 families each for reports and selected revisions, another 12 if carrying revisions forward, and all three relation labels."}
+        require(NexusWritingContinuity.CONDITION !in groups||NexusWritingConsequences.CONDITION in groups){
+            "Review earlier passages alongside carried revisions, selected revisions and ordered reports."
+        }
+        require(groups.values.all{it.size>=12}&&labels.size==3){"Include 12 families each for reports and selected revisions, another 12 per carried revision or recall condition, and all three relation labels."}
         return rows
     }
     fun passes(rows:JSONArray):Long=(0 until rows.length()).maxOf{
         val plan=rows.getJSONObject(it).getJSONObject("writing")
         plan.getJSONArray("directions").length().toLong()+(plan.optJSONArray("carryDigests")?.length()?:0)+
-            if(plan.has("edit"))6L else 5L
+            if(plan.has("edit")||plan.has("earlierSection"))6L else 5L
     }
 }

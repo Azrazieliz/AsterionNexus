@@ -11,8 +11,67 @@ import org.json.JSONObject
 internal object NexusVoiceReview {
     val conditions=setOf("automatic-speech","speech","singing")
     const val check="independent-minimal-pair-and-clock"
-    const val guide="Family ⇥ original request ⇥ expected words ⇥ supplied phones ⇥ notes in Hz/samples ⇥ transcribed phones ⇥ contrasting words ⇥ contrasting phones ⇥ wanted start end ⇥ contrast start end ⇥ contrasting WAV ⇥ wanted WAV. Use stereo PCM16 at the signed clock."
-    const val directions="Use fresh recordings of the same speaker, delivery and context. Change one sound so the word means something different. Label the distinguishing sound on both recordings in sample frames, from the first frame through the first one outside it. Use different phrase lengths within automatic speech, corrected speech and singing. Only this contrast and the measured acoustic properties are reviewed, not general comprehension or speaker identity."
+    const val CHECK="protect-reviewed-voice-phrase-transitions"
+    val additional=listOf("joined","paused").flatMap{prefix->conditions.map{"$prefix-$it"}}.toSet()
+    val extended=conditions+additional
+    val variants=extended.map{mode->mode.replace('-',' ').replaceFirstChar{it.uppercaseChar()}}
+    fun phraseSequence(contract:JSONObject):Boolean{
+        if(contract.optString("profile")!="E06"||contract.optString("activation")!="whole_revision")return false
+        val cap=contract.optJSONObject("capabilities")?.optJSONObject("produce/voice")?:return false
+        fun same(key:String,set:Set<String>):Boolean{
+            val rows=cap.optJSONArray(key)?:return false
+            return rows.length()==set.size&&List(rows.length()){rows.getString(it)}.toSet()==set
+        }
+        return same("conditions",extended)&&same("metrics",setOf("delivered-vocal-path"))&&
+            same("exactChecks",setOf("aligned-phones-pitch-and-export",check,CHECK,NexusProductionMatrix.CHECK))
+    }
+    fun condition(automatic:Boolean,sung:Boolean,pause:Int?):String{
+        val mode=if(automatic)"automatic-speech" else if(sung)"singing" else "speech"
+        return when(pause){null->mode;0->"joined-$mode";else->"paused-$mode"}
+    }
+    fun condition(row:JSONObject):String{
+        val input=row.getJSONObject("case")
+        return condition(row.has("target")&&input.getJSONArray("argument").length()==0,input.getJSONArray("notes").length()>0,
+            row.optJSONObject("contrast")?.optJSONObject("phrasePlan")?.getInt("pauseMs"))
+    }
+
+    /** Only the text split, explicit correction split (when provided) and
+     * chosen pause are public controls. Recording clocks are evaluator-only. */
+    fun phrases(text:String,split:Int):List<String>{
+        val words=text.split(' ')
+        require(split in 1 until words.size&&words.none{it.isBlank()||'|' in it}){"Use one space between words, with at least one word on each side of the break."}
+        return listOf(words.take(split).joinToString(" "),words.drop(split).joinToString(" "))
+    }
+    fun plan(raw:String,text:String,other:String,expected:List<Int>,alternate:List<Int>):JSONObject{
+        val fields=raw.trim().split(Regex("\\s+")).map(String::toInt)
+        require(fields.size==5){"Give the word break, phone break, pause and both first-phrase end frames."}
+        val (word,phone,pause,positive,negative)=fields
+        require(phone in 1 until expected.size&&pause in 0..5000&&positive>=128&&negative>=128)
+        val wanted=phrases(text,word)
+        val rival=phrases(other,word)
+        val changed=if(expected.take(phone)!=alternate.take(phone))0 else 1
+        require(!wanted[changed].equals(rival[changed],true)&&wanted[1-changed]==rival[1-changed]){
+            "Keep the other phrase identical. The contrasting phone and changed word must be in the same phrase."
+        }
+        return JSONObject().put("wordBreak",word).put("phoneBreak",phone).put("pauseMs",pause)
+            .put("positiveEnd",positive).put("negativeEnd",negative)
+    }
+    fun checkBoundary(row:JSONObject,name:String,wave:JSONObject){
+        val pair=row.getJSONObject("contrast")
+        val plan=pair.optJSONObject("phrasePlan")?:return
+        val wanted=row.getJSONArray("target")
+        val other=pair.getJSONArray("phones")
+        val first=(0 until plan.getInt("phoneBreak")).any{wanted.getInt(it)!=other.getInt(it)}
+        val end=plan.getLong(name+"End")
+        val start=end+(plan.getLong("pauseMs")*wave.getInt("sampleRate")+500)/1000
+        val span=pair.getJSONArray(name)
+        require(end>=128&&start+128<=wave.getJSONArray("shape").getLong(2)&&
+            (if(first)span.getLong(1)<=end else span.getLong(0)>=start)){
+            "Each recording needs both full phrases and the requested pause. Place the labelled phone inside its own phrase."
+        }
+    }
+    const val guide="Family ⇥ original request ⇥ expected words ⇥ supplied phones ⇥ notes in Hz/samples ⇥ transcribed phones ⇥ contrasting words ⇥ contrasting phones ⇥ wanted start end ⇥ contrast start end ⇥ contrasting WAV ⇥ wanted WAV. Use stereo PCM16 at the signed clock. For two phrases, insert one field before the WAV names: word break, phone break, pause in ms and first-phrase end frames for wanted and contrasting recordings, separated by spaces."
+    const val directions="Use fresh recordings of the same speaker, delivery and context. Change one sound so the word means something different. Label the distinguishing sound on both recordings in sample frames, from the first frame through the first one outside it. Use different phrase lengths within automatic speech, corrected speech and singing. To review two-phrase scripts, include both joined and paused deliveries for each of those three modes, in addition to the single phrases. Record the whole pair in each WAV, with exact digital silence during any requested pause. Only this contrast and the measured acoustic properties are reviewed, not general comprehension or speaker identity."
 
     fun interval(raw:String):List<Long>{
         val times=raw.trim().split(Regex("\\s+")).map(String::toLong)
@@ -59,13 +118,22 @@ internal object NexusVoiceReview {
             val input=row.getJSONObject("case")
             val positive=row.getJSONArray("target")
             val negative=row.getJSONObject("contrast").getJSONArray("phones")
-            val mode=when{
-                input.getJSONArray("argument").length()==0->"automatic-speech"
-                input.getJSONArray("notes").length()==0->"speech"
-                else->"singing"
+            val plan=row.getJSONObject("contrast").optJSONObject("phrasePlan")
+            val split=plan?.getInt("phoneBreak")?:positive.length()
+            val mode=condition(row)
+            if(plan!=null){
+                val texts=phrases(input.getString("brief"),plan.getInt("wordBreak"))
+                require(texts.all{NexusCorpusProtocol.utf8(it).size<=minOf(baseline.getInt("textBytes"),candidate.getInt("textBytes"))}){
+                    "Each phrase must fit both signed editions."
+                }
+                val notes=input.getJSONArray("notes")
+                if(notes.length()!=0){
+                    val frames=(0 until split).sumOf{notes.getJSONObject(it).getLong("samples")}
+                    require(frames==plan.getLong("positiveEnd")){"The sung break must match the note clock."}
+                }
             }
             lengths.getOrPut(mode){mutableSetOf()}.add(positive.length())
-            require(positive.length()<=minOf(baseline.getInt("phoneCapacity"),candidate.getInt("phoneCapacity"))){
+            require(maxOf(split,positive.length()-split)<=minOf(baseline.getInt("phoneCapacity"),candidate.getInt("phoneCapacity"))){
                 "Use a phrase that fits both signed phone inventories."
             }
             val languages=mutableSetOf<String>()
@@ -81,6 +149,6 @@ internal object NexusVoiceReview {
             }
             require(languages.size==1){"Use one language within each vocal contrast."}
         }
-        require(lengths.keys==conditions&&lengths.values.all{it.size>=2}){"Vary phrase length in each vocal condition."}
+        require((lengths.keys==conditions||lengths.keys==extended)&&lengths.values.all{it.size>=2}){"Vary phrase length in every delivery mode. For sequences include both joined and paused cases for each, plus single phrases."}
     }
 }

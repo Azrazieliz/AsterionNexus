@@ -12,6 +12,8 @@ internal object NexusAnimationReview {
     val conditions=setOf("window","camera","cuts")
     const val BRACKET="drawn-interval"
     const val CHECK="protect-exact-drawings-and-interior-motion"
+    const val EMISSION="lossless-apng/1"
+    const val EXPORT="reopen-directed-apng"
     const val DISCLOSE="opening-and-closing-drawings/1"
     const val PAIR="Between drawings"
     const val PUBLIC="I approve both endpoint drawings as prompts"
@@ -49,12 +51,39 @@ internal object NexusAnimationReview {
         return condition(direction.getJSONArray("shots").length(),bracket)
     }
 
+    /** A direct signed window already contains its own complete APNG.
+     * Directed cases consume one temporary file per arm, never one per
+     * sealed reference. Signed historical grants do not gain this check. */
+    fun scratch(rows:JSONArray):Long{
+        var largest=0L
+        var enabled=false
+        var prior=false
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            if(!row.has("animationEmission")&&!row.has("animationBytes")){prior=true;continue}
+            enabled=true
+            require(row.getString("animationEmission")==EMISSION)
+            val limit=row.getLong("animationBytes")
+            require(limit in 1..NexusCreatorSpans.STORAGE_LIMIT)
+            if(row.getString("target")!="window")largest=maxOf(largest,limit)
+        }
+        require(!enabled||!prior){"Animation publication must be approved for every sealed case."}
+        return largest
+    }
+
+    internal fun book(row:JSONObject,codec:NexusAnimationFrames,maximum:Long,free:Long){
+        val staged=row.getString("target")!="window"
+        val limit=minOf(maximum,codec.limit,NexusCreatorSpans.STORAGE_LIMIT,if(staged)free else Long.MAX_VALUE)
+        require(limit>=65L+50L*codec.count){"Not enough approved storage for the complete Animation output."}
+        row.put("animationEmission",EMISSION).put("animationBytes",limit)
+    }
+
     /** Admit both exact signed layouts before any observation and derive
      * per-arm operations from their real strides. No public image dimensions
      * are guessed from the answer key. */
-    data class Allowance(val passes:Long,val observationWork:Long)
+    data class Allowance(val passes:Long,val observationWork:Long,val readback:Long)
     fun allowance(c:Context,base:NexusPrivateReviewSource.Binding,pin:NexusPrivateReviewSource.Binding,
-                  rows:JSONArray,signal:CancellationSignal):Allowance{
+                  rows:JSONArray,signal:CancellationSignal,maximum:Long,free:Long):Allowance{
         fun layout(binding:NexusPrivateReviewSource.Binding)=NexusVisualKnowledge.read(c,binding,signal){native->
             val q=JSONObject().put("method","nativeAnimationSequence").put("mode","inspect").put("expected",binding.revision)
             val response=JSONObject(native.request(q.toString()))
@@ -70,6 +99,7 @@ internal object NexusAnimationReview {
         var largest=1L
         var totalReferenceFrames=0L
         var betweenFrames=0L
+        var longestDirected=0
         for(i in 0 until rows.length()){
             signal.throwIfCanceled()
             val direction=rows.getJSONObject(i).getJSONObject("direction")
@@ -85,6 +115,9 @@ internal object NexusAnimationReview {
                 val passes=(shot.frames.toLong()+stride-1)/stride
                 calls=Math.addExact(calls,Math.multiplyExact(2L,passes))
             }
+            val row=rows.getJSONObject(i)
+            book(row,NexusAnimationFrames(w,h,total,row.getJSONObject("case").getInt("argument")),maximum,free)
+            if(shots.length()>0)longestDirected=maxOf(longestDirected,total)
             largest=maxOf(largest,calls)
             totalReferenceFrames=Math.addExact(totalReferenceFrames,total.toLong())
             if(condition(direction)==BRACKET)betweenFrames=Math.addExact(betweenFrames,total.toLong())
@@ -99,6 +132,8 @@ internal object NexusAnimationReview {
         // Bracketed comparisons reopen the same APNG while generating,
         // scoring every interior pixel against four public-only controls.
         val extra=Math.multiplyExact(Math.multiplyExact(w.toLong(),h.toLong()),betweenFrames)
-        return Allowance(largest,Math.addExact(Math.multiplyExact(pixels,unitsPerPixel),Math.multiplyExact(extra,2048L)))
+        val publication=Math.multiplyExact(Math.multiplyExact(w.toLong(),h.toLong()),longestDirected.toLong())
+        val study=Math.addExact(Math.multiplyExact(pixels,unitsPerPixel),Math.multiplyExact(extra,2048L))
+        return Allowance(largest,Math.addExact(study,Math.multiplyExact(publication,2048L)),Math.multiplyExact(8L,scratch(rows)))
     }
 }

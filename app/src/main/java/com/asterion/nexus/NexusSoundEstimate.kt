@@ -67,17 +67,17 @@ internal object NexusSoundEstimate {
         return Space(frames,wave,rows,bytes,peak)
     }
 
-    data class Snapshot(val layout:Edition,val oneCopy:Boolean,val spendable:Long)
+    data class Snapshot(val layout:Edition,val oneCopy:Boolean,val spendable:Long,val fullArrangement:Boolean=false)
     fun inspect(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?,signal:CancellationSignal):Snapshot{
         require(pin.profile=="E05"&&pin.kind=="integrated")
-        NexusMeasuredProduction.current(c,pin,permit)
+        val route=NexusMeasuredProduction.current(c,pin,permit)
         val layout=NexusVisualKnowledge.read(c,pin,signal){native->
             val q=JSONObject().put("method","nativeSoundSequence").put("mode","inspect")
                 .put("describePrompt",true).put("expected",pin.revision)
             edition(JSONObject(native.request(q.toString())),pin.revision)
         }
         signal.throwIfCanceled()
-        return Snapshot(layout,NexusPhoneBudget.samePrivateVolume(c),NexusPhoneBudget.spendable(c.noBackupFilesDir))
+        return Snapshot(layout,NexusPhoneBudget.samePrivateVolume(c),NexusPhoneBudget.spendable(c.noBackupFilesDir),route?.fullArrangement==true)
     }
 
     data class Preview(val summary:String,val problem:String?=null)
@@ -91,7 +91,7 @@ internal object NexusSoundEstimate {
         return try{
             val rows=lines(score)
             val phrases=sections(rows,bpm,beatCount,perSection)
-            if(memory)require(!reviewed&&perSection>=2){"Use at least two bars per section to follow the previous bar."}
+            if(memory)require((!reviewed||info?.fullArrangement==true)&&perSection>=2){"Use at least two bars per section to follow the previous bar."}
             if(reviewed){
                 require(rows.none{'/' in it}){"Enter each reviewed section on its own line, without /."}
                 NexusSoundReview.plan(rows.joinToString("/"),"${bpm}x${beatCount}x$perSection")

@@ -9,13 +9,13 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
     private val relation=listOf("entailed","contradicted","unknown")
     val variants:List<String> =when(profile){
         "E01","E02"->if(edition)listOf("Create","Protect a rectangle")else listOf("Image")
-        "E03"->listOf("Geometry")
+        "E03"->if(edition)listOf("Geometry",NexusGeometryReview.TEXTURED)else listOf("Geometry")
         "E04"->if(edition)listOf("Window","Moving camera","Cuts",NexusAnimationReview.PAIR)else listOf("Total travel","Frame path")
-        "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
-        "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
-        "E07"->if(edition)listOf("Ordered report","Selected revision",NexusWritingConsequences.VARIANT)else listOf("Statement")
-        "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects","Known among unknowns","No subjects")else listOf("Rectangle","Mask","Absent")
-        "E09"->if(edition)listOf("Retained composition","Unfamiliar composition")else listOf("Knowledge facts")
+        "E05"->if(edition)NexusSoundReview.variants else listOf("Sound")
+        "E06"->if(edition)NexusVoiceReview.variants else listOf("Speech","Singing")
+        "E07"->if(edition)listOf("Ordered report","Selected revision",NexusWritingConsequences.VARIANT,NexusWritingContinuity.VARIANT)else listOf("Statement")
+        "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects","Known among unknowns","No subjects")+NexusIdentificationReview.noRosterModes.keys else listOf("Rectangle","Mask","Absent")
+        "E09"->if(edition)listOf("Retained composition","Unfamiliar composition",NexusCreatorReview.PROPOSAL_MODE)else listOf("Knowledge facts")
         else->error("No independent case editor")
     }
     fun shotCount(mode:String,data:Map<String,String>)=if(mode=="Cuts")
@@ -55,7 +55,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     choice("axis","World axis",NexusGeometryReview.axes)
                     text("degrees","Turn each way · degrees")
                     text("cells","Samples per longest side · at least 64")
-                    media("after","Independent skinned GLB")
+                    media("after",if(mode==NexusGeometryReview.TEXTURED)"Independent skinned GLB with embedded base-color texture" else "Independent skinned GLB")
                 }else for(k in listOf("width","height","depth"))text(k,"Measured "+k)
             }
             "E04"->{
@@ -89,8 +89,8 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 media("after","Reference WAV · 16 kHz stereo PCM16")
             }
             "E06"->{
-                if(mode!="Automatic speech")text("supply","Supplied phone IDs · separated by spaces")
-                if(mode=="Singing"){
+                if(!mode.endsWith("Automatic speech",true))text("supply","Supplied phone IDs · separated by spaces")
+                if(mode.endsWith("Singing",true)){
                     text("pitch","Note frequencies in Hz · in order")
                     text("samples","Note durations in samples · in order")
                 }
@@ -102,6 +102,13 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     text("end","Wanted sound · end frame, excluded")
                     text("foilStart","Contrasting sound · start frame")
                     text("foilEnd","Contrasting sound · end frame, excluded")
+                    if(mode.startsWith("Joined ")||mode.startsWith("Paused ")){
+                        text("wordBreak","First phrase · number of words, separated by spaces")
+                        text("phoneBreak","First phrase · number of transcribed phones")
+                        if(mode.startsWith("Paused "))text("pause","Exact silent pause · 1–5000 milliseconds")
+                        text("positiveEnd","First phrase end · wanted WAV, excluding the pause")
+                        text("negativeEnd","First phrase end · contrasting WAV, excluding the pause")
+                    }
                     media("rival","Contrasting WAV · stereo PCM16")
                 }
                 media("after",if(edition)"Wanted WAV · stereo PCM16" else "Reference WAV · 8 kHz stereo PCM16")
@@ -110,6 +117,8 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 if(edition){
                     text("directions","Continuations · one per line, including conclusion",true)
                     text("events","Private ordered event names · one per section",true)
+                    if(mode==NexusWritingContinuity.VARIANT)
+                        text("recall","Private exact phrase from the third-to-last section · recall it only in the conclusion")
                     if(mode==NexusWritingConsequences.VARIANT){
                         text("initialFacts","Original consequences · one subject = value per later section",true)
                         text("updatedFacts","Changed consequences · same subjects, in the same order",true)
@@ -132,7 +141,8 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     if(mode=="Known appearance")text("identity","Independent Character ID")
                     if(mode=="Known among unknowns")text("identity","Only known Character ID · all other subjects outside the roster")
                     media("after","Original image")
-                    if(mode=="No subjects")choice("negative","Independent review of the entire frame",listOf("No visible subjects"))
+                    if(mode=="No subjects"||NexusIdentificationReview.noRosterModes[mode]==NexusIdentificationReview.blank)
+                        choice("negative","Independent review of the entire frame",listOf("No visible subjects"))
                     else text("instances","Visible grid · 0 background, 1–9 or A–Z per subject, one row per line",true)
                 }else{
                 if(mode=="Rectangle")for(k in listOf("left","top","right","bottom"))text(k,k+" · normalized 0–1")
@@ -140,15 +150,20 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 media("after","Opaque original")
                 }
             }
-            "E09"->if(edition){
+            "E09"->if(edition&&mode!=NexusCreatorReview.PROPOSAL_MODE){
                 text("consumerRequest","Illustration request")
                 text("consumerBrief","Expected Illustration instruction")
                 text("width","Pixel width");text("height","Pixel height")
                 media("after","Independent Illustration target")
             }else{
-                choice("kind","Knowledge kind",(1..7).map{"K0"+it})
+                if(edition){
+                    text("proposalAnchor","Linked composition target filename")
+                    text("literalPath","Held value path · separate nested names with /")
+                    text("literal","Expected value")
+                }
+                choice("kind","Knowledge kind",NexusCreatorReview.kinds)
                 text("path","Fact path · separate nested names with /")
-                val operations=listOf("literal","same","different","less","sum","product","ratio")
+                val operations=listOf("literal","same","different","less","sum","product","ratio").drop(if(edition)1 else 0)
                 choice("operator","Relationship",operations)
                 if(data["operator"]=="literal")text("value","Expected literal")
                 else if(data["operator"] in operations){
@@ -190,7 +205,8 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 row+=v("construction")
                 if(edition){
                     NexusGeometryReview.validate(v("referenceJoint"),v("producedJoint"),v("axis"),v("degrees").toDouble(),v("cells").toInt())
-                    row+=listOf(v("referenceJoint"),v("producedJoint"),v("axis"),v("degrees"),v("cells"),v("after"))
+                    val grid=v("cells")+if(mode==NexusGeometryReview.TEXTURED)" material" else ""
+                    row+=listOf(v("referenceJoint"),v("producedJoint"),v("axis"),v("degrees"),grid,v("after"))
                 }else{
                     val n=listOf("width","height","depth").map{v(it).toDouble()}
                     require(n.all{it in 0.0..1_000_000.0}&&n.any{it>0.0}){"Check geometry measurements"}
@@ -217,16 +233,16 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             "E05"->{
                 if(edition){
                     val score=if(mode=="Window")v("score")else lines("score").joinToString(" / ")
-                    val clock=if(mode=="Window")"window" else listOf("bpm","beats","bars").joinToString("x"){v(it)}
-                    require(NexusSoundReview.plan(score,clock).condition==mode.lowercase()){"Score does not match the selected condition"}
+                    val clock=if(mode=="Window")"window" else NexusSoundReview.clock(mode,listOf("bpm","beats","bars").joinToString("x"){v(it)})
+                    require(NexusSoundReview.plan(score,clock).condition==mode.lowercase().replace(' ','-')){"Score does not match the selected condition"}
                     row+=listOf(score,clock)
                 }else row+=v("score")
                 row+=v("after")
             }
             "E06"->{
-                val supplied=if(mode=="Automatic speech")"" else v("supply")
+                val supplied=if(mode.endsWith("Automatic speech",true))"" else v("supply")
                 row+=supplied
-                row+=if(mode!="Singing")"" else{
+                row+=if(!mode.endsWith("Singing",true))"" else{
                     val hz=words("pitch");val duration=words("samples")
                     require(hz.size==duration.size&&duration.size==words("supply").size){"Each phone requires one pitch and duration"}
                     hz.indices.joinToString(" "){hz[it]+"/"+duration[it]}
@@ -237,14 +253,25 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     val negative=join("foilStart","foilEnd")
                     NexusVoiceReview.interval(positive);NexusVoiceReview.interval(negative)
                     require(v("rival")!=v("after")&&!v("brief").equals(v("foil"),true)){"Use two different words and recordings"}
-                    row+=listOf(v("expected"),v("foil"),v("alternate"),positive,negative,v("rival"))
+                    row+=listOf(v("expected"),v("foil"),v("alternate"),positive,negative)
+                    if(mode.startsWith("Joined ")||mode.startsWith("Paused ")){
+                        val pause=if(mode.startsWith("Joined "))0 else v("pause").toInt().also{require(it in 1..5000)}
+                        val raw=join("wordBreak","phoneBreak")+" "+pause+" "+join("positiveEnd","negativeEnd")
+                        NexusVoiceReview.plan(raw,v("brief"),v("foil"),words("expected").map(String::toInt),words("alternate").map(String::toInt))
+                        row+=raw
+                    }
+                    row+=v("rival")
                 }
                 row+=v("after")
             }
             "E07"->{
                 if(edition){
                     row+=listOf(lines("directions").joinToString(" / "),lines("events").joinToString(" / "))
-                    row+=if(mode=="Selected revision"||mode==NexusWritingConsequences.VARIANT)listOf(v("section")+":"+v("change"),v("added"),v("keep"))else listOf("keep","-","-")
+                    row+=when(mode){
+                        NexusWritingContinuity.VARIANT->listOf(NexusWritingContinuity.ACTION,"-",v("recall"))
+                        "Selected revision",NexusWritingConsequences.VARIANT->listOf(v("section")+":"+v("change"),v("added"),v("keep"))
+                        else->listOf("keep","-","-")
+                    }
                 }
                 row+=listOf(v("premise"),v("argument"),v("statement"),v("label"))
                 if(edition&&mode==NexusWritingConsequences.VARIANT)
@@ -253,16 +280,18 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             }
             "E08"->{
                 if(edition){
-                    row+=when(mode){
+                    val condition=when(mode){
                         "Known appearance"->NexusIdentificationReview.known
                         "Unknown appearance"->NexusIdentificationReview.unknown
                         "Several subjects"->NexusIdentificationReview.multiple
                         "Known among unknowns"->NexusIdentificationReview.mixed
                         "No subjects"->NexusIdentificationReview.empty
-                        else->error("Choose the independently observed situation")
+                        else->NexusIdentificationReview.noRosterModes.getValue(mode)
                     }
+                    row+=condition
                     row+=if(mode=="Known appearance"||mode=="Known among unknowns")v("identity")else "-"
-                    row+=if(mode=="No subjects")"00/00" else lines("instances").joinToString("/")
+                    row+=if(condition==NexusIdentificationReview.empty||condition==NexusIdentificationReview.blank)"00/00"
+                        else lines("instances").joinToString("/")
                 }else row+=when(mode){
                     "Rectangle"->join("left","top","right","bottom")
                     "Mask"->"mask "+lines("mask").joinToString("/")
@@ -270,7 +299,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 }
                 row+=v("after")
             }
-            "E09"->if(edition){
+            "E09"->if(edition&&mode!=NexusCreatorReview.PROPOSAL_MODE){
                 val condition=if(mode=="Retained composition")NexusCreatorReview.retained else NexusCreatorReview.novel
                 row+=listOf(condition,v("consumerRequest"),v("consumerBrief"),join("width","height"),v("after"))
                 val size=data.keys.count{it.startsWith("study")}
@@ -283,8 +312,14 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 val assertion=if(op=="literal")v("value").also{require(!it.startsWith('@')){"Select the relationship explicitly"}}
                     else "@"+op+" "+v("other")+(if(op in setOf("sum","product","ratio"))" "+v("operand")else "")
                 val encoded=v("path")+"="+assertion
-                NexusProductionComparison.knowledgeAssertions(listOf(encoded))
-                row+=listOf(v("kind"),encoded)
+                if(edition){
+                    require('=' !in v("literalPath")&&!v("literal").startsWith('@')){"Enter an independent literal and its exact path."}
+                    row+=listOf(v("kind"),v("proposalAnchor"),v("literalPath")+"="+v("literal"),encoded)
+                    NexusCreatorReview.proposal(row)
+                }else{
+                    NexusProductionComparison.knowledgeAssertions(listOf(encoded))
+                    row+=listOf(v("kind"),encoded)
+                }
             }
         }
         require(row.none{value->value.any{it=='\t'||it=='\r'||it=='\n'}}){"Only one case per entry"}

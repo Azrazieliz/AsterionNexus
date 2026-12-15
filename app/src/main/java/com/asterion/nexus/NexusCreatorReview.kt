@@ -14,14 +14,44 @@ import org.json.JSONObject
 internal object NexusCreatorReview {
     const val STRUCTURE="reopen-k03-layout-and-controls"
     const val ROLE="nativeVisualStudy/K03"
+    const val PROPOSALS="preserve-all-seven-creator-proposals"
     const val FIELD="compositionReview"
     private const val SCHEMA="nexus.composition-consumer/1"
     const val retained="retained-composition"
     const val novel="unfamiliar-composition"
-    const val guide="Family ⇥ Creator request ⇥ expected instruction ⇥ retained-composition or unfamiliar-composition ⇥ Illustration request ⇥ expected instruction ⇥ width height ⇥ independent target filename ⇥ each study filename (3 or more)."
+    const val guide="Family ⇥ Creator request ⇥ expected instruction ⇥ retained-composition or unfamiliar-composition ⇥ Illustration request ⇥ expected instruction ⇥ width height ⇥ independent target filename ⇥ each study filename (3 or more). For succession add a row per K01–K07 for each target: family ⇥ fresh request ⇥ expected instruction ⇥ kind ⇥ same target filename ⇥ path=value ⇥ path=@less other/path (or another relationship)."
+    const val PROPOSAL_MODE="Proposal check"
+    const val PACKET="creatorProposals"
+    val kinds=(1..7).map{"K0"+it}
     val conditions=setOf(retained,novel)
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
+
+    /** A chain of Creator trials must cover the actual signed proposal
+     * operation as well as private issuance and downstream controls.
+     * This is a scope predicate on an already authenticated certificate;
+     * it is not permission to approve or publish any Knowledge file. */
+    fun complete(contract:JSONObject):Boolean{
+        if(contract.optString("profile")!="E09"||contract.optString("activation")!="whole_revision")return false
+        val capabilities=contract.optJSONObject("capabilities")?:return false
+        val cap=capabilities.optJSONObject(ROLE)?:return false
+        val components=contract.optJSONObject("components")?:return false
+        val component=components.optJSONObject(ROLE)?:return false
+        fun exact(row:JSONObject,key:String,want:Set<String>):Boolean{
+            val a=row.optJSONArray(key)?:return false
+            return a.length()==want.size&&(0 until a.length()).map{a.opt(it)}.toSet()==want
+        }
+        val expected=checkNotNull(NexusMeasuredProduction.domain("E09"))
+        val before=contract.opt("baseline") as? String?:return false
+        val after=contract.opt("candidate") as? String?:return false
+        return p.sha.matches(before)&&p.sha.matches(after)&&before!=after&&
+            capabilities.length()==1&&components.length()==1&&component.opt("independentlyRoutable")==false&&
+            component.opt("before")==contract.opt("baseline")&&component.opt("after")==contract.opt("candidate")&&
+            exact(component,"uses",emptySet())&&exact(cap,"components",setOf(ROLE))&&
+            cap.opt("critical")==true&&cap.optString("requirement")=="improve"&&
+            exact(cap,"conditions",conditions)&&exact(cap,"metrics",setOf(expected.metric))&&
+            exact(cap,"exactChecks",setOf(expected.check,STRUCTURE,NexusProductionMatrix.CHECK,PROPOSALS))
+    }
 
     fun row(parts:List<String>):JSONObject{
         require(parts.size>=11&&parts.none{it.isBlank()}&&parts[3] in conditions){guide}
@@ -32,6 +62,98 @@ internal object NexusCreatorReview {
             .put("canvasEmission",NexusVisualReview.EMISSION)
             .put("case",JSONObject().put("utterance",parts[1]).put("brief",parts[2]).put("argument","K03"))
             .put("consumer",JSONObject().put("utterance",parts[4]).put("brief",parts[5]))
+    }
+
+    /** One independently supplied, human-editable case. The filename
+     * links this question to the existing study and is never an input
+     * to the signed proposal producer. */
+    fun proposal(parts:List<String>):JSONObject{
+        require(parts.size>=7&&parts.none{it.isBlank()}&&parts[3] in kinds){guide}
+        val assertions=NexusProductionComparison.knowledgeAssertions(parts.drop(5))
+        var literal=false;var relationship=false
+        for(i in 0 until assertions.length()){
+            val item=assertions.getJSONObject(i)
+            for(key in listOf("path","related","operand"))if(item.has(key)){
+                require(item.getJSONArray(key).getString(0)!="derivative"){
+                    "Ask about the proposed content, not the requested Knowledge kind."
+                }
+            }
+            if(item.has("operand"))require(item.getJSONArray("related").toString()!=item.getJSONArray("operand").toString()){
+                "Choose two distinct operand paths."
+            }
+            if(item.has("related"))relationship=true
+            else if(item.getString("literal").isNotBlank())literal=true
+        }
+        require(literal&&relationship){"Each proposal needs a held value and a separate relationship."}
+        return JSONObject().put("case",JSONObject().put("utterance",parts[1]).put("brief",parts[2]).put("argument",parts[3]))
+            .put("target",assertions)
+    }
+
+    /** Attach a complete, ordered companion packet to each observed arm.
+     * Historical composition-only sheets retain their original encoding.
+     * Never infer a missing answer or borrow it from a different study. */
+    fun prepare(lines:List<List<String>>,signal:CancellationSignal?=null):List<Pair<JSONObject,List<String>>>{
+        val studies=linkedMapOf<String,Pair<JSONObject,List<String>>>()
+        val packets=mutableMapOf<String,MutableMap<String,JSONObject>>()
+        val requests=mutableSetOf<String>()
+        val instructions=mutableSetOf<String>()
+        fun normalized(v:String)=v.trim().lowercase().replace(Regex("\\s+")," ")
+        for(parts in lines){
+            signal?.throwIfCanceled()
+            if(parts.getOrNull(3) in kinds)continue
+            val study=row(parts)
+            require(studies.put(parts[7],study to parts.drop(7))==null){"Use a different reference for each study."}
+        }
+        require(studies.isNotEmpty()){"Add the retained and unfamiliar composition studies first."}
+        for(parts in lines){
+            signal?.throwIfCanceled()
+            if(parts.getOrNull(3) !in kinds)continue
+            val task=proposal(parts)
+            val study=checkNotNull(studies[parts[4]]){"Choose the exact target filename from the study being checked."}
+            require(study.first.getString("family")==parts[0]){"Use the same independent family as the linked composition."}
+            require(requests.add(normalized(parts[1]))&&instructions.add(normalized(parts[2]))){
+                "Use fresh Creator requests and instructions for each proposal."
+            }
+            require(packets.getOrPut(parts[4]){mutableMapOf()}.put(parts[3],task)==null){
+                "This study already has a "+parts[3]+" check. Edit the existing entry instead."
+            }
+        }
+        if(packets.isNotEmpty())for((name,study) in studies){
+            signal?.throwIfCanceled()
+            val packet=packets[name].orEmpty()
+            val missing=kinds.filterNot(packet::containsKey)
+            require(missing.isEmpty()){"Add "+missing.joinToString()+" checks for "+name+" before sealing."}
+            study.first.put(PACKET,JSONArray(kinds.map{packet.getValue(it)}))
+        }
+        return studies.values.toList()
+    }
+
+    /** Recheck companions when a sealed grant is reopened. They are
+     * requirements of the same family, never independent replicates. */
+    fun protect(rows:JSONArray,excluded:Set<String>){
+        val expanded=rows.getJSONObject(0).has(PACKET)
+        val questions=mutableSetOf<String>()
+        val answers=mutableSetOf<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            require(row.has("study")&&row.has(PACKET)==expanded){"Check all seven kinds on every study, or none."}
+            if(!expanded)continue
+            val packet=row.getJSONArray(PACKET)
+            require(packet.length()==kinds.size)
+            for((j,kind) in kinds.withIndex()){
+                val task=packet.getJSONObject(j)
+                val request=task.getJSONObject("case")
+                require(request.getString("argument")==kind&&task.getJSONArray("target").length()>=2)
+                for((key,seen) in listOf("utterance" to questions,"brief" to answers)){
+                    val text=request.getString(key)
+                    val normalized=java.text.Normalizer.normalize(text,java.text.Normalizer.Form.NFC)
+                        .trim().lowercase().replace(Regex("\\s+")," ")
+                    require(normalized.isNotBlank()&&seen.add(normalized)&&p.digest(text) !in excluded&&p.digest(normalized) !in excluded){
+                        "A Creator question or instruction overlaps an exposed example. Pick fresh material."
+                    }
+                }
+            }
+        }
     }
 
     private fun identity(pin:NexusPrivateReviewSource.Binding)=JSONObject().put("profile",pin.profile)

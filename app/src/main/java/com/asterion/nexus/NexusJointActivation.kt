@@ -85,7 +85,8 @@ internal object NexusJointActivation {
      * projections into the evaluator or production request. Resolve also
      * checks embedded model payload, revision, namespace and manifest pins.
      * E08 permits several K01 roots; inspect their closures individually. */
-    private fun open(c:Context,profile:String,pins:JSONObject,signal:CancellationSignal):JSONObject{
+    private fun open(c:Context,profile:String,pins:JSONObject,signal:CancellationSignal,
+                     inspect:((JSONArray)->Unit)?=null):JSONObject{
         val selected=roots(c,profile,pins)
         if(selected.isEmpty())return JSONObject()
         val vector=p.copy(pins)
@@ -108,7 +109,9 @@ internal object NexusJointActivation {
         }
         // Also verify the actual consumer-specific projection: voice,
         // comparison/taxonomy, semantic memory, or the combined visual rules.
-        require(NexusVisualKnowledge.production(c,profile,selected,signal).length()>0)
+        val operators=NexusVisualKnowledge.production(c,profile,selected,signal)
+        require(operators.length()>0)
+        inspect?.invoke(operators)
         return vector
     }
 
@@ -208,27 +211,11 @@ internal object NexusJointActivation {
         val old=arm(store.evidence(c,base),"before")
         val next=arm(candidate,"after")
         if(profile=="E08"){
-            fun catalog(arm:JSONObject):JSONObject{
-                val operators=arm.getJSONArray("operators")
-                val taxonomies=JSONObject()
-                for(i in 0 until operators.length()){
-                    val rule=operators.getJSONObject(i)
-                    val reference=rule.optJSONObject("taxonomy")?:continue
-                    require(reference.getString("association")=="exact"){"A taxonomy reference no longer matches this Character"}
-                    taxonomies.put(rule.getJSONObject("model").getString("identity"),reference)
+            NexusIdentificationReview.requirePair(old.getJSONArray("operators"),next.getJSONArray("operators"))
+            if(next.getJSONArray("operators").length()==0){
+                require(selection==null&&NexusIdentificationReview.spatialArm(old)&&NexusIdentificationReview.spatialArm(next)){
+                    "Only two roster-free editions can be compared on spatial evidence alone."
                 }
-                return taxonomies
-            }
-            require(p.same(catalog(old),catalog(next))){"A changed taxonomy needs separate independent qualification"}
-            fun identities(arm:JSONObject):Set<String>{
-                val roster=arm.getJSONArray("operators")
-                return List(roster.length()){roster.getJSONObject(it).getJSONObject("model").getString("identity")}.toSet().also{
-                    require(it.size==roster.length()){"Repeated Character identity"}
-                }
-            }
-            val people=identities(next)
-            require(people.size>=2&&people.containsAll(identities(old))){
-                "Approve at least two comparison Characters before learning, keeping all existing subjects."
             }
         }
         val before=old.getJSONObject("dependencies")
@@ -260,8 +247,11 @@ internal object NexusJointActivation {
         else{
             draft.put(FIELD,JSONObject().put("schema",if(flexible)CHANGED else SCHEMA).put("before",before).put("after",after))
             pair(draft)
-            val previous=open(c,profile,before,signal)
-            val proposed=open(c,profile,after,signal)
+            var priorRoster:JSONArray?=null
+            var proposedRoster:JSONArray?=null
+            val previous=open(c,profile,before,signal){if(profile=="E08")priorRoster=it}
+            val proposed=open(c,profile,after,signal){if(profile=="E08")proposedRoster=it}
+            if(profile=="E08")NexusIdentificationReview.requirePair(priorRoster?:JSONArray(),proposedRoster?:JSONArray())
             require(flexible||previous.keys().asSequence().toSet()==proposed.keys().asSequence().toSet()){
                 "Use the same dependency identities on both sides of the comparison"
             }

@@ -35,21 +35,42 @@ internal object NexusScopedCoexistence {
         val checks=set(cap.getJSONArray("exactChecks"))-NexusProductionMatrix.CHECK
         val conditions=set(cap.getJSONArray("conditions"))
         if(set(cap.getJSONArray("metrics"))!=setOf(expected.metric))return false
-        val extended=when(profile){
-            "E01","E02"->NexusVisualReview.CHECK
-            "E09"->NexusCreatorReview.STRUCTURE
-            "E03"->"independent-multiview-and-articulation"
-            "E04"->if(NexusMeasuredProduction.drawnInterval(contract))NexusAnimationReview.CHECK else null
-            "E06"->"independent-minimal-pair-and-clock"
-            "E07"->if(NexusMeasuredProduction.carriedWriting(contract))NexusWritingConsequences.CHECK else null
-            "E08"->if(NexusMeasuredProduction.openSetRoster(contract))NexusIdentificationReview.CHECK else null
-            else->null
+        val extended:Set<String> = when(profile){
+            "E01","E02"->setOf(NexusVisualReview.CHECK)
+            "E09"->if(NexusCreatorReview.complete(contract))
+                setOf(NexusCreatorReview.STRUCTURE,NexusCreatorReview.PROPOSALS) else setOf(NexusCreatorReview.STRUCTURE)
+            "E03"->if(NexusMeasuredProduction.geometryMaterialViews(contract))
+                setOf("independent-multiview-and-articulation",NexusGeometryReview.MATERIAL_CHECK)
+                else setOf("independent-multiview-and-articulation")
+            "E04"->when{
+                NexusMeasuredProduction.drawnInterval(contract)->setOf(NexusAnimationReview.CHECK)+
+                    (setOf(NexusAnimationReview.EXPORT) intersect checks)
+                NexusMeasuredProduction.directedAnimationExport(contract)->setOf(NexusAnimationReview.EXPORT)
+                else->emptySet()
+            }
+            "E05"->if(NexusSoundReview.fullArrangement(contract))setOf(NexusSoundReview.CHECK) else emptySet()
+            "E06"->if(NexusVoiceReview.phraseSequence(contract))
+                setOf("independent-minimal-pair-and-clock",NexusVoiceReview.CHECK)
+                else setOf("independent-minimal-pair-and-clock")
+            "E07"->when{
+                NexusMeasuredProduction.approvedEarlierWriting(contract)->setOf(NexusWritingConsequences.CHECK,NexusWritingContinuity.CHECK)
+                NexusMeasuredProduction.carriedWriting(contract)->setOf(NexusWritingConsequences.CHECK)
+                else->emptySet()
+            }
+            "E08"->when{
+                NexusMeasuredProduction.openSetRoster(contract)->setOf(NexusIdentificationReview.CHECK)
+                NexusMeasuredProduction.spatialIdentification(contract)->setOf(NexusIdentificationReview.SPATIAL_CHECK)
+                else->emptySet()
+            }
+            else->emptySet()
         }
-        if(checks!=setOf(expected.check)&&
-            (extended==null||checks!=setOf(expected.check,extended)))return false
+        if(checks!=setOf(expected.check)&&checks!=setOf(expected.check)+extended)return false
         if(conditions!=expected.conditions&&!(profile=="E07"&&NexusMeasuredProduction.carriedWriting(contract))&&
-            !(profile=="E08"&&NexusMeasuredProduction.openSetRoster(contract))&&
-            !(profile=="E04"&&NexusMeasuredProduction.drawnInterval(contract)))return false
+            !(profile=="E08"&&(NexusMeasuredProduction.openSetRoster(contract)||
+                NexusMeasuredProduction.spatialIdentification(contract)))&&
+            !(profile=="E04"&&NexusMeasuredProduction.drawnInterval(contract))&&
+            !(profile=="E05"&&NexusSoundReview.fullArrangement(contract))&&
+            !(profile=="E06"&&NexusVoiceReview.phraseSequence(contract)))return false
         val before=p.copy(contract.getJSONObject("dependenciesBefore"))
         val after=p.copy(contract.getJSONObject("dependenciesAfter"))
         if(!before.has("E07")||!after.has("E07"))return false

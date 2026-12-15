@@ -39,7 +39,7 @@ class NexusIdentificationEvidenceActivity:ComponentActivity(){
             TextButton(onClick={finish()}){Text("‹  Identification")}
             Text("Inspect an original",style=MaterialTheme.typography.headlineSmall)
             Text(pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",style=MaterialTheme.typography.labelMedium)
-            if(permit!=null)Text("Reviewed route · visible support, spatial relations and whole-image Character comparisons only.")
+            if(permit!=null)Text("Reviewed route · visible regions and spatial relations. Whole-image comparisons require a separately reviewed Character roster.")
             Text("Choose a PNG, JPEG or WebP. The original stays intact. Compare only with already approved references. Neither a visual match nor a missing match establishes identity.")
             OutlinedButton(enabled=job==null,onClick={pick.launch(arrayOf("image/png","image/jpeg","image/webp"))}){
                 Text(if(image==null)"Choose an original" else "Replace selected original")

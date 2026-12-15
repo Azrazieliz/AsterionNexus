@@ -268,7 +268,7 @@ internal object NexusSealedCases {
                 "E03" -> if(whole)9..9 else 4..4
                 "E08" -> if(whole)6..6 else 4..4
                 "E04", "E05" -> if (whole) 5..5 else 4..4
-                "E06" -> if (whole) 11..11 else 5..5
+                "E06" -> if (whole) 11..12 else 5..5
                 "E09" -> 4..Int.MAX_VALUE
                 else -> error("No sealed input adapter for $profile")
             }
@@ -336,6 +336,8 @@ internal object NexusSealedCases {
                         row.put("contrast",JSONObject().put("text",other).put("phones",JSONArray(alternate))
                             .put("positive",JSONArray(NexusVoiceReview.interval(f[7])))
                             .put("negative",JSONArray(NexusVoiceReview.interval(f[8]))))
+                        if(f.size==12)row.getJSONObject("contrast").put("phrasePlan",
+                            NexusVoiceReview.plan(f[9],brief,other,transcript,alternate))
                     }
                     val notes = JSONArray()
                     for (token in words(f[3])) {
@@ -384,7 +386,7 @@ internal object NexusSealedCases {
                 }
             }
             parsed.add(Case(row, if (needsMedia) requiredText(f.last(), 254) else null,
-                if(canvas&&f.size==7)requiredText(f[3],254) else if(profile=="E06"&&whole)requiredText(f[9],254) else null))
+                if(canvas&&f.size==7)requiredText(f[3],254) else if(profile=="E06"&&whole)requiredText(f[f.lastIndex-1],254) else null))
         }
         return Sheet(parsed,families,speech,singing,relational)
     }
@@ -401,12 +403,12 @@ internal object NexusSealedCases {
             signal.throwIfCanceled()
             require(byName.put(documentName(c,uri),uri)==null){"Choose works with distinct names."}
         }
-        val lines=text.lineSequence().filter{it.isNotBlank()}.map{line->
+        val lines=NexusCreatorReview.prepare(text.lineSequence().filter{it.isNotBlank()}.map{line->
+            signal.throwIfCanceled()
             val fields=line.split('\t').map(::normalized)
-            val entry=NexusCreatorReview.row(fields)
             requiredText(fields.first(),254)
-            entry to fields.drop(7)
-        }.toList()
+            fields
+        }.toList(),signal)
         val counts=lines.groupBy{it.first.getString("condition")}
         require(counts.keys==NexusCreatorReview.conditions&&counts.values.all{rows->
             rows.map{identity(it.first.getString("family"))}.distinct().size>=12
@@ -552,6 +554,8 @@ internal object NexusSealedCases {
                         require(originalHashes.add(key)&&other.getString("pcm")!=samples.getString("pcm")){"Use distinct vocal recordings"}
                         NexusVoiceReview.checkSpan(pair,"positive",samples)
                         NexusVoiceReview.checkSpan(pair,"negative",other)
+                        NexusVoiceReview.checkBoundary(row,"positive",samples)
+                        NexusVoiceReview.checkBoundary(row,"negative",other)
                         pair.put("source",key).put("wave",other).put("pcmBytes",other.getJSONArray("shape").getLong(2)*4L)
                     }
                     row.put("pcmBytes", samples.getJSONArray("shape").getLong(2)*4L)

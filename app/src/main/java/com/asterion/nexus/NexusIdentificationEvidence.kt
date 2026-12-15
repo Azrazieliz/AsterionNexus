@@ -78,7 +78,9 @@ internal object NexusIdentificationEvidence {
         }
         current()
         val reviewedOriginal=if(route==null)null else{
-            require(rules.length()>=2){"Reopen the reviewed Character roster."}
+            if(route.spatialOnly)require((pins==null||pins.length()==0)&&rules.length()==0){
+                "This independent review covers spatial evidence without comparison Characters."
+            }else require(rules.length()>=2){"Reopen the reviewed Character roster."}
             val view=NexusVisualKnowledge.projection(c,uri,signal)
             NexusProductionComparison.localizationTensor(view)
             view.getString("sha256")
@@ -101,6 +103,9 @@ internal object NexusIdentificationEvidence {
                 val result=JSONObject(native.request(request.toString()))
                 require(p.same(result.getJSONObject("evidenceRoute"),contract)&&result.getString("sourceSha256")==row.getString("sha256")&&
                     !result.getBoolean("qualityAccepted")&&!result.getBoolean("canonicalWrite"))
+                if(route?.spatialOnly==true)require(result.getJSONArray("appearanceSupport").length()==0){
+                    "Unexpected Character comparison on a spatial-only route."
+                }
                 route?.mark(result)
                 current()
                 NexusIntegratedResults.retain(c,pin,native,result.toString(),signal,NexusIntegratedResults.Delivery(pin,project))

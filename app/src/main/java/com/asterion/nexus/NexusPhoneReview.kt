@@ -177,6 +177,13 @@ internal object NexusPhoneReview {
                 val keys=listOf(pair.getString("source"),pair.getJSONObject("wave").getString("pcm"),p.digest(foil),
                     p.digest(foil.trim().lowercase().replace(Regex("\\s+")," ")))
                 require(keys.all{p.sha.matches(it)&&it !in excluded}){"Contrasting recording overlaps exposed material."}
+                pair.optJSONObject("phrasePlan")?.let{plan->
+                    for(text in listOf(case.getString("brief"),foil))for(part in NexusVoiceReview.phrases(text,plan.getInt("wordBreak"))){
+                        val tag=p.digest(part.lowercase().replace(Regex("\\s+")," "))
+                        require(tag !in excluded&&p.digest(part) !in excluded){"A phrase overlaps exposed material."}
+                        require(used.put(tag,family)?.let{it==family}!=false){"Keep related phrases in one family."}
+                    }
+                }
             }
             if(profile=="E01"||profile=="E02"){
                 fun seal(sha:String,field:String){
@@ -207,7 +214,7 @@ internal object NexusPhoneReview {
                     row.has("original")->{
                         val original=row.getJSONObject("original")
                         require(original.getString("sha256")==row.getString("source")&&original.getLong("size")>0)
-                        row.getJSONObject("target").getString("condition").also{require(it in NexusIdentificationReview.extended)}
+                        row.getJSONObject("target").getString("condition").also{require(it in NexusIdentificationReview.all)}
                     }
                     row.optJSONObject("target")?.optBoolean("absent")==true->"absent-object"
                     row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
@@ -218,7 +225,7 @@ internal object NexusPhoneReview {
                     require(plan.condition==row.getString("target")&&(plan.frames==null||plan.frames*4==row.getLong("pcmBytes")))
                     plan.condition
                 }else "independent-family"
-                "E06"->if(row.has("target")&&case.getJSONArray("argument").length()==0)"automatic-speech" else if(case.getJSONArray("notes").length()==0)"speech" else "singing"
+                "E06"->NexusVoiceReview.condition(row)
                 "E09"->if(row.has("study")){
                     require(case.getString("argument")=="K03"&&row.getString("target")=="K03"&&
                         row.getJSONObject("study").getLong("sourceBytes")>0)
@@ -236,16 +243,19 @@ internal object NexusPhoneReview {
             byCondition.keys==NexusAnimationReview.conditions||byCondition.keys==NexusAnimationReview.conditions+NexusAnimationReview.BRACKET){
             "Include direct windows, moving shots and multi-shot cuts"
         }
-        if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
-            "Include windows, developments and reprises"
+        if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions||
+                byCondition.keys==NexusSoundReview.extended){
+            "Include windows, developments and reprises. For expanded Sound include both forms with search, bar memory, and both together."
         }
         if(profile=="E08"&&rows.getJSONObject(0).has("original"))require(byCondition.keys==NexusIdentificationReview.conditions||
-            byCondition.keys==NexusIdentificationReview.extended){
-            "Include known, unknown and multi-subject originals. Mixed groups and empty scenes must be reviewed together."
+            byCondition.keys==NexusIdentificationReview.extended||byCondition.keys==NexusIdentificationReview.spatial){
+            "Use all three spatial conditions alone, or known, unknown and group originals. Mixed groups and empty scenes must be reviewed together."
         }
-        if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
-        if(profile=="E09"&&rows.getJSONObject(0).has("study"))require(byCondition.keys==NexusCreatorReview.conditions){
-            "Include both retained and unfamiliar composition studies."
+        if(profile=="E06")require(if(rows.getJSONObject(0).has("target"))byCondition.keys==NexusVoiceReview.conditions||
+            byCondition.keys==NexusVoiceReview.extended else byCondition.keys==setOf("speech","singing"))
+        if(profile=="E09"&&rows.getJSONObject(0).has("study")){
+            require(byCondition.keys==NexusCreatorReview.conditions){"Include both retained and unfamiliar composition studies."}
+            NexusCreatorReview.protect(rows,excluded)
         }else if(profile=="E09")require(relational==byCondition.keys){"Include a relational assertion for each chosen Knowledge kind"}
         require(byCondition.isNotEmpty()&&byCondition.values.all{it.size>=12}){"Use at least 12 independent families per condition"}
     }
@@ -396,7 +406,7 @@ internal object NexusPhoneReview {
             q.put("edition",pair).put("productionMatrix",NexusProductionMatrix.MODE)
             if(p.same(pair.getJSONObject("baseline").getJSONObject("dependencies"),pair.getJSONObject("candidate").getJSONObject("dependencies")))2 else 4
         }else 2
-        NexusReviewIntake.admit(text,signal,memory,arms)
+        NexusReviewIntake.admit(text,signal,memory,arms,creatorStudies=whole&&pin.profile=="E09")
         val writing=whole&&pin.profile=="E07"
         // At most one private draft exists at a time. Bound by the actual
         // number of sections, native per-section workspace and disk headroom;
@@ -418,10 +428,28 @@ internal object NexusPhoneReview {
         val rows=if(composition!=null)NexusSealedCases.compositions(c,pin,text,files,signal,chosen)
             else if(writing)NexusWritingReview.originals(text,textLimit)
             else if(pin.profile=="E07")originals(text) else NexusSealedCases.originals(c,pin.profile,text,files,signal,whole,chosen,inputMaximum,voice?.first?.getInt("sampleRate"))
+        if(writing&&priorRecord!=null&&NexusMeasuredProduction.approvedEarlierWriting(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().any{it.getJSONObject("writing").has("earlierSection")}){
+                "Keep the approved recall comparison. Add fresh independent cases with an earlier passage."
+            }
+        }
+        if(composition!=null&&priorRecord!=null&&NexusCreatorReview.complete(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().all{it.has(NexusCreatorReview.PACKET)}){
+                "Keep all seven proposal checks on every new study. Earlier checks cannot be reused."
+            }
+        }
         if(writing&&priorRecord!=null&&NexusMeasuredProduction.carriedWriting(
                 priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
             require(rows.rows().any{it.getJSONObject("writing").has("carryDigests")}){
                 "Keep the previously reviewed consequence condition. Add fresh cases that carry a revision through the conclusion."
+            }
+        }
+        if(whole&&pin.profile=="E03"&&priorRecord!=null&&NexusGeometryReview.requiresMaterial(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().all{it.getJSONObject("target").optString("materialViews")==NexusGeometryReview.OBSERVATION}){
+                "Keep the approved material comparisons. Choose Geometry + material for each independent rig."
             }
         }
         if(whole&&pin.profile=="E04"&&priorRecord!=null&&NexusMeasuredProduction.drawnInterval(
@@ -430,11 +458,28 @@ internal object NexusPhoneReview {
                 "Keep the previously reviewed drawing interval. Add new, independently authorized drawing cases."
             }
         }
+        if(inputMaximum!=null&&priorRecord!=null&&NexusMeasuredProduction.spatialIdentification(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().all{it.getJSONObject("target").getString("condition") in NexusIdentificationReview.spatial}){
+                "Keep the roster-free scope of this approval. A Character comparison is a separate review."
+            }
+        }
         if(inputMaximum!=null&&priorRecord!=null&&NexusMeasuredProduction.openSetRoster(
                 priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
             require(rows.rows().any{it.getJSONObject("target").getString("condition")==NexusIdentificationReview.empty}){
                 "Keep the approved empty-scene and mixed-group checks. Add fresh independent originals for each."
             }
+        }
+        if(whole&&pin.profile=="E05"&&priorRecord!=null&&NexusSoundReview.fullArrangement(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().any{it.getString("target") in NexusSoundReview.additional}){
+                "Keep the approved form search and bar memory. Supply fresh independent cases for each arrangement mode."
+            }
+        }
+        val pairs=voice!=null&&rows.rows().any{it.getJSONObject("contrast").has("phrasePlan")}
+        if(voice!=null&&priorRecord!=null&&NexusVoiceReview.phraseSequence(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(pairs){"Keep the independently reviewed joined and paused phrases. Choose fresh recordings."}
         }
         if(voice!=null)NexusVoiceReview.verify(rows,voice.first,voice.second)
         if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
@@ -447,7 +492,10 @@ internal object NexusPhoneReview {
             Math.addExact(total,Math.multiplyExact(if(bracket)2L else 1L,row.optLong("apngBytes",0L)))
         }
         val geometry=if(whole&&pin.profile=="E03")NexusGeometryReview.allowance(rows,memory)else null
-        val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
+        val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal,
+            minOf(NexusNativeTaskOptions.positiveInteger(old.admission.resources,"output_bytes"),
+                NexusNativeTaskOptions.positiveInteger(source.admission.resources,"output_bytes")),
+            ((NexusPhoneBudget.spendable(root(c))-48*MIB)/2).coerceAtLeast(0L)) else null
         // One new signed composition is retained per arm. Do not allocate
         // file-size memory or borrow a later arm's storage. The same E01
         // reads the complete target for absence, the rival and the new K03.
@@ -470,14 +518,17 @@ internal object NexusPhoneReview {
                 val bytes=Math.addExact(study.getLong("sourceBytes"),Math.multiplyExact(2*MIB,study.getJSONArray("pages").length().toLong()))
                 compositionReads=Math.addExact(compositionReads,Math.multiplyExact(bytes,4L))
             }
-            NexusVisualReview.Allowance(Math.multiplyExact(budget.passes,6L),Math.multiplyExact(budget.reads,6L))
+            val additional=if(rows.getJSONObject(0).has(NexusCreatorReview.PACKET))
+                Math.multiplyExact(NexusCreatorReview.kinds.size.toLong(),2L)else 0L
+            NexusVisualReview.Allowance(Math.addExact(Math.multiplyExact(budget.passes,6L),additional),
+                Math.multiplyExact(budget.reads,6L))
         }else if(whole&&pin.profile in setOf("E01","E02"))NexusVisualReview.allowance(c,base,pin,rows,signal,memory) else null
         val units=if(writing)NexusWritingReview.passes(rows)else canvas?.passes?:animation?.passes?:if(whole&&pin.profile=="E05")maxOf(NexusSoundReview.allowance(c,pin,rows,signal),
-            NexusSoundReview.allowance(c,base,rows,signal)) else 1L
+            NexusSoundReview.allowance(c,base,rows,signal)) else if(pairs)2L else 1L
         val fileReads=Math.multiplyExact(Math.addExact(pin.bytes,base.bytes),Math.multiplyExact(6L,units))
         val originals=if(inputMaximum==null)0L else rows.rows().fold(0L){sum,row->Math.addExact(sum,row.getJSONObject("original").getLong("size"))}
         val mediaReads=Math.addExact(Math.addExact(Math.multiplyExact(4L,originals),geometry?.bytes?:0L),
-            Math.addExact(Math.multiplyExact(if(voice==null)2L else 3L,pcmBytes),Math.multiplyExact(8L,apngBytes)))
+            Math.addExact(Math.multiplyExact(if(voice==null)2L else if(pairs)5L else 3L,pcmBytes),Math.addExact(Math.multiplyExact(8L,apngBytes),animation?.readback?:0L)))
         val reads=Math.addExact(Math.addExact(128*MIB+pages*2*MIB,mediaReads),Math.addExact(fileReads,Math.addExact(compositionReads,canvas?.reads?:textLimit)))
         val work=Math.addExact(Math.addExact(Math.multiplyExact(16_000_000_000L,units),Math.multiplyExact(reads,32L)),Math.multiplyExact(8192L,pcmBytes))
         val limits=JSONObject().put("work",Math.addExact(work,animation?.observationWork?:geometry?.work?:0L)).put("read_bytes",reads).put("memory_bytes",memory)
@@ -572,7 +623,11 @@ internal object NexusPhoneReview {
         }else 1
         val check=NexusProductionHistory.request(previous,pin.sha,allocation,verified.getString("certificateDigest"),rows.length(),arms)
             ?:return p.copy(checkNotNull(previous)).put("exhausted",true)
-        val scratch=if(pin.profile=="E07")rows.getJSONObject(0).getLong("textBytes")else NexusVisualReview.scratch(rows)
+        val scratch=when(pin.profile){
+            "E07"->rows.getJSONObject(0).getLong("textBytes")
+            "E04"->NexusAnimationReview.scratch(rows)
+            else->NexusVisualReview.scratch(rows)
+        }
         NexusNativeHost.initialize(c)
         var prefix:JSONObject?=null
         for(arm in 0 until arms){
@@ -952,6 +1007,7 @@ internal object NexusPhoneReview {
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
                 available(c,q.getJSONObject("budget").getLong("memory_bytes"))
                 val scratch=if(pin.profile=="E07"&&q.has("edition"))q.getJSONArray("cases").getJSONObject(0).getLong("textBytes")
+                    else if(pin.profile=="E04"&&q.has("edition"))NexusAnimationReview.scratch(q.getJSONArray("cases"))
                     else NexusVisualReview.scratch(q.getJSONArray("cases"))
                 val issuance=if(pin.profile=="E09"&&q.has("edition"))q.getJSONArray("cases").getJSONObject(0)
                     .getJSONObject("study").getLong("maximumBytes")else 0L
@@ -1113,7 +1169,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Text(if(draft.bulk)"Use guided case entry" else "Import an existing case sheet instead")
     }
     if(draft.bulk)Text("Paste or choose one tab-separated row per case. "+
-        if(whole&&profile=="E07")NexusWritingReview.guide+" "+NexusWritingConsequences.GUIDE
+        if(whole&&profile=="E07")NexusWritingReview.guide+" "+NexusWritingConsequences.GUIDE+" "+NexusWritingContinuity.GUIDE
         else if(profile=="E07")"Family ⇥ premise ⇥ plan ⇥ statement ⇥ entailed / contradicted / unknown. Include all labels."
         else if(whole&&profile in setOf("E01","E02"))NexusVisualReview.guide
         else if(whole&&profile=="E03")NexusGeometryReview.guide
@@ -1129,11 +1185,11 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E03"->if(whole)NexusGeometryReview.directions else "Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Optional Between drawings cases share the two drawing prompts, not their interiors. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
-        "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. This review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
+        "E05"->if(whole)"Compares delivered audio, pitch-class movement, accents and recurrence at seed 0. Start with windows, developments and reprises. For search and bar memory add all six extended modes, with 12 or more independent families in each. Not subjective musical approval." else "Compares independent stereo recordings. No arrangement or subjective musical approval."
         "E06"->if(whole)NexusVoiceReview.directions else "Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
             else "Requires no loss of a correct answer and compares half Brier loss."
-        "E08"->if(whole)"Use original images, not crops from the Character roster. Cover every Character alone, unfamiliar subjects and groups. Label every cell from the top left with a distinct symbol per subject. For stronger checks, add 12 or more independent families each for empty scenes and groups with one known Character among unknowns. Include every Character in those groups. Comparisons cover whole-frame appearances, not identity or calibration."
+        "E08"->if(whole)"Use original images and 12 or more independent families per condition. With no approved roster, use only Spatial: one subject, groups and empty frames. Label every cell from the top left, using 0 for background and a distinct symbol per subject. With a roster, cover each Character alone, unfamiliar subjects and groups. Optionally add both empty frames and groups with each Character among unknowns. Whole-frame comparisons do not establish identity."
             else "Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
         "E09"->if(whole)"Use wholly independent studies with at least three opaque originals each. For familiar layouts use new examples; also include unfamiliar layouts. Use a separate Illustration target of at least one megapixel with distinct areas of contrast. The same Illustration edition reopens all three PNGs. Each new private K03 must beat both alternatives (no composition and the frozen rival) on fidelity and spatial organization, without worse edge placement, direction or contrast hierarchy. Not artistic approval or a Library release."
             else "Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."
@@ -1207,8 +1263,8 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     projection?.let{Text(it)}
     OutlinedTextField(memory,{if(it.length<=7&&it.all(Char::isDigit))memory=it},enabled=active==null,
         label={Text("Memory limit per step · MiB")})
-    if(whole&&profile=="E03")Text("Geometry adds one read of all held GLBs per step, plus 512 work units per GLB byte and 65,536 per cell of the largest square review grid. No resolution is reduced to fit.")
-    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes (three times for paired vocal references), 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
+    if(whole&&profile=="E03")Text("Geometry adds one read of all held GLBs per step, plus 512 work units per GLB byte and 65,536 per cell of the largest square review grid. Material comparisons add 4,096 per cell across the held grids plus one output grid at the largest size. No resolution is reduced to fit.")
+    Text("By approving I confirm these references are permitted for independent review and separate from learning and development. Freeze now, before either arm runs. Cases retire before observation. Two runs per row (four for a changed interpreter or Knowledge set) plus eight ledger or recovery steps. Per step: 16 MiB output, reads up to six times both files plus 128 MiB and 2 MiB per media row plus twice the sealed PCM bytes (three times for paired vocal references, five times for two-phrase Voice with up to twelve reads of both editions), 16 billion work units plus 32 per authorized read byte and 8192 per PCM byte.")
     if(whole){
         Text("Also check production history after activation")
         Switch(checked=monitorProduction,onCheckedChange={monitorProduction=it},enabled=active==null)
@@ -1221,11 +1277,14 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         }
     }
     if(whole)Text("When dependencies change, all four combinations run. Each condition gives every independent family equal weight. Only the complete pair can qualify. A loss against either isolated change blocks it.")
-    if(whole&&profile=="E09")Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")
-    if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete plan, including every carried section. Optional carried revisions need 12 more independent families and at least two later sections each. "+NexusWritingConsequences.FORMAT+" Give only the format to Writing, not the held answers. All sections must fit the signed context and private storage allowance.")
+    if(whole&&profile=="E09"){
+        Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")
+        Text("For Creator succession, add seven proposal checks to every study. Each arm runs a fresh request and proposal for each kind, K01 through K07. A failed value, relationship or tree check blocks the successor regardless of its Illustration score. Only K03 is issued privately. No Knowledge is published.")
+    }
+    if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete plan, including every carried section. Carried revisions need 12 more independent families and at least two later sections each. Adding recall needs all three previous groups plus 12 different recall families. " +NexusWritingContinuity.GUIDE+" "+NexusWritingConsequences.FORMAT+" Give only the format to Writing, not the held answers. All sections must fit the signed context and private storage allowance.")
     if(whole&&profile in setOf("E01","E02"))Text("Canvas limits scale by the frame area and signed window count. Reserve private space for the original raster pair and streamed refinement.")
-    if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of each sealed APNG and another eight only for Between drawings. That choice discloses the first and last drawings to both producers, never the interior frames. Include 12 or more additional independent families if you use it. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
-    if(whole&&profile=="E05")Text("For the priority Sound review, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
+    if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of each sealed APNG and another eight only for Between drawings. Directed shots use one private temporary APNG, bounded by both editions and available storage, with up to eight reads of the largest such file. The reviewer reopens every delivered picture and checks the clock before accepting a comparison. Only Between drawings discloses the first and last drawings to both producers, never the interior frames. Include 12 or more additional independent families if you use it. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
+    if(whole&&profile=="E05")Text("Sound allowances scale by the longest sequence on either edition. Whole-form search reserves up to four paths per choice. Bar memory reserves two passes per aligned span and the preceding bar must fit the unchanged memory allowance.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")
         Switch(checked=route,onCheckedChange={route=it},enabled=active==null)

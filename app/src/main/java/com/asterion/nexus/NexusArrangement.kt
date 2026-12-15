@@ -45,14 +45,14 @@ internal object NexusArrangement {
         val sections=NexusSoundEstimate.sections(lines,bpm,beats,bars)
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
-        require(!barMemory||(permit==null&&route==null&&bars>=2)){
-            "Bar memory needs at least two bars per section in the general Sound workspace."
+        require(!barMemory||bars>=2){
+            "Bar memory needs at least two bars per section."
         }
         val measured=route?.let{
-            require(artist==null&&!search&&seed=="0"&&lines.none{'/' in it}){
-                "For global search, custom inputs or other seeds, open the general Sound workspace."
+            require(artist==null&&(!search&&!barMemory||it.fullArrangement)&&seed=="0"&&lines.none{'/' in it}){
+                "This contract does not cover those choices. Use the general Sound workspace."
             }
-            NexusSoundReview.plan(lines.joinToString("/"),listOf(bpm,beats,bars).joinToString("x"))
+            NexusSoundReview.plan(lines.joinToString("/"),NexusSoundReview.clock(search,barMemory,listOf(bpm,beats,bars).joinToString("x")))
                 .also{require(it.sections==sections)}
         }
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E05",listOfNotNull(artist),signal)
@@ -125,7 +125,19 @@ internal object NexusArrangement {
             record.put("layout",layout).put("frames",frames).put("sampleRate",rate).put("channels",channels)
             val planned=mutableListOf<String>()
             val comparisons=JSONArray()
-            if(search){
+            if(search&&measured!=null){
+                // Match native qualification exactly. Do not rank rounded
+                // JSON likelihoods through a second implementation.
+                progress("Comparing the reviewed four-path arrangement")
+                val decision=invoke(JSONObject().put("mode","form-search").put("sections",JSONArray(sections.map{JSONArray(it)})))
+                val choices=decision.getJSONArray("selected")
+                val proof=decision.getJSONObject("formSearch")
+                require(decision.getString("policy")==NexusSoundReview.SEARCH&&proof.getString("schema")==NexusSoundReview.SEARCH&&
+                    proof.getInt("frontier")==4&&proof.getInt("calls")>sections.size&&p.sha.matches(proof.getString("trace"))&&
+                    proof.get("qualityAccepted")==false&&choices.length()==sections.size)
+                for(i in sections.indices)planned.add(choices.getString(i).also{require(it in sections[i])})
+                record.put("formSearch",proof)
+            }else if(search){
                 planned.addAll(NexusArrangementSearch.plan(sections,formCapacity,record,signal,progress,::invoke))
             }else for((i,options) in sections.withIndex()){
                 progress("Considering section ${i+1} of ${sections.size}")

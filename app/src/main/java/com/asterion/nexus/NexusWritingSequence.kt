@@ -198,7 +198,9 @@ internal object NexusWritingSequence {
             permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
-            require(plan.parent==null&&plan.earlier.isEmpty()){"Independent reviewed production uses its separately reserved evidence."}
+            require(plan.parent==null&&(plan.earlier.isEmpty()||route.earlierWriting&&NexusWritingContinuity.supports(plan))){
+                "Recall needs its own review, at least four sections and no simultaneous revision."
+            }
             require(plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
                 "Use at least three chronological sections and revise a non-closing passage."
             }

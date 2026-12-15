@@ -35,6 +35,9 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
         }
         Text("Applies to compatible direct production forms only. The Library and other tools keep their own editions.")
     }
+    if(profile=="E08"&&original.isEmpty()&&proposed.isEmpty()){
+        Text("No Character roster selected. For production review, use Spatial cases: one subject, groups and empty frames.")
+    }
     if(spec.optBoolean("automatic"))return
     TextButton(enabled=idle,onClick={show=!show}){Text(if(show)"Close Knowledge selection" else "Bind Knowledge to this comparison")}
     if(!show)return
@@ -59,7 +62,7 @@ internal fun NexusJointActivationUi(profile:String,spec:JSONObject,idle:Boolean,
         catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){error=e.message?:"Retained Knowledge is unavailable"}
     }
-    if(profile=="E08")Text("For production review, compare at least two distinct Characters. Leave taxonomy unchanged. Single-capability checks still measure localization only.")
+    if(profile=="E08")Text("For appearance review, keep every current Character and select at least two distinct Characters. Leave taxonomy unchanged. With no roster on either side, review spatial evidence only.")
     if(flexible)Text("The previous producer keeps its actual defaults. Adding or removing a file compares both producers with and without that file. Changes are qualified as one set.")
     else Text("Choose the exact revisions to compare. The baseline uses the existing binding or the selected Library edition. The new edition must be independently measured with this producer and its embedded interpreter. A local probe alone cannot authorize it.")
     if(error.isNotEmpty())Text(error)

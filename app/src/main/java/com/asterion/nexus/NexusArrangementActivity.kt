@@ -71,7 +71,9 @@ class NexusArrangementActivity:ComponentActivity(){
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
                 Text("Arrange a score",style=MaterialTheme.typography.headlineSmall)
-                if(permit!=null)Text("Reviewed route · priority arrangement at seed 0 with pinned Knowledge. Give distinct phrases, fixed ends and at least one middle section with alternatives. The ending may reprise the opening. For global search or custom inputs use the general edition.")
+                val full=snapshot?.fullArrangement==true
+                if(permit!=null)Text("Reviewed route · fixed seed 0 and pinned Knowledge. Use distinct phrases, fixed ends and a middle section with alternatives. The ending may reprise the opening. "+
+                    if(full)"Search and bar memory are available together or separately." else "Use the general edition for whole-form search and bar memory.")
                 Text("Use one section per line. Separate optional alternatives with |. The acquired form and score heads must agree to replace the first choice. Tempo controls section boundaries. Timing inside a phrase depends on learning.")
                 val idle=job==null&&!retaking
                 if(brief.isBlank()&&score.isBlank())TextButton(enabled=idle,onClick={
@@ -111,11 +113,11 @@ class NexusArrangementActivity:ComponentActivity(){
                     Checkbox(chosen===a,{chosen=if(it)a else null},enabled=idle)
                     Text(NexusVisualKnowledge.label(a))
                 }
-                if(permit==null)Row{
+                if(permit==null||full)Row{
                     Checkbox(search,{search=it},enabled=idle)
                     Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
                 }
-                if(permit==null)Row{
+                if(permit==null||full)Row{
                     Checkbox(barMemory,{barMemory=it},enabled=idle)
                     Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
                 }

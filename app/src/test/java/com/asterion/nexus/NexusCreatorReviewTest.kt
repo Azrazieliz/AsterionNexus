@@ -11,6 +11,60 @@ class NexusCreatorReviewTest {
         "consumerRequest" to "draw an atrium","consumerBrief" to "atrium","width" to "2048","height" to "1024",
         "after" to "atrium.png","study0" to "north.png","study1" to "east.png","study2" to "west.png")
     private fun decode(f:Map<String,String>)=NexusCreatorReview.row(form.encode("Unfamiliar composition",f))
+    private fun linked(kind:String)=form.encode(NexusCreatorReview.PROPOSAL_MODE,mapOf(
+        "family" to "stone","request" to "derive the $kind relation","brief" to "stone $kind","kind" to kind,
+        "proposalAnchor" to "atrium.png","literalPath" to "zone","literal" to "arch",
+        "path" to "span/min","operator" to "less","other" to "span/max"))
+    @Test fun packetIsPartOfTheExactStudyNotSevenNewFamilies(){
+        val study=form.encode("Unfamiliar composition",fields)
+        val checks=NexusCreatorReview.kinds.map(::linked)
+        val old=NexusCreatorReview.prepare(listOf(study)).single().first
+        assertFalse(old.has(NexusCreatorReview.PACKET))
+        val (row,media)=NexusCreatorReview.prepare(checks.reversed()+listOf(study)).single()
+        assertEquals(study.drop(7),media)
+        val packet=row.getJSONArray(NexusCreatorReview.PACKET)
+        assertEquals(7,packet.length())
+        for((i,kind) in NexusCreatorReview.kinds.withIndex()){
+            val task=packet.getJSONObject(i)
+            assertEquals(kind,task.getJSONObject("case").getString("argument"))
+            assertFalse(task.getJSONObject("case").has("target"))
+            assertEquals("arch",task.getJSONArray("target").getJSONObject(0).getString("literal"))
+            assertEquals("less",task.getJSONArray("target").getJSONObject(1).getString("operator"))
+        }
+        val rows=JSONArray().put(row.put("study",JSONObject()))
+        NexusCreatorReview.protect(rows,emptySet())
+        assertTrue(runCatching{NexusCreatorReview.protect(rows,setOf(NexusCorpusProtocol.digest("stone k05")))}.isFailure)
+        assertTrue(runCatching{NexusCreatorReview.protect(rows.put(old.put("study",JSONObject())),emptySet())}.isFailure)
+        fun refused(entries:List<List<String>>)=assertTrue(runCatching{NexusCreatorReview.prepare(listOf(study)+entries)}.isFailure)
+        refused(checks.drop(1))
+        refused(checks+listOf(checks.first()))
+        for((index,value) in listOf(0 to "other",4 to "wrong.png",5 to "derivative=K01",6 to "height=low")){
+            refused(listOf(checks.first().toMutableList().apply{set(index,value)})+checks.drop(1))
+        }
+    }
+    @Test fun onlyTheCompleteSignedInventorySupportsCreatorSuccession(){
+        val role=NexusCreatorReview.ROLE
+        val domain=checkNotNull(NexusMeasuredProduction.domain("E09"))
+        val checks=JSONArray(listOf(domain.check,NexusCreatorReview.STRUCTURE,NexusProductionMatrix.CHECK))
+        val scope=JSONObject().put("components",JSONArray().put(role)).put("critical",true).put("requirement","improve")
+            .put("metrics",JSONArray().put(domain.metric)).put("conditions",JSONArray(domain.conditions)).put("exactChecks",checks)
+        val component=JSONObject().put("independentlyRoutable",false).put("before","a".repeat(64)).put("after","b".repeat(64))
+            .put("uses",JSONArray())
+        val contract=JSONObject().put("profile","E09").put("activation","whole_revision")
+            .put("baseline",component.getString("before")).put("candidate",component.getString("after"))
+            .put("capabilities",JSONObject().put(role,scope)).put("components",JSONObject().put(role,component))
+        assertFalse(NexusCreatorReview.complete(contract))
+        checks.put(NexusCreatorReview.PROPOSALS)
+        assertTrue(NexusCreatorReview.complete(contract))
+        component.put("independentlyRoutable",true)
+        assertFalse(NexusCreatorReview.complete(contract))
+        component.put("independentlyRoutable",false)
+        contract.put("candidate","c".repeat(64))
+        assertFalse(NexusCreatorReview.complete(contract))
+        contract.put("candidate",component.getString("after"))
+        checks.put(NexusCreatorReview.PROPOSALS)
+        assertFalse(NexusCreatorReview.complete(contract))
+    }
     @Test fun productionStudyRequiresANonOverlappingReferenceAndExplicitConsumer(){
         val row=decode(fields)
         assertEquals("K03",row.getString("target"))

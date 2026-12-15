@@ -107,6 +107,7 @@ internal object NexusImprovementCampaign {
     }
     private fun origin(c:Context,s:JSONObject){
         val profile=s.getString("profile")
+        NexusCreatorSuccession.requireParent(c,s)
         require(p.same(source(c,profile),s.getJSONObject("origin"))){
             "The baseline, intervention, request window or interpreter changed. The campaign was not transferred."
         }
@@ -171,7 +172,8 @@ internal object NexusImprovementCampaign {
     }
     fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal,
               background:Boolean=false,preparationLimit:Long?=null,maximumTrials:Int=if(follow)2 else 1,
-              continueRetained:Boolean=false,measurements:NexusCampaignReceipt.Grant):String {
+              continueRetained:Boolean=false,measurements:NexusCampaignReceipt.Grant,advanceCreator:Boolean=false):String {
+        require(!advanceCreator||profile=="E09"&&follow)
         require(measurements==NexusCampaignReceipt.offer(c)){"The phone's recovery allowance changed. Reopen this campaign."}
         require(!continueRetained||background&&profile in NexusRetainedTrainingIntake.supported)
         require(if(follow)maximumTrials in 2..MAX_TRIALS else maximumTrials==1)
@@ -192,6 +194,7 @@ internal object NexusImprovementCampaign {
                     .put("follow",follow).put("maximumTrials",maximumTrials).put("round",1)
                     .put("background",background)
                 measurements.bind(state)
+                if(advanceCreator)state.put(NexusCreatorSuccession.FIELD,NexusCreatorSuccession.POLICY)
                 if(continueRetained)state.put("continueRetained",true)
                 if(preparationLimit!=null)state.put("preparationPeakBytes",preparationLimit)
                 nextId=state.getString("id")
@@ -301,12 +304,19 @@ internal object NexusImprovementCampaign {
                 }
                 // One-use matrix, optimizer and larger-work grants cannot spill
                 // into a second acquisition, even inside one campaign.
-                if(s.getInt("round")>1)s.put("settings",NexusLearningExperiment.campaignSettings(profile))
                 val comparison=suite(c,profile)
+                if(s.has(NexusCreatorSuccession.FIELD)){
+                    val work=store.probeReview(c,profile)
+                    require(work!=null&&work.optBoolean("activate")&&work.has(NexusCreatorReview.FIELD)&&
+                        work.getString("baseline")==s.getJSONObject("origin").getString("baseline")&&p.digest(work)==comparison){
+                        "Freeze a fresh Creator workload with activation and the exact Illustration controls before learning."
+                    }
+                }
                 val planned=s.optJSONArray("previousTrials")
                 if(comparison.isNotEmpty()&&planned!=null)require((0 until planned.length()).none{
                     planned.getJSONObject(it).optString("comparison")==comparison
                 }){"Freeze a new prospective workload for this follow-up. An earlier comparison cannot certify another intervention."}
+                if(s.getInt("round")>1)s.put("settings",NexusLearningExperiment.campaignSettings(profile))
                 s.put("job",job).put("approval",approval).put("storage",maximum).put("originals",originals)
                     .put("comparison",comparison)
                 signal.throwIfCanceled()
@@ -574,7 +584,31 @@ internal object NexusImprovementCampaign {
     private fun monitor(c:Context,f:AtomicFile,s:JSONObject,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):String{
         val profile=pin.profile
         val token=p.digest(s.getString("id")+"/"+pin.sha+"/"+s.getString("certificate"))
-        store.campaignReplay(c,profile,token)?.let{return complete(f,s,it)}
+        fun finish(result:String):String{
+            if(!NexusCreatorSuccession.enabled(s))return complete(f,s,result)
+            // This lease also covers a restart after the identity was
+            // committed but before the new campaign origin was published.
+            return store.learningLease(c,profile){
+                val replay=store.creatorCampaignReplay(c,token,pin.sha,s.getString("certificate"))
+                    ?:return@learningLease complete(f,s,"No further Creator trial. Full proposal coverage and preserved matched controls are required. "+result)
+                signal.throwIfCanceled()
+                live(s)
+                val report=checkNotNull(store.comparison(c,pin))
+                NexusPairedDecision.verify(report)
+                require(store.preparationHead(c,profile)==pin&&store.candidates(c,profile).isEmpty()&&
+                    store.acquisition(c,profile)?.getString("checkpointSha256")==s.getString("checkpoint")&&
+                    NexusLearningDiagnosis.sourceAvailable(c,profile))
+                val next=NexusCreatorSuccession.next(s,source(c,profile),report,replay)
+                NexusCreatorSuccession.requireParent(c,next)
+                signal.throwIfCanceled()
+                live(next)
+                val message=save(f,next,"ready","Creator trial "+s.getInt("round")+" passed matched monitoring. "+
+                    "Trial "+next.getInt("round")+" uses the accepted checkpoint. Freeze a new workload and approve fresh lessons. Production permissions are unchanged by this continuation.")
+                if(s.has("visualLocator"))opening(c,s.getString("job")).delete()
+                message
+            }
+        }
+        store.campaignReplay(c,profile,token)?.let{return finish(it)}
         val accepted=checkNotNull(store.comparison(c,pin))
         NexusPairedDecision.verify(accepted)
         require(accepted.getString("state")=="beneficial"&&accepted.getString("candidate")==pin.sha&&
@@ -582,7 +616,7 @@ internal object NexusImprovementCampaign {
             accepted.getJSONObject("qualification").getJSONObject("verification").getString("certificateDigest")==s.getString("certificate"))
         if(s.getString("phase")!="monitoring")save(f,s,"monitoring","Accepted. Replaying the frozen workload to detect regression.")
         val result=NexusPhoneBudget.exclusive(c,signal){store.monitor(c,profile,signal,pin.sha,token,s)}
-        return complete(f,s,result)
+        return finish(result)
     }
 
     /** Called after release of evaluator leases. A scoped certificate never
@@ -720,6 +754,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
     var offer by remember(profile){mutableStateOf<NexusCampaignReceipt.Grant?>(null)}
     var follow by remember(profile){mutableStateOf(false)}
     var trials by remember(profile){mutableStateOf("2")}
+    var advanceCreator by remember(profile){mutableStateOf(false)}
     var background by remember(profile){mutableStateOf(false)}
     var continueRetained by remember(profile){mutableStateOf(false)}
     var prepMiB by remember(profile){mutableStateOf("")}
@@ -768,8 +803,13 @@ internal fun NexusImprovementCampaignUi(profile:String){
         Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Scoped review keeps its own route choice.")
         val recovery=offer
         if(recovery!=null)Text("Allow up to "+((recovery.maximum+1048575L)/1048576L)+" MiB for private comparison recovery on this phone. Only observed results are stored, one at a time. This does not reserve memory or storage.")
-        Switch(checked=follow,onCheckedChange={follow=it})
+        Switch(checked=follow,onCheckedChange={follow=it;if(!it)advanceCreator=false})
         Text("Select a follow-up only if the independent diagnosis uniquely supports one controlled intervention. Require new teaching originals and a fresh review each round. Matrix checks, work increases and optimizer grants apply to one learning job only.")
+        if(follow&&profile=="E09"){
+            Text("Continue from an accepted File Creator")
+            Switch(checked=advanceCreator,onCheckedChange={advanceCreator=it})
+            Text("Allow the monitored successor to become the next learning parent within the same trial limit. Freeze a fresh workload with activation and Illustration controls before every acquisition. In Results require all seven proposals, production history and “Repeat the original controls too”. A partial review, changed control, regression or missing permission cannot start the next round.")
+        }
         if(follow)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
             supportingText={Text("Choose 2–${NexusImprovementCampaign.MAX_TRIALS}. This never approves another teaching dataset or independent review.")})
         Switch(checked=background,onCheckedChange={background=it;if(!it)continueRetained=false})
@@ -787,7 +827,8 @@ internal fun NexusImprovementCampaignUi(profile:String){
             val retry=follow
             val unattended=background
             val resumeApproved=unattended&&continueRetained
-            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved,checkNotNull(recovery))}
+            val succession=advanceCreator&&retry&&profile=="E09"
+            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved,checkNotNull(recovery),succession)}
         }){Text("Authorize bounded campaign")}
     }
     if(message.isNotEmpty()&&message!=current?.message)Text(message)
