@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Instrumentation
 import android.net.Uri
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -12,6 +13,15 @@ internal object NexusPlaybackQueueSimulation {
     /** Called with an isolated registry, private queue cache and preferences. */
     fun collection(context:android.content.Context,first:NexusRegistry.Item,alternate:NexusRegistry.Item,second:NexusRegistry.Item){
         val registry=NexusRegistry(context)
+        val scope="82c81c8b-0000-4000-8000-000000000001"
+        val legacy=FgTeraboxDocumentsProvider.uriForAccount(scope,"/Books/Title.docx",4096L)
+        val observed=NexusPlaybackHistory.Binding("cloud","$scope:414:4096:1700000000000")
+        val pinned=NexusPlaybackHistory.boundCloudUri(legacy,observed)
+        val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(pinned))
+        check(revision.path=="/Books/Title.docx"&&revision.objectId==414L&&revision.modified==1700000000000L)
+        check(NexusPlaybackHistory.boundCloudUri(pinned,observed)==pinned)
+        check(runCatching{NexusPlaybackHistory.boundCloudUri(pinned,NexusPlaybackHistory.Binding("cloud","$scope:415:4096:1700000000000"))}.isFailure)
+        check(runCatching{NexusPlaybackHistory.boundCloudUri(legacy,NexusPlaybackHistory.Binding("cloud","other:414:4096:1700000000000"))}.isFailure)
         // Opening Assemble episodes must not collapse either alias, switch
         // source when restoring a saved selection or skip rows on Back.
         val page=registry.episodeSelectionPage("",0L,2)

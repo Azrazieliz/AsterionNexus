@@ -86,7 +86,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         new java.util.concurrent.atomic.AtomicReference<>();
     private volatile int count=0,current=-1,mode=0;
     private int originalMode=0;
-    private Uri source;
+    private Uri historySource;
+    private volatile Uri source;
     private String sourceKey;
     private byte[] document;
     private String plainText;
@@ -175,6 +176,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
         source=getIntent().getData();
         if(source==null){finish();return;}
+        historySource=source;
         sourceKey=NexusOriginalStore.sourceKey(source.toString());
         if(NexusArchiveOperation.available(this,source))canonicalSha=source.getLastPathSegment();
         scopedCloud=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority());
@@ -183,8 +185,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if("application/pdf".equals(type)||path.endsWith(".pdf"))mode=1;
         else if("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type)
                 ||path.endsWith(".docx"))mode=3;
-        else if(path.endsWith(".cbz")||path.endsWith(".zip")||
-            "application/zip".equals(type)||"application/vnd.comicbook+zip".equals(type))mode=2;
+        else if(path.endsWith(".cbz")||path.endsWith(".zip")||NexusFileOpen.zipReader(type))mode=2;
         else if(NexusRarBook.supported(type)||path.endsWith(".cbr"))mode=6;
         else if(NexusSpreadsheet.supported(type,getIntent().getStringExtra("title")))mode=7;
         else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,getIntent().getStringExtra("title")))mode=4;
@@ -787,10 +788,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             String selected=getIntent().getStringExtra("reader_selected_identity");
             if(scopedCloud){
                 String mime=getIntent().getType()==null?"application/octet-stream":getIntent().getType();
-                var item=new NexusFileOpen.PlaybackItem(source,mime,heading.getText().toString(),
-                    selected==null?source.toString():selected);
-                var binding=NexusPlaybackHistory.bind(getApplicationContext(),item,restoredRevision);
-                cloudRevision=binding==null?null:binding.identity();
+                var item=new NexusFileOpen.PlaybackItem(historySource,mime,heading.getText().toString(),
+                    selected==null?historySource.toString():selected);
+                var binding=NexusPlaybackHistory.bind(getApplicationContext(),item,
+                    cloudRevision!=null?cloudRevision:restoredRevision);
+                // Every later range (EPUB, CBZ, RAR, PDF) and bounded Office
+                // read must have the same object, path, size and timestamp.
+                source=NexusPlaybackHistory.boundCloudUri(historySource,binding);
+                cloudRevision=binding.identity();
             }else if(canonicalSha==null){
                 NexusDeviceRevision observed=NexusDeviceRevision.read(getApplicationContext(),source);
                 deviceGate.admit(observed==null?null:observed.identity(),
@@ -889,7 +894,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             int saved=(scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)?
                 0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
             if(cloudRevision!=null&&mode!=5&&mode!=7){
-                long retained=new NexusRegistry(this).cloudPosition(source,cloudRevision,false);
+                long retained=new NexusRegistry(this).cloudPosition(historySource,cloudRevision,false);
                 if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
             }
             if(deviceRevision!=null&&mode!=5&&mode!=7){
@@ -987,7 +992,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     initializing=false;renderFailed=true;opening.setVisibility(View.INVISIBLE);
                     boolean passwordRequired=e instanceof NexusPdfSession.PasswordRequired;
                     position.setText(deviceGate.replaced()?"Original changed · Reopen the document":
-                        passwordRequired?"Protected PDF · Reader menu to retry":"Original unavailable · Reader menu to retry");
+                        passwordRequired?"Protected PDF · Reader menu to retry":
+                        scopedCloud&&cloudRevision==null?"Can’t verify this TeraBox copy. Refresh its folder or retry.":
+                        "Original unavailable · Reader menu to retry");
                     setReaderChrome(true);
                     if(passwordRequired)requestPdfPassword(password!=null);
                 }
@@ -1028,7 +1035,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         try{
             com.openlocal.office.core.FgTeraboxClient client=
                 com.openlocal.office.core.FgTeraboxDocumentsProvider.clientForUri(this,uri);
-            return client.open(com.openlocal.office.core.FgTeraboxDocumentsProvider.cloudPath(uri));
+            var revision=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri);
+            if(revision==null)throw new IOException("Missing selected document revision.");
+            return client.openCompleteVerificationStream(revision.path,revision);
         }catch(Exception failure){throw new IOException("Could not open the cloud original",failure);}
     }
     private void bookmarkDialog(){
@@ -1104,7 +1113,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
                 if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n,source,more);
-                else if(cloud!=null)registry.noteCloudProgress(source,mime,title,cloud,false,p,n,more);
+                else if(cloud!=null)registry.noteCloudProgress(historySource,mime,title,cloud,false,p,n,more);
                 else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n,more);
             }catch(RuntimeException ignored){}
         });

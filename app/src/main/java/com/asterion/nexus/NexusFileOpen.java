@@ -51,6 +51,12 @@ public final class NexusFileOpen {
                 android.widget.Toast.makeText(activity,"Native viewer unavailable for this format",android.widget.Toast.LENGTH_LONG).show();
         }else throw new IllegalArgumentException("Expected a saved original, not a website or remote link");
     }
+    /** A Library content URI may end with a digest instead of a filename.
+     * Recognize the same comic types on initial, indexed and history opens. */
+    static boolean zipReader(String mime){
+        return "application/zip".equals(mime)||"application/x-zip-compressed".equals(mime)||
+            "application/vnd.comicbook+zip".equals(mime)||"application/x-cbz".equals(mime);
+    }
     private static Class<? extends Activity> nativeHandler(String resolved,String title){
         if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;
         if(NexusGltfActivity.supports(resolved,title))return NexusGltfActivity.class;
@@ -58,8 +64,7 @@ public final class NexusFileOpen {
         if(resolved.startsWith("image/"))return NexusImageViewerActivity.class;
         if(resolved.startsWith("video/")||resolved.startsWith("audio/"))return NexusRounderPlaybackActivity.class;
         if(resolved.equals("application/pdf")||resolved.equals("application/epub+zip")||
-            resolved.equals("application/zip")||resolved.equals("text/plain")||
-            resolved.equals("application/vnd.comicbook+zip")||NexusRarBook.supported(resolved)||
+            zipReader(resolved)||resolved.equals("text/plain")||NexusRarBook.supported(resolved)||
             resolved.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")||
             NexusSpreadsheet.supported(resolved,title)||NexusOfficeDocuments.readable(resolved,title))
             return NexusReaderActivity.class;

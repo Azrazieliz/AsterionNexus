@@ -84,6 +84,28 @@ public final class NexusPlaybackHistory {
             throw new IOException("The selected cloud revision changed. Open the current file from Library.");
         return new Binding("cloud",identity);
     }
+    /** Keep the history key separate from the exact read capability. Old
+     * scoped URIs lacked a revision; promote them only after a live bind,
+     * then check the resulting descriptor against that same observation. */
+    static Uri boundCloudUri(Uri requested,Binding observed)throws IOException{
+        if(observed==null||!"cloud".equals(observed.kind())||observed.identity()==null)
+            throw new IOException("This cloud original has no revision. Refresh its folder and reopen it.");
+        var file=FgTeraboxDocumentsProvider.scopedFile(requested);
+        Uri bound=requested;
+        var revision=FgTeraboxDocumentsProvider.revisionForUri(requested);
+        if(revision==null){
+            String[] fields=observed.identity().split(":",-1);
+            if(fields.length!=4)throw new IOException("Could not verify the selected revision.");
+            try{
+                bound=FgTeraboxDocumentsProvider.uriForAccountVersion(file.scope,file.path,file.size,
+                    fields[1],Long.parseLong(fields[3]));
+            }catch(IllegalArgumentException invalid){throw new IOException("Invalid cloud revision.",invalid);}
+            revision=FgTeraboxDocumentsProvider.revisionForUri(bound);
+        }
+        selectedCloud(file.scope,file.path,file.size,revision,bound.toString(),observed.identity(),observed.identity());
+        return bound;
+    }
+
     static Opened resolve(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
         Uri uri=item.uri();String selected=item.identity();
         Uri playbackUri=uri;
@@ -99,13 +121,7 @@ public final class NexusPlaybackHistory {
                 // resolved, promote the actual stream (not the history key)
                 // to the verified revision so a seek cannot switch objects.
                 binding=bind(context,item,restoredRevision);
-                if(binding!=null){
-                    String[] fields=binding.identity().split(":",-1);
-                    playbackUri=FgTeraboxDocumentsProvider.uriForAccountVersion(file.scope,file.path,file.size,
-                        fields[1],Long.parseLong(fields[3]));
-                    if(FgTeraboxDocumentsProvider.revisionForUri(playbackUri)==null)
-                        throw new IOException("Cannot bind the selected cloud original.");
-                }
+                if(binding!=null)playbackUri=boundCloudUri(uri,binding);
             }
         }else binding=bind(context,item,restoredRevision);
         NexusRegistry registry=new NexusRegistry(context);
