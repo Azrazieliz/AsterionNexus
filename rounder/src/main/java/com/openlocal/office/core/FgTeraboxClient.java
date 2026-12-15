@@ -761,6 +761,16 @@ public final class FgTeraboxClient {
     }
     public void moveFileChecked(String source,String directory,String name,
                                 long expectedSize,long expectedId,String expectedMd5)throws Exception {
+        moveFileChecked(source,directory,name,expectedSize,expectedId,expectedMd5,()->true);
+    }
+    /** Raised only before admitting a move request. A transport exception
+     * after admission must instead be reconciled, never treated as paused. */
+    public static final class MoveNotStarted extends java.io.InterruptedIOException {
+        private MoveNotStarted(){super("Move paused before dispatch");}
+    }
+    public void moveFileChecked(String source,String directory,String name,
+                                long expectedSize,long expectedId,String expectedMd5,
+                                java.util.function.BooleanSupplier canProceed)throws Exception {
         String from=safePath(source),dest=safePath(directory);
         String target=dest.equals("/")?"/"+name:dest+"/"+name;
         if(from.equals("/")||name==null||
@@ -775,6 +785,7 @@ public final class FgTeraboxClient {
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
             .put("newname",name));
+        if(!canProceed.getAsBoolean())throw new MoveNotStarted();
         try{manageCloudFile("move",files);}
         finally{invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);}
         JSONObject readBack=fileDetails(target);
@@ -1130,6 +1141,11 @@ public final class FgTeraboxClient {
 
     private long directoryEditedAt(String scope,String folder){
         return prefs.getLong("directory_edit_"+cacheId(scope+"|"+folder),0L);
+    }
+    /** Local invalidation marker only, not a remote snapshot token. */
+    public long directoryObservationEpoch(String scope,String folder)throws IOException{
+        requireScope(scope);
+        return directoryEditedAt(scope,safePath(folder));
     }
 
     /** Cache-only lookup for instant folder rendering, including offline launches. */

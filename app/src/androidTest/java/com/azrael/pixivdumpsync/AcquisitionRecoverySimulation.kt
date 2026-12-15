@@ -449,6 +449,20 @@ internal object AcquisitionRecoverySimulation {
             val selected=checkNotNull(db.exactSource(active))
             db.failure(active,"old worker",selected.copy(historyEpoch=selected.historyEpoch+1))
             check(db.exactSource(active)?.error==null)
+            val feed="https://example.org/catalogue"
+            db.add(feed,"Catalogue","BOOKS")
+            val site=checkNotNull(db.exactSource(feed))
+            val cards=listOf(IndexedItem("$feed/1","One",null,feed,"BOOKS","post",1L,false))
+            val step=SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,feed,null)
+            check(db.commitListingPage(site,cards,step,false,blocked=true){true})
+            val stopped=checkNotNull(db.exactSource(feed))
+            check(!stopped.historyComplete&&stopped.cursor==null&&stopped.discovered==1&&
+                stopped.error==SourceIndexParser.UNVERIFIED_CONTINUATION&&!db.visitedListing(feed,feed))
+            val next="$feed?after=second"
+            check(db.commitListingPage(stopped,cards,step.copy(next=next),false){true})
+            val recovered=checkNotNull(db.exactSource(feed))
+            check(recovered.cursor==next&&recovered.error==null&&recovered.discovered==1&&db.visitedListing(feed,feed))
+            SiteControls.recurring(context,feed,false,false)
             val sql=db.writableDatabase
             sql.beginTransaction()
             try{

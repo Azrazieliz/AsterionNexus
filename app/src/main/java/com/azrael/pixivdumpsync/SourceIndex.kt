@@ -18,6 +18,9 @@ import android.util.Log
 import com.azrael.galleryflow.SiteSession
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.GalleryAccessGate
+import com.azrael.galleryflow.AdaptiveProviderEngine
+import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.GalleryListing
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -1074,8 +1077,9 @@ class SourceIndexDb(context:Context):
     /** Commit catalogue rows and the exact next history cursor together.
      * A stale fetch following a reset or another worker cannot advance it. */
     internal fun commitListingPage(source:IndexedSource,items:List<IndexedItem>,
-        step:AdaptiveHistoryStep?,allowDisabled:Boolean,active:()->Boolean):Boolean{
+        step:AdaptiveHistoryStep?,allowDisabled:Boolean,blocked:Boolean=false,active:()->Boolean):Boolean{
         require(!AdaptiveProviderActions.isRegistration(source.adapter))
+        require(!blocked||step!=null&&step.next==null)
         require(items.all{it.source==source.url&&it.area==source.area})
         if(step!=null){
             require(step.epoch==source.historyEpoch&&SourceIndexParser.safe(step.current)&&
@@ -1108,7 +1112,12 @@ class SourceIndexDb(context:Context):
             }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),source.url))
-            if(step!=null){
+            if(blocked){
+                // Keep useful cards, but do not consume the page, advance
+                // its cursor, or report exhaustion on an unknown control.
+                db.execSQL("UPDATE sources SET error=? WHERE url=?",
+                    arrayOf(SourceIndexParser.UNVERIFIED_CONTINUATION,source.url))
+            }else if(step!=null){
                 db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
                     put("source",source.url);put("page",step.current)
                 })
@@ -1475,6 +1484,25 @@ class SourceIndexDb(context:Context):
 }
 
 internal object SourceIndexParser {
+    const val UNVERIFIED_CONTINUATION="Visible items indexed. Next page unverified; retry this catalogue page."
+    internal fun sameCataloguePage(requested:String,landing:String)=
+        safe(landing)&&GalleryListing.retainable(landing)&&
+            (AdaptiveProviderUrl.sameSelection(requested,landing)||SiteControls.sameRegistration(requested,landing))
+
+    /** Use the same membership and advancing-cursor checks as adaptive
+     * sources. Native video/forum cursors keep their dedicated grammars. */
+    internal fun catalogueContinuation(doc:Document,base:String,current:String):AdaptiveProviderEngine.Continuation{
+        check(sameCataloguePage(current,doc.location())){"Publisher changed the selected catalogue page"}
+        val result=try{
+            AdaptiveProviderEngine.continuation(doc,true,{safe(it)&&sameSite(base,it)&&GalleryListing.retainable(it)})
+        }catch(_:com.azrael.galleryflow.AdapterException){
+            return AdaptiveProviderEngine.Continuation(blocked=true)
+        }
+        val next=result.address?:return result
+        if(!AdaptiveProviderEngine.paginationSibling(base,next))
+            return AdaptiveProviderEngine.Continuation(blocked=true)
+        return result
+    }
     private val junk=Regex("(?i)(?:/login|/signup|/register|/privacy|/terms|/contact|/tag/|/tags/|/category/|/account|/settings|/advert|/report)")
     private val media=Regex("(?i)\\.(?:mp4|m4v|webm|mkv|mov|epub|zip|7z|rar|blend|fbx|obj|glb|gltf|stl|apk|torrent|png|jpg|jpeg|webp|gif|avif|pmx|pmd|vmd|vpd|vrm|moc3|psd|kra|clip|unitypackage|pak|xp3|rpa|rpy|mp3|flac|m4a|wav|ogg|opus|model3\\.json|motion3\\.json|physics3\\.json)(?:[?#]|$)")
     internal fun safe(url:String):Boolean=runCatching{
@@ -2485,11 +2513,13 @@ object SourceIndex {
     /** Follow only validated same-site redirects, re-evaluating the cookie vault for
      * each destination instead of forwarding a manually supplied Cookie off-site.
      */
-    private fun fetchPage(context:Context,source:IndexedSource,address:String):Document {
+    private fun fetchPage(context:Context,source:IndexedSource,address:String,
+                          catalogue:Boolean=false,active:()->Boolean={AppPower.enabled(context)&&!Thread.currentThread().isInterrupted}):Document {
         var browserAttempted=false
         fun renderedCatalog(current:String):Document {
+            check(active()){"Source check interrupted"}
             browserAttempted=true
-            val html=BrowserPageFetch.html(context,current)
+            val html=BrowserPageFetch.html(context,current,null,null,exactAdaptivePage=catalogue)
             if(GalleryAccessGate.isMaskedForbidden(current,200,html))
                 throw com.azrael.galleryflow.HttpStatusException(403,
                     "4KGirl publisher still forbids this browser session")
@@ -2501,12 +2531,14 @@ object SourceIndex {
         try{
             var current=address
             repeat(4){
+                check(active()){"Source check interrupted"}
                 require(SourceIndexParser.safe(current) &&
-                    SourceIndexParser.sameSite(source.url,current)){
+                    SourceIndexParser.sameSite(source.url,current)&&
+                    (!catalogue||SourceIndexParser.sameCataloguePage(address,current))){
                     "Source redirected outside its approved provider domain"
                 }
                 val response=Jsoup.connect(current).timeout(16000)
-                    .maxBodySize(3_000_000)
+                    .maxBodySize(3_000_001)
                     .userAgent(HttpClient.USER_AGENT)
                     .header("Accept","text/html,application/xhtml+xml")
                     .followRedirects(false).ignoreHttpErrors(true)
@@ -2523,7 +2555,9 @@ object SourceIndex {
                     val location=response.header("Location")
                         ?.takeIf{it.isNotBlank()}
                         ?:error("Redirect omitted its destination")
-                    val next=URI(current).resolve(location).toString()
+                    require(!catalogue||'#' !in location){"Provider redirected to an unverified catalogue fragment"}
+                    val next=AdaptiveProviderUrl.resolve(current,location)
+                        ?:error("Invalid provider redirect")
                     require(SourceIndexParser.safe(next) &&
                         SourceIndexParser.sameSite(source.url,next)){
                         "Provider redirected to an untrusted host"
@@ -2534,6 +2568,7 @@ object SourceIndex {
                         "Provider HTTP "+response.statusCode()+
                             "; account or source unavailable"
                     }
+                    check(response.bodyAsBytes().size<=3_000_000){"Provider page exceeds the inspection limit"}
                     val body=response.body()
                     // 4KGirl currently returns HTTP 200 with a 403 Forbidden
                     // HTML shell. Treating it as a valid listing indexed zero
@@ -2578,7 +2613,7 @@ object SourceIndex {
             // Some sites deliver provider-authorized content only in their
             // browser session. Use the existing safe WebView content parser
             // after the user has actually connected that account.
-            if(browserAttempted || (!SiteSession.bound(context,address) &&
+            if(!active()||browserAttempted || (!SiteSession.bound(context,address) &&
                 !BrowserPageFetch.publicEligible(address)))throw error
             return renderedCatalog(address)
         }
@@ -2666,7 +2701,8 @@ object SourceIndex {
             throw e
         }
     }
-    private data class Listing(val records:List<IndexedItem>,val next:String?,val verifiedJson:Boolean=false)
+    private data class Listing(val records:List<IndexedItem>,val next:String?,val verifiedJson:Boolean=false,
+                               val blocked:Boolean=false)
     private fun listing(context:Context,source:IndexedSource,address:String,active:()->Boolean,history:Boolean):Listing{
         val specialist=VerifiedSiteCatalogApi.supports(source)
         if(specialist&&(address==source.url||VerifiedSiteCatalogApi.isContinuation(source,address))){
@@ -2684,7 +2720,10 @@ object SourceIndex {
         if(specialist&&address!=source.url&&VerifiedSiteCatalogApi.looksLikeApi(address))
             error("Recorded provider API cursor is no longer supported")
         check(active()){"Source check interrupted"}
-        var doc=fetchPage(context,source,address)
+        check(address==source.url||AdaptiveProviderEngine.paginationSibling(source.url,address)){
+            "Retained history cursor is outside this catalogue"
+        }
+        var doc=fetchPage(context,source,address,catalogue=true,active=active)
         check(active()){"Source check interrupted"}
         // A JS-only website may reply HTTP 200 with no actual content.
         // Re-read the authorized browser DOM before treating it as empty.
@@ -2692,13 +2731,13 @@ object SourceIndex {
             BrowserPageFetch.publicEligible(address)) &&
             SourceIndexParser.entries(doc,source.url,source.area,
                 System.currentTimeMillis()).isEmpty()){
-            val browser=runCatching{BrowserPageFetch.html(context,address)}
+            val browser=runCatching{BrowserPageFetch.html(context,address,null,null,exactAdaptivePage=true)}
                 .getOrNull()
             if(!browser.isNullOrBlank())doc=Jsoup.parse(browser,address)
         }
         check(active()){"Source check interrupted"}
         val landing=doc.location()
-        require(SourceIndexParser.safe(landing) &&
+        require(SourceIndexParser.sameCataloguePage(address,landing) &&
             SourceIndexParser.sameSite(source.url,landing)){
             "Source redirected outside its approved provider"
         }
@@ -2726,8 +2765,10 @@ object SourceIndex {
             SourceIndexParser.authenticVideoPreviews(
                 doc,source.url,source.area,stamp)+nativeGalleryCards)
             .distinctBy{it.url+"|"+(it.preview?:"")}
-        val next=if(history)SourceIndexParser.next(doc,source.url,address,strict=true)else null
-        return Listing(records,next)
+        if(!history)return Listing(records,null)
+        val cursor=SourceIndexParser.catalogueContinuation(doc,source.url,address)
+        val repeated=cursor.address?.let{next->SourceIndexDb(context).use{it.visitedListing(source.url,next)}}==true
+        return Listing(records,if(repeated)null else cursor.address,blocked=cursor.blocked||repeated)
     }
     private fun scanOne(context:Context,source:IndexedSource,
                         stop:()->Boolean={false},manual:Boolean=false,previewOnly:Boolean=false){
@@ -2765,9 +2806,10 @@ object SourceIndex {
             check(page.records.isNotEmpty()||page.verifiedJson){
                 "No supported catalogue entries; access or provider parser requires review"
             }
-            check(SourceIndexDb(context).use{it.commitListingPage(source,page.records,step,manual||previewOnly,::active)}){
+            check(SourceIndexDb(context).use{it.commitListingPage(source,page.records,step,manual||previewOnly,page.blocked,::active)}){
                 "Source registration or history cursor changed; reopen the source"
             }
+            check(!page.blocked){SourceIndexParser.UNVERIFIED_CONTINUATION}
         }
         // Live head discovery cannot overwrite the historical cursor.
         // Manual history starts at its retained cursor and, once indexed,

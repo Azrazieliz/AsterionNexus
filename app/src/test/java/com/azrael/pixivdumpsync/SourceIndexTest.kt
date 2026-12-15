@@ -345,4 +345,32 @@ class SourceIndexTest {
         assertEquals("https://example.org/catalog?page=3",SourceIndexParser.next(next,base,base,strict=true))
     }
 
+    @Test fun genericCatalogueRetainsPublisherPathSelectionAndOpaqueContinuation(){
+        val base="https://example.org/works?tag=a&tag=b"
+        fun page(body:String)=SourceIndexParser.catalogueContinuation(Jsoup.parse(body,base),base,base)
+        val next=page("""<a href="?tag=a&amp;tag=b&amp;after=A%2BB%3D"><span>Next page</span></a>""")
+        assertEquals("$base&after=A%2BB%3D",next.address)
+        assertFalse(next.blocked)
+        assertTrue(page("""<a rel="next" href="?tag=b&amp;tag=a&amp;after=C">Next</a>""").blocked)
+        assertTrue(page("""<a rel="next" href="/other?tag=a&amp;tag=b&amp;page=2">Next</a>""").blocked)
+        assertTrue(page("""<button data-load-more>More</button>""").blocked)
+        assertTrue(page("""<a class="next" href="?tag=a&amp;tag=b&amp;page=2">2</a>
+            <link rel="next" href="?tag=a&amp;tag=b&amp;page=5">""").blocked)
+        assertFalse(page("""<button data-load-more disabled>More</button>""").blocked)
+        assertThrows(IllegalStateException::class.java){
+            SourceIndexParser.catalogueContinuation(Jsoup.parse("<main/>","https://example.org/"),base,base)
+        }
+    }
+
+    @Test fun genericOrdinalPagerDoesNotTreatAnUnrelatedPostNumberAsAnotherPage(){
+        val base="https://example.org/catalog"
+        val here="$base/paged/2/"
+        val body="""<nav aria-label="Pagination">
+            <a href="/post/482">482</a><a href="/catalog/paged/3/">3</a>
+        </nav>"""
+        val page=SourceIndexParser.catalogueContinuation(Jsoup.parse(body,here),base,here)
+        assertEquals("$base/paged/3/",page.address)
+        assertFalse(page.blocked)
+    }
+
 }

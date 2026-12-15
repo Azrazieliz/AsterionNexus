@@ -1948,6 +1948,30 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("INSERT OR IGNORE INTO catalogue_removals(scope) VALUES(?)",new Object[]{scope});
         db.execSQL("UPDATE catalogue_removals SET removed=removed+? WHERE scope=?",new Object[]{removed,scope});
     }
+    /** A single-file receipt must not retire an unrelated replacement or
+     * transplant a newly indexed folder tree with the same old path. */
+    public void noteFileDeparture(String scope,String path,long fsId)throws java.io.IOException{
+        if(fsId<=0||path==null||!path.startsWith("/")||path.endsWith("/")||
+                scope==null||!scope.equals(connectedScope()))throw new java.io.IOException("Cloud identity changed");
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            State latest=state(db,scope);
+            int gen=latest.active>0?latest.active:latest.building;
+            if(gen>0){
+                String[] args={scope,Integer.toString(gen),path,Long.toString(fsId),path+"/",path+"0"};
+                if(android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT count(*) FROM objects o WHERE o.scope=? AND o.generation=? AND o.path=? AND "+
+                    "o.folder=0 AND o.fs_id=? AND NOT EXISTS (SELECT 1 FROM objects child WHERE "+
+                    "child.scope=o.scope AND child.generation=o.generation AND child.path>=? AND child.path<?)",args)==1)
+                    retireLocation(db,scope,gen,path);
+                invalidateDirectory(db,scope,gen,parentPath(path));
+            }
+            cloud.requireScope(scope);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        notifyCatalogueChanged();
+    }
     /** Keep recursive search accurate after a confirmed owner operation. */
     public void noteDeleted(String expectedScope,String oldPath){
         if(expectedScope==null||!expectedScope.equals(connectedScope()))return;

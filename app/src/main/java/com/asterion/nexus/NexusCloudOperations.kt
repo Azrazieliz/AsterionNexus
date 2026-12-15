@@ -22,7 +22,7 @@ object NexusCloudOperations {
     data class Remote(val account:String,val fsId:Long,val path:String,val bytes:Long,val md5:String){
         init{require(account.matches(Regex("[0-9a-f-]{36}"))&&fsId>0&&bytes>0)}
         fun same(other:Remote)=account==other.account&&fsId==other.fsId&&bytes==other.bytes&&
-            (md5.isEmpty()||other.md5.isEmpty()||md5==other.md5)
+            (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
     data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false)
@@ -42,11 +42,14 @@ object NexusCloudOperations {
         client.requireScope(account)
         val data=client.fileDetails(path(location))
         revision?.requireDetails(data)
-        require(data.optString("path")==location&&data.optInt("isdir",0)==0){"Not the selected remote file"}
-        val md5=data.optString("md5").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
-        val remote=Remote(account,data.optLong("fs_id",-1),location,data.optLong("size",-1),md5)
+        val remote=observed(account,location,data)
         client.requireScope(account)
         return remote
+    }
+    private fun observed(account:String,location:String,data:JSONObject):Remote{
+        require(data.optString("path")==location&&data.optInt("isdir",-1)==0){"Not the selected remote file"}
+        val md5=data.optString("md5").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
+        return Remote(account,NexusOrganizationListing.objectId(data),location,data.optLong("size",-1),md5)
     }
     fun inspect(context:Context,account:String,location:String):Remote =
         inspect(FgTeraboxClient.forScope(context,account),account,location)
@@ -109,11 +112,21 @@ object NexusCloudOperations {
         persist(context,move.copy(state=value,updated=System.currentTimeMillis(),error=error))
     private fun note(context:Context,client:FgTeraboxClient,move:Move,from:String,to:String){
         val remote=move.original
+        // A large source folder may have taken many pages to check. Reopen
+        // the destination before rewriting any local receipt or projection.
+        client.requireScope(remote.account)
+        val fresh=client.fileDetails(to)
+        val current=observed(remote.account,to,fresh)
+        check(remote.same(current)){"Destination changed during reconciliation"}
+        client.requireScope(remote.account)
         NexusRegistry(context).noteRemoteMove(remote.account,remote.fsId,from,to,remote.bytes,remote.md5)
         NduSettings.uploadAccount(context,remote.account)?.let{account->
             NduCloudQueue(context).use{it.relocateVerified(account.scope,remote.fsId,from,to,remote.bytes)}
         }
-        FgTeraboxSearchIndex(context,client,remote.account,null).use{it.noteMoved(remote.account,from,to)}
+        FgTeraboxSearchIndex(context,client,remote.account,null).use{index->
+            index.noteFileDeparture(remote.account,from,remote.fsId)
+            index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,fresh.optLong("server_mtime",-1),null)
+        }
         move.artwork?.let{a->
             val source=a.sourceUri
             val destination=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(remote.account,move.target,remote.bytes).toString()
@@ -192,8 +205,14 @@ object NexusCloudOperations {
             }
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
-            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5)
+            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5){
+                !Thread.currentThread().isInterrupted&&canProceed()
+            }
             return reconcileInternal(context,entry,false)
+        }catch(e:FgTeraboxClient.MoveNotStarted){
+            val cancelled=state(context,entry,"CANCELLED","Automation interrupted before the remote request")
+            registry.job(job,"CANCELLED",0,cancelled.error)
+            return cancelled
         }catch(e:Exception){
             registry.job(job,"FAILED",0,e.javaClass.simpleName)
             return state(context,entry,"UNKNOWN",e.javaClass.simpleName)
@@ -207,24 +226,17 @@ object NexusCloudOperations {
         if(actual==null||!move.original.same(actual)||(move.original.md5.isNotEmpty()&&move.original.md5!=actual.md5))
             return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Destination identity not confirmed")
         val duplicate=runCatching{inspect(client,move.original.account,former)}.getOrNull()
-        if(duplicate!=null&&move.original.same(duplicate))
+        if(duplicate!=null&&move.original.fsId==duplicate.fsId)
             return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Identity reported at both paths")
         // Prove the old path is absent, or occupied by a different identity.
         // An exception from fileDetails alone may be an outage, not absence.
         if(duplicate==null){
             try{
-                val parent=former.substringBeforeLast('/').ifEmpty{"/"}
-                var complete=false
-                for(page in 1..100){
-                    val rows=client.listPage(parent,page)
-                    for(i in 0 until rows.length()){
-                        val row=rows.optJSONObject(i)?:continue
-                        if(row.optString("path")==former&&row.optLong("fs_id",-1)==move.original.fsId)
-                            return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Old path still lists moved identity")
+                NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{false}){_,row->
+                    check(row.id!=move.original.fsId||(!row.folder&&row.path==wanted)){
+                        "Moved identity still present elsewhere in the source folder"
                     }
-                    if(rows.length()<FgTeraboxClient.pageSize()){complete=true;break}
                 }
-                if(!complete)return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Old folder listing incomplete")
             }catch(e:Exception){return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Old folder unavailable")}
         }
         try{note(context,client,move,former,wanted)}
@@ -261,26 +273,14 @@ object NexusCloudOperations {
         val client=FgTeraboxClient.forScope(context,selected.account)
         try{
             client.requireScope(selected.account)
-            var complete=false
-            var pathReused=false
-            for(page in 1..100){
-                val rows=client.listPage(parent(selected.path),page)
-                for(i in 0 until rows.length()){
-                    val row=rows.optJSONObject(i)?:continue
-                    if(row.optString("path")==selected.path){
-                        if(row.optLong("fs_id",-1)==selected.fsId)
-                            return state(context,entry,"UNKNOWN","Selected original is still listed")
-                        pathReused=true
-                    }
-                }
-                if(rows.length()<FgTeraboxClient.pageSize()){complete=true;break}
+            NexusOrganizationListing.walk(context,client,selected.account,parent(selected.path),{false}){_,row->
+                check(row.id!=selected.fsId){"Original is still listed under this folder"}
             }
             client.requireScope(selected.account)
-            if(!complete)return state(context,entry,"UNKNOWN","Cloud folder listing incomplete")
             if(!entry.deleteAccepted)return state(context,entry,"ABSENT_UNCONFIRMED","Original absent; provider deletion was not acknowledged")
-            // Index invalidation is limited to the exact account and a
-            // confirmed empty path. Preserve independent originals and ratings.
-            if(!pathReused)FgTeraboxSearchIndex(context,client,selected.account,null).use{it.noteDeleted(selected.account,selected.path)}
+            FgTeraboxSearchIndex(context,client,selected.account,null).use{
+                it.noteFileDeparture(selected.account,selected.path,selected.fsId)
+            }
             return state(context,entry,"DELETED")
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
     }

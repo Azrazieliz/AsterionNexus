@@ -798,9 +798,9 @@ internal class AdaptiveProviderEngine(
         private val ARCHIVE = Regex("""(?i)\.(?:zip|rar|7z)$""")
         private val VIDEO = Regex("""(?i)\.(?:mp4|webm|mov|m4v)$""")
         private val LOW_QUALITY = Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nails?)?|preview|poster|teaser|trailer|preroll|avatar|logo|banner|placeholder|ads?)(?=[/_.-]|$)""")
-        private val PAGE_PATH = Regex("""/(?:(?:page|p)/)\d+$""", RegexOption.IGNORE_CASE)
+        private val PAGE_PATH = Regex("""/(?:(?:page|paged|p)/)\d+$""", RegexOption.IGNORE_CASE)
         private val WORDPRESS_PAGE=Regex("query-[0-9]+-page")
-        private val PAGE_PARAMETERS = setOf("page","paged","p","offset","cursor","start",
+        private val PAGE_PARAMETERS = setOf("page","paged","p","pagenum","page_num","offset","cursor","start",
             "after","before","next","next_cursor","page_cursor","page_token","pagetoken",
             "continuation","continuationtoken","continuation_token","startafter","start_after")
         private val SPACE=Regex("""\s+""")
@@ -816,11 +816,12 @@ internal class AdaptiveProviderEngine(
             // A plain link (including a nested text span) or JS-only load
             // button is common on adaptive sites. Do not equate the absence
             // of rel=next or a .pagination wrapper with complete coverage.
-            val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],"+
+            val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],[data-load-more],"+
                 "[data-has-more],[data-next-cursor],.load-more,.load-more-pages,.load-more-chapters")
             for(control in controls){
                 val marker=control.attr("data-has-more").trim().lowercase()
                 val more=marker=="true"||marker=="1"||control.attr("data-next-cursor").isNotBlank()||
+                    control.hasAttr("data-load-more")&&control.attr("data-load-more").lowercase() !in setOf("false","0")||
                     control.hasClass("load-more")||control.hasClass("load-more-pages")||
                     control.hasClass("load-more-chapters")
                 val rel=control.hasAttr("rel")&&control.attr("rel").split(SPACE).any{it.equals("next",true)}
@@ -871,14 +872,18 @@ internal class AdaptiveProviderEngine(
                     ?.text()?.trim()?.toIntOrNull()
                 val ordinal=pageOrdinal(current)?:selectedOrdinal?:1
                 var later=false
-                val numbered=if(native)"a[href]" else ".pagination a[href],.pager a[href],a.page-numbers[href]"
+                val numbered=if(native)"a[href]" else ".pagination a[href],.pager a[href],a.page-numbers[href],nav[aria-label*=pagination] a[href]"
                 for(control in page.select(numbered)){
+                    if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
+                        control.hasClass("disabled")||control.closest("li.disabled,li[aria-disabled=true]")!=null)continue
                     val raw=control.attr("href")
                     val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
                     val paging=url!=null&&sameProvider(url)&&paginationSibling(current,url)
                     if(native&&!paging&&control.closest(".pagination,.pager,.page-numbers")==null)continue
+                    if(!paging&&url!=null&&pageOrdinal(url)==null&&
+                        selectionPath(URI(current))!=selectionPath(URI(url)))continue
                     val label=control.text().trim().replace(",","").toIntOrNull()
-                    val number=label?:if(native&&paging)pageOrdinal(requireNotNull(url)) else null
+                    val number=label?:if(paging)pageOrdinal(requireNotNull(url)) else null
                     if(number==null)continue
                     if(number<=ordinal)continue
                     later=true
@@ -897,7 +902,7 @@ internal class AdaptiveProviderEngine(
             PAGE_PATH.find(uri.rawPath.orEmpty().trimEnd('/'))?.let{return it.value.substringAfterLast('/').toIntOrNull()}
             return uri.rawQuery.orEmpty().split('&').singleOrNull{
                 val name=it.substringBefore('=').lowercase()
-                name in setOf("page","paged","p")||WORDPRESS_PAGE.matches(name)
+                name in setOf("page","paged","p","pagenum","page_num")||WORDPRESS_PAGE.matches(name)
             }?.substringAfter('=',"")?.toIntOrNull()
         }
 
