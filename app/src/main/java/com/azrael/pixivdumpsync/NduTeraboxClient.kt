@@ -228,19 +228,18 @@ class NduTeraboxClient(private val ndus: String,
             ok(response,"File metadata")
             response
         }?:return null
-        val remoteSize=item.optLong("size",-1L)
-        val fsId=item.optLong("fs_id",0L)
+        val observed=NduRemoteProof.exactFile(item)
         val remoteMd5=item.optString("md5").trim()
-        if(remoteSize!=size||fsId<=0L||item.optInt("isdir",-1)!=0)
+        if(observed.size!=size)
             throw java.io.IOException("Existing cloud path is not the selected original")
         if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
             throw java.io.IOException("TeraBox remote hash does not match the local file")
         if(!NduRemoteProof.matches(path,size,localMd5,path,
-            remoteSize,fsId,remoteMd5,requireRemoteHash))
+            observed.size,observed.fsId,remoteMd5,requireRemoteHash))
             throw java.io.IOException("Existing cloud path lacks the required hash proof")
         NduBoundUpload.active(cancelled)
-        return NduRemoteReceipt(path,size,fsId,
-            remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
+        return NduRemoteReceipt(path,size,observed.fsId,
+            remoteMd5.ifBlank{null},System.currentTimeMillis(),observed.modified,
             if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
     }
     /** Recheck historical completed records before crediting them as verified. */
@@ -527,19 +526,12 @@ class NduTeraboxClient(private val ndus: String,
         val response=request("/api/filemetas","GET",
             mapOf("target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
         ok(response,"TeraBox original read-after-write")
-        val files=response.optJSONArray("info")?:return null
-        for(i in 0 until files.length()){
-            val item=files.optJSONObject(i)?:continue
-            val bytes=item.optLong("size",-1L)
-            val fsId=item.optLong("fs_id",0L)
-            if(item.optString("path")!=path || bytes<=0L || fsId<=0L)
-                continue
-            return NduRemoteReceipt(path,bytes,fsId,
-                item.optString("md5").trim().takeIf{it.isNotBlank()},
-                System.currentTimeMillis(),item.optLong("server_mtime",0),
-                if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
-        }
-        return null
+        val item=NduRemoteProof.exactPathRow(response,path)?:return null
+        val observed=NduRemoteProof.exactFile(item)
+        return NduRemoteReceipt(path,observed.size,observed.fsId,
+            item.optString("md5").trim().takeIf{it.isNotBlank()},
+            System.currentTimeMillis(),observed.modified,
+            if(item.has("thumbs"))com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
     }
 
     private fun uploadChunk(host:String, path:String, uploadId:String, part:Int,

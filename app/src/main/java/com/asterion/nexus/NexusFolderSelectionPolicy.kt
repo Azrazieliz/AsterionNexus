@@ -4,8 +4,8 @@ package com.asterion.nexus
  * A partial page or failed refresh cannot prove that a selected entry is absent. */
 internal object NexusFolderSelectionPolicy {
     fun retain(selected:List<String>,loaded:Collection<String>,complete:Boolean):List<String>{
-        if(!complete)return selected
-        val available=loaded.toHashSet()
+        if(!complete||selected.isEmpty())return selected
+        val available=if(loaded is Set<*>)loaded else loaded.toHashSet()
         return selected.filter{it in available}
     }
     /** Saved-state Bundle space is shared with the rest of the Activity.

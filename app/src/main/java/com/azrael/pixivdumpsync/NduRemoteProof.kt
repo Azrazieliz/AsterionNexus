@@ -50,6 +50,26 @@ object NduRemoteProof {
         return row
     }
 
+    internal data class FileMetadata(val size:Long,val fsId:Long,val modified:Long)
+
+    /** Android's JSONObject.optLong may round string-valued numbers via
+     * Double. Distinct remote objects above 2^53 must never share a receipt. */
+    internal fun exactFile(row:org.json.JSONObject):FileMetadata {
+        fun number(key:String):Long?=when(val value=row.opt(key)){
+            is Int -> value.toLong()
+            is Long -> value
+            is String -> value.toLongOrNull()
+            else -> null
+        }
+        val size=number("size")
+        val id=number("fs_id")
+        val modified=if(row.isNull("server_mtime"))0L else number("server_mtime")
+        if(number("isdir")!=0L||size==null||size<=0L||id==null||id<=0L||
+            modified==null||modified<0L||modified>Long.MAX_VALUE/1000L)
+            throw java.io.IOException("Cloud path does not contain a verified file revision")
+        return FileMetadata(size,id,modified)
+    }
+
     fun matches(
         expectedPath:String,expectedSize:Long,localMd5:String,
         remotePath:String,remoteSize:Long,remoteFsId:Long,

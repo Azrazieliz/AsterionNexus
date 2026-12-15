@@ -331,7 +331,7 @@ object CatalogDiscovery {
     }
     private fun mergeBookHits(hits:List<CatalogHit>,query:String):List<CatalogHit> = hits
         .filter{it.kind==CatalogKind.EPUB&&SearchExactness.matches(query,it.title+" "+it.details)}
-        .distinctBy{SearchRanking.canonicalKey(it.url)}
+        .distinctBy{SearchRanking.discoveryKey(it.url)}
         .sortedWith(compareByDescending<CatalogHit>{relevance(query,it.title+" "+it.details)}.thenBy{it.source})
 
     private fun numericCursor(cursor:String):Int = cursor.toInt().also{require(it>=1)}

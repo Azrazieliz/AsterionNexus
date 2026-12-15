@@ -438,7 +438,7 @@ object KeywordSources {
             }
             hits+=RankedHit(title,url,label,snippet,thumbnail=poster,videoEvidence=video!=null)
         }
-        return hits.distinctBy{SearchRanking.canonicalKey(it.url)}
+        return hits.distinctBy{SearchRanking.discoveryKey(it.url)}
     }
     /** Bing can answer HTTP 200 with a JS shell instead of organic links.
      * Its public first-party RSS response supplies real publisher links
@@ -458,7 +458,7 @@ object KeywordSources {
             val url=organicPublisherDestination(link,"Bing Web")?:continue
             val description=item.selectFirst("description")?.text().orEmpty()
                 .take(400)
-            found.putIfAbsent(SearchRanking.canonicalKey(url),
+            found.putIfAbsent(SearchRanking.discoveryKey(url),
                 RankedHit(title,url,"Bing Web",description))
         }
         return found.values.toList()
@@ -507,14 +507,7 @@ object KeywordSources {
         return organicLinks(doc,base,rss)
     }
 
-    internal fun publicPageKey(url:String):String{
-        val query=runCatching{URI(url).rawQuery}.getOrNull()
-        if(query!=null){
-            val names=query.split('&').map{it.substringBefore('=')}
-            if(names.size!=names.distinct().size)return url // repeated selection keys are ordered
-        }
-        return SearchRanking.canonicalKey(url)
-    }
+    internal fun publicPageKey(url:String):String=SearchRanking.discoveryKey(url)
 
     private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
@@ -755,7 +748,7 @@ object KeywordSources {
             val verifiedIndex=SearchRanking.deduplicateIndex(keyword,candidates)
             val publicArticles=SearchRanking.deduplicateDiscovery(keyword,candidates)
             SearchOutcome((publicArticles+verifiedIndex)
-                .distinctBy{SearchRanking.canonicalKey(it.url)},1,emptyList())
+                .distinctBy{SearchRanking.discoveryKey(it.url)},1,emptyList())
         }catch(t:Exception) {
             SearchOutcome(emptyList(),1,listOf(
                 "Custom site: ${t.message?:t.javaClass.simpleName}"),0)

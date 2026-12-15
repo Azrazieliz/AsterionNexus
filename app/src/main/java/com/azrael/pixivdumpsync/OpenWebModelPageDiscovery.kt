@@ -90,7 +90,7 @@ internal object OpenWebModelPageDiscovery {
             val direct=directOriginal(absolute)?:continue
             val parsed=uri(direct)?:continue
             val ext=fileExtension(direct)?:continue
-            out.putIfAbsent(SearchRanking.canonicalKey(direct),
+            out.putIfAbsent(SearchRanking.discoveryKey(direct),
                 OpenWebModelSearch.Candidate(title.take(180),
                     direct,ext.uppercase(Locale.ROOT),
                     parsed.host.orEmpty(),poster,page))

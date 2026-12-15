@@ -20,7 +20,7 @@ data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fin
     val label:String=id){
     companion object{
         fun observed(id:String,paged:Boolean,urls:List<String>,label:String=id):SearchRoutePage{
-            val keys=urls.map(SearchRanking::canonicalKey).distinct().sorted()
+            val keys=urls.map(SearchRanking::discoveryKey).distinct().sorted()
             val hash=java.security.MessageDigest.getInstance("SHA-256")
                 .digest(keys.joinToString("\n").toByteArray(Charsets.UTF_8))
                 .joinToString(""){ "%02x".format(it) }
@@ -100,6 +100,22 @@ object SearchRanking {
             (if(filtered.isNotBlank())"?$filtered" else "")+
             (uri.rawFragment?.takeIf{it.isNotBlank()}?.let{"#$it"}.orEmpty())
     }catch(_:Exception){raw.trim()} }
+    /** Display merging and page fingerprints must not collapse ordered
+     * selections such as ?part=a&part=b and ?part=b&part=a. Preserve the
+     * existing canonical key used by durable queue/claim identifiers. */
+    internal fun discoveryKey(raw:String):String{
+        val query=runCatching{URI(raw.trim()).rawQuery}.getOrNull()
+        if(query!=null){
+            val seen=hashSetOf<String>()
+            for(pair in query.split('&')){
+                val name=runCatching{URLDecoder.decode(pair.substringBefore('='),"UTF-8")}.getOrNull()
+                    ?:return raw.trim()
+                if(!seen.add(name))return raw.trim()
+            }
+        }
+        return canonicalKey(raw)
+    }
+
     /** Search results are video pages, not browser searches, profiles or categories. */
     fun isVideoUrl(url:String):Boolean {
         // Old indexed links, external search engines and generic /video/
@@ -185,7 +201,7 @@ object SearchRanking {
             val score=relevance(query,hit.title,hit.description)
             if(score<=0)continue
             val normalized=hit.copy(score=score)
-            val key=canonicalKey(hit.url)
+            val key=discoveryKey(hit.url)
             val previous=unique[key]
             // Retain a real poster supplied by another index for this exact
             // same result URL; ranking alone must not discard its metadata.
@@ -196,7 +212,7 @@ object SearchRanking {
     }
     internal fun mergeDiscoveryHit(previous:RankedHit?,candidate:RankedHit):RankedHit {
         if(previous==null)return candidate
-        require(canonicalKey(previous.url)==canonicalKey(candidate.url))
+        require(discoveryKey(previous.url)==discoveryKey(candidate.url))
         val winner=if(previous.score>=candidate.score)previous else candidate
         val other=if(winner===previous)candidate else previous
         val poster=winner.thumbnail?.takeIf{validUrl(it)}
@@ -226,7 +242,7 @@ object SearchRanking {
             val score=relevance(query,hit.title,hit.description)
             if(score==0)continue
             val normalized=hit.copy(score=score)
-            val key=canonicalKey(hit.url)
+            val key=discoveryKey(hit.url)
             if(stored[key]?.score?.let{it>=score}==true)continue
             stored[key]=normalized
         }
@@ -249,7 +265,7 @@ object SearchRanking {
             if(!validUrl(hit.url)||!isVideoUrl(hit.url))continue
             val normalized=hit.copy(score=relevance(query,hit.title,hit.description))
             if(normalized.score==0)continue
-            val key=canonicalKey(hit.url)
+            val key=discoveryKey(hit.url)
             val previous=unique[key]
             if(previous==null || normalized.score>previous.score)unique[key]=normalized
         }

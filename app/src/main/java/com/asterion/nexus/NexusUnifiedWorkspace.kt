@@ -669,9 +669,9 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         }
         if(responded==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded on page "+(page+1))
         val previous=hits.size
-        val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.canonicalKey(it.web.orEmpty())}
+        val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.discoveryKey(it.web.orEmpty())}
         for(result in incoming){
-            val key=com.azrael.pixivdumpsync.SearchRanking.canonicalKey(result.web.orEmpty())
+            val key=com.azrael.pixivdumpsync.SearchRanking.discoveryKey(result.web.orEmpty())
             val prior=indexed[key]
             indexed[key]=prior?.copy(
                 preview=prior.preview?:result.preview,

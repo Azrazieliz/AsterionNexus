@@ -139,7 +139,7 @@ internal object NexusPublicSearchJournal {
             previous.getInt("mode")==next.getInt("mode")&&previous.getInt("page")==next.getInt("page"))
         val items=linkedMapOf<String,JSONObject>()
         for(row in array(previous,"items")+array(next,"items")){
-            val key=SearchRanking.canonicalKey(row.getString("url"))
+            val key=SearchRanking.discoveryKey(row.getString("url"))
             val prior=items[key]
             if(prior==null)items[key]=JSONObject(row.toString())
             else{

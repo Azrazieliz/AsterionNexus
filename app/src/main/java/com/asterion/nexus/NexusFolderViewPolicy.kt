@@ -33,6 +33,13 @@ internal object NexusFolderViewPolicy {
         val keys=existing.toHashSet()
         if(incoming.any{!keys.add(it)})throw java.io.IOException("Folder changed during paging; refresh the folder")
     }
+    /** Retrying page N must not stop after successfully refreshing N-1.
+     * Replay the retained prefix in order and include the failed frontier;
+     * a real earlier end still terminates the replacement read. */
+    fun refreshDepth(loaded:Int,failed:Int?):Int{
+        require(loaded>0)
+        return if(failed!=null&&failed>loaded&&failed-loaded==1)failed else loaded
+    }
     /** Provider windows contain unfiltered physical children. A partial
      * window, failed page or order-specific SQLite keyset cannot be retargeted. */
     fun reusableProviderWindow(scopes:List<String>,next:Map<String,Int>,indexed:Set<String>,failed:Boolean):Boolean=

@@ -258,7 +258,7 @@ object AsterionSearchHub {
             videoCandidate(it) && SearchExactness.mediaMatches(term,it.title) &&
                 !IndexedMediaQuality.navigationTitle(it.title)
         }.forEach{hit->
-            val key=SearchRanking.canonicalKey(hit.url)
+            val key=SearchRanking.discoveryKey(hit.url)
             val previous=unique[key]
             unique[key]=if(previous==null)hit else previous.copy(
                 thumbnail=previous.thumbnail.ifBlank{hit.thumbnail},
@@ -516,7 +516,7 @@ object AsterionSearchHub {
             val indexed=filtered.filter{SearchRanking.validUrl(it.thumbnail)}
             val missing=filtered.filterNot{SearchRanking.validUrl(it.thumbnail)}
             val withPreviews=(indexed+missing.take(30))
-                .distinctBy{SearchRanking.canonicalKey(it.url)}
+                .distinctBy{SearchRanking.discoveryKey(it.url)}
             val withoutPreviews=missing.drop(30)
             // Result ownership is explicit. Never mix random thumbnails from
             // unrelated websites into a single apparently continuous gallery.
@@ -653,10 +653,10 @@ object AsterionSearchHub {
                                 }
                                 val previous=stored(a,requestedMode)
                                 val oldKeys=previous.map{
-                                    SearchRanking.canonicalKey(it.url)
+                                    SearchRanking.discoveryKey(it.url)
                                 }.toHashSet()
                                 val fresh=reply.results.filter{
-                                    oldKeys.add(SearchRanking.canonicalKey(it.url))
+                                    oldKeys.add(SearchRanking.discoveryKey(it.url))
                                 }
                                 val combined=(previous+fresh).take(1200)
                                 save(a,requestedMode,requestedTerm,combined)

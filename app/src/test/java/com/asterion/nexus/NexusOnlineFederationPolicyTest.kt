@@ -65,6 +65,17 @@ class NexusOnlineFederationPolicyTest{
         assertTrue(grouped.getValue(4).isEmpty())
     }
 
+    @Test fun orderedSelectionsKeepIndependentResolversAndQueueStates(){
+        val kept=NexusUnifiedEntry("Sequence","","Website",web="https://example.org/album?p=1&p=2",
+            origin="https://example.org/follow",area="ARTWORK",kind="provider_album",queued=true)
+        val live=kept.copy(web="https://example.org/album?p=2&p=1",origin="",queued=false)
+        val rows=NexusOnlineFederationPolicy.merge(listOf(kept),listOf(live))
+        assertEquals(listOf(kept,live),rows)
+        val grouped=NexusOnlineFederationPolicy.union(listOf(kept),mapOf(0 to listOf(live)))
+        assertEquals(kept,grouped.getValue(-1).single())
+        assertEquals(live,grouped.getValue(0).single())
+    }
+
     @Test fun repeatAuthorityNeverAcceptsLocatorsOrTransientCredentials(){
         assertTrue(AsterionSearchHub.watchable("雨 Tokyo"))
         for(bad in listOf("x"," a","a ","a".repeat(181),"a\nb","Read https://example.com/a",

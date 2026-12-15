@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusFolderViewPolicyTest {
+    @Test fun retryRefreshesThroughTheFailedNextPageButDoesNotJumpAnUnobservedGap(){
+        assertEquals(4,NexusFolderViewPolicy.refreshDepth(3,4))
+        assertEquals(3,NexusFolderViewPolicy.refreshDepth(3,null))
+        assertEquals(3,NexusFolderViewPolicy.refreshDepth(3,1))
+        assertEquals(3,NexusFolderViewPolicy.refreshDepth(3,7))
+    }
     data class Row(val name:String,val size:Long,val modified:Long,val folder:Boolean=false)
     private fun order(rows:List<Row>,order:String,complete:Boolean)=
         NexusFolderViewPolicy.ordered(rows,order,complete,{it.name},{it.modified},{it.size},{it.name},{it.folder})

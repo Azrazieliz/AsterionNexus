@@ -124,9 +124,9 @@ internal object NexusOnlineFederationPolicy{
     }
 
     fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{
-        val byKey=old.associateByTo(linkedMapOf()){SearchRanking.canonicalKey(requireNotNull(it.web))}
+        val byKey=old.associateByTo(linkedMapOf()){SearchRanking.discoveryKey(requireNotNull(it.web))}
         for(row in incoming){
-            val key=SearchRanking.canonicalKey(requireNotNull(row.web));val prior=byKey[key]
+            val key=SearchRanking.discoveryKey(requireNotNull(row.web));val prior=byKey[key]
             byKey[key]=prior?.copy(preview=prior.preview?:row.preview,
                 creators=(prior.creators+row.creators).distinct(),sources=(prior.sources+row.sources).distinct())?:row
         }
@@ -146,7 +146,7 @@ internal object NexusOnlineFederationPolicy{
                 val url=entry.web?:continue
                 if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||
                     com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entry.origin))continue
-                val key=SearchRanking.canonicalKey(url)
+                val key=SearchRanking.discoveryKey(url)
                 val existing=rows[key]
                 if(existing==null){rows[key]=entry;owners[key]=mode}
                 else rows[key]=existing.copy(preview=existing.preview?:entry.preview,

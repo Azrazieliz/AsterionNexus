@@ -204,7 +204,7 @@ private class CloudDirectory(val physicalKey:String) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @Composable
 internal fun NexusCloudMediaPane(
     category: String,
@@ -391,7 +391,7 @@ internal fun NexusCloudMediaPane(
                             }
                             val savedCursor=directory.indexed[id]
                             if(savedCursor!=null&&refresh){
-                                val loaded=directory.loadedPageCount(id)
+                                val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val (finished,retained)=runInterruptible(listingDispatcher){
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
                                         val done=index.refreshRetainedDirectory(path,24)
@@ -422,7 +422,7 @@ internal fun NexusCloudMediaPane(
                             // window must not erase its later pages on success
                             // of page one or on a partial failure.
                             if(refresh&&page==1&&directory.hasPage(id,1)){
-                                val loaded=directory.loadedPageCount(id)
+                                val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val replacement=runInterruptible(listingDispatcher){
                                     val pages=mutableListOf<JSONArray>()
                                     val paths=hashSetOf<String>()
@@ -541,6 +541,7 @@ internal fun NexusCloudMediaPane(
         if(!directory.busy) paging=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             if(refresh){
                 sampleEpoch++
+                lastAutoPageFrom=emptyMap()
                 recentDirectories.entries.removeAll{it.value!==directory&&it.value.physicalKey==physicalKey}
             }
             loadPages(refresh=refresh)
@@ -566,8 +567,11 @@ internal fun NexusCloudMediaPane(
     var selectedKeys by selectionState
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
-    val loadedVersions=remember(directory.folders,directory.files){
-        NexusFolderSelectionPolicy.index(directory.folders,directory.files){it.version}
+    // The directory's two mutable SnapshotStateLists keep their identity on
+    // every page. Remembering them as keys froze the empty first composition.
+    // Use the immutable visible slices, including their active filters.
+    val loadedVersions=remember(folders,rows){
+        NexusFolderSelectionPolicy.index(folders,rows){it.version}
     }
     val selectedLookup=remember(selectedKeys){selectedKeys.toHashSet()}
     val selectedItems=remember(selectedKeys,loadedVersions){selectedKeys.mapNotNull{loadedVersions[it]}}
@@ -579,7 +583,14 @@ internal fun NexusCloudMediaPane(
         }
     }
     LaunchedEffect(loadedVersions,allPagesLoaded,selectionState.restoring){
-        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,loadedVersions.keys,allPagesLoaded)
+        val before=selectedKeys
+        val retained=NexusFolderSelectionPolicy.retain(before,loadedVersions.keys,allPagesLoaded)
+        if(retained.size!=before.size){
+            selectedKeys=retained
+            android.widget.Toast.makeText(context,
+                "Selection updated: "+(before.size-retained.size)+" changed or unavailable. "+retained.size+" still selected.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
     }
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
@@ -627,14 +638,18 @@ internal fun NexusCloudMediaPane(
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
             if(selected.isNotEmpty() && (path=="/" || failed)){
                 val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}
-                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                    horizontalArrangement=Arrangement.SpaceBetween){
                     Text(when{
                         failed&&folderHasContent->"Saved files · folder incomplete"
                         failed->"Folder read failed"
                         selected.size==1->selected.single().label
                         else->"All connected accounts"
-                    },Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,
+                    },Modifier.align(Alignment.CenterVertically).widthIn(max=195.dp),maxLines=2,overflow=TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.labelMedium,color=NexusVisual.muted)
+                    if(failed&&folderHasContent)TextButton(enabled=!busy,onClick={requestMore(refresh=true)}){
+                        Text(if(busy)"Retrying…" else "Retry")
+                    }
                     BrowseReconnectAction(affected.ifEmpty{selected}){previous,verified->
                         if(previous==verified.scope&&selected.size==1)requestMore(refresh=true)
                         else onAccount(verified.scope)
@@ -883,16 +898,26 @@ internal fun NexusCloudMediaPane(
                         NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
                         DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
                             DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedItems.size+" loaded")},enabled=false,onClick={})
-                            DropdownMenuItem(text={Text("Select all loaded items")},onClick={selectionMenu=false;selectedKeys=buildList{
+                            val missing=selectedItems.size!=selectedKeys.size
+                            if(missing&&(failed||hasMore))DropdownMenuItem(
+                                text={Text(if(failed)"Retry incomplete folder" else "Load more selected items")},
+                                enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=failed)})
+                            DropdownMenuItem(text={Text(if(missing)"Replace with loaded items" else "Select all loaded items")},
+                                enabled=loadedVersions.isNotEmpty(),onClick={selectionMenu=false;selectedKeys=buildList{
                                 folders.forEach{add(it.version)};rows.forEach{add(it.version)}
                             }.distinct()})
-                            if(selectedItems.size==selectedKeys.size&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
+                            if(!missing&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
                                 DropdownMenuItem(text={Text("Organize selected items")},onClick={
                                     selectionMenu=false
+                                    // The refresh callback also runs on a cancelled,
+                                    // failed or partial operation. Only a complete
+                                    // fresh listing can retire unavailable versions.
                                     NexusCloudTreeActions.show(activity,selectedItems.map{
                                         NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
-                                    }){selectedKeys=emptyList();requestMore(refresh=true)}
+                                    }){requestMore(refresh=true)}
                                 })
+                            else if(!missing)DropdownMenuItem(text={Text("Refresh to check missing TeraBox file IDs")},
+                                enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=true)})
                             if(selectedKeys.size==1&&selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
                             if(selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
                                 DropdownMenuItem(text={Text("Assemble")},onClick={

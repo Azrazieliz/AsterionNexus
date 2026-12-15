@@ -65,7 +65,7 @@ internal object OpenWebModelSearch {
             val name=anchor.text().trim().take(180)
                 .ifBlank{uri.path.substringAfterLast('/').take(120)}
             if(name.isBlank() || IndexedMediaQuality.navigationTitle(name))continue
-            discovered.putIfAbsent(SearchRanking.canonicalKey(url),
+            discovered.putIfAbsent(SearchRanking.discoveryKey(url),
                 Candidate(name,url,ext.uppercase(Locale.ROOT),host))
             if(discovered.size>=90)break
         }
@@ -99,7 +99,7 @@ internal object OpenWebModelSearch {
             val photo=entry.optString("thumbnailUrl").takeIf{
                 SearchRanking.validUrl(it)}
             val provider=entry.optString("provider").take(45).ifBlank{"federated"}
-            out.putIfAbsent(SearchRanking.canonicalKey(url),
+            out.putIfAbsent(SearchRanking.discoveryKey(url),
                 Candidate(title,url,"GLB","3d.shep.bot / "+provider,
                     photo,page,keywords))
             if(out.size>=90)break
@@ -139,7 +139,7 @@ internal object OpenWebModelSearch {
             val url=file.optString("url")
             val poster=item.optJSONObject("media")?.optString("thumbnail")
                 ?.takeIf{SearchRanking.validUrl(it)}
-            out.putIfAbsent(SearchRanking.canonicalKey(url),
+            out.putIfAbsent(SearchRanking.discoveryKey(url),
                 Candidate(name,url,"GLB","grab3d.com",
                     poster,"https://grab3d.com/models/"+slug,keywords))
         }
@@ -262,7 +262,7 @@ internal object OpenWebModelSearch {
             for(task in pending.keys.toList())if(task.isDone&&!task.isCancelled)accept(task)
             if(pending.isNotEmpty())failures.add("${pending.size} model detail pages did not finish")
         }finally{pool.shutdownNow()}
-        return IndexPage((direct+recovered).distinctBy{SearchRanking.canonicalKey(it.url)},
+        return IndexPage((direct+recovered).distinctBy{SearchRanking.discoveryKey(it.url)},
             observed,paged,failures.distinct())
     }
 
@@ -309,7 +309,7 @@ internal object OpenWebModelSearch {
                         it.copy(sources=(it.sources+label).distinct())
                     }
                     for(hit in matching){
-                        val key=SearchRanking.canonicalKey(hit.url)
+                        val key=SearchRanking.discoveryKey(hit.url)
                         val prior=gathered[key]
                         gathered[key]=prior?.copy(
                             thumbnail=prior.thumbnail?:hit.thumbnail,

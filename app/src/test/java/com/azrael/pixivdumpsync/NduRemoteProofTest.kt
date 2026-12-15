@@ -65,4 +65,18 @@ class NduRemoteProofTest {
             response(org.json.JSONArray().put(org.json.JSONObject().put("path",path).put("errno",1))))
         for(value in bad)org.junit.Assert.assertTrue(runCatching{NduRemoteProof.exactPathRow(value,path)}.isFailure)
     }
+    @Test fun examinesExactLargeQuotedProviderIdsAndDoesNotCreditFoldersOrMalformedNumbers(){
+        fun row(value:Any)=org.json.JSONObject().put("isdir","0")
+            .put("fs_id",value).put("size","4096").put("server_mtime","1760000000")
+        val first=NduRemoteProof.exactFile(row("9007199254740992"))
+        val next=NduRemoteProof.exactFile(row("9007199254740993"))
+        assertEquals(9007199254740992L,first.fsId)
+        assertEquals(9007199254740993L,next.fsId)
+        assertEquals(9007199254740993L,NduRemoteProof.exactFile(row(9007199254740993L)).fsId)
+        assertEquals(1760000000L,next.modified)
+        assertEquals(0L,NduRemoteProof.exactFile(row("42").apply{remove("server_mtime")}).modified)
+        for(value in listOf(row("1e3"),row("9223372036854775808"),row("42").put("isdir",1),
+            row("42").put("size",0),row("42").put("server_mtime","malformed")))
+            assertTrue(runCatching{NduRemoteProof.exactFile(value)}.isFailure)
+    }
 }
