@@ -40,8 +40,20 @@ internal object NexusVoicePhrases {
         require(notes.isEmpty()||phones.size==notes.size)
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
+    /** The historical acoustic key intentionally excludes the permitted WAV
+     * size and private listening choice. Neither can be silently inherited
+     * from a previous approval when reopening the same emitted sound. */
+    internal fun checkPublication(record:JSONObject,length:Long,maximumWave:Long,reference:String?){
+        require(length in 1..maximumWave){"The saved take exceeds this WAV limit. Keep the saved take or explicitly increase the limit."}
+        val saved=if(record.has("listeningReference"))record.getString("listeningReference")else null
+        require(saved==reference){
+            if(saved==null)"This take was saved without listener text. Turn off transcription to reopen it, or use a new seed in the general workspace."
+            else "This take already has private listener text. Restore its original settings to reopen it, or use a new seed in the general workspace."
+        }
+    }
+
     fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,script:String,seed:String,gapMs:Int,character:JSONObject?,listening:Boolean,
-                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,progress:(String)->Unit)=store.learningLease(c,pin.profile){
+                signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
         require(script.length<=131072&&p.utf8(script).size<=131072){"The unchanged voiced script exceeds this workspace’s private text allowance."}
@@ -67,17 +79,18 @@ internal object NexusVoicePhrases {
         route?.mark(identity)
         if(!project.isNullOrBlank())identity.put("productionProject",project)
         val key=p.digest(identity)
-        val dir=File(c.noBackupFilesDir,"nexus-voice-phrases/$key")
-        require(dir.isDirectory||dir.mkdirs())
+        val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/$key")
+        require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"phrases.wav")
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-        if(NexusAudioPublication.recover(c,pin,dir,wave,key,project,signal){
-                route?.check(c)
+        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,key,project,signal,{route?.check(c)}){record,length->
+                checkPublication(record,length,maximumWave,reference)
             }){
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
             progress("Recovered the exact retained Voice performance")
-            return@learningLease
+            return@learningLease NexusAudioPublication.saved(c,pin,dir,key,project)
         }
+        require(!reopenOnly){"No completed take for these settings. Recheck the Voice inventory to render."}
         NexusAudioPublication.beforeWriting(wave)
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject{
@@ -237,6 +250,7 @@ internal object NexusVoicePhrases {
             // windows are disposable. A stopped run reopens the same prefix.
             for(i in lines.indices)AtomicFile(File(dir,"$i.json")).delete()
             // Keep the compact signed exact-publication address for recovery.
+            NexusAudioPublication.saved(c,pin,dir,key,project)
         }
     }
 }
@@ -260,23 +274,46 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var characters by remember{mutableStateOf(emptyList<JSONObject>())}
     var chosen by remember{mutableStateOf<JSONObject?>(null)}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
-    val inspect=remember{CancellationSignal()}
-    DisposableEffect(pin.sha){onDispose{active?.cancel();inspect.cancel()}}
-    LaunchedEffect(pin.sha){
-        try{
-            if(!measured)characters=withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06")}
-            inventory=withContext(Dispatchers.IO){NexusVisualKnowledge.read(c,pin,inspect){native->
-                val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
-                NexusVoiceInventory.read(info,pin.revision)
-            }}
+    var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var knowledgeNotice by remember(pin){mutableStateOf("")}
+    var refreshed by remember(pin){mutableIntStateOf(0)}
+    val inspect=remember(pin,refreshed){CancellationSignal()}
+    var inspecting by remember(inspect){mutableStateOf(true)}
+    var inspectNotice by remember(inspect){mutableStateOf("")}
+    DisposableEffect(pin){onDispose{active?.cancel()}}
+    DisposableEffect(inspect){onDispose{inspect.cancel()}}
+    LaunchedEffect(pin,permit){
+        if(!measured)try{
+            characters=withContext(Dispatchers.IO){NexusVisualKnowledge.list(c,"E06").onEach{NexusVisualKnowledge.label(it)}}
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){status=e.message?:"Voice inventory unavailable"}
+        catch(_:Exception){knowledgeNotice="Character Knowledge is unavailable. No character is selected."}
+        catch(_:LinkageError){knowledgeNotice="The Character runtime is unavailable. No character is selected."}
+    }
+    LaunchedEffect(inspect){
+        inventory=null
+        try{
+            inventory=withContext(Dispatchers.IO){
+                NexusMeasuredProduction.current(c,pin,permit)
+                NexusVisualKnowledge.read(c,pin,inspect){native->
+                    val info=JSONObject(native.request(JSONObject().put("method","nativeVoicePhrase").put("mode","inspect").put("expected",pin.revision).toString()))
+                    NexusVoiceInventory.read(info,pin.revision)
+                }
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){inspectNotice=NexusAudioReadiness.advice(e)?:"Voice inventory unavailable. Recheck this edition or reopen an already saved take."}
+        catch(_:LinkageError){inspectNotice="The native Voice runtime is unavailable."}
+        finally{inspecting=false}
     }
     val idle=active==null&&!planning&&!retaking
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
         Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
+        if(inspecting)Text("Reading the edition’s voice inventory…")
+        if(inspectNotice.isNotEmpty()){
+            Text(inspectNotice)
+            TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
+        }
         NexusVoiceInventoryPanel(inventory)
         if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
@@ -318,6 +355,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
             OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
         }
+        if(knowledgeNotice.isNotEmpty())Text(knowledgeNotice)
         for(row in characters)Row{
             Checkbox(chosen===row,{chosen=if(it)row else null},enabled=idle)
             Text(NexusVisualKnowledge.label(row))
@@ -330,23 +368,32 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         val limit=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
         OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("WAV limit in MiB · 1–4096")})
         Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
-        if(idle)Button(enabled=inventory!=null&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null,onClick={
-            val signal=CancellationSignal();active=signal
+        val pause=gap.toIntOrNull()?.takeIf{it in 0..5000}
+        if(pause==null)Text("Use a pause from 0 to 5,000 milliseconds.",color=MaterialTheme.colorScheme.error)
+        if(idle)Button(enabled=!inspecting&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
+            val signal=CancellationSignal();active=signal;completed=null
             scope.launch{
                 try{
-                    withContext(Dispatchers.IO){
-                        NexusVoicePhrases.produce(c,pin,script,seed,gap.toInt(),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project"),permit=permit){step->
+                    val saved=withContext(Dispatchers.IO){
+                        NexusVoicePhrases.produce(c,pin,script,seed,checkNotNull(pause),chosen,listening,signal,checkNotNull(limit) shl 20,project=activity.intent.getStringExtra("project"),permit=permit,reopenOnly=inventory==null){step->
                             scope.launch(Dispatchers.Main){if(active===signal)status=step}
                         }
                     }
-                    status="WAV retained. Listen to check the words and timing."
+                    completed=saved
+                    status="Saved ${saved.name} · ${saved.bytes} bytes. Listen to check the words and timing."
                 }catch(e:CancellationException){throw e}
-                catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed phrases retained." else e.message?:"Could not produce phrase"}
+                catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed phrases retained." else NexusAudioReadiness.advice(e)?:e.message?:"Could not produce phrase"}
+                catch(_:LinkageError){status="The native Voice runtime is unavailable."}
                 finally{active=null}
             }
-        }){Text("Render or resume phrases")}
+        }){Text(if(inventory==null)"Reopen saved performance" else "Render or resume phrases")}
         else if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
         Text(status)
-        TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,activity.intent.getStringExtra("project").orEmpty()))}){Text("Listen and export")}
+        completed?.let{saved->
+            Button(onClick={activity.startActivity(NexusExecutableResultsActivity.focus(activity,NexusResultIndex.media(saved)))}){
+                Text("Listen to this WAV or export")
+            }
+        }
+        TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,activity.intent.getStringExtra("project").orEmpty()))}){Text("All Voice results")}
     }
 }

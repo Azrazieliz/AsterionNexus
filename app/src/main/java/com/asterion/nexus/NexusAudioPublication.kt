@@ -45,12 +45,19 @@ internal object NexusAudioPublication {
     }
 
     fun recover(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,wave:File,work:String,
-                project:String?,signal:CancellationSignal,recheck:()->Unit):Boolean{
+                project:String?,signal:CancellationSignal,recheck:()->Unit):Boolean=
+        recoverWithin(c,pin,dir,wave,work,project,signal,recheck){_,_->}
+
+    fun recoverWithin(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,wave:File,work:String,
+                      project:String?,signal:CancellationSignal,recheck:()->Unit,
+                      checkRequest:(JSONObject,Long)->Unit):Boolean{
         val sealed=NexusPhoneReview.load(receipt(dir,work))?:return false
         val record=sealed.getJSONObject("result")
         val length=sealed.getLong("bytes")
         require(sealed.getString("schema")==SCHEMA&&sealed.getString("work")==work&&record.getString("audioWork")==work)
+        require(record.optString("productionProject")==project.orEmpty())
         recheck();signal.throwIfCanceled()
+        checkRequest(record,length)
         val workComplete=wave.canonicalFile==wave&&wave.isFile&&wave.parentFile==dir&&wave.length()==length
         if(!NexusIntegratedResults.recoverAudioCapture(c,pin,record,length,workComplete,signal,project)){
             if(!workComplete)return false

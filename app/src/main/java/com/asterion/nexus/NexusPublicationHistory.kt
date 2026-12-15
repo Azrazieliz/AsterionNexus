@@ -58,6 +58,10 @@ internal fun NexusPublicationHistory(activity:Activity){
     var busy by remember{mutableStateOf<String?>(null)}
     var problem by remember{mutableStateOf<String?>(null)}
     var pending by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
+    var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
+    renewRequest?.let{row->NexusPublicationReconnect(activity,row){
+        renewRequest=null;problem=null;epoch++
+    }}
     var window by remember(group,search,edge,epoch,present){mutableStateOf<SavingWindow?>(null)}
     var failed by remember(group,search,edge,epoch,present){mutableStateOf(false)}
     val date=remember{DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT)}
@@ -179,6 +183,8 @@ internal fun NexusPublicationHistory(activity:Activity){
                 if(facts.isNotEmpty())Text(facts.joinToString(" · "),style=MaterialTheme.typography.labelMedium)
                 if(busy==entry.key)LinearProgressIndicator(Modifier.fillMaxWidth())
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(entry.reconnectPublication)
+                        TextButton(enabled=canAct,onClick={renewRequest=entry}){Text("Reconnect TeraBox")}
                     if(entry.canOpenPublication)
                         TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.OPEN)}){Text("Open")}
                     entry.actionLabel?.let{labelText->

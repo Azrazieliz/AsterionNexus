@@ -1395,13 +1395,15 @@ object UnifiedDownloadsUi {
         val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false,
         val routeSite:String?=null,val routeBlocked:Boolean=false,
         val destination:String?=null,val revision:Long=0L,
-        val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null
+        val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null,
+        val reconnectPublication:Boolean=false
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
         fun sameSubject(other:NexusQueueEntry):Boolean =
             key==other.key && revision==other.revision && state==other.state && savedUri==other.savedUri &&
                 publicationId==other.publicationId && publicationBrowser==other.publicationBrowser && cleanupRetryAt==other.cleanupRetryAt &&
+                reconnectPublication==other.reconnectPublication &&
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
@@ -1483,7 +1485,9 @@ object UnifiedDownloadsUi {
                     NduCloudQueue(activity).use{check(it.command(row,NduCloudQueue.PublicationAction.CANCEL)){"Saving changed. Refresh and try again."}};Unit
                 }),null,com.openlocal.office.core.FgTeraboxClient.mime(row.name),
                 destination=if(browser==null)null else if(complete)row.path else row.destination,revision=row.revision,
-                publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter)
+                publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter,
+                reconnectPublication=browser!=null&&state=="FAILED"&&row.state in setOf("PENDING","VERIFY_PENDING")&&
+                    NexusPublicationIssue.needsReconnect(row.error))
         }
     }
     @JvmStatic

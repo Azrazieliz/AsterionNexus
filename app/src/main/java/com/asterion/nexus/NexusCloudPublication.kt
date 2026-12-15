@@ -55,7 +55,8 @@ object NexusCloudPublication {
         return selected to NexusPublicationFolders.configured(context,browser,category)
     }
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
-    @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
+    @Synchronized fun addAccount(context:Context,label:String,input:String,firstOnly:Boolean=false):FgTeraboxClient.Account{
+        if(firstOnly)check(FgTeraboxClient.accounts(context).isEmpty()){"Account list changed"}
         val token=NduSettings.parseNdus(input)
         // A valid reading session must not be rejected by an unrelated upload bootstrap.
         // Reuse an existing account namespace when the encrypted vault has this credential.
@@ -71,11 +72,19 @@ object NexusCloudPublication {
         NduSettings.saveAccount(context,account.scope,token)
         return account
     }
-    @Synchronized fun selectAccount(context:Context,browserScope:String){
-        FgTeraboxClient.forScope(context,browserScope).requireScope(browserScope)
+    @Synchronized fun selectAccount(context:Context,browserScope:String,expectedActive:String?=null){
+        val browser=FgTeraboxClient.forScope(context,browserScope)
         val account=NduSettings.uploadAccount(context,browserScope)?:error("Account upload session unavailable")
-        // Validate the new destination before touching the previous binding or queue.
+        fun current(){
+            check(expectedActive==null||expectedActive==publicationScope(context)){"Download destination changed"}
+            check(NduSettings.stillAuthorized(context,account)&&
+                NduSettings.browserForReceipt(context,account.scope)==browserScope&&
+                browser.sameAuthorizedSession(browserScope,account.token)){"Account binding needs review"}
+        }
+        // A stale account sheet must not replace a more recent selection.
+        current()
         NduTeraboxClient(account.token,account.host).connect()
+        current()
         val binding=context.getSharedPreferences(PREF,0)
         // Keep the previous binding intact until the validated new account
         // is installed. While slots differ, canPublish fails closed.

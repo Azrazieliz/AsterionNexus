@@ -58,14 +58,18 @@ internal object NexusAstraProfiles {
     var restoring by remember(specialist){mutableStateOf(prefs.getString("restoreSpecialist",null)==specialist)}
     var modeId by rememberSaveable(specialist){mutableStateOf(
         if(executables&&!restoring)"" else prefs.getString("mode:$specialist",modes.first().id).orEmpty())}
-    if(executables&&!restoring&&modes.none{it.id==modeId}){
-        NexusExecutableChooser(modes,modifier){modeId=it.id}
-        return
-    }
+    val choosingExecutable=executables&&!restoring&&modes.none{it.id==modeId}
     val mode=modes.firstOrNull{it.id==modeId}?:modes.first()
     val integrated=mode.profile in NexusIntegratedExecutables.profiles
     var projectId by rememberSaveable{mutableStateOf(prefs.getString("project","").orEmpty())}
     val workspace=NexusAstraRecents.workspaceKey(specialist,mode.id,projectId)
+    // Keep this state above the early returns. A late document grant must
+    // also lose authority to redirect the screen when the chooser opens.
+    val activeWorkspace by rememberUpdatedState(workspace.takeUnless{choosingExecutable||restoring})
+    if(choosingExecutable){
+        NexusExecutableChooser(modes,modifier){modeId=it.id}
+        return
+    }
     // Preferences own workspace selection; saved composition state cannot
     // restore a different project's file over an explicitly chosen recent.
     // A cached URI is not proof that the permanent producer is still current.
@@ -112,7 +116,6 @@ internal object NexusAstraProfiles {
     var loading by remember{mutableStateOf(false)}
     var checkedEntry by remember(workspace){mutableStateOf(!integrated)}
     var checkingEdition by remember(workspace){mutableStateOf(false)}
-    val activeWorkspace by rememberUpdatedState(workspace)
     var integratedEpoch by remember(workspace){mutableIntStateOf(0)}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,workspace){

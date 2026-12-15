@@ -18,10 +18,11 @@ public final class NexusTranslationJob extends JobService {
         Future<?> future;
         Run(JobParameters p){params=p;}
     }
+    private static final NexusBookWake WAKE=NexusBookWake.TRANSLATION;
     private Run active;
     @Override public boolean onStartJob(JobParameters params){
         if(active!=null){active.stop.set(true);if(active.future!=null)active.future.cancel(true);}
-        Run run=new Run(params);active=run;
+        Run run=new Run(params);active=run;WAKE.begin(params);
         run.future=worker.submit(()->{
             boolean more=false,failed=false;
             try{
@@ -32,26 +33,23 @@ public final class NexusTranslationJob extends JobService {
             main.post(()->{
                 if(active!=run||run.stop.get())return;
                 active=null;
-                jobFinished(params,error);
-                if(again&&!error)new NexusTranslationQueue(this).schedule(true);
+                WAKE.finish(this,params,again,error);
             });
         });
         return true;
     }
     @Override public boolean onStopJob(JobParameters params){
         Run run=active;
-        // All schedules use the same Android job ID. A delayed onStopJob
-        // from a replaced generation must not interrupt the new invocation.
-        String stopped=params.getExtras().getString("translation_generation");
-        String current=run==null?null:run.params.getExtras().getString("translation_generation");
-        if(run!=null&&run.params.getJobId()==params.getJobId()&&java.util.Objects.equals(stopped,current)){
-            active=null;run.stop.set(true);if(run.future!=null)run.future.cancel(true);
-        }
+        // A late stop for a retired ID must not interrupt its successor.
+        if(run==null)return true;
+        if(!WAKE.matches(run.params,params))return false;
+        active=null;run.stop.set(true);WAKE.stop(run.params);
+        if(run.future!=null)run.future.cancel(true);
         return true;
     }
     @Override public void onDestroy(){
         Run run=active;active=null;
-        if(run!=null){run.stop.set(true);if(run.future!=null)run.future.cancel(true);}
+        if(run!=null){WAKE.stop(run.params);run.stop.set(true);if(run.future!=null)run.future.cancel(true);}
         worker.shutdownNow();super.onDestroy();
     }
 }

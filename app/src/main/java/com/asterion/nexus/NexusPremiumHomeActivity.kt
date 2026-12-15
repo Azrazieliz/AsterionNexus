@@ -1557,6 +1557,16 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     var url by remember{mutableStateOf(initialAddress)}
     var attempted by remember{mutableStateOf(false)}
     val selected=url.trim()
+    var accessNeeded by remember(selected){mutableStateOf(false)}
+    var accessSheet by remember(selected){mutableStateOf(false)}
+    var accessReady by remember(selected){mutableStateOf(false)}
+    fun requireDestination(){
+        accessNeeded=true;accessReady=false
+        submitProblem="Choose a TeraBox download account. Your link and module are still here."
+    }
+    if(accessSheet)NexusDownloadAccess({accessSheet=false}){
+        accessSheet=false;accessReady=true;accessNeeded=false;submitProblem=null
+    }
     var module by remember(selected){mutableStateOf<String?>(null)}
     var choosing by remember(selected){mutableStateOf(false)}
     val registerable=remember(selected){NexusWebsiteOpen.website(selected)}
@@ -1671,6 +1681,10 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
                 if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                 submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                if(accessNeeded&&receipt==null&&nativeResult==null&&!index)
+                    TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
+                if(accessReady&&receipt==null&&nativeResult==null&&!index&&!submitting)
+                    Text("Review your selection and tap Acquire when ready.",style=MaterialTheme.typography.bodySmall)
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
                     modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
             }
@@ -1706,7 +1720,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
             }){Text("Index website")}
             else TextButton(enabled=!submitting&&selected.isNotEmpty()&&(!needsModule||selectedArea!=null),onClick={
-                attempted=true;submitProblem=null
+                attempted=true;submitProblem=null;accessReady=false;accessNeeded=false
                 if(route.route==NexusSelectedLink.Route.NATIVE){
                     val area=selectedArea?:return@TextButton
                     submitting=true
@@ -1716,6 +1730,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                                 acquireNexusEntry(activity,NexusSelectedLink.nativeEntry(selected,area))
                             }
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                        catch(_:GalleryDestinationDeferred){requireDestination()}
                         catch(_:Exception){submitProblem="Couldn’t confirm this original. Check access and Downloads before retrying."}
                         finally{submitting=false}
                     }
@@ -1734,7 +1749,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                             receipt=e.job.toString();confirmed=false
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(_:GalleryDestinationDeferred){receipt=null;submitProblem="Connect TeraBox before requesting this item."}
+                        catch(_:GalleryDestinationDeferred){receipt=null;requireDestination()}
                         catch(e:Exception){receipt=null;submitProblem="Could not submit this download. Check Downloads before retrying."}
                         finally{submitting=false}
                     }

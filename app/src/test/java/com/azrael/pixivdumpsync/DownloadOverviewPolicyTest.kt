@@ -32,6 +32,20 @@ class DownloadOverviewPolicyTest {
         assertTrue(NexusPublicationIssue.explain("Insufficient temporary part space").contains("space"))
     }
 
+    @Test fun reconnectIsAnAccountActionNotAGenericRetry(){
+        for(issue in listOf("NDUS is expired or the account is not signed in on this host",
+            "TeraBox file metadata error code -6 (session may have expired)",
+            "Renew TeraBox access for this destination"))assertTrue(NexusPublicationIssue.needsReconnect(issue))
+        for(issue in listOf(null,"TeraBox chunk integrity mismatch","Waiting for source authorization",
+            "TeraBox rate limited; retry at epoch ms 234567"))assertFalse(NexusPublicationIssue.needsReconnect(issue))
+        val rejected=UnifiedDownloadsUi.NexusQueueEntry("nexus-publication:1","Cloud","Original","",
+            "FAILED",null,0,44,"Retry saving",null,null,null,"image/png",revision=12L,publicationId=15L,
+            publicationBrowser="account",reconnectPublication=true)
+        assertFalse(rejected.sameSubject(rejected.copy(reconnectPublication=false)))
+        assertFalse(rejected.sameSubject(rejected.copy(publicationBrowser="other")))
+        assertFalse(rejected.sameSubject(rejected.copy(publicationId=16L)))
+    }
+
     @Test fun revisedSavingAndCleanupActionsRequireANewSelection(){
         val shown=UnifiedDownloadsUi.NexusQueueEntry("nexus-publication:1","Cloud","Original","",
             "DONE",100,44,44,null,null,null,null,"image/png",revision=12L,publicationId=15L,

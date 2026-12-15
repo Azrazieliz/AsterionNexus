@@ -40,7 +40,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     private fun target(item:NexusRegistry.Item)=Target(item.locationId,item.sha256,item.displayName,
         item.mime,item.accountKey,item.sourceKind,item.length)
     private data class Display(val book:Target,val derivative:Boolean,val job:NexusTranslationQueue.CursorState?,
-                               val status:String,val output:Target?)
+                               val status:String,val output:Target?,val missingWake:Boolean=false)
     private fun active()=!closed.get() && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing
     private fun later(){
         main.removeCallbacks(tick)
@@ -65,7 +65,9 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             registry.findSourceIdentity("nexus-translation","device",sha+":"+job.model+":draft-v2")
                 ?.takeIf{it.sha256==job.output}?.let(::target)
         }else null
-        return Display(book,false,job,status,output)
+        val missingWake=(job?.state=="queued" || job?.state=="running") &&
+            !NexusBookWake.TRANSLATION.scheduled(app)
+        return Display(book,false,job,status,output,missingWake)
     }
 
     fun show(){
@@ -168,6 +170,14 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         }
         if(!value.derivative){
             if(state=="queued" || state=="running"){
+                if(value.missingWake){
+                    label("Android hasn’t confirmed a background job. Resume the queue from the last saved part.")
+                    action("Restore queued translations",true){
+                        observe(value,{check(NexusBookWake.TRANSLATION.request(app)){
+                            "Android could not schedule the queue. Check background restrictions and try again."
+                        }})
+                    }
+                }
                 action("Pause translation"){observe(value,{queue.pause(sha)})}
             }else{
                 if(state in setOf("blocked_engine","failed","waiting_remote","paused"))

@@ -48,6 +48,20 @@ internal object NexusPublicationSelection {
         return uri
     }
 
+    /** Resolution is repeated when the owner confirms the account dialog.
+     * Never substitute the currently selected account or infer one from a
+     * matching file name, SHA, label, or a one-element account list. */
+    fun reconnectTarget(activity:Activity,shown:UnifiedDownloadsUi.NexusQueueEntry):FgTeraboxClient.Account{
+        check(shown.reconnectPublication)
+        val row=NduCloudQueue(activity).use{checkNotNull(it.publication(checkNotNull(shown.publicationId)))}
+        val fresh=UnifiedDownloadsUi.publicationEntries(activity,listOf(row)).single()
+        check(fresh.sameSubject(shown))
+        val browser=checkNotNull(fresh.publicationBrowser)
+        check(NexusCloudPublication.hasUploadAccount(activity,browser))
+        check(NduSettings.browserForReceipt(activity,row.scope)==browser)
+        return FgTeraboxClient.accounts(activity).single{it.scope==browser}
+    }
+
     /** The archive and the live board dispatch through the same exact
      * callback. A change to account, folder, receipt or failure invalidates
      * the displayed action. No provider lookup runs while browsing history. */

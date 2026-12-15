@@ -4,9 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import android.app.job.JobInfo
-import android.app.job.JobScheduler
-import android.content.ComponentName
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.io.*
@@ -138,14 +135,7 @@ class NexusTranslationQueue(context:Context){
         }finally{helper.close()}
         if(state=="queued")schedule()
     }
-    fun schedule(continuation:Boolean=false){
-        val scheduler=app.getSystemService(JobScheduler::class.java)?:return
-        if(!continuation&&scheduler.getPendingJob(JOB_ID)!=null)return
-        val generation=android.os.PersistableBundle().apply{putString("translation_generation",java.util.UUID.randomUUID().toString())}
-        scheduler.schedule(JobInfo.Builder(JOB_ID,ComponentName(app,NexusTranslationJob::class.java))
-            .setExtras(generation).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
-            .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setMinimumLatency(5000L).build())
-    }
+    fun schedule(){NexusBookWake.TRANSLATION.request(app)}
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
         val next:Int,val total:Int,val detail:String,val location:Long=0L)
     /** A bounded view of the existing durable translation queue. */

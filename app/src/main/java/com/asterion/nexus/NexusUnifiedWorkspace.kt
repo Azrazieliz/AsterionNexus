@@ -1987,6 +1987,14 @@ private fun NexusUnifiedTransfers(){
     var powered by remember{mutableStateOf(com.azrael.pixivdumpsync.AppPower.enabled(ctx))}
     val requests=remember{Channel<Unit>(Channel.CONFLATED)}
     fun refresh(){requests.trySend(Unit)}
+    var accountSheet by remember{mutableStateOf(false)}
+    if(accountSheet)NexusDownloadAccess({accountSheet=false}){
+        accountSheet=false;actionError=null;refresh();historyEvents.trySend(Unit)
+    }
+    var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
+    renewRequest?.let{row->NexusPublicationReconnect(ctx,row){
+        renewRequest=null;actionError=null;refresh();historyEvents.trySend(Unit)
+    }}
     var savingTask by remember{mutableStateOf<String?>(null)}
     var displayGeneration by remember{mutableLongStateOf(0L)}
     DisposableEffect(lifecycleOwner,filter,openVersion){
@@ -2126,10 +2134,13 @@ private fun NexusUnifiedTransfers(){
                 DropdownMenuItem(text={Text("Network route")},onClick={
                     transferOptions=false;NexusNetworkRouteDialog.show(ctx)
                 })
+                DropdownMenuItem(text={Text("TeraBox account")},onClick={
+                    transferOptions=false;accountSheet=true
+                })
                 DropdownMenuItem(text={Text("Download destinations")},onClick={
                     transferOptions=false
                     val account=NexusCloudPublication.publicationScope(ctx)
-                    if(account.isBlank())actionError="Connect TeraBox in Library first."
+                    if(account.isBlank())accountSheet=true
                     else NexusPublicationFolders.showMappings(ctx,account)
                 })
                 DropdownMenuItem(text={Text("Source ledger counts")},onClick={transferOptions=false;showCounts=true})
@@ -2335,6 +2346,12 @@ private fun NexusUnifiedTransfers(){
                         else LinearProgressIndicator(modifier=line,color=NexusVisual.accent,trackColor=C_BORDER)
                     }
                     FlowRow(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        if(item.key.startsWith("nexus-staging:")){
+                            TextButton(enabled=enabled,onClick={accountSheet=true}){Text("Download account")}
+                        }
+                        if(item.reconnectPublication){
+                            TextButton(enabled=enabled,onClick={renewRequest=item}){Text("Reconnect TeraBox")}
+                        }
                         if(item.canOpenPublication){
                             TextButton(enabled=enabled,onClick={savingAction(item,NexusPublicationSelection.Operation.OPEN)}){
                                 Text(if(pending)"Checking…" else "Open")
@@ -2588,7 +2605,6 @@ private fun NexusUnifiedCloud(
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val registry=remember(ctx){NexusSourceRegistry(ctx)}
-    var cookie by remember{mutableStateOf("")}
     var accounts by remember{mutableStateOf(FgTeraboxClient.accounts(ctx))}
     // With one connected account, browse its actual isolated scope directly.
     // Multiple-account filtering remains available if ever configured.
@@ -2728,12 +2744,16 @@ private fun NexusUnifiedCloud(
         if(openingReconnect)accounts.singleOrNull()?.let{current->
             BrowseReconnect(current,{openingReconnect=false;onReturn()}){
                 openingReconnect=false
-                onReturn()
+                publicationScope=NexusCloudPublication.publicationScope(ctx)
+                publicationProblem=publicationScope.isBlank()
+                if(publicationProblem)showSources=true else onReturn()
             }
         }
         if(selectedTree==null&&!addingAccount&&accounts.isNotEmpty()){
             val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}
             BrowseReconnectAction(eligible,enabled=!connecting){previous,verified->
+                publicationScope=NexusCloudPublication.publicationScope(ctx)
+                publicationProblem=publicationScope.isBlank()
                 if(previous==verified.scope&&accountScope==previous)refresh(true)
                 else{
                     accounts=FgTeraboxClient.accounts(ctx)
@@ -2753,10 +2773,14 @@ private fun NexusUnifiedCloud(
                         accounts.forEach{account->
                             UnifiedButton(account.label+if(publicationScope==account.scope)" · Active" else "",!connecting&&NexusCloudPublication.hasUploadAccount(ctx,account.scope)){
                                 connecting=true
+                                val activeAtSelection=publicationScope
                                 scope.launch{
-                                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}
+                                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)}}
                                         .onSuccess{publicationScope=account.scope;status="Download destination updated";publicationProblem=false;showSources=false}
-                                        .onFailure{publicationProblem=true;showSources=false}
+                                        .onFailure{
+                                            publicationScope=NexusCloudPublication.publicationScope(ctx)
+                                            publicationProblem=true;showSources=false
+                                        }
                                     connecting=false
                                 }
                             }
@@ -2776,40 +2800,39 @@ private fun NexusUnifiedCloud(
             },
             confirmButton={TextButton(onClick={showSources=false}){Text("Done")}}
         )
-        if(addingAccount)AlertDialog(
-            onDismissRequest={if(!connecting){addingAccount=false;cookie="";if(connectOnOpen)onReturn()}},
-            title={Text("Connect TeraBox")},
-            text={
-                Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
-                    UnifiedField(accountLabel,{accountLabel=it},"Account name")
-                    UnifiedField(cookie,{cookie=it},"Session (ndus)",true)
-                    if(connecting)LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=13.sp)
-                }
-            },
-            confirmButton={TextButton(enabled=!connecting&&accountLabel.isNotBlank()&&cookie.trim().length>=12,onClick={
-                val token=cookie.trim();val label=accountLabel.trim();cookie="";connecting=true;status="Checking account access"
-                val first=accounts.isEmpty()
-                scope.launch{
-                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.addAccount(ctx,label,token)}}
-                        .onSuccess{account->
-                            accounts=FgTeraboxClient.accounts(ctx);accountScope=account.scope;folder="/";page=1
-                            rows=emptyList();selected=null;addingAccount=false;accountLabel=""
-                            status=""
-                            if(first||publicationScope.isBlank()){
-                                val ready=runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}.isSuccess
-                                publicationScope=NexusCloudPublication.publicationScope(ctx)
-                                publicationProblem=!ready
-                                if(ready&&connectOnOpen)onReturn()
-                            }else if(connectOnOpen)onReturn()
-                        }.onFailure{
-                            status="Could not connect TeraBox. Check your session and network, then retry."
-                        }
-                    connecting=false
-                }
-            }){Text("Connect")}},
-            dismissButton={TextButton(enabled=!connecting,onClick={addingAccount=false;cookie="";status="";if(connectOnOpen)onReturn()}){Text("Cancel")}}
-        )
+        if(addingAccount)ConnectNexusAccount(accountLabel,accounts.isEmpty()||publicationScope.isBlank(),
+            connecting,status,dismiss={addingAccount=false;status="";if(connectOnOpen)onReturn()}){label,token->
+            connecting=true;status="Checking account access"
+            val first=accounts.isEmpty()
+            val activeAtSelection=publicationScope
+            scope.launch{
+                try{
+                    val account=withContext(Dispatchers.IO){
+                        NexusCloudPublication.addAccount(ctx,label,token,firstOnly=first)
+                    }
+                    accounts=FgTeraboxClient.accounts(ctx);accountScope=account.scope;folder="/";page=1
+                    rows=emptyList();selected=null;addingAccount=false;accountLabel=""
+                    status=""
+                    if(first||activeAtSelection.isBlank()){
+                        val ready=try{
+                            withContext(Dispatchers.IO){
+                                NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)
+                            }
+                            true
+                        }catch(stop:CancellationException){throw stop}
+                        catch(_:Exception){false}
+                        publicationScope=NexusCloudPublication.publicationScope(ctx)
+                        publicationProblem=!ready
+                        if(ready&&connectOnOpen)onReturn()
+                    }else if(connectOnOpen)onReturn()
+                }catch(stop:CancellationException){throw stop}
+                catch(_:Exception){
+                    accounts=FgTeraboxClient.accounts(ctx)
+                    if(first&&accounts.isNotEmpty()){addingAccount=false;showSources=true}
+                    status="Could not confirm TeraBox access. Check the saved accounts before retrying."
+                }finally{connecting=false}
+            }
+        }
         if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
             Text(folder,color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
             TextButton(onClick={folder=folder.substringBeforeLast('/',"/").ifBlank{"/"};page=1},enabled=folder!="/"){Text("Up")}

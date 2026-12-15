@@ -6,12 +6,20 @@ import java.util.Locale
  * recognized failure family and, where present, the numeric provider code. */
 internal object NexusPublicationIssue {
     private val rejection=Regex("""rejected by terabox \(code (-?[0-9]{1,10})\)""")
+    /** This identifies an account-recovery affordance, not permission to
+     * retry. Provider cooldowns and effective failures are checked again by
+     * the outbox when a verified renewal actually commits. */
+    fun needsReconnect(reason:String?):Boolean{
+        val text=reason?.lowercase(Locale.ROOT)?:return false
+        return listOf("session may have expired","expired or the account","renew terabox","signed in",
+            "authorization changed","account changed","login error").any{text.contains(it)}
+    }
     fun explain(reason:String):String{
         val text=reason.lowercase(Locale.ROOT)
         val code=rejection.find(text)?.groupValues?.get(1)
         fun has(vararg terms:String)=terms.any{text.contains(it)}
         return when{
-            has("session may have expired","expired or the account","renew terabox","signed in","authorization changed","account changed","login error")->
+            needsReconnect(reason)->
                 "Reconnect the original TeraBox account, then retry this request."
             has("insufficient temporary","no space","not enough storage","enospc")->
                 "Not enough temporary space on this phone. Free space and retry."

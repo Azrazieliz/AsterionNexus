@@ -18,13 +18,19 @@ public final class NexusBookIndexJob extends JobService {
         Future<?> future;
         Run(JobParameters params){this.params=params;}
     }
+    private static final NexusBookWake WAKE=NexusBookWake.INDEX;
+    // A replacement service may arrive before the previous OCR invocation
+    // has unwound. A late write must land before the successor claims a page.
+    private static final java.util.concurrent.locks.ReentrantLock INDEX_WRITER=
+        new java.util.concurrent.locks.ReentrantLock(true);
     private Run active;
     @Override public boolean onStartJob(JobParameters params){
         if(active!=null){active.stop.set(true);if(active.future!=null)active.future.cancel(true);}
-        Run run=new Run(params);active=run;
+        Run run=new Run(params);active=run;WAKE.begin(params);
         run.future=worker.submit(()->{
             boolean more=false,failed=false;
             try{
+                INDEX_WRITER.lockInterruptibly();
                 NexusBookIndex index=new NexusBookIndex(this);
                 long until=android.os.SystemClock.elapsedRealtime()+180000L;
                 do{
@@ -32,27 +38,28 @@ public final class NexusBookIndexJob extends JobService {
                     more=index.indexNext(run.stop);
                 }while(more&&android.os.SystemClock.elapsedRealtime()<until);
             }catch(Exception e){failed=true;}
+            finally{if(INDEX_WRITER.isHeldByCurrentThread())INDEX_WRITER.unlock();}
             final boolean again=more,error=failed;
             main.post(()->{
                 if(active!=run||run.stop.get())return;
                 active=null;
-                jobFinished(params,error);
-                if(again&&!error)new NexusBookIndex(this).schedule(true);
+                WAKE.finish(this,params,again,error);
             });
         });
         return true;
     }
     @Override public boolean onStopJob(JobParameters params){
         Run run=active;
-        if(run!=null&&run.params.getJobId()==params.getJobId()){
-            active=null;run.stop.set(true);
-            if(run.future!=null)run.future.cancel(true);
-        }
+        // A late stop for a retired ID must not interrupt its successor.
+        if(run==null)return true;
+        if(!WAKE.matches(run.params,params))return false;
+        active=null;run.stop.set(true);WAKE.stop(run.params);
+        if(run.future!=null)run.future.cancel(true);
         return true;
     }
     @Override public void onDestroy(){
         Run run=active;active=null;
-        if(run!=null){run.stop.set(true);if(run.future!=null)run.future.cancel(true);}
+        if(run!=null){WAKE.stop(run.params);run.stop.set(true);if(run.future!=null)run.future.cancel(true);}
         worker.shutdownNow();super.onDestroy();
     }
 }

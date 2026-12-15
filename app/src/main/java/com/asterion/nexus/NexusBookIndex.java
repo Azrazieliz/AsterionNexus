@@ -1,8 +1,5 @@
 package com.asterion.nexus;
 
-import android.app.job.JobInfo;
-import android.app.job.JobScheduler;
-import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -142,7 +139,7 @@ public final class NexusBookIndex {
             helper.getWritableDatabase().insertWithOnConflict("books",null,row,SQLiteDatabase.CONFLICT_IGNORE);
         }finally{helper.close();}
     }
-    public void schedule(){schedule(false);}
+    public void schedule(){NexusBookWake.INDEX.request(app);}
     public void retryUnavailableCloudSources(){
         DB helper=new DB(app);
         int changed;
@@ -154,18 +151,6 @@ public final class NexusBookIndex {
                 new String[]{Long.toString(System.currentTimeMillis()-120000L)});
         }finally{helper.close();}
         if(changed>0)schedule();
-    }
-    void schedule(boolean continuation){
-        JobScheduler scheduler=(JobScheduler)app.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        if(scheduler==null||(!continuation&&scheduler.getPendingJob(JOB_ID)!=null))return;
-        JobInfo job=new JobInfo.Builder(JOB_ID,new ComponentName(app,NexusBookIndexJob.class))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
-            .setPersisted(true)
-            .setRequiresBatteryNotLow(true)
-            .setRequiresStorageNotLow(true)
-            .setMinimumLatency(1000L)
-            .build();
-        scheduler.schedule(job);
     }
     static final class Pending {
         final String sha,mime,title;final int next;

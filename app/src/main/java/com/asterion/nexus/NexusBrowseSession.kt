@@ -98,7 +98,8 @@ internal fun BrowseReconnectAction(
 }
 
 @Composable
-internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,connected:(FgTeraboxClient.Account)->Unit){
+internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
+                             recheck:()->Unit={},connected:(FgTeraboxClient.Account)->Unit){
     val context=LocalContext.current.applicationContext
     val tasks=rememberCoroutineScope()
     // Never save or log a session, including across recreation.
@@ -126,10 +127,14 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,co
             tasks.launch{
                 try{
                     val result=runInterruptible(Dispatchers.IO){
+                        recheck()
                         NexusCloudPublication.renewAccount(context,account.scope,supplied,publication)
                     }
                     connected(result)
                 }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:ChangedPublication){
+                    problem="The selected request changed. Close this dialog and refresh the saving history."
+                }
                 catch(_:FgTeraboxClient.AccountUnproved){
                     problem="Couldn’t prove this is the same account. Saved files and destinations are unchanged. Check the original session."
                 }
@@ -140,4 +145,145 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,co
         }){Text(if(publication)"Verify and resume uploads" else "Verify and open")}},
         dismissButton={TextButton(enabled=!busy,onClick={input="";dismiss()}){Text("Cancel")}}
     )
+}
+
+/** Shared by Cloud and Add a link. Session input is never saved into
+ * navigation, the Activity bundle, or a retained link request. */
+@Composable
+internal fun ConnectNexusAccount(initialName:String,selectForDownloads:Boolean,busy:Boolean,
+                                 notice:String,dismiss:()->Unit,submit:(String,String)->Unit){
+    var label by remember{mutableStateOf(initialName)}
+    var session by remember{mutableStateOf("")}
+    fun cancel(){if(!busy){session="";dismiss()}}
+    AlertDialog(onDismissRequest={cancel()},title={Text("Connect TeraBox")},text={
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text(if(selectForDownloads)"Connect for browsing and use this account for downloads. Existing requests keep their destinations."
+                else "Connect for browsing. Your current download destination won’t change.")
+            OutlinedTextField(label,{label=it},enabled=!busy,singleLine=true,label={Text("Account name")})
+            OutlinedTextField(session,{session=it},enabled=!busy,singleLine=true,label={Text("Session (ndus)")},
+                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
+                visualTransformation=PasswordVisualTransformation())
+            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
+        }
+    },confirmButton={TextButton(enabled=!busy&&label.isNotBlank()&&session.trim().length>=12,onClick={
+        val token=session.trim()
+        session=""
+        submit(label.trim(),token)
+    }){Text(if(selectForDownloads)"Connect for downloads" else "Connect")}},
+        dismissButton={TextButton(enabled=!busy,onClick={cancel()}){Text("Cancel")}})
+}
+
+private class DownloadAccounts(val slots:List<FgTeraboxClient.Account>,val active:String,val publishers:Set<String>)
+
+/** Repair access without closing the in-memory link draft. Reconnecting
+ * renews the same slot only; selecting a destination is a separate choice.
+ * No acquisition, replay or reassignment is initiated by this sheet. */
+@Composable
+internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
+    val app=LocalContext.current.applicationContext
+    val tasks=rememberCoroutineScope()
+    var tick by remember{mutableIntStateOf(0)}
+    var listing by remember{mutableStateOf<DownloadAccounts?>(null)}
+    var renew by remember{mutableStateOf<FgTeraboxClient.Account?>(null)}
+    var busy by remember{mutableStateOf(false)}
+    var notice by remember{mutableStateOf("")}
+    LaunchedEffect(tick){
+        try{
+            listing=runInterruptible(Dispatchers.IO){
+                val slots=FgTeraboxClient.accounts(app)
+                DownloadAccounts(slots,NexusCloudPublication.publicationScope(app),
+                    slots.filter{NexusCloudPublication.hasUploadAccount(app,it.scope)}.map{it.scope}.toSet())
+            }
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){notice="Couldn’t load the saved accounts. Refresh before choosing a destination."}
+    }
+    fun reload(){listing=null;tick++}
+    fun activate(expected:String,current:()->String){
+        if(busy)return
+        busy=true;notice="Checking account access…"
+        tasks.launch{
+            try{
+                runInterruptible(Dispatchers.IO){
+                    val browser=current()
+                    NexusCloudPublication.selectAccount(app,browser,expected)
+                    check(NexusCloudPublication.publicationScope(app)==browser)
+                }
+                ready()
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){
+                notice="Couldn’t confirm the download account. Check the connection or reconnect the saved account."
+                reload()
+            }finally{busy=false}
+        }
+    }
+    val observed=listing
+    val account=renew
+    if(account!=null){
+        BrowseReconnect(account,{renew=null}){
+            renew=null
+            notice="Access verified. Check which account is active for downloads."
+            reload()
+        }
+        return
+    }
+    if(observed!=null&&observed.slots.isEmpty()){
+        ConnectNexusAccount("Primary",true,busy,notice,dismiss){name,session->
+            activate(""){NexusCloudPublication.addAccount(app,name,session,firstOnly=true).scope}
+        }
+        return
+    }
+    AlertDialog(onDismissRequest={if(!busy)dismiss()},title={Text("Download account")},text={
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            if(observed!=null){
+                Text("Choose where to save new downloads. Existing requests keep their original accounts and folders.")
+                observed.slots.forEachIndexed{index,slot->
+                    val active=slot.scope==observed.active
+                    val suffix=if(observed.slots.count{it.label==slot.label}>1)" · "+(index+1) else ""
+                    Text(slot.label+suffix+(if(active)" · Active" else ""),style=MaterialTheme.typography.titleMedium)
+                    if(slot.scope in observed.publishers){
+                        if(!active)OutlinedButton(enabled=!busy,onClick={activate(observed.active){slot.scope}}){
+                            Text("Use for downloads")
+                        }
+                        TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
+                    }else Text("Browsing only. Connect an upload account under TeraBox → Sources.")
+                }
+            }
+            if(busy||observed==null&&notice.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(notice.isNotBlank())Text(notice,style=MaterialTheme.typography.bodySmall)
+            if(observed==null&&!busy&&notice.isNotBlank())TextButton(onClick={notice="";reload()}){Text("Refresh")}
+        }
+    },confirmButton={
+        if(observed!=null&&observed.active in observed.publishers)
+            TextButton(enabled=!busy,onClick=ready){Text("Keep active account")}
+    },dismissButton={TextButton(enabled=!busy,onClick=dismiss){Text("Cancel")}})
+}
+
+private class ChangedPublication:Exception()
+
+/** The receipt, not the current default account, determines what may be
+ * renewed from a failed saving request. There is deliberately no fallback
+ * to enrollment or to a generic account chooser. */
+@Composable
+internal fun NexusPublicationReconnect(activity:android.app.Activity,
+        shown:com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueEntry,close:()->Unit){
+    var target by remember(shown){mutableStateOf<FgTeraboxClient.Account?>(null)}
+    var changed by remember(shown){mutableStateOf(false)}
+    LaunchedEffect(shown){
+        try{
+            target=runInterruptible(Dispatchers.IO){NexusPublicationSelection.reconnectTarget(activity,shown)}
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){changed=true}
+    }
+    val account=target
+    if(account==null){
+        AlertDialog(onDismissRequest=close,title={Text("Reconnect TeraBox")},text={
+            if(changed)Text("This request or its saved account changed. Refresh the saving history.")
+            else LinearProgressIndicator(Modifier.fillMaxWidth())
+        },confirmButton={TextButton(onClick=close){Text(if(changed)"Refresh" else "Cancel")}})
+    }else BrowseReconnect(account,close,recheck={
+        try{check(NexusPublicationSelection.reconnectTarget(activity,shown).scope==account.scope)}
+        catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){throw ChangedPublication()}
+    }){close()}
 }
