@@ -52,8 +52,103 @@ private data class CollectionMedia(val key:String,val uri:Uri,val title:String,v
                                    val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key,
                                    val locationId:Long?=null,val coreEntry:FusionSmartCollections.Entry?=null,
                                    val registryEntry:NexusRegistry.Item?=null,val addedAt:Long=0L)
-private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String,
-    val coreRows:List<CollectionMedia>,val localRows:List<CollectionMedia>,val coreStamp:String,val localStamp:String)
+private data class CollectionCursor(val core:Int?,val local:Long?,val token:String="")
+private typealias CollectionChunk=NexusCollectionWindow.Page<CollectionCursor,CollectionMedia>
+private data class CollectionPageResult(val pages:List<CollectionChunk>,val coreStamp:String,val localStamp:String)
+
+/** One source-bound read. Never advance a sorted stream past its unrendered
+ * tail, keep whole catalogues in composition, or make duplicate suppression
+ * depend on whether a matching entry happens to be in the current window. */
+private class CollectionPages(
+    private val ctx:android.content.Context,
+    private val collection:FusionSmartCollections.Collection,
+    private val view:FusionCollectionOrder.View
+){
+    private val manual=collection.kind=="manual"
+    private val rule=if(manual)"manual" to collection.id else registryKind(collection.rule)
+    private val continued=rule?.first in setOf("continue_reading","continue_watching")
+    private val store=if(manual||collection.rule?.coreRule==true)StandaloneRuntime.nexusSmartCollections(ctx)else null
+    private val registry=if(rule==null)null else NexusRegistry(ctx)
+    private val initial=CollectionCursor(if(store!=null)0 else null,
+        if(registry==null)null else if(continued)Long.MAX_VALUE else 0L)
+
+    fun read(start:CollectionCursor?=null,expectedCore:String?=null,expectedLocal:String?=null,
+             depth:Int=1,limit:Int=60):CollectionPageResult{
+        require(depth in 1..3&&limit in 1..99)
+        val core=store?.viewStamp()?:"none"
+        val local=registry?.collectionViewStamp()?:"none"
+        check((expectedCore==null||expectedCore==core)&&(expectedLocal==null||expectedLocal==local)){
+            "Collection changed. Refresh the view."
+        }
+        val pages=mutableListOf<CollectionChunk>()
+        var cursor=start?:initial
+        for(i in 0 until depth){
+            val page=if(continued)continuations(cursor,limit) else members(cursor,limit)
+            if(page.rows.isEmpty()&&pages.isNotEmpty()&&page.next==null){
+                pages[pages.lastIndex]=pages.last().copy(next=null)
+                break
+            }
+            pages.add(page)
+            cursor=page.next?:break
+        }
+        requireCollectionView(ctx,core,local,continued)
+        return CollectionPageResult(pages,core,local)
+    }
+
+    private fun continuations(cursor:CollectionCursor,limit:Int):CollectionChunk{
+        val history=checkNotNull(registry)
+        val watching=rule?.first=="continue_watching"
+        if(view.order!="Collection order"||view.name.isNotEmpty()||view.minimum!=null||view.maximum!=null){
+            val page=history.continuationViewPage(watching,view,cursor.token,limit)
+            val next=if(page.hasMore())CollectionCursor(null,Long.MAX_VALUE,page.nextCursor())else null
+            return CollectionChunk(cursor,page.items().map(::continuationMedia),next)
+        }
+        val page=history.continuationPage(watching,checkNotNull(cursor.local),cursor.token,limit)
+        val next=if(page.hasMore())CollectionCursor(null,page.nextUpdatedAt(),page.nextKey())else null
+        return CollectionChunk(cursor,page.items().map(::continuationMedia),next)
+    }
+
+    private fun members(start:CollectionCursor,limit:Int):CollectionChunk{
+        val rows=ArrayList<CollectionMedia>(limit)
+        var cursor:CollectionCursor?=start
+        while(rows.size<limit){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Collection read stopped")
+            val current=cursor?:break
+            val page=current.core?.let{after->
+                val core=checkNotNull(store)
+                if(collection.id=="virtual-rated")core.previewRule(checkNotNull(collection.rule),after,limit,view)
+                else core.page(collection.id,after,limit,view)
+            }
+            val core=page?.entries.orEmpty().map(::coreMedia)
+            val registered=current.local?.let{after->
+                val filter=checkNotNull(rule)
+                checkNotNull(registry).collectionPage(filter.first,filter.second,after,limit+1,view)
+            }.orEmpty()
+            val local=registered.take(limit).map{localMedia(ctx,it)}
+            val moreCore=page?.next!=null
+            val moreLocal=registered.size>limit
+            val slice=collectionPrefix(view.order,core,local,moreCore,moreLocal,limit)
+            val uris=slice.rows.filter{it.registryEntry!=null}.map{it.uri.toString()}
+            val hidden=if(manual&&uris.isNotEmpty())checkNotNull(store).manualVisibleUris(collection.id,uris,view)else emptySet()
+            var consumedCore=0;var consumedLocal=0
+            for(row in slice.rows){
+                if(row.registryEntry!=null){
+                    consumedLocal++
+                    if(row.uri.toString() in hidden)continue
+                }else consumedCore++
+                rows.add(row)
+                if(rows.size==limit)break
+            }
+            val afterCore=if(consumedCore==core.size&&!moreCore)null
+                else core.getOrNull(consumedCore-1)?.imageId?:current.core
+            val afterLocal=if(consumedLocal==local.size&&!moreLocal)null
+                else local.getOrNull(consumedLocal-1)?.locationId?:current.local
+            cursor=if(afterCore==null&&afterLocal==null)null else CollectionCursor(afterCore,afterLocal)
+            check(cursor!=current){"Collection cursor changed. Refresh the view."}
+        }
+        return CollectionChunk(start,rows,cursor)
+    }
+}
 private fun collectionPrefix(order:String,core:List<CollectionMedia>,local:List<CollectionMedia>,
                              moreCore:Boolean,moreLocal:Boolean,limit:Int)=
     NexusCollectionMerge.prefix(core,local,moreCore,moreLocal,limit){a,b->
@@ -157,11 +252,12 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var moreDefs by remember{mutableStateOf(false)}
     var previewEpoch by remember{mutableIntStateOf(0)}
     var entries by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
-    var coreAfter by remember{mutableStateOf<Int?>(0)}
-    var localAfter by remember{mutableStateOf<Long?>(0L)}
-    var continuationAfter by remember{mutableStateOf("")}
-    var coreRows by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
-    var localRows by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
+    val window=remember{NexusCollectionWindow<CollectionCursor,CollectionMedia>()}
+    val pager=rememberPagerState(pageCount={entries.size})
+    var viewGeneration by remember{mutableIntStateOf(0)}
+    var moreBefore by remember{mutableStateOf(false)}
+    var moreAfter by remember{mutableStateOf(false)}
+    var firstPosition by remember{mutableLongStateOf(0L)}
     var coreStamp by remember{mutableStateOf("")}
     var localStamp by remember{mutableStateOf("")}
     val views=remember{ctx.getSharedPreferences("nexus_collection_views_v1",android.content.Context.MODE_PRIVATE)}
@@ -174,8 +270,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         order=saved.optString("order","Collection order").takeIf{it in FusionCollectionOrder.ORDERS}?:"Collection order"
         metadata=runCatching{NexusFolderMetadataFilter(saved.optString("name"),
             if(saved.isNull("minimum"))null else saved.getLong("minimum"),if(saved.isNull("maximum"))null else saved.getLong("maximum"))}.getOrDefault(NexusFolderMetadataFilter())
-        selected=c;entries=emptyList();coreRows=emptyList();localRows=emptyList();coreAfter=0;localAfter=0
-        continuationAfter="";coreStamp="";localStamp="";status="";retryRead=false
+        selected=c;entries=emptyList();window.clear();moreBefore=false;moreAfter=false;firstPosition=0
+        viewGeneration++;coreStamp="";localStamp="";status="";retryRead=false
     }
     fun refresh(reset:Boolean=true){
         if(busy)return
@@ -192,87 +288,60 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             finally{busy=false}
         }
     }
-    fun load(reset:Boolean=false){
+    fun expireSelection(){
+        viewGeneration++;entries=emptyList();window.clear()
+        moreBefore=false;moreAfter=false;retryRead=true;previewEpoch++
+        status="Collection or access changed. Refresh the collection."
+    }
+    fun showWindow(result:CollectionPageResult,reset:Boolean=false,previous:Boolean=false,replaced:Boolean=false){
+        val before=pager.currentPage
+        if(!reset&&!replaced&&(pager.isScrollInProgress||!window.retains(before,previous)))return
+        val oldKey=if(reset)null else entries.getOrNull(before)?.key
+        when{
+            reset||replaced->window.replace(result.pages,replaced)
+            previous->window.prepend(result.pages.single())
+            else->window.append(result.pages.single())
+        }
+        firstPosition=window.offset;moreBefore=window.previous!=null;moreAfter=window.next!=null
+        entries=window.rows
+        if(entries.isNotEmpty()&&!pager.isScrollInProgress){
+            val retained=entries.indexOfFirst{it.key==oldKey}
+            val index=if(reset)0 else if(retained>=0)retained else before.coerceIn(0,entries.lastIndex)
+            if(index!=before)pager.requestScrollToPage(index)
+        }
+        coreStamp=result.coreStamp;localStamp=result.localStamp;status="";retryRead=false
+    }
+    fun load(reset:Boolean=false,previous:Boolean=false){
         val c=selected?:return
         if(busy)return
-        val ca=if(reset)0 else coreAfter
-        val continued=c.rule?.kind in setOf("continue_reading","continue_watching")
-        val la=if(reset){if(continued)Long.MAX_VALUE else 0L}else localAfter
-        val cursor=if(reset)"" else continuationAfter
+        val start=when{
+            reset->null
+            previous->window.previous?:return
+            else->window.next?:return
+        }
         val capturedOrder=order;val capturedMetadata=metadata
         val view=FusionCollectionOrder.View(capturedOrder,capturedMetadata.name,capturedMetadata.minimum,capturedMetadata.maximum)
-        val previousCore=if(reset)emptyList()else coreRows
-        val previousLocal=if(reset)emptyList()else localRows
-        val expectedCore=coreStamp;val expectedLocal=localStamp
+        val expectedCore=if(reset)null else coreStamp
+        val expectedLocal=if(reset)null else localStamp
+        val generation=viewGeneration
         busy=true;retryRead=false
         scope.launch{
             try{
-                val result=collectionQuery{
-                    val all=mutableListOf<CollectionMedia>()
-                    var observedCore="none";var observedLocal="none"
-                    var freshCore=emptyList<CollectionMedia>();var freshLocal=emptyList<CollectionMedia>()
-                    var nextCore:Int?=null;var nextLocal:Long?=null;var nextContinuation=""
-                    if(c.kind=="manual"||c.rule?.coreRule==true){
-                        StandaloneRuntime.nexusSmartCollections(ctx).let{store->
-                            observedCore=store.viewStamp()
-                            check(reset||observedCore==expectedCore){"Collection changed · refresh the view"}
-                            val page=if(ca==null)null else if(c.id=="virtual-rated")store.previewRule(c.rule!!,ca,60,view)else store.page(c.id,ca,60,view)
-                            check(observedCore==store.viewStamp()){"Collection changed during query · refresh the view"}
-                            nextCore=page?.next;freshCore=page?.entries.orEmpty().map(::coreMedia);all.addAll(freshCore)
-                        }
-                    }
-                    val registryRule=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
-                    if(registryRule!=null){
-                        val registry=NexusRegistry(ctx)
-                        observedLocal=if(continued)registry.historyViewStamp() else registry.collectionViewStamp()
-                        check(reset||observedLocal==expectedLocal){"Collection changed · refresh the view"}
-                        if(la!=null&&continued){
-                            if(capturedOrder!="Collection order"||capturedMetadata.active){
-                                val page=registry.continuationViewPage(c.rule?.kind=="continue_watching",view,cursor,60)
-                                freshLocal=page.items().map(::continuationMedia)
-                                nextLocal=if(page.hasMore())Long.MAX_VALUE else null;nextContinuation=page.nextCursor()
-                            }else{
-                                val page=registry.continuationPage(c.rule?.kind=="continue_watching",la,cursor,60)
-                                freshLocal=page.items().map(::continuationMedia)
-                                nextLocal=if(page.hasMore())page.nextUpdatedAt() else null;nextContinuation=page.nextKey()
-                            }
-                            all.addAll(freshLocal)
-                        }else if(la!=null){
-                            val rows=registry.collectionPage(registryRule.first,registryRule.second,la,60,view)
-                            freshLocal=rows.map{localMedia(ctx,it)};all.addAll(freshLocal)
-                            nextLocal=if(rows.size==60)rows.last().locationId else null
-                        }
-                        check(observedLocal==(if(continued)registry.historyViewStamp() else registry.collectionViewStamp())){"Collection changed during query · refresh the view"}
-                    }
-                    if(observedCore!="none")check(observedCore==StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()){"Collection changed · refresh the view"}
-                    if(observedLocal!="none")check(observedLocal==NexusRegistry(ctx).let{if(continued)it.historyViewStamp() else it.collectionViewStamp()}){"Collection changed · refresh the view"}
-                    val accumulatedCore=previousCore+freshCore;val accumulatedLocal=previousLocal+freshLocal
-                    val visible=if(c.kind=="manual")collectionPrefix(capturedOrder,accumulatedCore,accumulatedLocal,
-                        nextCore!=null,nextLocal!=null,Int.MAX_VALUE).rows else (if(reset)emptyList()else entries)+all
-                    CollectionPageResult(visible,nextCore,nextLocal,nextContinuation,accumulatedCore,accumulatedLocal,observedCore,observedLocal)
-                }
-                if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata){
-                    entries=result.entries.distinctBy{it.uri.toString()}
-                    coreAfter=result.core;localAfter=result.local;continuationAfter=result.continuationKey;status=""
-                    coreRows=result.coreRows;localRows=result.localRows;coreStamp=result.coreStamp;localStamp=result.localStamp
-                    views.edit().putString(c.id,org.json.JSONObject().put("order",order).put("name",metadata.name)
+                val result=collectionQuery{CollectionPages(ctx,c,view).read(start,expectedCore,expectedLocal)}
+                if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata&&viewGeneration==generation){
+                    showWindow(result,reset,previous)
+                    if(reset)views.edit().putString(c.id,org.json.JSONObject().put("order",order).put("name",metadata.name)
                         .put("minimum",metadata.minimum?:org.json.JSONObject.NULL).put("maximum",metadata.maximum?:org.json.JSONObject.NULL).toString()).apply()
                 }
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){
-                if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata){
-                    status=if(e is IllegalStateException&&e.message?.startsWith("Collection ")==true)
-                        "Collection changed. Refresh to see the latest items." else collectionReadMessage(e)
-                    retryRead=true
+                if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata&&viewGeneration==generation){
+                    if(e is IllegalStateException&&e.message?.startsWith("Collection ")==true)expireSelection()
+                    else {status=collectionReadMessage(e);retryRead=true}
                 }
             }
             finally{busy=false}
         }
-    }
-    fun expireSelection(){
-        entries=emptyList();coreRows=emptyList();localRows=emptyList()
-        coreAfter=null;localAfter=null;retryRead=true;previewEpoch++
-        status="Collection or access changed. Refresh the collection."
     }
     fun withCurrent(item:CollectionMedia,action:(Uri)->Unit){
         val id=selected?.id?:return
@@ -358,13 +427,16 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             }
 
             if(entries.isEmpty()&&!busy&&status.isEmpty()){
-                if(coreAfter!=null||localAfter!=null)TextButton(onClick={load()}){Text("Continue collection")}
+                if(moreBefore)TextButton(onClick={load(previous=true)}){Text("Previous items")}
+                else if(moreAfter)TextButton(onClick={load()}){Text("Continue collection")}
                 else Text("No matching indexed items",modifier=Modifier.padding(16.dp))
             }
             if(entries.isNotEmpty()){
-                val pager=rememberPagerState(pageCount={entries.size})
-                LaunchedEffect(pager.settledPage,entries.size,busy,filterDialog,orderMenu){
-                    if(!busy&&status.isEmpty()&&!filterDialog&&!orderMenu&&pager.settledPage>=entries.lastIndex-3&&(coreAfter!=null||localAfter!=null))load()
+                LaunchedEffect(pager.settledPage,pager.isScrollInProgress,entries.size,busy,filterDialog,orderMenu,moreBefore,moreAfter){
+                    if(!busy&&!pager.isScrollInProgress&&status.isEmpty()&&!filterDialog&&!orderMenu){
+                        if(moreBefore&&pager.settledPage<=3)load(previous=true)
+                        else if(moreAfter&&pager.settledPage>=entries.lastIndex-3)load()
+                    }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
@@ -395,15 +467,18 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             NexusFloatingAction("More","Collection item actions"){mediaOptions=true}
                             DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
                                 DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text((firstPosition+pager.currentPage+1).toString()+" / "+(firstPosition+entries.size)+if(moreAfter)"+" else "")},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){uri->NexusFileDetails.show(ctx as android.app.Activity,uri,current.mime,current.title)}})
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true
-                                    val related=(coreRows+localRows+current).filter{it.uri==current.uri}
+                                    val related=entries.filter{it.key==current.key}
+                                    val start=window.first;val depth=window.depth;val generation=viewGeneration
+                                    val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
                                     val imageIds=related.mapNotNull{it.imageId}.toMutableSet()
                                     val shas=related.mapNotNull{it.sha}.toMutableSet()
-                                    if(current.uri.authority==ctx.packageName+".library"&&current.uri.pathSegments.size==2&&current.uri.pathSegments[0]=="original")
+                                    if(current.uri.authority==ctx.packageName+".library"&&current.uri.encodedQuery==null&&current.uri.fragment==null&&
+                                        current.uri.pathSegments.size==2&&current.uri.pathSegments[0]=="original")
                                         current.uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?.let{shas.add(it)}
                                     val expectedCore=coreStamp;val expectedLocal=localStamp
                                     scope.launch{
@@ -414,8 +489,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                                 val registry=NexusRegistry(ctx)
                                                 val store=StandaloneRuntime.nexusSmartCollections(ctx)
                                                 check(shas.size<=1){"Ambiguous collection member"}
-                                                val uris=listOfNotNull(current.coreEntry?.uri,current.uri.toString(),
-                                                    current.uri.path?.takeIf{current.uri.scheme=="file"}).distinct()
+                                                val uris=listOf(current.coreEntry?.uri?:current.uri.toString())
                                                 // Same lock order as Add. Reject a changed stamp before
                                                 // mutation, not merely when rebasing the next page. A
                                                 // registry rejection also rolls back the Fusion deletion.
@@ -434,14 +508,15 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                                 }
                                                 Triple(nextCore,nextLocal,nextCore==store.viewStamp()&&nextLocal==registry.collectionViewStamp())
                                             }
-                                            if(selected?.id==chosen.id){
-                                                fun removed(item:CollectionMedia)=item.uri==current.uri||item.imageId in imageIds||item.sha in shas
-                                                coreRows=coreRows.filterNot(::removed);localRows=localRows.filterNot(::removed);entries=entries.filterNot(::removed)
-                                                if(rebased.third){
-                                                    coreStamp=rebased.first;localStamp=rebased.second
-                                                    if(coreAfter!=null)coreAfter=coreRows.lastOrNull()?.imageId?:0
-                                                    if(localAfter!=null)localAfter=localRows.lastOrNull()?.locationId?:0L
-                                                    status=""
+                                            if(selected?.id==chosen.id&&viewGeneration==generation){
+                                                if(rebased.third&&start!=null&&depth>0){
+                                                    // The removed row may have been a keyset tail. Re-read only
+                                                    // the resident pages from their surviving *previous* key.
+                                                    val refreshed=collectionQuery{
+                                                        CollectionPages(ctx,chosen,view).read(start,rebased.first,rebased.second,depth)
+                                                    }
+                                                    if(selected?.id==chosen.id&&viewGeneration==generation)
+                                                        showWindow(refreshed,replaced=true)
                                                 }else {expireSelection();status="Membership removed. The collection also changed; refresh to load more."}
                                             }
                                         }catch(cancelled:CancellationException){throw cancelled}
@@ -505,32 +580,8 @@ private data class CollectionSummary(
  * truncated page is a lower bound, never a guessed total or an empty tile. */
 private fun collectionSummary(ctx:android.content.Context,c:FusionSmartCollections.Collection):CollectionSummary{
     if(!c.supported)return CollectionSummary(count="Imported rule unavailable")
-    val limit=8
-    val candidates=mutableListOf<CollectionMedia>()
-    var more=false
-    val core=if(c.kind=="manual"||c.rule?.coreRule==true)StandaloneRuntime.nexusSmartCollections(ctx) else null
-    val before=core?.viewStamp()
-    if(core!=null){
-        val page=if(c.id=="virtual-rated")core.previewRule(c.rule!!,0,limit) else core.page(c.id,0,limit)
-        candidates.addAll(page.entries.map(::coreMedia))
-        more=page.next!=null
-    }
-    val rule=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
-    if(rule!=null){
-        val registry=NexusRegistry(ctx)
-        if(rule.first=="continue_reading"||rule.first=="continue_watching"){
-            val page=registry.continuationPage(rule.first=="continue_watching",Long.MAX_VALUE,"",limit)
-            candidates.addAll(page.items().map(::continuationMedia))
-            more=page.hasMore()
-        }else{
-            val rows=registry.collectionPage(rule.first,rule.second,0,limit+1)
-            candidates.addAll(rows.take(limit).map{localMedia(ctx,it)})
-            more=more||rows.size>limit
-        }
-    }
-    check(before==core?.viewStamp()){"Collection changed during query; refresh the view"}
-    val unique=candidates.distinctBy{it.uri.toString()}
-    return CollectionSummary(unique.take(3),collectionCount(unique.size,more))
+    val page=CollectionPages(ctx,c,FusionCollectionOrder.View()).read(limit=8).pages.single()
+    return CollectionSummary(page.rows.take(3),collectionCount(page.rows.size,page.next!=null))
 }
 
 private fun collectionContext(c:FusionSmartCollections.Collection):String=when(c.rule?.kind){

@@ -57,6 +57,7 @@ internal data class E04Surface(
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
+        skin?.morph?.check(frames)
         for(key in listOf(from,to)+keys.map{it.pose}){
             require(key.size==7&&key.all{it.isFinite()})
             val center=key[2];val radius=key[3]/2
@@ -428,7 +429,7 @@ internal class NexusAnimationSurface private constructor(
             val placement=JSONObject().put("center",center).put("diagonal",kotlin.math.sqrt(square))
                 .put("from",JSONArray(mesh.from)).put("to",JSONArray(mesh.to)).put("ease",mesh.ease)
                 .apply{if(mesh.keys.isNotEmpty())put("keys",JSONArray(mesh.keys.map{it.json()}))}
-            if(mesh.skin!=null)placement.put("skin",mesh.skin.placement(checkNotNull(proof)))
+            if(mesh.skin!=null)placement.put("skin",mesh.skin.placement(checkNotNull(proof),file))
             if(mesh.planted)placement.put("anchor",lowestVertex(file,geometry,mesh.skin,signal))
             if(mesh.supportPlane)placement.put("checkSupport",true)
             val grant=NexusIntegratedExecutables.retained(c,pin).admission.resources

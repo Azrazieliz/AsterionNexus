@@ -124,6 +124,11 @@ public final class NexusFileOpen {
     }
     public static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                          NexusCloudPlaybackCursor continuation) {
+        openPlaybackQueue(activity,files,index,positionMs,continuation,()->true);
+    }
+    private static final java.util.WeakHashMap<Activity,Object> opening=new java.util.WeakHashMap<>();
+    static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
+                                  NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
         NexusQueueParcel.Window window=NexusQueueParcel.around(files,index);
         PlaybackItem chosen=files.get(index);
@@ -152,8 +157,16 @@ public final class NexusFileOpen {
             }
         }
         List<PlaybackItem> snapshot=List.copyOf(files);
+        Object request=new Object();
+        synchronized(opening){opening.put(activity,request);}
         NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,continuation,token->{
-            if(activity.isFinishing()||activity.isDestroyed())return;
+            synchronized(opening){
+                if(opening.get(activity)!=request)return;
+                opening.remove(activity);
+            }
+            if(activity.isFinishing()||activity.isDestroyed()||!stillCurrent.getAsBoolean())return;
+            if(activity instanceof androidx.lifecycle.LifecycleOwner owner
+                    && !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
             if(token!=null)intent.putExtra("playback_queue_token",token);
             else if(window.detached()){
                 android.widget.Toast.makeText(activity,"Could not retain the selected media location. Check available storage and retry.",
@@ -163,7 +176,11 @@ public final class NexusFileOpen {
                 "Only the nearby playlist could be opened. Reopen the folder for all items.",
                 android.widget.Toast.LENGTH_LONG).show();
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            activity.startActivity(intent);
+            try{activity.startActivity(intent);}
+            catch(RuntimeException unavailable){
+                android.widget.Toast.makeText(activity,"The player could not open this selection. Reopen the source and retry.",
+                    android.widget.Toast.LENGTH_LONG).show();
+            }
         });
     }
 }

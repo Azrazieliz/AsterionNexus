@@ -128,7 +128,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         original==NexusCorpusProtocol.digest(take.json()))
                     if(original==NexusCorpusProtocol.digest(take.json())){
                         AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
-                        if(shot.surface?.skin!=null&&shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle)
+                        if(shot.surface?.skin?.morph!=null)Text("This draft includes a local blend shape. Use picture export to preserve the deformation.")
+                        else if(shot.surface?.skin!=null&&shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle)
                     }
                     if(target==null&&original==NexusCorpusProtocol.digest(take.json())){
                         OutlinedButton(enabled=idle,onClick={target=shot.id}){

@@ -182,6 +182,7 @@ internal object NexusIntegratedResults {
                 // result. Preserve exact native number literals and the same
                 // exported schema. Offsets refer to UTF-8 bytes, not chars.
                 val spans=JSONArray()
+                var observedOriginal:String?=null
                 val meta=JsonObject(mapOf("schema" to JsonPrimitive("nexus.retained-semantic-output/1"),
                     "profile" to JsonPrimitive(pin.profile),"sourceNamespace" to JsonPrimitive(pin.namespace),
                     "sourceRevision" to JsonPrimitive(pin.revision),"knowledgeFile" to JsonPrimitive(false),
@@ -204,6 +205,15 @@ internal object NexusIntegratedResults {
                             ?:error("Native output records unavailable")
                         val actual=rows.singleOrNull()?:error("Native output has no exact semantic record")
                         require(actual.jsonObject["id"]==JsonPrimitive(handle.getString("object")))
+                        if(pin.profile=="E08"&&handles.length()==1&&actual.jsonObject["type"]==JsonPrimitive("owned:E08-result")){
+                            val body=actual.jsonObject["payload"] as? JsonObject
+                            val source=body?.get("source") as? JsonObject
+                            if(body!=null&&body["schema"]==JsonPrimitive("asterion.initial-recognition-observation/1")&&
+                                body["source_revision"]==JsonPrimitive(pin.revision)&&
+                                body["observationRole"]==JsonPrimitive("native-observation")&&body["canonical_write"]==JsonPrimitive(false)){
+                                observedOriginal=(source?.get("sha256") as? JsonPrimitive)?.content?.takeIf{p.sha.matches(it)}
+                            }
+                        }
                         val bytes=p.utf8(actual.toString())
                         require(bytes.size<=METADATA){"One native observation exceeds the review window"}
                         if(i!=0){emit(p.utf8(","));offset++}
@@ -213,7 +223,7 @@ internal object NexusIntegratedResults {
                         offset+=bytes.size
                     }
                     emit(p.utf8("]}"))
-                }.put("recordSpans",spans)
+                }.put("recordSpans",spans).apply{observedOriginal?.let{put("observedInputSha256",it)}}
             }
             if(files.length()==0)return
             val receipt=JSONObject().put("schema","nexus.generated-content/1").put("id",id).put("profile",pin.profile)
@@ -258,6 +268,26 @@ internal object NexusIntegratedResults {
             return Verified(JSONArray().put(record),origin)
         }
     }
+    /** Lookup hint for the derivative index. It names nothing beyond an
+     * exact private result and never substitutes for checking the native row. */
+    internal fun observedInput(c:Context,saved:Saved):String?{
+        if(saved.profile!="E08"||saved.mime!="application/json")return null
+        val(actual,source)=resolve(c,uri(c,saved));require(actual==saved)
+        val receipt=File(source.parentFile,"receipt.json")
+        require(receipt.isFile&&receipt.canonicalFile==receipt&&receipt.length() in 1..METADATA)
+        val row=JSONObject(receipt.readText())
+        require(row.getString("id")==saved.id&&row.getString("revision")==saved.revision&&
+            row.getString("executableSha256")==saved.producer)
+        val refs=row.getJSONArray("files")
+        val index=(0 until refs.length()).map(refs::getJSONObject).single{it.getString("file")==saved.file}
+        require(index.getString("sha256")==saved.sha&&index.getLong("bytes")==saved.bytes)
+        val observed=row.optJSONObject("nativeResult")
+        // Historical evidence-route editions already included their exact
+        // source digest; recover a locator without rewriting their receipt.
+        val legacy=observed?.takeIf{it.optJSONObject("evidenceRoute")!=null}?.opt("sourceSha256") as? String
+        return ((index.opt("observedInputSha256") as? String)?:legacy)?.takeIf{p.sha.matches(it)}
+    }
+
     fun observations(c:Context,saved:Saved,signal:CancellationSignal):ObservationPages {
         require(saved.profile in setOf("E08","E09")&&saved.mime=="application/json")
         val (current,source)=resolve(c,uri(c,saved))

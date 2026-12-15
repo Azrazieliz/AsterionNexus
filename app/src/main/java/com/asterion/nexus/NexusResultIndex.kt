@@ -49,9 +49,13 @@ internal object NexusResultIndex {
     data class Page(val items:List<Item>,val next:Cursor?,val incomplete:Boolean,val previous:Cursor?=null)
     data class Filter(val project:String?=null,val profile:String?=null,val mediaOnly:Boolean=false,
                       val query:String="",val mime:String="",val minimum:Long?=null,val maximum:Long?=null,
-                      val knowledgeOnly:Boolean=false,val uses:String?=null,val proposal:String?=null){
-        fun scope():String=p.digest(listOf(project,profile,mediaOnly,query,mime,minimum,maximum,knowledgeOnly,uses,proposal)
-            .joinToString(""){value->value?.toString()?.let{it.length.toString()+":"+it}?:"-"})
+                      val knowledgeOnly:Boolean=false,val uses:String?=null,val proposal:String?=null,
+                      val observedInput:String?=null){
+        fun scope():String {
+            val old=listOf(project,profile,mediaOnly,query,mime,minimum,maximum,knowledgeOnly,uses,proposal)
+                .joinToString(""){value->value?.toString()?.let{it.length.toString()+":"+it}?:"-"}
+            return p.digest(old+(observedInput?.let{"observed-input:"+it}.orEmpty()))
+        }
     }
 
     fun media(f:NexusIntegratedResults.Saved)=Ref("m:"+f.locator,"m:"+f.id,f.id,f.file,f.profile,
@@ -84,6 +88,9 @@ internal object NexusResultIndex {
             db.execSQL("""CREATE TABLE IF NOT EXISTS result_knowledge_edges(
                 child TEXT NOT NULL,parent_sha TEXT NOT NULL,PRIMARY KEY(child,parent_sha))""")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_result_parent ON result_knowledge_edges(parent_sha,child)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS result_observed_inputs(
+                child TEXT PRIMARY KEY,original_sha TEXT NOT NULL)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_observed_original ON result_observed_inputs(original_sha,child)")
             action(db)
         }
 
@@ -104,6 +111,10 @@ internal object NexusResultIndex {
             require(knowledge(row)==ref)
             ref.key to dependencies(row)
         }
+        val observed=refs.filter{!it.knowledge&&it.profile=="E08"&&it.mime=="application/json"}.associate{ref->
+            val media=checkNotNull(resolve(c,ref).media)
+            ref.key to NexusIntegratedResults.observedInput(c,media).orEmpty()
+        }
         db.beginTransactionNonExclusive()
         try{
             for(r in refs){
@@ -117,6 +128,8 @@ internal object NexusResultIndex {
                 for(sha in parents+"")db.execSQL(
                     "INSERT OR IGNORE INTO result_knowledge_edges(child,parent_sha) VALUES(?,?)",arrayOf(child,sha))
             }
+            for((child,original) in observed)db.execSQL(
+                "INSERT OR IGNORE INTO result_observed_inputs(child,original_sha) VALUES(?,?)",arrayOf(child,original))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -135,8 +148,9 @@ internal object NexusResultIndex {
         if(reconciled==version)return@synchronized true
         var complete=true
         db.compileStatement("""SELECT EXISTS(SELECT 1 FROM result_locators
-            WHERE receipt=? AND (locator LIKE 'm:%' OR EXISTS(SELECT 1 FROM result_knowledge_edges
-            WHERE child=result_locators.locator AND parent_sha='')))""").use{known->
+            WHERE receipt=? AND ((locator LIKE 'm:%' AND (profile!='E08' OR mime!='application/json' OR
+                EXISTS(SELECT 1 FROM result_observed_inputs WHERE child=result_locators.locator)))
+                OR EXISTS(SELECT 1 FROM result_knowledge_edges WHERE child=result_locators.locator AND parent_sha='')))""").use{known->
             fun add(key:String,read:()->List<Ref>){
                 known.bindString(1,key)
                 if(known.simpleQueryForLong()>0)return
@@ -206,6 +220,10 @@ internal object NexusResultIndex {
             require(filter.knowledgeOnly&&p.sha.matches(fingerprint))
             where("locator IN (SELECT child FROM result_knowledge_edges WHERE parent_sha=?)","proposal:"+fingerprint)
         }
+        filter.observedInput?.let{original->
+            require(p.sha.matches(original)&&filter.mediaOnly&&filter.profile=="E08")
+            where("locator IN (SELECT child FROM result_observed_inputs WHERE original_sha=?)",original)
+        }
         filter.profile?.let{where("profile=?",it)}
         filter.project?.let{where("project=?",it)}
         if(filter.mime.isNotEmpty())where("instr(mime,?)=1",filter.mime)
@@ -254,6 +272,9 @@ internal object NexusResultIndex {
                     filter.uses?.let{parent->require(ref.knowledge&&parent in dependencies(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha)))}
                     filter.proposal?.let{fingerprint->
                         require(ref.knowledge&&NexusProposal.origin(NexusKnowledgeFiles.resolve(c,ref.id,ref.sha))==fingerprint)
+                    }
+                    filter.observedInput?.let{original->
+                        require(NexusIntegratedResults.observedInput(c,checkNotNull(item.media))==original)
                     }
                     item
                 }catch(stop:InterruptedIOException){throw stop}

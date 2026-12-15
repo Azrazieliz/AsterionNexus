@@ -292,6 +292,31 @@ class NexusControlCreativeBriefTest {
         parameters.remove("file");opening.put("delivery",voice)
         assertTrue(runCatching{api.parse(who,sign(request))}.isFailure)
     }
+    @Test fun restShapeUsesAnObservedVertexAndKeepsPrivateCoordinatesOutOfThePlan(){
+        val path=folder.newFile("ordered-vertices")
+        val block=java.nio.ByteBuffer.allocate(36).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for(x in listOf(-1f,0f,0f,1f,2f,3f,2f,0f,0f))block.putFloat(x)
+        path.writeBytes(block.array())
+        val facts=JSONObject().put("positionOffset",0).put("vertices",3)
+            .put("min",JSONArray(listOf(-1,0,0))).put("max",JSONArray(listOf(2,2,3)))
+        val shape=E04Sculpt(1,0.5,listOf(0.0,0.25,0.0),listOf(E04ShapeKey(4,1.0),E04ShapeKey(9,0.2)))
+        val rig=E04Rig(5,p.digest("palette"),morph=shape)
+        assertEquals(0.15625,shape.sample(1,true),0.0)
+        assertEquals(0.2,checkNotNull(rig.carry().morph).sample(0,true),0.0)
+        val selected=shape.placement(path,facts)
+        assertEquals(3.0,selected.getDouble("span"),0.0)
+        assertEquals(1.0,selected.getJSONArray("rest").getDouble(0),0.0)
+        assertFalse(rig.json().getJSONObject("morph").has("rest"))
+        assertEquals(rig,E04Rig.read(rig.json()))
+        assertTrue(runCatching{E04Rig.read(rig.json().put("schema","e04.pivot-poses/1"))}.isFailure)
+        assertTrue(runCatching{E04Sculpt.read(selected)}.isFailure)
+        assertTrue(runCatching{shape.check(9)}.isFailure)
+        assertTrue(runCatching{shape.copy(vertex=3).placement(path,facts)}.isFailure)
+        assertTrue(runCatching{shape.copy(offset=listOf(0.4,0.4,0.0))}.isFailure)
+        assertTrue(runCatching{shape.copy(radius=1.0)}.isFailure)
+        assertTrue(runCatching{shape.copy(keys=shape.keys.reversed())}.isFailure)
+    }
+
     @Test fun skinnedPlacementRequiresTheExactIssuedPaletteAndSampleClock(){
         val source=p.digest("rig")
         val key=p.digest("signed rig")

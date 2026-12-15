@@ -31,6 +31,10 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             .putExtra("result.id",ref.id).putExtra("result.asset",ref.asset)
             .putExtra("result.revision",ref.revision)
             .putExtra("result.knowledge",ref.knowledge)
+        internal fun similar(c:Context,saved:NexusIntegratedResults.Saved):Intent{
+            require(saved.profile=="E08"&&saved.mime=="application/json")
+            return focus(c,NexusResultIndex.media(saved)).putExtra("result.openSimilarity",true)
+        }
         fun intent(c:Context,profile:String,project:String?=null):Intent{
             require(profile in NexusIntegratedExecutables.profiles)
             return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile).putExtra("project",project)
@@ -338,7 +342,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                             WritingEvidence(applicationContext,file)
                             NexusWritingEditorialReview(file)
                         }
-                        if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file)
+                        if(profile in setOf("E08","E09")&&file.mime=="application/json")NexusObservationReview(file,
+                            profile=="E08"&&focused=="m:"+file.locator&&intent.getBooleanExtra("result.openSimilarity",false))
                         Row{
                             TextButton(enabled=!busy&&pending==null,onClick={
                                 busy=true

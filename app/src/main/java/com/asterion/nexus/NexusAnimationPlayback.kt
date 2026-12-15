@@ -127,6 +127,7 @@ import kotlinx.coroutines.*
                         append("\n3D "+surface.getString("id").take(6)+" · ")
                         surface.getJSONObject("placement").optJSONObject("skin")?.let{skin->
                             append(skin.getInt("joints").toString()+" pivots · "+skin.getJSONArray("keys").length()+" keys · ")
+                            skin.optJSONObject("morph")?.let{append("vertex "+it.getInt("vertex")+" · "+it.getJSONArray("keys").length()+" shape keys · ")}
                         }
                         if(surface.getLong("sampled")==0L)append("no visible face samples")
                         else append(surface.getLong("unblocked").toString()+" of "+surface.getLong("sampled")+" samples unblocked")

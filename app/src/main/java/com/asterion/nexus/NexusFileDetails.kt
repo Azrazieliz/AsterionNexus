@@ -57,7 +57,7 @@ object NexusFileDetails {
         if(actions.isEmpty())return
         actions.forEach{body.removeView(it)}
         val primary=when{
-            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork")
+            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork","Find native visual matches")
             type.startsWith("video/")->setOf("Edit cloud video / transcode","Edit video / transcode")
             NexusBookIndex.supported(type)->setOf("Offline translation","Offline translation & book tools")
             else->setOf("Extract archive")
@@ -94,7 +94,7 @@ object NexusFileDetails {
         group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
-        group(if(embedded)"Related" else "Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
+        group(if(embedded)"Related" else "Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
         group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original","Restore native preview"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
     }
@@ -640,6 +640,79 @@ object NexusFileDetails {
             }
         }
         if(type.startsWith("image/")){
+            val nativeSimilar=android.widget.Button(activity).apply{
+                text="Find native visual matches";isEnabled=false
+            }
+            body.addView(nativeSimilar)
+            val comparisonSignal=android.os.CancellationSignal()
+            var comparisonBusy=false
+            fun exactBefore(expected:Target,input:String){
+                comparisonSignal.throwIfCanceled()
+                val reopened=identify(activity,uri,type)
+                require(reopened.sha==input&&reopened.remote==expected.remote&&
+                    reopened.localSource==expected.localSource&&
+                    (!expected.boundCloud||reopened.boundCloud&&reopened.coreUri==expected.coreUri)){
+                    "The current original could not be reverified."
+                }
+            }
+            fun matchingPage(expected:Target,input:String,after:NexusResultIndex.Cursor?){
+                comparisonBusy=true;nativeSimilar.isEnabled=false;nativeSimilar.text="Checking the original…"
+                worker.execute{
+                    val found=runCatching{
+                        exactBefore(expected,input)
+                        NexusIdentificationSimilarity.forOriginal(activity.applicationContext,input,comparisonSignal,after)
+                    }
+                    activity.runOnUiThread nativePageUi@{
+                        if(activity.isFinishing||activity.isDestroyed||!visible())return@nativePageUi
+                        comparisonBusy=false;nativeSimilar.isEnabled=target?.sha!=null;nativeSimilar.text="Find native visual matches"
+                        if(target?.sha!=input||target?.remote!=expected.remote)return@nativePageUi
+                        found.onSuccess{(matches,next)->
+                            val labels=matches.map{row->
+                                (if(row.project.isNullOrEmpty())"Independent work" else "Project "+row.project.take(8))+
+                                    " · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(row.created))+
+                                    " · E08 "+row.revision.take(8)
+                            }+(if(next!=null)listOf("Continue through saved observations")else emptyList())
+                            val sheet=AlertDialog.Builder(activity).setTitle("Choose an exact saved observation")
+                                .setNegativeButton("Close",null)
+                            if(labels.isEmpty())sheet.setMessage("No retained native visual response is indexed for this exact original. Identification can observe it on the phone with your approval. No new analysis ran.")
+                            else sheet.setItems(labels.toTypedArray()){_,index->
+                                val row=matches.getOrNull(index)
+                                if(row==null&&next!=null)matchingPage(expected,input,next)
+                                else if(row!=null){
+                                    comparisonBusy=true;nativeSimilar.isEnabled=false;nativeSimilar.text="Checking the original…"
+                                    worker.execute{
+                                        val result=runCatching{
+                                            exactBefore(expected,input)
+                                            NexusIdentificationSimilarity.checkOriginal(activity.applicationContext,row,input,comparisonSignal)
+                                        }
+                                        activity.runOnUiThread nativeOpenUi@{
+                                            if(activity.isFinishing||activity.isDestroyed||!visible())return@nativeOpenUi
+                                            comparisonBusy=false;nativeSimilar.isEnabled=target?.sha!=null;nativeSimilar.text="Find native visual matches"
+                                            if(target?.sha!=input||target?.remote!=expected.remote)return@nativeOpenUi
+                                            result.onSuccess{activity.startActivity(NexusExecutableResultsActivity.similar(activity,row))}
+                                                .onFailure{AlertDialog.Builder(activity).setMessage("The exact original or observation changed. Choose it again.")
+                                                    .setPositiveButton("Close",null).show()}
+                                        }
+                                    }
+                                }
+                            }
+                            sheet.show()
+                        }.onFailure{
+                            AlertDialog.Builder(activity).setMessage("Could not verify native visual evidence for this exact original.")
+                                .setPositiveButton("Close",null).show()
+                        }
+                    }
+                }
+            }
+            nativeSimilar.setOnClickListener{
+                val original=target?:return@setOnClickListener
+                val digest=original.sha?:return@setOnClickListener
+                if(!comparisonBusy)matchingPage(original,digest,null)
+            }
+            nativeSimilar.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+                override fun onViewAttachedToWindow(v:android.view.View){}
+                override fun onViewDetachedFromWindow(v:android.view.View){comparisonSignal.cancel()}
+            })
             val similar=android.widget.Button(activity).apply{
                 text="Find similar artwork";isEnabled=false
             }
@@ -681,6 +754,7 @@ object NexusFileDetails {
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
                 override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
                     if(similar.text=="Find similar artwork")similar.isEnabled=target?.coreId!=null
+                    nativeSimilar.isEnabled=!comparisonBusy&&target?.sha!=null
                 }
                 override fun afterTextChanged(s:android.text.Editable?){}
             })

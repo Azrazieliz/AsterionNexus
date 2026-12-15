@@ -407,20 +407,59 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                     assessment.optJSONArray("alternatives")?.let{choices->
                         val attacks=assessment.has("attackRanges")
-                        Text("Rendered control · errors in log amplitude")
-                        if(attacks)Text("Attack compares the strongest recurring rises in 10 ms loudness (90th percentile). It changes the response to new onsets, not their timing.")
+                        val tails=assessment.has("releaseRanges")
+                        val chosen=assessment.getInt("selected")
+                        val response=choices.getJSONObject(chosen)
+                        Text("Rendered control · lower errors are closer to the attributed recording",style=MaterialTheme.typography.titleSmall)
+                        if(attacks)Text("Attack compares strong rises in loudness across 10 ms windows. It changes the response to new onsets, not their timing.")
+                        if(tails)Text("Release compares how far audible tails fall below a fading peak. A positive setting deepens the fall. This needs four separate sustained tails.")
                         fun metric(choice:JSONObject):String=buildString{
                             append(String.format("bands %.4f",choice.getDouble("bandMAE")))
-                            append(if(choice.isNull("levelSpreadError"))" · spread unavailable" else String.format(" · spread %.4f",choice.getDouble("levelSpreadError")))
-                            if(attacks)append(if(choice.isNull("attackError"))" · attack unavailable" else String.format(" · attack %.4f",choice.getDouble("attackError")))
+                            fun appendMetric(key:String,name:String){
+                                if(choice.isNull(key))append(" · $name unavailable")
+                                else append(String.format(" · %s %.4f",name,choice.getDouble(key)))
+                            }
+                            appendMetric("levelSpreadError","spread")
+                            if(attacks)appendMetric("attackError","attack")
+                            if(tails)appendMetric("releaseError","release")
                         }
+                        fun settings(choice:JSONObject)=buildString{
+                            append(String.format("Spectrum %.0f%% · dynamics %+.2f",
+                                100*choice.getDouble("spectralStrength"),choice.getDouble("levelExponent")))
+                            if(!choice.isNull("attackExponent"))append(String.format(" · onset %+.2f",choice.getDouble("attackExponent")))
+                            if(!choice.isNull("releaseExponent"))append(String.format(" · release %+.2f",choice.getDouble("releaseExponent")))
+                        }
+                        Text("Unchanged · "+metric(choices.getJSONObject(0)))
                         assessment.optJSONObject("previous")?.let{old->Text("Previous · "+metric(old))}
-                        for(i in 0 until choices.length()){
-                            val choice=choices.getJSONObject(i)
-                            val settings=if(i==0)"Unchanged" else String.format("Spectrum %.0f%% · dynamics %+.2f",
-                                100*choice.getDouble("spectralStrength"),choice.getDouble("levelExponent"))
-                            val onset=if(choice.isNull("attackExponent"))"" else String.format(" · onset %+.2f",choice.getDouble("attackExponent"))
-                            Text((if(i==assessment.getInt("selected"))"✓ " else "")+settings+onset+" · "+metric(choice))
+                        Text("Selected · "+settings(response),style=MaterialTheme.typography.titleSmall)
+                        Text(metric(response))
+                        if(response.has("improvesPrevious"))Text(if(response.getBoolean("improvesPrevious"))
+                            "Closer than the previous law on at least one measured feature, with no measured regression."
+                            else "Preserves the previous measurements. No further improvement was established.")
+                        Text("Errors use log amplitude. This pair helped choose the response, so it is not an independent quality check.")
+                        var page by remember(assessment){mutableIntStateOf(-1)}
+                        TextButton(onClick={page=if(page<0)0 else -1}){
+                            Text(if(page<0)"Compare all settings" else "Hide settings")
+                        }
+                        if(page>=0){
+                            val end=minOf(page+4,choices.length())
+                            for(i in page until end){
+                                val item=choices.getJSONObject(i)
+                                val status=when{
+                                    i==chosen->"Selected"
+                                    i==0->"Unchanged"
+                                    item.has("preservesPrevious")&&!item.optBoolean("preservesPrevious")->"Previous measurements not preserved"
+                                    item.optBoolean("admissible")->"Eligible"
+                                    else->"No gain without regression"
+                                }
+                                Text(if(i==0)status else status+" · "+settings(item))
+                                Text(metric(item),style=MaterialTheme.typography.bodySmall)
+                            }
+                            if(choices.length()>4)Row{
+                                TextButton(enabled=page>0,onClick={page-=4}){Text("Earlier")}
+                                Text("${page+1}–$end of ${choices.length()}")
+                                TextButton(enabled=end<choices.length(),onClick={page=end}){Text("Next")}
+                            }
                         }
                     }
                     Text("The difference may include recording conditions and genre conventions.")

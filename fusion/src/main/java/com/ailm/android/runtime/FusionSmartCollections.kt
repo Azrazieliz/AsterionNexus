@@ -252,6 +252,20 @@ class FusionSmartCollections(private val database:LocalDatabase){
     fun remove(id:String,imageId:Int){
         removeCount(id,imageId)
     }
+    /** Intersect just this bounded registry prefix with the filtered manual
+     * collection, including the core entries outside the resident pager.
+     * Only identical stored URI values suppress a duplicate presentation. */
+    fun manualVisibleUris(id:String,uris:List<String>,view:FusionCollectionOrder.View):Set<String>{
+        require(uris.size in 1..100&&uris.none{it.isBlank()})
+        val filter=FusionCollectionOrder.filter(view)
+        val db=database.readableDatabase
+        check(get(db,id).kind=="manual")
+        return db.rawQuery("SELECT i.uri FROM images i JOIN fusion_collection_images m ON m.image_id=i.image_id "+
+            "WHERE m.collection_id=? AND i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+filter.sql+") "+
+            "AND i.uri IN ("+uris.joinToString(","){"?"}+")",(listOf(id)+filter.args+uris).toTypedArray()).use{c->
+            buildSet{while(c.moveToNext())add(c.getString(0))}
+        }
+    }
     fun memberIdsForUris(id:String,uris:List<String>):List<Int>{
         require(uris.size in 1..4&&uris.all{it.isNotBlank()})
         val db=database.readableDatabase

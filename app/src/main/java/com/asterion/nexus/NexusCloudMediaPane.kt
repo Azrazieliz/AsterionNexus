@@ -51,8 +51,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.openlocal.office.core.FgMediaPreview
 import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
@@ -845,7 +843,8 @@ internal fun NexusCloudMediaPane(
                     val item = rows[index]
                     val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && selectedKeys.isEmpty() &&
                         !pager.isScrollInProgress && index == pager.settledPage
-                    CloudVideo(item, cloudPreview(item, clients, previewDispatcher, book = false), active, onDetails = { toggle(item) }) { position ->
+                    NexusVideoPage(item.name,item.uri,cloudPreviewState(item,clients,previewDispatcher,book=false),
+                        active,item.version in selectedLookup,onLong={toggle(item)}) { position ->
                         open(item,position)
                     }
                 }
@@ -1181,49 +1180,6 @@ private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {
             modifier=Modifier.fillMaxWidth().padding(10.dp)){
             Text(item.name,color=NexusVisual.text,maxLines=3,overflow=TextOverflow.Ellipsis,
                 modifier=Modifier.padding(12.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDetails: () -> Unit, onOpen: (Long) -> Unit) {
-    key(item.key, item.modified, item.size, active) {
-        var preview by remember { mutableStateOf<FgMediaPreview?>(null) }
-        var ready by remember { mutableStateOf(false) }
-        var unavailable by remember { mutableStateOf(false) }
-        var ratio by remember { mutableFloatStateOf(16f / 9f) }
-        BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)
-            .combinedClickable(onLongClick = onDetails, onClick = {
-                val position = if (ready) preview?.positionMs() ?: -1L else -1L
-                preview?.pause()
-                onOpen(position)
-            }), contentAlignment = Alignment.Center) {
-            CloudPoster(item, poster)
-            if (active && !unavailable) {
-                AndroidView(factory = { context ->
-                    try{
-                        val engine = FgMediaPreview(context, item.uri, { ready = true }, { unavailable = true },
-                            { if(it.isFinite()&&it>0f)ratio=it })
-                        preview = engine
-                        engine.view.apply{tag=engine}
-                    }catch(_:Exception){unavailable=true;android.view.View(context)}
-                }, modifier = Modifier.size(minOf(maxWidth, maxHeight * ratio), minOf(maxHeight, maxWidth / ratio))
-                    .graphicsLayer{alpha=if(ready&&!unavailable)1f else 0f},
-                    onReset = null, onRelease = { view->
-                        val engine=view.tag as? FgMediaPreview
-                        engine?.close()
-                        if(preview===engine)preview=null
-                        view.tag=null
-                    }, update = {})
-            }
-            // Content is the tap target. Labels are contextual, not a
-            // permanent play/mute badge covering the media.
-            if(LocalNexusChromeVisible.current){
-                Text(item.name,Modifier.align(Alignment.BottomCenter)
-                    .background(Color.Black.copy(alpha=.55f)).padding(horizontal=10.dp,vertical=5.dp),
-                    color=Color.White,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-            }
         }
     }
 }

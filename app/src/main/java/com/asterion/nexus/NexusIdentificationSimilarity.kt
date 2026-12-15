@@ -88,6 +88,29 @@ internal object NexusIdentificationSimilarity{
         return descriptor(row.optJSONObject("payload")?:return null,saved.revision,signal::throwIfCanceled)
     }
 
+    internal fun forOriginal(c:Context,original:String,signal:CancellationSignal,after:NexusResultIndex.Cursor?=null):
+        Pair<List<NexusIntegratedResults.Saved>,NexusResultIndex.Cursor?>{
+        require(p.sha.matches(original))
+        signal.throwIfCanceled()
+        val page=NexusResultIndex.page(c,NexusResultIndex.Filter(profile="E08",mediaOnly=true,
+            mime="application/json",observedInput=original),after,12)
+        val eligible=page.items.mapNotNull{item->
+            signal.throwIfCanceled()
+            val saved=item.media?:return@mapNotNull null
+            val query=try{read(c,saved,signal)}
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(_:Exception){null}
+            saved.takeIf{saved.project!=null&&query?.source==original}
+        }
+        signal.throwIfCanceled()
+        return eligible to page.next
+    }
+
+    internal fun checkOriginal(c:Context,saved:NexusIntegratedResults.Saved,sha:String,signal:CancellationSignal){
+        require(p.sha.matches(sha)&&saved.profile=="E08"&&saved.project!=null)
+        require(read(c,saved,signal)?.source==sha){"The exact source observation is no longer eligible."}
+    }
+
     suspend fun compare(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):Result{
         require(saved.profile=="E08"&&saved.mime=="application/json"&&saved.project!=null)
         val query=checkNotNull(readResultWindow{read(c,saved,signal)}){"This observation has no comparable learned visual response."}
@@ -132,11 +155,11 @@ internal object NexusIdentificationSimilarity{
 }
 
 @Composable
-internal fun NexusNativeImageMatches(file:NexusIntegratedResults.Saved){
+internal fun NexusNativeImageMatches(file:NexusIntegratedResults.Saved,openInitially:Boolean=false){
     if(file.profile!="E08"||file.project==null)return
     val host=LocalContext.current
     val context=host.applicationContext
-    var shown by remember(file.locator,file.sha){mutableStateOf(false)}
+    var shown by androidx.compose.runtime.saveable.rememberSaveable(file.locator,file.sha){mutableStateOf(openInitially)}
     var attempt by remember(file.locator,file.sha){mutableIntStateOf(0)}
     var result by remember(file.locator,file.sha){mutableStateOf<NexusIdentificationSimilarity.Result?>(null)}
     var problem by remember(file.locator,file.sha){mutableStateOf("")}

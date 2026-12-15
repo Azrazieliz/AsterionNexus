@@ -349,6 +349,26 @@ digest and the exact motion curves. It does not grant the GLB, credentials
 or learned state; no retargeting, acting quality or contact between sampled
 instants is inferred.
 
+### Local rest-space blend shape
+
+A staged, previously approved direct rig may use `e04.pivot-poses/2`
+instead of `/1` with one additional `morph` field. Set its exact fields:
+`schema=e04.rest-sculpt/1`, `vertex` (zero-based original rest vertex),
+`radius` (fraction strictly between 0 and 1), `offset` (three signed
+components with Euclidean norm < 0.5 and greater than zero), `keys`
+(ordered unique pairs of shot frame and weight 0–1). The existing joint
+easing applies. It starts at zero without an opening key and holds the
+last weight. The controls never contain the source position stream.
+
+The actual center is resolved from signed vertex bytes, reach is radius
+times the largest absolute axis distance from it to a signed bound, and
+displacement is reach × offset, tapered by max(0,1−r²)³ at normalized
+radial distance r. E04 applies the sampled weight in rest space *before*
+skinning, the planted point, support and every camera projection. The
+signed pose witness includes shape and sample state. At least one far
+point is untouched. The no-fold condition on the continuous brush does
+not certify individual triangles, contact, anatomy or a facial expression.
+
 ### Local animated GLB derivative
 
 On a completed whole shot with changing pivot keys the owner can prepare

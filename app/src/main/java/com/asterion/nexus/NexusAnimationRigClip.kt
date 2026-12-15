@@ -46,6 +46,7 @@ internal object NexusAnimationRigClip{
         val cut=result.take.shots[index]
         val model=checkNotNull(cut.surface)
         val rig=checkNotNull(model.skin)
+        require(rig.morph==null){"This export path cannot discard the shot’s blend-shape motion."}
         require(cut.frames in 2 until Int.MAX_VALUE&&rig.keys.isNotEmpty()){"Key a changing rig pose before exporting."}
         val observed=result.record.getJSONArray("shotEvidence").getJSONObject(index)
         require(observed.get("id")==shot&&observed.getInt("frames")==cut.frames)
@@ -219,7 +220,7 @@ internal object NexusAnimationRigClip{
         val json=prior.copyOfRange(20,prior.size-8)
         val request=JSONObject().put("method","nativeAnimationSequence").put("expected",pin.revision)
             .put("plan",plan).put("sourceSha256",original.sha).put("cutEvidence",cut.binding.get("cutEvidence"))
-            .put("skin",cut.rig.placement(original)).put("fps",cut.fps).put("duration",cut.shot.frames)
+            .put("skin",cut.rig.placement(original,source)).put("fps",cut.fps).put("duration",cut.shot.frames)
             .put("binaryBytes",cut.binary)
         require(p.utf8(request.toString()).size<=meta)
         NexusVisualKnowledge.read(c,pin,signal){native->

@@ -58,9 +58,9 @@ private fun ObservationStep(label:String,previous:(()->Unit)?,next:(()->Unit)?){
 }
 
 @Composable
-internal fun NexusObservationReview(file:NexusIntegratedResults.Saved){
+internal fun NexusObservationReview(file:NexusIntegratedResults.Saved,openSimilarity:Boolean=false){
     val creator=file.profile=="E09"
-    var open by rememberSaveable(file.locator,file.sha){mutableStateOf(false)}
+    var open by rememberSaveable(file.locator,file.sha){mutableStateOf(openSimilarity)}
     TextButton(onClick={open=!open}){Text(when{
         open->"Close evidence"
         creator->"Inspect proposal and linked Knowledge"
@@ -111,7 +111,7 @@ internal fun NexusObservationReview(file:NexusIntegratedResults.Saved){
                         "Knowledge from this proposal")
                 }
             }else{
-                NexusNativeImageMatches(file)
+                NexusNativeImageMatches(file,openSimilarity)
                 val grid=shown.plane
                 if(grid!=null&&shown.bitmap!=null){
                     if(grid.count>1)ObservationStep("Plane ${plane+1} of ${grid.count}",

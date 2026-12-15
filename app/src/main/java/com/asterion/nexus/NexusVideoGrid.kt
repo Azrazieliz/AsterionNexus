@@ -209,3 +209,58 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
         }
     }
 }
+
+/** Full-page and grid previews share the same mute and frame-ready contract.
+ * A poster is a preview, not evidence the video was played or opened. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boolean,
+    selected:Boolean,onLong:()->Unit,onOpen:(Long)->Unit){
+    key(uri,active){
+        var preview by remember{mutableStateOf<FgMediaPreview?>(null)}
+        var ready by remember{mutableStateOf(false)}
+        var failed by remember{mutableStateOf(false)}
+        var ratio by remember{mutableFloatStateOf(16f/9f)}
+        BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)
+            .combinedClickable(onLongClick=onLong,onClick={
+                val position=NexusVideoHandoff.position(active,ready,failed,runCatching{preview?.positionMs()}.getOrNull())
+                runCatching{preview?.pause()}
+                onOpen(position?:-1L)
+            }).semantics{contentDescription=if(selected)"Selected: $title" else "Open $title"},
+            contentAlignment=Alignment.Center){
+            if(!ready||failed){
+                if(poster.image!=null)Image(poster.image.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                else if(!selected)NexusPreviewRecovery(title,poster)
+            }
+            if(active&&!failed){
+                AndroidView(factory={context->
+                    try{
+                        val engine=FgMediaPreview(context,uri,{ready=true},{failed=true},{value->
+                            if(value.isFinite()&&value>0f)ratio=value
+                        })
+                        preview=engine
+                        engine.view.apply{tag=engine}
+                    }catch(_:Exception){failed=true;View(context)}
+                },modifier=Modifier.size(minOf(maxWidth,maxHeight*ratio),minOf(maxHeight,maxWidth/ratio))
+                    .alpha(if(ready)1f else 0f),
+                    onReset=null,onRelease={view->
+                        val engine=view.tag as? FgMediaPreview
+                        engine?.close()
+                        if(preview===engine)preview=null
+                        view.tag=null
+                    },update={})
+            }
+            if(LocalNexusChromeVisible.current||selected){
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+                        androidx.compose.ui.graphics.Color.Transparent,androidx.compose.ui.graphics.Color.Black.copy(alpha=.9f))))
+                    .padding(start=16.dp,end=16.dp,top=32.dp,bottom=16.dp),
+                    verticalAlignment=Alignment.CenterVertically){
+                    if(selected)Text("✓",Modifier.padding(end=8.dp),color=NexusVisual.silver)
+                    Text(title,Modifier.weight(1f),color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}

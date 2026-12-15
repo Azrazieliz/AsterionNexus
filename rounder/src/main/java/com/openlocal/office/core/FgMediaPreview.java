@@ -31,38 +31,45 @@ public final class FgMediaPreview implements AutoCloseable {
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build())
             .build();
-        player.setVideoTextureView(view);
-        player.setVolume(0f);
-        try{audioSubscription=FgApplicationAudio.observe(context,muted->{
-            if(!closed)player.setVolume(FgApplicationAudio.volume(muted,true));
-        });}catch(RuntimeException ignored){/* Inline playback remains silent. */}
-        player.setAudioAttributes(AudioAttributes.DEFAULT, false);
-        player.setRepeatMode(Player.REPEAT_MODE_ONE);
-        player.addListener(new Player.Listener() {
-            @Override public void onRenderedFirstFrame() { ready.run(); }
-            @Override public void onPlayerError(PlaybackException error) { failed.run(); }
-            @Override public void onVideoSizeChanged(VideoSize size) {
-                if (size.width > 0 && size.height > 0)
-                    aspectRatio.accept(size.width * size.pixelWidthHeightRatio / size.height);
-            }
-        });
-        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()))
-            player.setMediaSource(FgMediaPlayer.cloudMediaSource(context, uri));
-        else
-            player.setMediaItem(androidx.media3.common.MediaItem.fromUri(uri));
-        player.prepare();
-        player.play();
+        try {
+            player.setVideoTextureView(view);
+            player.setVolume(0f);
+            try{audioSubscription=FgApplicationAudio.observe(context,muted->{
+                if(!closed)player.setVolume(FgApplicationAudio.volume(muted,true));
+            });}catch(RuntimeException ignored){/* Inline playback remains silent. */}
+            player.setAudioAttributes(AudioAttributes.DEFAULT, false);
+            player.setRepeatMode(Player.REPEAT_MODE_ONE);
+            player.addListener(new Player.Listener() {
+                @Override public void onRenderedFirstFrame() { if(!closed)ready.run(); }
+                @Override public void onPlayerError(PlaybackException error) { if(!closed)failed.run(); }
+                @Override public void onVideoSizeChanged(VideoSize size) {
+                    if (!closed && size.width > 0 && size.height > 0)
+                        aspectRatio.accept(size.width * size.pixelWidthHeightRatio / size.height);
+                }
+            });
+            if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()))
+                player.setMediaSource(FgMediaPlayer.cloudMediaSource(context, uri));
+            else
+                player.setMediaItem(androidx.media3.common.MediaItem.fromUri(uri));
+            player.prepare();
+            player.play();
+        } catch (RuntimeException | Error failure) {
+            // Failed constructors never return a TextureView to Compose, so
+            // there will be no onRelease callback for this decoder.
+            close();
+            throw failure;
+        }
     }
 
     public TextureView getView() { return view; }
-    public long positionMs() { return player.getCurrentPosition(); }
-    public void pause() { player.pause(); }
+    public long positionMs() { return closed?-1L:player.getCurrentPosition(); }
+    public void pause() { if(!closed)player.pause(); }
 
     @Override public void close() {
         if(closed)return;
         closed=true;
         if(audioSubscription!=null){try{audioSubscription.close();}catch(Exception ignored){}audioSubscription=null;}
-        player.clearVideoTextureView(view);
-        player.release();
+        try { player.clearVideoTextureView(view); } catch(RuntimeException ignored) { }
+        finally { try { player.release(); } catch(RuntimeException ignored) { } }
     }
 }

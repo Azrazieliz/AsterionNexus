@@ -23,7 +23,8 @@ internal data class E04PivotKey(val joint:Int,val frame:Int,val angles:List<Doub
 }
 
 internal data class E04Rig(
-    val joints:Int,val palette:String,val smooth:Boolean=true,val keys:List<E04PivotKey> = emptyList()
+    val joints:Int,val palette:String,val smooth:Boolean=true,val keys:List<E04PivotKey> = emptyList(),
+    val morph:E04Sculpt?=null
 ){
     init{
         require(joints in 1..65536&&NexusCorpusProtocol.sha.matches(palette))
@@ -32,8 +33,9 @@ internal data class E04Rig(
         }){"Use ordered, unique joint samples from this palette"}
     }
     fun matches(other:E04Rig)=joints==other.joints&&palette==other.palette
-    fun json()=JSONObject().put("schema","e04.pivot-poses/1").put("joints",joints)
+    fun json()=JSONObject().put("schema",if(morph==null)"e04.pivot-poses/1" else "e04.pivot-poses/2").put("joints",joints)
         .put("paletteSha256",palette).put("smooth",smooth).put("keys",JSONArray(keys.map{it.json()}))
+        .apply{morph?.let{put("morph",it.json())}}
     fun at(joint:Int,frame:Int):List<Double>{
         val rows=keys.filter{it.joint==joint}
         val before=rows.lastOrNull{it.frame<=frame}
@@ -48,13 +50,14 @@ internal data class E04Rig(
         val others=keys.filterNot{it.joint==joint&&it.frame==frame}
         return copy(keys=(others+E04PivotKey(joint,frame,angles)).sortedWith(compareBy({it.joint},{it.frame})))
     }
-    fun carry()=copy(keys=keys.asReversed().distinctBy{it.joint}.asReversed().map{it.copy(frame=0)})
-    fun placement(proof:NexusCreativeRig):JSONObject{
+    fun carry()=copy(keys=keys.asReversed().distinctBy{it.joint}.asReversed().map{it.copy(frame=0)},morph=morph?.carry())
+    fun placement(proof:NexusCreativeRig,file:File):JSONObject{
         require(matches(select(proof)))
         val material=proof.detail.getJSONObject("surface").getJSONObject("material")
         return json().put("data",proof.palette).put("sha256",palette)
             .put("baseColor",material.getJSONObject("pbrMetallicRoughness").getJSONArray("baseColorFactor"))
             .put("blend",material.opt("alphaMode")=="BLEND")
+            .apply{morph?.let{put("morph",it.placement(file,proof.detail.getJSONObject("surface")))}}
     }
     companion object{
         const val PROJECTION="perspective-pivot-skin/1"
@@ -62,7 +65,7 @@ internal data class E04Rig(
         fun read(row:JSONObject):E04Rig{
             val keys=row.getJSONArray("keys")
             val result=E04Rig(row.getInt("joints"),row.getString("paletteSha256"),row.getBoolean("smooth"),
-                List(keys.length()){E04PivotKey.read(keys.getJSONArray(it))})
+                List(keys.length()){E04PivotKey.read(keys.getJSONArray(it))},row.optJSONObject("morph")?.let{E04Sculpt.read(it)})
             require(p.same(result.json(),row))
             return result
         }
@@ -137,6 +140,10 @@ internal data class E04Rig(
         for(key in listOf("position","uv","index","influence","inverseBind","png")){
             val name=key+"Sha256"
             receipt.put(name,geometry.getString(name).also{require(p.sha.matches(it))})
+        }
+        morph?.let{
+            require(it.vertex in 0 until geometry.getInt("vertices"))
+            receipt.put("shape",it.json()).put("normalSha256",geometry.getString("normalSha256"))
         }
         return receipt
     }

@@ -44,4 +44,14 @@ class NexusResultCursorTest {
         assertNull(older)
         assertEquals(anchor.copy(newer=true),back)
     }
+    @Test fun anObservedOriginalNeverBorrowsAnotherImagesCursor(){
+        val originals=NexusResultIndex.Filter(profile="E08",mediaOnly=true,mime="application/json")
+        val first=originals.copy(observedInput="a".repeat(64))
+        val second=originals.copy(observedInput="b".repeat(64))
+        val cursor=NexusResultIndex.Cursor(8L,6L,"m:observation")
+        val key=cursor.encode(first.scope())
+        assertEquals(cursor,NexusResultIndex.Cursor.decode(first.scope(),key))
+        assertNull(NexusResultIndex.Cursor.decode(second.scope(),key))
+        assertNull(NexusResultIndex.Cursor.decode(originals.scope(),key))
+    }
 }

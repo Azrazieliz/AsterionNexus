@@ -42,7 +42,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -60,7 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -385,19 +383,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onImport={openDocument.launch(arrayOf("*/*"))},
                     onOpenFile={openExistingDocument.launch(arrayOf("*/*"))},
                     onAcquire={directDialog=true},
-                    onOpen={item->
-                        runCatching{
-                            val uri=NexusLibraryProvider.uriForItem(this,item)
-                            NexusFileOpen.open(this,uri,item.mime,item.displayName)
-                        }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
-                    },
+                    onOpen={item->openRegistered(item)},
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
                     onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,onLocalHomeReady={coldLaunch=false},
-                    onOpenAt={item,position->
-                        runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriForItem(this,item),
-                            item.mime,item.displayName,position)}.onFailure{error="Cannot open video: "+it.javaClass.simpleName}
-                    },
+                    onOpenAt=::openRegistered,
                     onLibraryRefresh={loadPage(reset=true,preserveWindow=true)},
                     onWorkspaceOpen={uri,mime,title,chapter->
                         runCatching{
@@ -491,7 +481,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onPause(){coldLaunch=false;previewEnabled=false;super.onPause()}
+    override fun onPause(){registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
@@ -522,6 +512,54 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val task=Runnable{loadPage(reset=true)}
         queryTask=task
         queryHandler.postDelayed(task,220L)
+    }
+
+    private var openingRegistered:kotlinx.coroutines.Job?=null
+    private var registeredTicket=0L
+
+    /** Keep the loaded, filtered order. A fresh folder read could splice a new
+     * result into the owner's queue. The provider rechecks each exact location
+     * again on actual open; this list is navigation, not an access grant. */
+    private fun openRegistered(item:NexusRegistry.Item,position:Long=-1L){
+        openingRegistered?.cancel()
+        val ticket=++registeredTicket
+        val origin=frame()
+        val shown=records.toList()
+        openingRegistered=lifecycleScope.launch{
+            try{
+                val app=applicationContext
+                val result=runInterruptible(Dispatchers.IO){
+                    val current=NexusRegistry(app).findLocation(item.locationId,item.sha256)
+                    check(current!=null && current.accountKey==item.accountKey && current.sourceKind==item.sourceKind)
+                    val resolved=NexusFileOpen.resolveMime(item.mime,item.displayName)
+                    val family=resolved.substringBefore('/')
+                    if(family!="video"&&family!="audio")return@runInterruptible null
+                    val playlist=ArrayList<NexusFileOpen.PlaybackItem>()
+                    var index=-1
+                    for(entry in shown){
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        val mime=NexusFileOpen.resolveMime(entry.mime,entry.displayName)
+                        if(!mime.startsWith(family+"/"))continue
+                        if(entry.locationId==item.locationId&&entry.sha256==item.sha256)index=playlist.size
+                        playlist.add(NexusFileOpen.PlaybackItem(NexusLibraryProvider.uriForItem(app,entry),
+                            mime,entry.displayName,entry.sha256))
+                    }
+                    check(index>=0)
+                    playlist to index
+                }
+                if(origin!=frame()||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                    return@launch
+                if(result==null)NexusFileOpen.open(this@NexusPremiumHomeActivity,
+                    NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName)
+                else NexusFileOpen.openPlaybackQueue(this@NexusPremiumHomeActivity,result.first,result.second,position,null){
+                    ticket==registeredTicket&&origin==frame()
+                }
+            }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(origin==frame())android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
+                    "This original could not be opened. Refresh the list and check access.",android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun loadPage(reset:Boolean,preserveWindow:Boolean=false){
@@ -1143,7 +1181,7 @@ private fun NexusHome(
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
-                    NexusVideoFeed(visible,previewEnabled&&selected.isEmpty(),
+                    NexusVideoFeed(visible,previewEnabled&&selected.isEmpty(),selectionLookup,choose,
                         {item,position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
@@ -1327,11 +1365,13 @@ private fun categoryMatch(mime:String,category:String):Boolean{
 
 @Composable
 private fun NexusVideoFeed(
-    items:List<NexusRegistry.Item>,enabled:Boolean,onOpen:(NexusRegistry.Item,Long)->Unit,
-    hasMore:Boolean,loading:Boolean,onMore:()->Unit,anchorScope:String,indexComplete:Boolean
+    items:List<NexusRegistry.Item>,enabled:Boolean,selection:Set<String>,onSelect:(NexusRegistry.Item)->Unit,
+    onOpen:(NexusRegistry.Item,Long)->Unit,hasMore:Boolean,loading:Boolean,onMore:()->Unit,
+    anchorScope:String,indexComplete:Boolean
 ){
     val pager=rememberPagerState(pageCount={items.size})
     val restoring=NexusRestorePagerAnchor(pager,items.map(::registeredVersion),anchorScope,indexComplete,hasMore&&!loading,onMore)
+    val allowed=NexusInlinePreviewAllowed(enabled)&&!restoring
     LaunchedEffect(pager.settledPage,items.size,hasMore,loading){
         if(hasMore&&!loading&&pager.settledPage>=items.lastIndex-2)onMore()
     }
@@ -1339,49 +1379,10 @@ private fun NexusVideoFeed(
         key={registeredVersion(items[it])}){index->
         val item=items[index]
         val context=LocalContext.current
-        val active=NexusInlinePreviewAllowed(enabled)&&!restoring&&!pager.isScrollInProgress&&index==pager.settledPage
-        val poster by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
-            value=withContext(Dispatchers.IO){NexusContentThumbnail.load(context,item)}
-        }
-        var preview by remember(item.locationId){mutableStateOf<android.widget.VideoView?>(null)}
-        var ready by remember(item.locationId,active){mutableStateOf(false)}
-        var failed by remember(item.locationId,active){mutableStateOf(false)}
+        val active=allowed&&!pager.isScrollInProgress&&index==pager.settledPage
         val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
-        Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)){
-            if(poster!=null)Image(poster!!.asImageBitmap(),contentDescription=null,
-                modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            if(active&&!failed){
-                AndroidView(factory={ctx->
-                    android.widget.VideoView(ctx).apply{
-                        preview=this
-                        setOnPreparedListener{media->
-                            media.setVolume(0f,0f)
-                            media.isLooping=true
-                            ready=true
-                            start()
-                        }
-                        setOnErrorListener{_,_,_->failed=true;true}
-                        setVideoURI(uri)
-                    }
-                },modifier=Modifier.fillMaxSize(),
-                    onRelease={view->view.stopPlayback();if(preview===view)preview=null},
-                    onReset=null,update={})
-            }
-            Box(Modifier.fillMaxSize().clickable{
-                val position=if(ready&&!failed)runCatching{preview?.currentPosition?.toLong()?:-1L}.getOrDefault(-1L) else -1L
-                preview?.pause()
-                onOpen(item,position)
-            }.semantics{contentDescription="Play "+item.displayName})
-            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))
-                .padding(start=18.dp,end=18.dp,top=44.dp,bottom=18.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){
-                    Text(item.displayName,color=Color.White,fontSize=15.sp,maxLines=2,
-                        overflow=TextOverflow.Ellipsis)
-                }
-            }
-        }
+        NexusVideoPage(item.displayName,uri,registeredPreview(item),active,registeredVersion(item) in selection,
+            onLong={onSelect(item)},onOpen={onOpen(item,it)})
     }
 }
 
