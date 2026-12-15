@@ -59,6 +59,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
             ?: throw AdapterException("Enter a public HTTPS provider URL")
         if(!GalleryListing.retainable(canonical)||page?.let(GalleryListing::retainable)==false)
             throw AdapterException(PRIVATE_SELECTION)
+        if(page!=null&&!AdaptiveProviderUrl.samePublisher(canonical,page))
+            throw AdapterException("Provider pagination left its registered origin")
         val id = entityId(canonical)
         val snapshot = AdaptiveRecipeHistory.read(context, id)
         val registered=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->

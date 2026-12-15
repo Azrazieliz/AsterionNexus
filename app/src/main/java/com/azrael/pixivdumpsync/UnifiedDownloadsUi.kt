@@ -11,6 +11,7 @@ import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import com.asterion.nexus.NexusDownloadBoardPolicy
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.SavedVideoEvidence
 import com.asterion.videoflow.DirectTransferIndex
@@ -426,33 +427,44 @@ object UnifiedDownloadsUi {
         current
     }
 
-    private fun collect(a:Activity):List<Row>{
+    private fun collect(a:Activity,sources:NexusDownloadBoardPolicy.Sources?=null):List<Row>{
         val rows=ArrayList<Row>()
-        VideoRuntimeState.failure(a)?.let{failure->
-            rows+=Row("Video engine","Video engine unavailable",
-                "Embedded Python startup failed · "+failure.take(160),
-                State.FAILED,null,System.currentTimeMillis(),{
-                    Toast.makeText(a,"Runtime diagnostics: "+failure.take(180),
-                        Toast.LENGTH_LONG).show()
-                })
-        }
-        VideoDb(a).use{db->
-            // Always load each durable state separately: the old first-180
-            // global query sorted queued before saved/failed/retrying, so a
-            // transfer vanished as soon as it left the active state.
-            // Bounded status slices keep the gallery responsive with 1,000+
-            // records while never hiding every error or completed receipt.
-            val liveLeases=db.liveRunningIds()
-            val tracked=LinkedHashMap<Long,com.asterion.videoflow.Video>()
-            for((tab,count) in listOf(
-                "Active" to 25, "Failed" to 70, "Held" to 70,
-                "Saved" to 50, "Paused" to 30, "Queued" to 100)){
-                for(video in db.listVideosForTab(tab,count))
-                    tracked.putIfAbsent(video.id,video)
+        fun source(name:String,optional:Boolean=false,block:()->Unit){
+            when{
+                sources!=null->sources.append(name,rows,block)
+                // Keep the legacy all-or-nothing reader, except its two
+                // optional Gallery / MediaStore preview reads.
+                optional->NexusDownloadBoardPolicy.Sources().append(name,rows,block)
+                else->block()
             }
-            rows.addVideoRows(a,db,tracked.values,liveLeases)
         }
-        ChapterQueue(a).use{db->
+        source("Video"){
+            VideoRuntimeState.failure(a)?.let{failure->
+                rows+=Row("Video engine","Video engine unavailable",
+                    "Embedded Python startup failed · "+failure.take(160),
+                    State.FAILED,null,System.currentTimeMillis(),{
+                        Toast.makeText(a,"Runtime diagnostics: "+failure.take(180),
+                            Toast.LENGTH_LONG).show()
+                    })
+            }
+            VideoDb(a).use{db->
+                // Always load each durable state separately: the old first-180
+                // global query sorted queued before saved/failed/retrying, so a
+                // transfer vanished as soon as it left the active state.
+                // Bounded status slices keep the gallery responsive with 1,000+
+                // records while never hiding every error or completed receipt.
+                val liveLeases=db.liveRunningIds()
+                val tracked=LinkedHashMap<Long,com.asterion.videoflow.Video>()
+                for((tab,count) in listOf(
+                    "Active" to 25, "Failed" to 70, "Held" to 70,
+                    "Saved" to 50, "Paused" to 30, "Queued" to 100)){
+                    for(video in db.listVideosForTab(tab,count))
+                        tracked.putIfAbsent(video.id,video)
+                }
+                rows.addVideoRows(a,db,tracked.values,liveLeases)
+            }
+        }
+        source("Comic ZIP"){ChapterQueue(a).use{db->
             val tracked=listOf(listOf("working"),listOf("queued","retry"),listOf("publication_pending"),
                 listOf("error"),listOf("paused"),listOf("done"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("working"))100 else 60)}
@@ -505,8 +517,8 @@ object UnifiedDownloadsUi {
                     transferStage=if(publishing)"comic_publication_pending" else null)
             }
             }
-        }
-        NovelEpubQueue(a).use{db->
+        }}
+        source("Novels"){NovelEpubQueue(a).use{db->
             val tracked=listOf(listOf("WORKING"),listOf("PENDING"),listOf("RETRY"),listOf("WAIT_LOGIN"),
                 listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("WORKING"))100 else 60)}
@@ -599,8 +611,8 @@ object UnifiedDownloadsUi {
                         else NovelEpubQueue(a).use{it.cancel(item.url)}
                     },key="novel:"+item.url)
             }
-        }
-        XPhotoQueue(a).use{db->
+        }}
+        source("X"){XPhotoQueue(a).use{db->
             db.reconcilePublications()
             val tracked=listOf(listOf("running"),listOf("queued","retry_wait","publication_pending"),
                 listOf("error"),listOf("paused"),listOf("done"))
@@ -648,12 +660,12 @@ object UnifiedDownloadsUi {
                         }
                     },key="x:"+item.id)
             }
-        }
+        }}
         // Display only real active Gallery transfers and terminal failures.
         // Pending/retrying records are unscheduled inventory (often thousands
         // after site backfill), not user-visible active download jobs. Keep
         // every record in GalleryDb and its retry subsystem.
-        runCatching {
+        source("Gallery",optional=true){
             com.azrael.galleryflow.GalleryDb(a.applicationContext).use { store ->
                 val streams=com.azrael.galleryflow.GalleryTransferActivity.snapshot()
                 val running=com.azrael.galleryflow.SyncControl.snapshot()
@@ -730,8 +742,7 @@ object UnifiedDownloadsUi {
                     }
                 }
             }
-        }.onFailure { android.util.Log.w(
-            "AsterionDownloads","Gallery job listing unavailable",it) }
+        }
         // Pixiv and Kyora store successful originals in MediaStore rather
         // than the smaller transfer-job queues. Include recent native media
         // without loading the entire archive into memory.
@@ -745,7 +756,7 @@ object UnifiedDownloadsUi {
         val where=folders.joinToString(" OR "){
             android.provider.MediaStore.MediaColumns.RELATIVE_PATH+" LIKE ?"
         }
-        runCatching{
+        source("Pixiv and Gallery device files",optional=true){
             a.contentResolver.query(
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 projection,"("+where+") AND "+
@@ -773,8 +784,9 @@ object UnifiedDownloadsUi {
                         },uri,mime="image/*")
                     found++
                 }
-            }
+            }?:throw java.io.IOException("No device media cursor")
         }
+        source("Android downloads"){
         val dm=a.getSystemService(DownloadManager::class.java)
         for(item in DirectDownloadTracker.allStates(a)){
             val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
@@ -899,10 +911,11 @@ object UnifiedDownloadsUi {
                     receivedBytes=item.bytes,totalBytes=item.total,
                     key="android:"+item.job.id,receivingOriginal=state==State.ACTIVE&&item.bytes>0L)
         }
+        }
         // Integrate the existing isolated BitTorrent engine into the ONE
         // Downloads manager. The main process reads only its atomic receipts;
         // it never creates another libtorrent engine or fake file success.
-        for(torrent in TorrentTransfers.snapshots(a,200)){
+        source("Torrents"){for(torrent in TorrentTransfers.snapshots(a,200)){
             if(torrent.stage=="CANCELLED")continue
             val state=when(torrent.stage){
                 "TRANSFERRING","EXPORTING"->State.ACTIVE
@@ -1006,11 +1019,11 @@ object UnifiedDownloadsUi {
                 transferStage=torrent.stage,
                 transferUpdated=torrent.updated,
                 receivingOriginal=torrent.stage=="TRANSFERRING"&&torrent.peers>0)
-        }
+        }}
         // Server-side cloud originals are native download jobs, not a
         // second local-download list. Expose only safe filenames, counts
         // and real cloud proof states. Never expose an encrypted URL.
-        TeraBoxRemoteQueue(a).use{cloudQueue->
+        source("TeraBox downloads"){TeraBoxRemoteQueue(a).use{cloudQueue->
             val nexus=a.packageName.startsWith("com.asterion.nexus")
             val accounts=NduSettings.uploadAccounts(a).associateBy{it.scope}
             val labels=com.openlocal.office.core.FgTeraboxClient.accounts(a).associate{it.scope to it.label}
@@ -1082,7 +1095,7 @@ object UnifiedDownloadsUi {
                     }) else null,
                     key=if(nexus)"remote-acquisition:"+record.accountScope+":"+record.id else "terabox:"+record.id)
             }
-        }
+        }}
         val hidden=hiddenPrefs(a).getStringSet("keys",emptySet()).orEmpty()
         return rows.filterNot{it.state in setOf(State.DONE,State.PAUSED,
             State.FAILED,State.HELD) &&
@@ -1429,7 +1442,7 @@ object UnifiedDownloadsUi {
             val complete=row.state=="VERIFIED"&&row.receiptValid
             val phone=row.obligationKey.startsWith("phone-upload:")&&row.folderId!=null&&row.destination!=null
             val manual=phone&&!automatic
-            val permissionNeeded=manual&&row.oneOffEpoch!=epoch
+            val permissionNeeded=phone&&row.oneOffEpoch!=epoch
             val browser=browsers[row.scope]?.takeIf{it in labels}
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
@@ -1437,7 +1450,7 @@ object UnifiedDownloadsUi {
             val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered
             val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
-                complete&&browser!=null&&pendingCleanup!=null->"Retry temporary cleanup"
+                complete&&browser!=null&&pendingCleanup!=null&&(!phone||powered)->"Retry temporary cleanup"
                 complete||row.state=="CANCELLED"->null
                 browser==null->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 phone&&!powered->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
@@ -1455,7 +1468,7 @@ object UnifiedDownloadsUi {
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
                 phone&&!powered->"Nexus is powered off. The request is retained."
-                permissionNeeded->"Automatic saving is off. Approve only this request to continue."
+                permissionNeeded->"Upload permission expired. Approve only this request to continue."
                 manual&&row.error==null&&row.state=="PENDING"->"One-time upload queued · automatic saving stays off"
                 providerHold->"TeraBox asked Nexus to wait before trying again."
                 mappingNeeded->"Choose an existing TeraBox folder for this category."
@@ -1476,9 +1489,11 @@ object UnifiedDownloadsUi {
             NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,
                 "TeraBox · "+(browser?.let{labels[it]}?:"Account unavailable"),row.name,detail,
                 state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
-                action,if(complete&&browser!=null&&pendingCleanup!=null)({
+                action,if(action=="Retry temporary cleanup"&&pendingCleanup!=null)({
                     requireAccount()
-                    NduCloudQueue(activity).use{check(it.publication(row.ledgerId)==row)}
+                    NduCloudQueue(activity).use{
+                        check(if(phone)it.renewPhoneCleanup(row,epoch) else it.publication(row.ledgerId)==row)
+                    }
                     check(com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup))
                     NduCloudScheduler.requestImmediate(activity);Unit
                 }) else if(action==null)null else if(action=="Map destination"&&browser!=null)({
@@ -1490,7 +1505,7 @@ object UnifiedDownloadsUi {
                         else->NduCloudQueue.PublicationAction.RETRY
                     }
                     if(action!="Pause saving")requireAccount()
-                    val approval=if(manual&&action!="Pause saving")epoch else 0L
+                    val approval=if(phone&&action!="Pause saving")epoch else 0L
                     NduCloudQueue(activity).use{queue->check(queue.command(row,command,approval)){"Saving changed. Refresh and try again."}}
                     if(action!="Pause saving")NduCloudScheduler.requestImmediate(activity);Unit
                 }),if(complete||row.state !in setOf("PENDING","VERIFY_PENDING","PAUSED"))null else ({
@@ -1503,21 +1518,25 @@ object UnifiedDownloadsUi {
         }
     }
     @JvmStatic
-    fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
-        val (publications,unassigned)=NduCloudQueue(activity).use{queue->
-            queue.nexusPublications() to
-                com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
-                    val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(activity,item.sha256).toString()
-                    if(queue.hasAnyPublication(uri))null else item
-                }
-        }
-        val staged=publicationEntries(activity,publications)
-        val waiting=unassigned.map{item->
-            NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
-                "Original verified · waiting for a TeraBox upload account",
-                "HELD",null,item.length,item.length,null,null,null,null,item.mime)
-        }
-        val openPlatform=CloudUploadQueue(activity).use{queue->
+    internal fun snapshotForNexus(activity:Activity):NexusDownloadBoardPolicy.Read<NexusQueueEntry> {
+        val sources=NexusDownloadBoardPolicy.Sources()
+        val saving=sources.read("Saving to TeraBox"){
+            val (publications,unassigned)=NduCloudQueue(activity).use{queue->
+                queue.nexusPublications() to
+                    com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
+                        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(activity,item.sha256).toString()
+                        if(queue.hasAnyPublication(uri))null else item
+                    }
+            }
+            val staged=publicationEntries(activity,publications)
+            val waiting=unassigned.map{item->
+                NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
+                    "Original verified · waiting for a TeraBox upload account",
+                    "HELD",null,item.length,item.length,null,null,null,null,item.mime)
+            }
+            staged+waiting
+        }.orEmpty()
+        val openPlatform=sources.read("TeraBox Open Platform"){CloudUploadQueue(activity).use{queue->
             val session=TeraboxSettings.session(activity)
             queue.visibleRows().map{row->
                 val complete=row.state=="VERIFIED"&&row.receiptValid
@@ -1542,15 +1561,17 @@ object UnifiedDownloadsUi {
                     com.openlocal.office.core.FgTeraboxClient.mime(row.filename),
                     destination=if(authorized)row.destination else null)
             }
-        }
+        }}.orEmpty()
         // Keep the explicitly opened UUID inside the existing per-state,
         // per-source sample. An old job must not disappear behind newer
         // completions; still read each queue exactly once.
         val pinned=(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.focusedDirectDownload
-        val direct=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity,pinned)
-            .map{directEntry(activity,it)}
-        return (direct+staged+waiting+openPlatform+collect(activity).map(::project))
-            .distinctBy{it.key}.let(::boundedNexusRows)
+        val direct=sources.read("Direct original"){
+            com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity,pinned)
+                .map{directEntry(activity,it)}
+        }.orEmpty()
+        val other=collect(activity,sources).map(::project)
+        return sources.finish((direct+saving+openPlatform+other).distinctBy{it.key}.let(::boundedNexusRows))
     }
 
     /** The board and the deep archive resolve identical controls. Even

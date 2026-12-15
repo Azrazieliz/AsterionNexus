@@ -611,9 +611,14 @@ class SourceIndexDb(context:Context):
         require(refreshHead==null||!register&&history==null&&refreshHead.historyComplete&&
             refreshHead.url==url&&refreshHead.area==area)
         require(!continuationBlocked||firstNext==null&&history?.next==null)
-        require(firstNext==null||(rootObserved||refreshHead!=null)&&firstNext!=url&&
-            com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url,firstNext))
+        require(firstNext==null||(rootObserved||refreshHead!=null)&&firstNext!=url)
+        require(listOfNotNull(url,firstNext,history?.current,history?.next).all{
+            com.azrael.galleryflow.GalleryListing.retainable(it)&&
+                com.azrael.galleryflow.AdaptiveProviderUrl.samePublisher(url,it)
+        })
         require(items.all{it.source==url&&it.area in AdaptiveProviderRouting.areas&&
+            com.azrael.galleryflow.GalleryListing.retainable(it.url)&&
+            it.preview?.let(com.azrael.galleryflow.GalleryListing::retainable)!=false&&
             (allowAdditionalAreas||it.area==area)&&
             it.kind in setOf("provider_album","provider_video","provider_file")})
         if(ProviderRetirement.isRetired(url))return false

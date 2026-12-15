@@ -1917,6 +1917,8 @@ private fun NexusUnifiedTransfers(){
     val transferList=androidx.compose.foundation.lazy.rememberLazyListState()
     var consumedOpen by rememberSaveable{mutableStateOf(0L)}
     var ledger by remember(ctx){mutableStateOf(NexusDownloadBoardPolicy.empty<UnifiedDownloadsUi.NexusQueueEntry>())}
+    var publishedOpen by remember(ctx){mutableStateOf<Long?>(null)}
+    var publishedJob by remember(ctx){mutableStateOf<String?>(null)}
     // The board is the default. History is opened deliberately by status.
     var localView by rememberSaveable{mutableStateOf("Board")}
     val filter=host?.downloadView?:localView
@@ -1966,7 +1968,8 @@ private fun NexusUnifiedTransfers(){
     var changingPower by remember{mutableStateOf(false)}
     val pendingCommands=remember{mutableStateMapOf<String,Long>()}
     var readNumber by remember{mutableLongStateOf(0L)}
-    fun currentRecord(row:UnifiedDownloadsUi.NexusQueueEntry)=ledger.takeIf{it.fresh}
+    fun currentRecord(row:UnifiedDownloadsUi.NexusQueueEntry)=ledger.takeIf{it.fresh&&
+        publishedOpen==(host?.downloadOpenVersion?:0L)&&publishedJob==host?.focusedDirectDownload}
         ?.rows("All")?.singleOrNull{it.sameSubject(row)}
     fun selectView(view:String){
         if(host!=null)host.showDownloadView(view) else localView=view
@@ -2043,16 +2046,25 @@ private fun NexusUnifiedTransfers(){
                 while(true){
                     refreshing=true
                     val read=++readNumber
+                    val readingOpen=host?.downloadOpenVersion?:0L
+                    val readingJob=host?.focusedDirectDownload
                     try{
                         // One publication: a second ledger query must never race the
                         // cards or describe a different set of storage/recovery jobs.
-                        ledger=withContext(Dispatchers.IO){
+                        val nextLedger=withContext(Dispatchers.IO){
                             NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx)){row->
                                 NexusDownloadBoardPolicy.Status(
                                     key=row.key,state=row.state,downloading=row.isDownloading,
                                     storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri)
                             }
                         }
+                        // A notification can pin a different UUID during any
+                        // provider read. Never report that job missing from
+                        // the *previous* recent sample, or enable its buttons.
+                        if(readingOpen!=(host?.downloadOpenVersion?:0L)||readingJob!=host?.focusedDirectDownload)continue
+                        ledger=nextLedger
+                        publishedOpen=readingOpen
+                        publishedJob=readingJob
                         val currentStates=ledger.rows("All").filterNot{it.isStorageStage}.associate{it.key to it.state}
                         if(priorStates!=null&&priorStates!=currentStates)historyEvents.trySend(Unit)
                         priorStates=currentStates
@@ -2076,24 +2088,34 @@ private fun NexusUnifiedTransfers(){
                     // No foreground speed survives a sleep or permission change.
                     readings=emptyMap()
                     ledger=NexusDownloadBoardPolicy.empty()
+                    publishedOpen=null;publishedJob=null
                     issueDetails=null;pendingRemove=null;pendingPower=null;showCounts=false
                     refreshing=true
             }
         }
     }
-    LaunchedEffect(openVersion){
+    LaunchedEffect(openVersion,focusedJob){
         if(consumedOpen!=openVersion){
             consumedOpen=openVersion
-            issueDetails=null;pendingRemove=null;showCounts=false;actionError=null
+            issueDetails=null;pendingRemove=null;pendingPower=null;showCounts=false;actionError=null
+            accountSheet=false;renewRequest=null
             refresh()
             transferList.scrollToItem(0)
-        }
+        }else if(publishedOpen!=null&&focusedJob!=publishedJob)refresh()
     }
     val snapshot=ledger
-    val latestReadOk=snapshot.fresh
+    val matchingRead=publishedOpen==openVersion&&publishedJob==focusedJob
+    val latestReadOk=snapshot.fresh&&matchingRead
+    val partial=latestReadOk&&snapshot.unavailable.isNotEmpty()
     val loaded=snapshot.loaded
     val selectedJob=filter=="Selected job"&&focusedJob!=null
     val sourceView=NexusNoticeSource.forFilter(filter)
+    fun directHistory(){
+        performDownloadAction("Direct history could not be opened."){
+            ctx.startActivity(com.asterion.videoflow.MainActivity.directHistory(ctx))
+            showCounts=false
+        }
+    }
     fun savingHistory(){
         performDownloadAction("Saving history could not be opened."){
             ctx.startActivity(com.asterion.videoflow.MainActivity.savingHistory(ctx))
@@ -2103,11 +2125,14 @@ private fun NexusUnifiedTransfers(){
     fun moving(row:UnifiedDownloadsUi.NexusQueueEntry):Boolean=
         latestReadOk&&row.isDownloading&&readings[row.key]?.moving(measuredAt)==true
     val active=snapshot.rows("Board").filter(::moving)
-    val visible=if(selectedJob)snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}
+    val visible=if(!matchingRead)emptyList()
+        else if(selectedJob)snapshot.rows("All").filter{it.key=="nexus-direct:"+focusedJob}
         else if(sourceView!=null)snapshot.rows("All").filter{sourceView.matches(it.source,it.isStorageStage)}
         else if(filter=="Board")active
         else snapshot.rows(filter)
     val status=when{
+        !matchingRead&&(refreshing||snapshot.fresh)->"Reading download records"
+        partial->"Recent records unavailable for: "+snapshot.unavailable.joinToString()
         latestReadOk->"Showing "+snapshot.rows("All").size+" recent download records"
         !loaded&&refreshing->"Reading download records"
         loaded->"Refresh failed · showing previous records"
@@ -2116,7 +2141,7 @@ private fun NexusUnifiedTransfers(){
     androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
         selectView("Board")
     }
-    val activeCount=snapshot.count("Active")
+    val activeCount=snapshot.count("Active").takeIf{latestReadOk}
     var transferOptions by remember(openVersion){mutableStateOf(false)}
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)transferOptions=false}
@@ -2174,15 +2199,22 @@ private fun NexusUnifiedTransfers(){
                             Text(when{
                                 !latestReadOk->status
                                 !powered->"Acquisition paused · existing work may be stopping"
-                                selectedJob->"Tracking your selected original"
+                                selectedJob&&visible.isNotEmpty()->"Tracking your selected original"
+                                selectedJob->"Selected original"
                                 sourceView!=null->"All-source totals · recent records below"
                                 active.isNotEmpty()->"${active.size} original${if(active.size==1)"" else "s"} receiving bytes"
                                 (activeCount?:0)>0->"Active work · no recent byte movement confirmed"
+                                partial->"Some recent records are unavailable"
                                 (snapshot.count("Queued")?:0)>0->"Waiting for a download worker"
                                 else->"No originals receiving bytes"
                             },fontSize=12.sp,color=C_MUTED)
                         }
                         DownloadOptions()
+                    }
+                    if(partial){
+                        Text(status,Modifier.fillMaxWidth().semantics{liveRegion=LiveRegionMode.Polite},
+                            color=NexusVisual.error,style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=!refreshing,onClick={refresh()}){Text("Retry recent records")}
                     }
                     val full=sourceHistory?.takeIf{it.counts.isNotEmpty()&&!historyFailed}
                     val time=full?.let{android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date(it.at))}
@@ -2248,9 +2280,15 @@ private fun NexusUnifiedTransfers(){
                     }
                     if(sourceView==NexusNoticeSource.UPLOADS)
                         TextButton(onClick={savingHistory()}){Text("Browse saving history")}
-                    if(selectedJob&&visible.isEmpty())
-                        Text(if(latestReadOk)"The selected original is not in this download history."
-                            else "Checking the selected original…",color=C_MUTED,fontSize=12.sp)
+                    if(selectedJob&&visible.isEmpty()){
+                        Text(when{
+                            !latestReadOk&&(refreshing||snapshot.fresh)->"Checking the selected original…"
+                            !latestReadOk||"Direct original" in snapshot.unavailable->"The direct download record could not be read."
+                            else->"The selected original is not in this download history."
+                        },color=C_MUTED,fontSize=12.sp)
+                    }
+                    if(selectedJob||sourceView==NexusNoticeSource.DIRECT)
+                        TextButton(onClick=::directHistory){Text("Browse all direct originals")}
                     val pendingStorage=snapshot.storageActions
                     if(filter=="Board"&&latestReadOk&&pendingStorage>0)
                         TextButton(onClick={selectView("Needs action")}){Text("Review storage and recovery · $pendingStorage")}
@@ -2397,8 +2435,10 @@ private fun NexusUnifiedTransfers(){
                 }
             }
             if(visible.isEmpty()&&!selectedJob)item{
-                Text(if(!loaded&&refreshing)"Reading download records…"
+                Text(if(!matchingRead&&(refreshing||snapshot.fresh))"Reading download records…"
+                    else if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
+                    else if(partial)"No matching records in the sources read so far. Retry the unavailable sources above."
                     else if(filter=="Board"&&(activeCount?:0)>0)"No recent byte movement confirmed. Open Active work for preparation, waiting and verification."
                     else if(filter=="Board"&&(snapshot.count("Queued")?:0)>0)
                         "No originals receiving bytes. Queued shows waiting jobs; Needs action shows blocked or interrupted work."
@@ -2468,12 +2508,7 @@ private fun NexusUnifiedTransfers(){
                         Text("Recent saving and recovery records")
                     }
                     TextButton(onClick={savingHistory()}){Text("Browse TeraBox saving history")}
-                    TextButton(onClick={
-                        performDownloadAction("Direct history could not be opened."){
-                            ctx.startActivity(com.asterion.videoflow.MainActivity.directHistory(ctx))
-                            showCounts=false
-                        }
-                    }){Text("Browse all direct originals and creator files")}
+                    TextButton(onClick=::directHistory){Text("Browse all direct originals and creator files")}
                     TextButton(onClick={
                         performDownloadAction("The video ledger could not be opened."){
                             ctx.startActivity(com.asterion.videoflow.MainActivity.history(ctx))

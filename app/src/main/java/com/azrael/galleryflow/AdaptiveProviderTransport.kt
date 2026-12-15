@@ -50,6 +50,13 @@ internal object AdaptiveProviderUrl {
             (registered != null && registered == b.topPrivateDomain())
     }
 
+    /** A related host may carry a file; it isn't a grant to page a sibling feed. */
+    fun samePublisher(root:String,target:String):Boolean{
+        val source=parse(root)?:return false
+        val destination=parse(target)?:return false
+        return source.host.removePrefix("www.")==destination.host.removePrefix("www.")
+    }
+
     /** A provider origin is not an item. Only tolerate the canonical www
      * alias and one trailing slash. Query order (including repeated keys)
      * remains part of a selected item; a client-side navigation is not a

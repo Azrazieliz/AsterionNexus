@@ -234,13 +234,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         persistNavigation()
     }
     private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
-        closeLinkDraft()
+        // A notification only selects the ledger underneath. It must not
+        // erase a signed-link draft or cancel an in-flight admission.
+        if(directDialog)android.widget.Toast.makeText(this,
+            "Downloads opened behind your link. Finish or close it to view the record.",
+            android.widget.Toast.LENGTH_LONG).show()
         retryFocus=null
         downloadFocus=NexusNavigationFrame.downloadTarget(id,history,source)
         downloadOpenVersion++
         persistNavigation()
     }
     internal fun openDirectDownload(id:String){
+        closeLinkDraft()
         navigate("Transfers")
         selectDownload(id)
     }

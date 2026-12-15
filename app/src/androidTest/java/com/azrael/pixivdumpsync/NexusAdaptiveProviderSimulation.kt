@@ -380,6 +380,13 @@ internal object NexusAdaptiveProviderSimulation {
                         history=step(saved.historyEpoch,second,seed))
                 }
                 check(repeated.isFailure)
+                var checks=0
+                check(!db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
+                    history=step(saved.historyEpoch,second,third),active={++checks<2}))
+                for(invalid in listOf(third+"#another",third+"&sig=private",third.replace("https://","https://sibling."))){
+                    check(runCatching{db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
+                        history=step(saved.historyEpoch,second,invalid))}.isFailure)
+                }
                 check(state().discovered==1 && state().cursor==second)
                 check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
                     history=step(saved.historyEpoch,second,third)))

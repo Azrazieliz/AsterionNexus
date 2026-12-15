@@ -77,6 +77,10 @@ class NexusTranslationQueue(context:Context){
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String,val location:Long)
     companion object{
         const val JOB_ID=28173
+        private const val WINDOW_MS=180_000L
+        internal const val RESUME_CURSOR="""sha=? AND mime=? AND language=? AND next=? AND model=?
+            AND source_location=? AND state='queued' AND run_token IS NULL
+            AND language IN ('ja','ko') AND next>0 AND next<=total"""
         /** The technical draft receipt never implies a positive judgment.
          * Use the last volume event (withdrawals included), not a past
          * acceptance, another revision, or one reviewed region. Alias j is
@@ -466,17 +470,30 @@ class NexusTranslationQueue(context:Context){
         try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}}
         finally{helper.close()}
     }
-    private fun claim():Work?{
+    private fun claim(preferred:Work?):Work?{
         val helper=DB(app)
         try{
             val db=helper.writableDatabase
             db.beginTransaction()
             try{
-                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred',run_token=NULL WHERE language='zh' AND state<>'draft_verified'")
+                // Never rewrite every deferred title on every translated part.
+                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred',run_token=NULL "+
+                    "WHERE language='zh' AND state IN ('queued','running')")
                 val token=java.util.UUID.randomUUID().toString()
-                val job=db.rawQuery("SELECT sha,mime,language,next,model,source_location FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') ORDER BY updated ASC LIMIT 1",null).use{c->
-                    if(c.moveToFirst())Work(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getString(4),token,c.getLong(5))else null
+                fun select(where:String,args:Array<String>?):Work?=db.rawQuery(
+                    "SELECT sha,mime,language,next,model,source_location FROM jobs WHERE $where",args).use{c->
+                    if(c.moveToFirst())Work(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),
+                        c.getString(4),token,c.getLong(5))else null
                 }
+                // A short, exclusive preference for the exact following
+                // part avoids repeatedly reopening the model while several
+                // books are queued. A pause, new revision or changed cursor
+                // loses that preference immediately, under the same lock.
+                val job=preferred?.let{w->
+                    val model=w.model?:return@let null
+                    if(w.location<=0)return@let null
+                    select(RESUME_CURSOR,arrayOf(w.sha,w.mime,w.language,w.next.toString(),model,w.location.toString()))
+                }?:select("language IN ('ja','ko') AND state IN ('queued','running') ORDER BY updated ASC,rowid ASC LIMIT 1",null)
                 if(job!=null){
                     check(db.update("jobs",ContentValues().apply{put("state","running");put("run_token",token);put("updated",System.currentTimeMillis())},
                         "sha=? AND state IN ('queued','running')",arrayOf(job.sha))==1){"Translation claim changed"}
@@ -845,6 +862,10 @@ class NexusTranslationQueue(context:Context){
         private var engine:NexusMarianEngine?=null
         private var expected:Work?=null
         private var location=0L
+        private var until=0L
+        // Rotate to the oldest waiting book after one quarter of the
+        // scheduling window. No deadline interrupts a running part.
+        fun preferred():Work?=expected?.takeIf{android.os.SystemClock.elapsedRealtime()<until}
         val advanced get()=expected!=null
         fun acquire(app:Context,job:Work,id:Long,stop:()->Boolean):NexusMarianEngine{
             val resume=expected
@@ -853,6 +874,7 @@ class NexusTranslationQueue(context:Context){
                 return checkNotNull(engine)
             close()
             location=id
+            until=android.os.SystemClock.elapsedRealtime()+WINDOW_MS/4L
             return NexusMarianEngine.open(app,job.language,stop).also{engine=it}
         }
         fun retain(job:Work,row:CursorState?){
@@ -884,7 +906,7 @@ class NexusTranslationQueue(context:Context){
         try{
             // Same cooperative scheduling window as private book indexing.
             // Never interrupt a publication just because this deadline passed.
-            val until=android.os.SystemClock.elapsedRealtime()+180_000L
+            val until=android.os.SystemClock.elapsedRealtime()+WINDOW_MS
             return DB(app).use{helper->
                 Slice().use{slice->
                     var more:Boolean
@@ -909,7 +931,7 @@ class NexusTranslationQueue(context:Context){
     }
     private fun processNext(stop:AtomicBoolean,db:SQLiteDatabase,slice:Slice):Boolean{
         if(stop.get()||Thread.currentThread().isInterrupted)return false
-        val job=claim()?:return false
+        val job=claim(slice.preferred())?:return false
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
         val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}

@@ -71,6 +71,19 @@ internal object NexusTranslationLocationFixture {
             check(state()=="review")
             db.execSQL("UPDATE jobs SET state='queued'")
             check(state()=="")
+            fun exact()=db.rawQuery("SELECT 1 FROM jobs WHERE "+NexusTranslationQueue.RESUME_CURSOR,
+                arrayOf("book","application/vnd.comicbook+zip","ja","1","rev","4")).use{it.moveToFirst()}
+            check(exact())
+            db.execSQL("UPDATE jobs SET state='paused'")
+            check(!exact())
+            db.execSQL("UPDATE jobs SET state='queued',run_token='lease'")
+            check(!exact())
+            db.execSQL("UPDATE jobs SET run_token=NULL,source_location=5")
+            check(!exact())
+            db.execSQL("UPDATE jobs SET source_location=4,model='new'")
+            check(!exact())
+            db.execSQL("UPDATE jobs SET model='rev',next=0")
+            check(!exact())
         }
     }
 }

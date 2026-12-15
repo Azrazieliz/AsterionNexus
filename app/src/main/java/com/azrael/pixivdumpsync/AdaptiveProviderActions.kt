@@ -5,6 +5,7 @@ import android.content.Intent
 import com.azrael.galleryflow.AdaptiveGalleryAdapter
 import com.azrael.galleryflow.AdaptiveProviderUrl
 import com.azrael.galleryflow.GalleryDb
+import com.azrael.galleryflow.GalleryListing
 import com.azrael.galleryflow.GalleryRequestLedger
 import com.azrael.galleryflow.MediaKind
 import com.azrael.galleryflow.SourceId
@@ -130,6 +131,7 @@ internal object AdaptiveProviderActions {
         val reason=message.orEmpty().trim()
         return when {
             reason=="Provider route saved; sync update unavailable"||
+                reason=="The provider changed during pagination; reopen the catalogue"||
                 reason==AdaptiveGalleryAdapter.PRIVATE_SELECTION->reason
             reason==CONTINUATION_BLOCKED || reason.contains("continuation unsupported",true)->CONTINUATION_BLOCKED
             reason.contains("pagination",true)||reason.contains("continuation",true)->
@@ -202,7 +204,7 @@ internal object AdaptiveProviderActions {
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
         val attempt=claim(site)
-        val active={checkpoint()&&!attempt.cancelled}
+        val active={checkpoint()&&!attempt.cancelled&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)}
         try {
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
@@ -216,7 +218,7 @@ internal object AdaptiveProviderActions {
                     "Provider did not expose a verified original in its selected module"
                 }
                 progress("Saving verified download procedure")
-                index(context,catalog,current.area,register=true,repairExpected=current)
+                index(context,catalog,current.area,register=true,repairExpected=current,active=active)
                     ?:error("Website registration changed during adaptation")
             }catch(failure:Exception){
                 if(catalog.repairChanged)try{
@@ -327,7 +329,7 @@ internal object AdaptiveProviderActions {
                     "Provider did not expose a verified original for the selected module"
                 }
                 report("Saving verified download procedure")
-                val entries=index(context,catalog,current.area,register=true,repairExpected=current)
+                val entries=index(context,catalog,current.area,register=true,repairExpected=current,active=::active)
                     ?:error("Website registration changed during adaptation")
                 // Transfer registration is recoverable from the committed
                 // provider row. No automatic original download is started.
@@ -349,26 +351,32 @@ internal object AdaptiveProviderActions {
             db.sources().firstOrNull{it.url==source&&it.adapter==ADAPTER}
         } ?: error("The provider is no longer registered")
         check(!site.historyComplete){"The discovered catalogue has already been indexed"}
-        return next(context,site.url,site.cursor?:site.url)
+        return nextPage(context,site,site.cursor?:site.url)
     }
 
     fun next(context: Context, source: String, address: String): Enrollment {
         val site = SourceIndexDb(context).use { db ->
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
-        check(AdaptiveProviderUrl.sameProvider(site.url,address)){
-            "Provider pagination left its registered origin"
+        return nextPage(context,site,address)
+    }
+
+    private fun nextPage(context:Context,site:IndexedSource,address:String):Enrollment {
+        fun active()=!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
+        check(active()){"Resume downloads first"}
+        check(!site.historyComplete&&(site.cursor?:site.url)==address&&
+            AdaptiveProviderUrl.samePublisher(site.url,address)){
+            "The provider changed during pagination; reopen the catalogue"
         }
-        val page=AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url,address,
-            requestedArea=site.area)
+        val page=AdaptiveGalleryAdapter(context.applicationContext).catalogAuthorized(site.url,address,site.area,::active)
+        if(!active())throw InterruptedException("Adaptation interrupted")
         check(page.entity.canonicalUrl==site.url){"Provider registration changed during pagination"}
-        check(page.next==null || (page.next!=address && AdaptiveProviderUrl.sameProvider(site.url,page.next))){
+        check(page.next==null || (page.next!=address && AdaptiveProviderUrl.samePublisher(site.url,page.next))){
             "Provider catalogue returned an invalid continuation"
         }
-        val step=if(!site.historyComplete&&(site.cursor?:site.url)==address)
-            SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next) else null
+        val step=SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next)
         val entries = index(context,page,site.area,
-            history=step,allowDisabledHistory=true,expected=site)
+            history=step,allowDisabledHistory=true,expected=site,active=::active)
             ?: error("The provider changed during pagination; reopen the catalogue")
         return Enrollment(entries,page.version,page.samples,page.next,site.area,site.url,
             continuationBlocked=page.continuationBlocked)
@@ -411,7 +419,7 @@ internal object AdaptiveProviderActions {
             val next = page.next
             if (next != null) {
                 check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }
-                check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
+                check(AdaptiveProviderUrl.samePublisher(source.url,next)) { "Provider pagination left its registered origin" }
             }
             val step=SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next)
             if(index(context,page,source.area,history=step,allowDisabledHistory=manual,
@@ -454,12 +462,15 @@ internal object AdaptiveProviderActions {
     }
 
     fun acquire(context: Context, source: String, target: String, title: String): String =
-        request(context, source, target.substringBefore('#'), title)
+        request(context, source, target, title)
 
     fun backfill(context: Context, source: String): String = request(context, source, null, null)
 
     private fun request(context: Context, source: String, target: String?, title: String?): String {
         check(AppPower.enabled(context)) { "Resume downloads first" }
+        require(GalleryListing.retainable(source)&&(target==null||GalleryListing.retainable(target))){
+            AdaptiveGalleryAdapter.PRIVATE_SELECTION
+        }
         val normalized = AdaptiveProviderUrl.parse(source)?.toString() ?: error("Invalid provider URL")
         require(target == null || AdaptiveProviderUrl.sameProvider(normalized, target)) {
             "The item belongs to a different provider"

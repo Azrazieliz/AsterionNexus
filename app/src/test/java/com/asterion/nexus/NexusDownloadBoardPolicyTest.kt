@@ -73,4 +73,34 @@ class NexusDownloadBoardPolicyTest {
         for (filter in NexusDownloadBoardPolicy.filters) assertNull(stale.count(filter))
         assertEquals(0, snapshot().count("Needs action"))
     }
+
+    @Test fun oneUnavailableSourceNeverBlocksAnotherOrExposesAHalfReadAction(){
+        val pass=NexusDownloadBoardPolicy.Sources()
+        val good=Status("good","ACTIVE",downloading=true)
+        val rows=mutableListOf<Status>()
+        pass.append("Video",rows){rows+=good}
+        pass.append("Comic ZIP",rows){
+            rows+=Status("partial","HELD",hasAction=true)
+            error("Interrupted cursor")
+        }
+        pass.append("Gallery",rows){rows+=Status("saved","DONE")}
+        val page=NexusDownloadBoardPolicy.project(pass.finish(rows)){it}
+        assertTrue(page.fresh)
+        assertEquals(setOf("Comic ZIP"),page.unavailable)
+        assertEquals(listOf(good),page.rows("Board"))
+        assertEquals(1,page.count("Downloaded"))
+        assertTrue(page.rows("Needs action").isEmpty())
+        assertFalse(page.failed().fresh)
+    }
+
+    @Test fun noReadableQueueOrCancelledReadCannotPublishSuccess(){
+        val pass=NexusDownloadBoardPolicy.Sources()
+        val rows=mutableListOf<Status>()
+        pass.append("X",rows){error("No access")}
+        assertTrue(runCatching{pass.finish(rows)}.isFailure)
+        val cancellation=java.util.concurrent.CancellationException()
+        assertSame(cancellation,runCatching{pass.append("Video",rows){throw cancellation}}.exceptionOrNull())
+        val interrupt=InterruptedException()
+        assertSame(interrupt,runCatching{pass.append("Video",rows){throw interrupt}}.exceptionOrNull())
+    }
 }

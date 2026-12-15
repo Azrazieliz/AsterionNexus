@@ -18,7 +18,8 @@ class NduCloudQueue(context: Context) :
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
-                   val obligationKey:String="",val destinationFolderId:Long?=null,val authority:Long=1L)
+                   val obligationKey:String="",val destinationFolderId:Long?=null,val authority:Long=1L,
+                   val phoneEpoch:Long=0L)
     internal data class RetainedPublication(val destination:String,val receiptPath:String,val remote:NduRemoteReceipt)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
@@ -61,20 +62,28 @@ class NduCloudQueue(context: Context) :
     }
     /** The digest in obligation_key binds the exact name, path and provider
      * folder ID. No migrated, automatically routed or donor job is granted. */
-    private fun phoneFilter(epoch:Long):String{
-        require(epoch>=0L)
-        if(epoch==0L)return ""
-        return " AND jobs.category='phone-upload' AND jobs.destination_folder_id>0 AND EXISTS ("+
+    private fun phoneFilter(oneOff:Long,epoch:Long=NduSettings.policyEpoch(app)):String{
+        require(oneOff>=0L&&epoch>0L)
+        if(oneOff!=0L&&oneOff!=epoch)return " AND 0"
+        // Enabling automatic saving must never grant (or restore) direct
+        // uploads. In that mode only non-phone categories may run without
+        // an exact, current approval. The same guard covers staging cleanup.
+        val approved="jobs.destination_folder_id>0 AND EXISTS ("+
             "SELECT 1 FROM confirmed_phone_uploads a WHERE a.account_scope=jobs.account_scope "+
             "AND a.content_uri=jobs.content_uri AND a.obligation_key=jobs.obligation_key "+
             "AND a.folder_id=jobs.destination_folder_id AND a.policy_epoch="+epoch+")"
+        return if(oneOff==0L)" AND (jobs.category<>'phone-upload' OR ($approved))"
+            else " AND jobs.category='phone-upload' AND "+approved
+    }
+    private fun acceptsPhoneApproval(epoch:Long):Boolean{
+        return epoch>0L&&epoch==NduSettings.policyEpoch(app)&&
+            (NduSettings.allowsPass(app,0L)||NduSettings.allowsPass(app,epoch))
     }
     internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
         require(scope.matches(Regex("[0-9a-f-]{36}"))&&folder>0&&path==NduSettings.validateDirectory(path)&&
             name==NduTeraboxClient.safeFileName(name)&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
         NduSettings.requestPhoneWake(app,epoch)
-        if(NduSettings.enabled(app))return
-        check(NduSettings.allowsPass(app,epoch))
+        check(acceptsPhoneApproval(epoch))
         writableDatabase.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
             arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder,epoch))
     }
@@ -215,18 +224,19 @@ class NduCloudQueue(context: Context) :
     @Synchronized internal fun nextBatchScoped(scope:String,limit:Int,nexusOnly:Boolean,oneOff:Long=0L):List<Job> {
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
+        val epoch=NduSettings.policyEpoch(app)
         val now=System.currentTimeMillis().toString()
         readableDatabase.query("jobs",
             arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id","authority_generation"),
             "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND provider_hold<=? AND account_scope=?"+
-                (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else "")+phoneFilter(oneOff),
+                (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else "")+phoneFilter(oneOff,epoch),
             arrayOf(now,now,scope),null,null,
             "CASE WHEN category='phone-upload' AND attempts=0 THEN 0 WHEN state='VERIFY_PENDING' THEN 1 ELSE 2 END, attempts ASC,category ASC,name ASC",
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
                 c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6),c.getString(7),
-                if(c.isNull(8))null else c.getLong(8),c.getLong(9))
+                if(c.isNull(8))null else c.getLong(8),c.getLong(9),if(c.getString(0)=="phone-upload")epoch else 0L)
         }
         return result
     }
@@ -283,7 +293,7 @@ class NduCloudQueue(context: Context) :
             if(changed!=1)return false
             val current=where+" AND authority_generation=?"
             val bound=args+job.authority.toString()
-            val accepted=if(allowCompletion)db.update("jobs",ContentValues().apply{put("state","VERIFIED");put("retry_after",0L);putNull("last_error")},
+            val accepted=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{put("state","VERIFIED");put("retry_after",0L);putNull("last_error")},
                 current+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",bound)==1
             else{
                 db.update("jobs",ContentValues().apply{
@@ -326,7 +336,7 @@ class NduCloudQueue(context: Context) :
         check(changed==1){"Publication receipt did not match exactly one queued obligation or conflicts with retained evidence"}
         // A late network reply is still useful evidence, but it cannot undo
         // an explicit pause/cancel committed while that request was running.
-        val completed=if(allowCompletion)db.update("jobs",ContentValues().apply{
+        val completed=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{
             put("state","VERIFIED");put("retry_after",0L);putNull("last_error")
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
             worker(job))==1
@@ -375,7 +385,11 @@ class NduCloudQueue(context: Context) :
             put("last_error","Waiting for source authorization")
         },runnable,worker(job))
     }
-    internal fun isRunnable(job:Job,oneOff:Long=0L):Boolean=readableDatabase.rawQuery(
+    // A reapproval after revocation belongs to a new worker, even if a
+    // delayed reply names the same URI, folder and row generation.
+    private fun phoneLeaseCurrent(job:Job):Boolean=
+        job.category!="phone-upload"||acceptsPhoneApproval(job.phoneEpoch)
+    internal fun isRunnable(job:Job,oneOff:Long=0L):Boolean=phoneLeaseCurrent(job)&&readableDatabase.rawQuery(
         "SELECT destination_folder,destination_folder_id FROM jobs WHERE "+runnable+phoneFilter(oneOff),worker(job)).use{
         it.moveToFirst()&&(job.destination==null||job.destination==it.getString(0))&&
             (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
@@ -539,13 +553,32 @@ class NduCloudQueue(context: Context) :
             last?.takeIf{hasMore(it,false)}?.let{PublicationEdge(it,false)})
     }
     internal fun publication(id:Long)=publicationRows(" AND ledger_id=?",listOf(id.toString()),false,1).singleOrNull()
+    /** A cleanup retry is an explicit action on this verified receipt,
+     * not a new upload or a retry of a failed sibling. Leave all job state
+     * and readback facts intact. */
+    @Synchronized internal fun renewPhoneCleanup(row:NexusPublication,epoch:Long):Boolean{
+        if(row.state!="VERIFIED"||!row.receiptValid||!row.obligationKey.startsWith("phone-upload:")||
+            row.folderId==null||row.folderId<=0L||row.destination==null||epoch!=NduSettings.policyEpoch(app))return false
+        NduSettings.requestPhoneWake(app,epoch)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(publication(row.ledgerId)!=row||!acceptsPhoneApproval(epoch))return false
+            db.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
+                arrayOf(row.scope,row.uri,row.obligationKey.substringAfter(':'),row.folderId,epoch))
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
     /** A retry applies to one shown obligation, never to every publication
      * of the same bytes in this account. The compare and transition occur
      * under one writer lock, including the original URI and destination. */
     @Synchronized internal fun command(row:NexusPublication,action:PublicationAction,oneOff:Long=0L):Boolean{
+        val renew=row.obligationKey.startsWith("phone-upload:")&&
+            action in setOf(PublicationAction.RESUME,PublicationAction.RETRY)
+        if(renew!=(oneOff!=0L))return false
         if(oneOff!=0L){
-            if(action !in setOf(PublicationAction.RESUME,PublicationAction.RETRY)||
-                !row.obligationKey.startsWith("phone-upload:")||row.folderId==null||row.folderId<=0L||row.destination==null)return false
+            if(row.folderId==null||row.folderId<=0L||row.destination==null||oneOff!=NduSettings.policyEpoch(app))return false
             // No settings monitor may be acquired under a SQLite write lock.
             NduSettings.requestPhoneWake(app,oneOff)
         }
@@ -582,7 +615,7 @@ class NduCloudQueue(context: Context) :
                     row.obligationKey.substringAfter(':'),row.state))
             if(updated!=1)return false
             if(oneOff!=0L){
-                if(!NduSettings.allowsPass(app,oneOff))return false
+                if(!acceptsPhoneApproval(oneOff))return false
                 db.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
                     arrayOf(row.scope,row.uri,row.obligationKey.substringAfter(':'),checkNotNull(row.folderId),oneOff))
             }

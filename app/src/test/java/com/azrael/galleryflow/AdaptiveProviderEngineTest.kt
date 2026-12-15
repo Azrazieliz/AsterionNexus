@@ -33,6 +33,37 @@ class AdaptiveProviderEngineTest {
         assertNull(AdaptiveGalleryAdapter.retainedCatalog(clean.copy(next=root+"?%74oken=private")).next)
     }
 
+    @Test fun indexingNeverProbesAFragmentDefaultOrATemporaryRoute(){
+        evidence.layout("grid","shots","/originals")
+        val listing=evidence.pages.getValue(root)
+        val selected=first+"#panel"
+        evidence.pages[root]=listing.replace(first,selected)
+        val result=AdaptiveGalleryAdapter.retainedCatalog(engine.catalog(root,emptyList()))
+        assertEquals(listOf(second),result.entries.map{it.url})
+        assertTrue(result.continuationBlocked)
+        assertNull(result.next)
+        assertFalse(first in evidence.requests||selected in evidence.requests)
+        evidence.requests.clear()
+        evidence.pages[root]=listing.replace(first,selected).replace(second,second+"?%74oken=temporary")
+        val error=assertThrows(AdapterException::class.java){engine.catalog(root,emptyList())}
+        assertEquals(AdaptiveGalleryAdapter.PRIVATE_SELECTION,error.message)
+        assertEquals(listOf(root),evidence.requests)
+    }
+
+    @Test fun aSelectedFeedIsNotAnotherPathSiblingHostOrReorderedRepeatedKey(){
+        val feed="https://photos.owner.example/list?category=cat&category=dog"
+        val other=feed.replace("category=cat&category=dog","category=dog&category=cat")
+        assertTrue(AdaptiveProviderEngine.paginationSibling(feed,feed+"&after=next"))
+        assertFalse(AdaptiveProviderEngine.paginationSibling(feed,other+"&after=next"))
+        assertFalse(AdaptiveProviderEngine.paginationSibling(feed,feed.replace("photos.","books.")+"&after=next"))
+        assertFalse(AdaptiveProviderEngine.sameCursor(feed,other))
+        val moved=object:AdaptiveEvidence by evidence{
+            override fun page(address:String)=Jsoup.parse("<main><img data-full='/other.jpg'></main>",other)
+        }
+        assertThrows(AdapterException::class.java){AdaptiveProviderEngine(moved){true}.catalog(feed,emptyList())}
+        assertTrue(evidence.probed.isEmpty())
+    }
+
     @Test fun onePublisherCannotSubstituteASiblingOrReorderSignedSelections(){
         val chosen=first+"?asset=1&asset=2"
         assertTrue(AdaptiveProviderUrl.sameSelection(first,first+"/"))

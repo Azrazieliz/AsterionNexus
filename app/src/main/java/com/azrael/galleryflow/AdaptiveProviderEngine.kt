@@ -101,7 +101,11 @@ internal class AdaptiveProviderEngine(
         continuation:Boolean=false
     ): AdaptiveCatalog {
         val page = evidence.page(address)
-        if(continuation && !sameCursor(address,page.location()))
+        // A bare site may direct visitors to its public home page. A selected
+        // feed or pagination URL cannot quietly become another feed on redirect.
+        val root=!continuation&&URI(address).let{it.rawPath.orEmpty() in setOf("","/")&&it.rawQuery==null}
+        if(!AdaptiveProviderUrl.samePublisher(address,page.location())||!GalleryListing.retainable(page.location())||
+            !root&&!AdaptiveProviderUrl.sameSelection(address,page.location()))
             throw AdapterException("Provider redirected away from the requested continuation")
         val eligible=saved.filter(::allowed)
         val attempted = findCatalog(page,eligible,progress)
@@ -158,7 +162,12 @@ internal class AdaptiveProviderEngine(
             if (card.url !in renderedDetails) renderedDetails[card.url] = renderedPage(initial.location())
             renderedDetails[card.url]?.let { yield(it) }
         }
-        fun sample(cards:List<AdaptiveCard>):List<AdaptiveCard>{
+        var restricted=false
+        fun sample(all:List<AdaptiveCard>):List<AdaptiveCard>{
+            // Never probe the default item of a fragment-labelled selection
+            // or use expiring links to learn a recurring catalogue recipe.
+            val cards=all.filter{GalleryListing.retainable(it.url)}
+            if(cards.size!=all.size)restricted=true
             if(cards.size<=3)return cards
             val representatives=listOf(cards.first(),cards[cards.size/2],cards.last())
             if(cards.size>MAX_CATALOG_SAMPLES)return representatives
@@ -214,6 +223,7 @@ internal class AdaptiveProviderEngine(
                 val entries=cards(page,selector)
                 if(entries.size<2)continue
                 val selected=sample(entries)
+                if(selected.isEmpty())continue
                 val verified=linkedMapOf<String,AdaptiveRecipe>()
                 for(card in selected){
                     val candidate=detail(card).flatMap(::learnOriginal).firstOrNull()
@@ -226,6 +236,7 @@ internal class AdaptiveProviderEngine(
                 return listing(primary,entries,verified.keys.toSet(),routes)
             }
         }
+        if(restricted)throw AdapterException(AdaptiveGalleryAdapter.PRIVATE_SELECTION)
         // A catalog that has changed must still be a catalog. An unrelated
         // cover or video on the new home page must never replace its recipe.
         if (saved.isEmpty() || saved.any { it.listingSelector == null }) {
@@ -514,9 +525,13 @@ internal class AdaptiveProviderEngine(
         val contentRecord = anchor.closest("article,li,tr,[itemprop=url]") != null &&
             anchor.closest("main,section,article,[role=main]") != null
         if (!illustrated && !contentRecord) return null
-        val url = AdaptiveProviderUrl.resolve(page, anchor.attr("href")) ?: return null
-        if (url == page || !sameProvider(url) || mediaFile(url) || paginationSibling(page, url))
+        val href=anchor.attr("href")
+        val resource=AdaptiveProviderUrl.resolve(page,href)?:return null
+        if (resource == page || !sameProvider(resource) || mediaFile(resource) || paginationSibling(page,resource))
             return null
+        // resolve() intentionally strips fragments for transport. Preserve
+        // item selectors here so the durable catalogue gate can reject them.
+        val url=if('#' in href)resource+"#"+href.substringAfter('#') else resource
         val title = anchor.text().ifBlank { anchor.attr("title") }
             .ifBlank { anchor.selectFirst("img[alt]")?.attr("alt").orEmpty() }
             .trim().take(180)
@@ -889,11 +904,14 @@ internal class AdaptiveProviderEngine(
         internal fun paginationSibling(current:String,candidate:String):Boolean{
             val a=URI(current)
             val b=URI(candidate)
-            if(sameCursor(current,candidate) || selectionPath(a)!=selectionPath(b))return false
+            if(!AdaptiveProviderUrl.samePublisher(current,candidate)||sameCursor(current,candidate) ||
+                selectionPath(a)!=selectionPath(b))return false
             fun parameters(uri:URI)=uri.rawQuery.orEmpty().split('&').filter{it.isNotBlank()}
             fun key(pair:String)=pair.substringBefore('=').lowercase()
             fun cursor(pair:String)=key(pair) in PAGE_PARAMETERS||WORDPRESS_PAGE.matches(key(pair))
-            fun identity(uri:URI)=parameters(uri).filterNot(::cursor).sorted()
+            // A repeated identity key is ordered. Swapping its values can
+            // select another feed, even when every key/value pair is present.
+            fun identity(uri:URI)=parameters(uri).filterNot(::cursor)
             if(identity(a)!=identity(b))return false
             val cursors=parameters(b).filter(::cursor)
             if(cursors.any{it.substringAfter('=',"").isBlank()} ||
@@ -901,13 +919,7 @@ internal class AdaptiveProviderEngine(
             return PAGE_PATH.containsMatchIn(b.rawPath.orEmpty().trimEnd('/')) || cursors.isNotEmpty()
         }
 
-        internal fun sameCursor(left:String,right:String):Boolean{
-            val a=URI(left)
-            val b=URI(right)
-            return a.host?.removePrefix("www.")?.equals(b.host?.removePrefix("www."),true)==true &&
-                a.rawPath.orEmpty().trimEnd('/')==b.rawPath.orEmpty().trimEnd('/') &&
-                a.rawQuery.orEmpty().split('&').sorted()==b.rawQuery.orEmpty().split('&').sorted()
-        }
+        internal fun sameCursor(left:String,right:String):Boolean=AdaptiveProviderUrl.sameSelection(left,right)
         private fun mediaFile(url: String): Boolean = URI(url).path.orEmpty().let {
             IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it) ||
                 AdaptiveFileFormat.fromName(it)!=null
