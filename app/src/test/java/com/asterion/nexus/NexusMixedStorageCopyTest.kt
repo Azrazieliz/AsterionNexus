@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusMixedStorageCopyTest {
+    @Test fun uploadPickerAcceptsOnlyTheExactVerifiedDirectoryCreation(){
+        val scope="11111111-1111-1111-1111-111111111111"
+        fun proof()=org.json.JSONObject().put("kind","CREATE_FOLDER").put("state","COMPLETED")
+            .put("scope",scope).put("source","/").put("destinationId",0L)
+            .put("target","/Théâtre").put("resultId",18L).put("verifiedAt",1L)
+        fun resolve(r:org.json.JSONObject)=NexusCloudPickerPage.created(scope,"/",0L,"Théâtre",r)
+        assertEquals("/Théâtre" to 18L,resolve(proof()))
+        for(other in listOf(proof().put("scope","another"),proof().put("source","/Old"),
+            proof().put("target","/THEATRE"),proof().put("destinationId",3L),
+            proof().put("state","UNKNOWN"),proof().put("state","NOT_APPLIED"),
+            proof().put("kind","MOVE"),proof().put("resultId",0L),proof().put("verifiedAt",0L))){
+            assertTrue(runCatching{resolve(other)}.isFailure)
+        }
+    }
     @Test fun pickerKeepsLaterPagesWhenThisOneHasNoFolders(){
         fun row(name:String,id:Long,folder:Boolean)=org.json.JSONObject()
             .put("server_filename",name).put("path","/Site/"+name)

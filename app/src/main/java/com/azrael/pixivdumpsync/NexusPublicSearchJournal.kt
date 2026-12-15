@@ -30,8 +30,7 @@ internal object NexusPublicSearchJournal {
             (parts.size==1||parts[1].toIntOrNull()!=null)
     }
     private fun checkSession(id:String,query:String,mode:Int){
-        require(validId(id)&&query==query.trim()&&query.length in 2..180&&
-            !AsterionSearchHub.isDirectAddress(query)&&mode in 0..AsterionSearchHub.MODELS)
+        require(validId(id)&&AsterionSearchHub.watchable(query)&&mode in 0..AsterionSearchHub.MODELS)
     }
     private fun root(c:Context)=File(c.noBackupFilesDir,"nexus-public-search")
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_public_search_session",Context.MODE_PRIVATE)

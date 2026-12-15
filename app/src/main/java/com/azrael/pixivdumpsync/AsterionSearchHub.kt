@@ -44,9 +44,30 @@ object AsterionSearchHub {
     private val modes=listOf("All videos","Porn","Hentai videos","Games / visual novels","EPUB books")
     private val addressPrefix=Regex("^(?:[a-z][a-z0-9+.-]*://|www\\.|magnet:\\?)", RegexOption.IGNORE_CASE)
     internal fun isDirectAddress(value:String):Boolean=addressPrefix.containsMatchIn(value.trim())
-    private val privateLocator=Regex("""(?i)(?:[a-z][a-z0-9+.-]*://|www\.|magnet:\?|(?:^|[?&\s])(?:token|access_token|sig|signature|x-amz-[\w-]+)=)""")
-    internal fun watchable(term:String)=term==term.trim()&&term.length in 2..180&&
-        !privateLocator.containsMatchIn(term)&&!term.any{it.isISOControl()}
+    private val privateLocator=Regex("""(?i)(?:://|www\.|magnet:\?|(?:^|[?&\s])(?:token|(?:access|refresh|auth)[_-]token|authorization|cookie|secret|password|passcode|session(?:[_-]?id)?|credential|api[_-]?key|sig|signature|x-(?:amz|goog)-[\w-]+)\s*=)""")
+    private val escape=Regex("""%([0-9a-fA-F]{2})""")
+    // Sharing text from a browser often adds a caption before the URL.
+    // A non-address prefix is not permission to send that link to every
+    // index, store it as a search draft or keep an unattended watch.
+    internal fun publicDraft(text:String):Boolean{
+        if(text.length>180)return false
+        var inspected=text
+        repeat(3){
+            if(privateLocator.containsMatchIn(inspected)||inspected.any{it.isISOControl()})return false
+            if('%' !in inspected)return true
+            val decoded=escape.replace(inspected){match->
+                val code=match.groupValues[1].toInt(16)
+                if(code<128)code.toChar().toString() else match.value
+            }
+            if(decoded==inspected)return true
+            inspected=decoded
+        }
+        // Check the final decoded value too, and do not accept a fourth
+        // pending ASCII layer. Literal '%' and encoded Unicode stay usable.
+        return !privateLocator.containsMatchIn(inspected)&&!inspected.any{it.isISOControl()}&&
+            escape.findAll(inspected).none{it.groupValues[1].toInt(16)<128}
+    }
+    internal fun watchable(term:String)=term==term.trim()&&term.length in 2..180&&publicDraft(term)
 
     internal data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
@@ -119,7 +140,7 @@ object AsterionSearchHub {
         }
     }
     private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null,engine:NexusPublicSearchJournal.Engine?=null):Reply {
-        require(!isDirectAddress(term)) { "Open links directly to keep their address out of public searches" }
+        require(watchable(term)) { "Use 2–180 characters of search text. Open a link separately in Add a link." }
         val ctx=context.applicationContext
         if(mode==COMICS){
             val titles=MangaDexChapters.searchTitles(term,indexPage)
@@ -683,7 +704,7 @@ object AsterionSearchHub {
                 return@action
             }
             val selectedAtStart=selected
-            if(term.length<2){status.text="Enter a specific title or name";return@action}
+            if(!watchable(term)){status.text="Use search text only. Open a link separately in Add a link.";return@action}
             val version=invalidateSearch()
             status.text="Searching "+modes[selectedAtStart]+
                 " · previous results remain visible"
@@ -692,7 +713,7 @@ object AsterionSearchHub {
                 val found=runCatching{search(a,term,selectedAtStart).also{answer->
                     runCatching{
                         saveDiscovery(a.applicationContext,term,selectedAtStart,answer)
-                    }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed",it)}
+                    }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed")}
                 }}
                 a.runOnUiThread{
                     if(a.isFinishing||a.isDestroyed ||

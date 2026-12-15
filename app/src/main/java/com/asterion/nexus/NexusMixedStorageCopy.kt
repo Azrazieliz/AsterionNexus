@@ -399,6 +399,18 @@ internal data class NexusCloudPickerPage(val folders:List<Pair<String,Long>>,val
             }
             return NexusCloudPickerPage(folders,rows.length()==pageSize)
         }
+        /** A successful create call alone is not a destination choice.
+         * Reuse only the correlation from the verified organization journal. */
+        fun created(scope:String,parent:String,parentId:Long,name:String,receipt:JSONObject):Pair<String,Long>{
+            require(if(parent=="/")parentId==0L else parentId>0L)
+            val target=NexusCloudOperations.target(parent,name)
+            val id=checkNotNull(receipt.get("resultId").toString().toLongOrNull())
+            check(receipt.getString("kind")=="CREATE_FOLDER"&&receipt.getString("state")=="COMPLETED"&&
+                receipt.getString("scope")==scope&&receipt.getString("source")==parent&&
+                receipt.get("destinationId").toString().toLongOrNull()==parentId&&receipt.getString("target")==target&&
+                id>0&&id!=parentId&&receipt.getLong("verifiedAt")>0)
+            return target to id
+        }
     }
 }
 
@@ -504,24 +516,68 @@ internal object NexusMixedStorageActions {
             fun open(scope:String)=cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
             if(accounts.isEmpty())AlertDialog.Builder(a).setMessage("Connect an upload-authorized TeraBox account.").setPositiveButton("Close",null).show()
             else if(accounts.size==1&&!includeRoot)open(accounts.single().scope)
-            else AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{it.label}.toTypedArray()){_,i->
+            else AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{NexusCloudTreeActions.literal(it.label)}.toTypedArray()){_,i->
                 open(accounts[i].scope)
             }.setNegativeButton("Cancel",null).show()
         },retryChoice={chooseCloudFolder(a,includeRoot,chosen)})
     }
     private data class FolderPage(val folder:String,val id:Long,val number:Int=1)
+    private data class UploadOwner(val label:String,val upload:String,val policy:Long,val power:Any)
+
+    private fun createUploadFolder(a:Activity,scope:String,owner:UploadOwner,parent:FolderPage,open:(FolderPage)->Unit){
+        val name=android.widget.EditText(a).apply{setSingleLine();hint="Folder name"}
+        val dialog=AlertDialog.Builder(a).setTitle("Create TeraBox folder")
+            .setMessage(NexusCloudTreeActions.literal(owner.label)+" · "+NexusCloudTreeActions.literal(parent.folder)+
+                "\n\nThis creates an empty folder now. Files are sent only after separate review.")
+            .setView(name).setPositiveButton("Create",null).setNegativeButton("Cancel",null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val entered=name.text.toString()
+            if(!NexusPhoneUpload.legalName(entered)||runCatching{
+                val target=NexusCloudOperations.target(parent.folder,entered)
+                check(NduSettings.validateDirectory(target)==target)
+            }.isFailure){
+                name.error="Choose a valid folder name without slashes or hidden controls."
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            task(a,"Create TeraBox folder",{stop->
+                // Never replay an ambiguous create. The existing journal
+                // owns the request, exact returned ID and independent readback.
+                runCatching{
+                    val c=a.applicationContext
+                    val account=NduSettings.uploadAccounts(c).single{it.browserScope==scope&&it.scope==owner.upload}
+                    fun allowed()=!stop.get()&&!a.isFinishing&&!a.isDestroyed&&!Thread.currentThread().isInterrupted&&
+                        com.azrael.pixivdumpsync.AppPower.current(c,owner.power)&&NduSettings.policyEpoch(c)==owner.policy&&
+                        NduSettings.stillAuthorized(c,account)
+                    check(allowed()&&!NexusPhoneUpload.offline(c))
+                    check(FgTeraboxClient.forScope(c,scope).sameAuthorizedSession(scope,account.token))
+                    val receipt=NexusCloudTreeOrganization.createFolder(c,scope,parent.folder,entered,stop,parent.id,::allowed)
+                    check(allowed())
+                    val (target,id)=NexusCloudPickerPage.created(scope,parent.folder,parent.id,entered,receipt)
+                    FolderPage(target,id)
+                }.getOrNull()
+            },{result->
+                if(result!=null)open(result)
+                else AlertDialog.Builder(a).setTitle("Folder not confirmed")
+                    .setMessage("No upload was queued. Check Organization history and refresh the parent before trying again.")
+                    .setPositiveButton("Organization history"){_,_->NexusCloudTreeActions.history(a){}}
+                    .setNegativeButton("Close",null).show()
+            })
+        }
+    }
 
     private fun cloudBrowse(a:Activity,scope:String,path:List<FolderPage>,
                             includeRoot:Boolean,chosen:(String,String,Long)->Unit){
         val (folder,id,number)=path.last()
         task(a,"Choose cloud folder",{stop->
-            check(includeRoot||com.azrael.pixivdumpsync.AppPower.enabled(a))
+            val power=com.azrael.pixivdumpsync.AppPower.ticket()
+            check(includeRoot||com.azrael.pixivdumpsync.AppPower.current(a,power))
             val account=NduSettings.uploadAccounts(a).single{it.browserScope==scope}
             val client=FgTeraboxClient.forScope(a,scope)
             val offline=!includeRoot&&NexusPhoneUpload.offline(a)
             fun active(){
                 check(!stop.get()&&!Thread.currentThread().isInterrupted&&NduSettings.stillAuthorized(a,account))
-                check(includeRoot||com.azrael.pixivdumpsync.AppPower.enabled(a))
+                check(includeRoot||com.azrael.pixivdumpsync.AppPower.current(a,power))
                 client.requireScope(scope)
             }
             active()
@@ -539,8 +595,12 @@ internal object NexusMixedStorageActions {
             }else NexusCloudPickerPage.read(folder,rows,FgTeraboxClient.pageSize())
             if(!offline)check(client.directoryIdentity(scope,folder)==id)
             active()
-            page to offline
-        },{(page,offline)->
+            val owner=if(includeRoot||offline)null else{
+                val label=FgTeraboxClient.accounts(a).single{it.scope==scope}.label
+                UploadOwner(label,account.scope,NduSettings.policyEpoch(a),power)
+            }
+            Triple(page,offline,owner)
+        },{(page,offline,owner)->
             val folders=page.folders
             val select=includeRoot||id>0
             val parent=path.size>1
@@ -548,12 +608,15 @@ internal object NexusMixedStorageActions {
             fun pageAt(n:Int)=browse(path.dropLast(1)+FolderPage(folder,id,n))
             val controls=linkedMapOf<String,()->Unit>()
             if(select)controls[if(includeRoot)"Copy here" else "Use this folder"]={chosen(scope,folder,id)}
+            if(owner!=null)controls["Create folder"]={
+                createUploadFolder(a,scope,owner,path.last()){created->browse(path+created)}
+            }
             if(parent)controls["Parent folder"]={browse(path.dropLast(1))}
             if(number>1)controls["Previous page"]={pageAt(number-1)}
             if(page.full&&number<100000)controls["Next page"]={pageAt(number+1)}
-            val labels=controls.keys.toList()+folders.map{"Folder · "+it.first.substringAfterLast('/')}
+            val labels=controls.keys.toList()+folders.map{"Folder · "+NexusCloudTreeActions.literal(it.first.substringAfterLast('/'))}
             val title=buildString{
-                append(if(folder=="/")"Account folders" else folder.substringAfterLast('/'))
+                append(if(folder=="/")"Account folders" else NexusCloudTreeActions.literal(folder.substringAfterLast('/')))
                 if(offline)append(" · Offline")
                 if(number>1||page.full)append(" · Page ").append(number)
                 if(page.missing)append(" · Contents not cached")

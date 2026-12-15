@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun captionsAndEscapedPrivateLocatorsAreNotPublicSearchesOrSavedDrafts(){
+        for(query in listOf("Read https://example.com/a","Read https%3a%2f%2fexample.com",
+            "caption magnet:?xt=urn:btih:example","example.org/file?x-goog-signature=private",
+            "from share ?access_token%3Dprivate","link %253Fsig%253Dprivate","name session_id=private",
+            "link %25253Fsig%25253Dprivate","link %2525253Fsig%2525253Dprivate","line %25250aend")){
+            assertFalse(AsterionSearchHub.publicDraft(query))
+            assertFalse(AsterionSearchHub.watchable(query))
+            assertThrows(IllegalArgumentException::class.java){KeywordSources.generalWebIndexUrl(query,0)}
+        }
+        assertTrue(AsterionSearchHub.watchable("site:example.org astronomy 100%"))
+        assertTrue(AsterionSearchHub.watchable("雨 100% %E9%9B%A8"))
+        assertTrue(AsterionSearchHub.watchable("雨 %252525 %25E9%259B%25A8"))
+        assertTrue(AsterionSearchHub.publicDraft("雨"))
+    }
+
     @Test fun followsTheActualOrganicOrdinalWithoutReplayingOpaqueParameters(){
         val query="open source"
         fun page(link:String)=KeywordSources.publicWebPage(

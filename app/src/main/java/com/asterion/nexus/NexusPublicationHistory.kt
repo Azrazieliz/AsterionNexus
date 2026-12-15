@@ -233,8 +233,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 }
                 Text(entry.source+" · "+label,style=MaterialTheme.typography.labelMedium,
                     color=if(entry.state=="FAILED")NexusVisual.error else NexusVisual.muted)
-                Text(entry.title,style=MaterialTheme.typography.titleMedium)
-                entry.destination?.let{Text("To "+it,style=MaterialTheme.typography.bodyMedium)}
+                Text(NexusCloudTreeActions.literal(entry.title),style=MaterialTheme.typography.titleMedium)
+                entry.destination?.let{Text("To "+NexusCloudTreeActions.literal(it),style=MaterialTheme.typography.bodyMedium)}
                 Text(entry.detail,style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
                 observed.positions[saved.ledgerId]?.let{position->
                     val phase=when(position.phase){
@@ -280,7 +280,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     }
     pending?.let{row->
         AlertDialog(onDismissRequest={pending=null},title={Text("Cancel this saving request?")},
-            text={Text(listOfNotNull(row.title,row.destination,"This stops retries for this destination. Local originals and existing TeraBox files are not deleted.").joinToString("\n\n"))},
+            text={Text(listOfNotNull(NexusCloudTreeActions.literal(row.title),row.destination?.let{NexusCloudTreeActions.literal(it)},
+                "This stops retries for this destination. Local originals and existing TeraBox files are not deleted.").joinToString("\n\n"))},
             confirmButton={TextButton(enabled=canAct,onClick={pending=null;act(row,NexusPublicationSelection.Operation.CANCEL)}){Text("Cancel saving")}},
             dismissButton={TextButton(onClick={pending=null}){Text("Keep request")}})
     }

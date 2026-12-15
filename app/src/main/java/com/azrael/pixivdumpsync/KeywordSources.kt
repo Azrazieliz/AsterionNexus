@@ -472,7 +472,7 @@ object KeywordSources {
     }
 
     private fun generalWebAddress(query:String,first:Long):String {
-        require(query.trim().length in 2..180 && first>0L&&!AsterionSearchHub.isDirectAddress(query))
+        require(AsterionSearchHub.watchable(query.trim())&&first>0L)
         return "https://www.bing.com/search?q="+URLEncoder.encode(query.trim(),"UTF-8")+
             "&adlt=strict&count=30&first="+first
     }

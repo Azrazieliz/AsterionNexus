@@ -151,7 +151,7 @@ internal object NexusPhoneUploadActions {
             setText(initial.removeSuffix(suffix));setSelection(text.length)
             hint="Remote filename"
         }
-        val source=item.pickedName?.let{it+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
+        val source=item.pickedName?.let{NexusCloudTreeActions.literal(it)+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
         val help=if(suffix.isEmpty())"Only the new remote copy uses this name."
             else "Enter the name without $suffix. Nexus keeps the extension and the original file."
         val dialog=AlertDialog.Builder(a).setTitle(title)
@@ -193,12 +193,13 @@ internal object NexusPhoneUploadActions {
         val files=request.originals
         val total=NexusDownloadMeter.size(files.sumOf{it.bytes})
         val detail=buildString{
-            append(folder.label).append(" · ").append(folder.path).append("\n\n")
+            append(NexusCloudTreeActions.literal(folder.label)).append(" · ")
+                .append(NexusCloudTreeActions.literal(folder.path)).append("\n\n")
             if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
             for((index,file) in files.withIndex()){
                 if(files.size>1)append(index+1).append(" · ")
-                file.pickedName?.takeIf{it!=file.name}?.let{append(it).append(" → ")}
-                append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
+                file.pickedName?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
+                append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
             }
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
@@ -213,7 +214,7 @@ internal object NexusPhoneUploadActions {
             .setNeutralButton(if(files.size==1)"Edit name" else "Edit names"){_,_->
                 if(files.size==1)editAt(a,folder,files,0,"TeraBox filename",onEnqueued)
                 else AlertDialog.Builder(a).setTitle("Choose a remote filename to edit")
-                    .setItems(files.mapIndexed{i,f->"${i+1} · ${f.name} · "+NexusDownloadMeter.size(f.bytes)}.toTypedArray()){_,index->
+                    .setItems(files.mapIndexed{i,f->"${i+1} · ${NexusCloudTreeActions.literal(f.name)} · "+NexusDownloadMeter.size(f.bytes)}.toTypedArray()){_,index->
                         editAt(a,folder,files,index,"TeraBox filename · ${index+1} of ${files.size}",onEnqueued)
                     }.setNegativeButton("Back"){_,_->review(a,request,onEnqueued)}.show()
             }
@@ -237,14 +238,15 @@ internal object NexusPhoneUploadActions {
             buildList{
                 for((index,item) in items.withIndex()){
                     if(stop())break
+                    val display=NexusCloudTreeActions.literal(item.name)
                     try{
                         val result=NexusPhoneUpload.prepare(a.applicationContext,request.folder,item,stop){bytes->
-                            status("Preparing ${index+1} of ${items.size} · ${item.name}\n"+
+                            status("Preparing ${index+1} of ${items.size} · $display\n"+
                                 NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
                         }
-                        add(item.name+"\n"+summary(result))
+                        add(display+"\n"+summary(result))
                     }catch(e:Exception){
-                        add(item.name+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
+                        add(display+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
                             "Could not confirm admission. Check Upload history before retrying."))
                         if(stop())break
                     }
@@ -252,7 +254,8 @@ internal object NexusPhoneUploadActions {
             }
         },finished=onEnqueued){results->
             val dialog=AlertDialog.Builder(a).setTitle("Upload requests")
-                .setMessage(request.folder.label+" · "+request.folder.path+"\n\n"+results.joinToString("\n\n"))
+                .setMessage(NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path)+
+                    "\n\n"+results.joinToString("\n\n"))
                 .setNegativeButton("Close",null)
             if(onEnqueued==null)dialog.setPositiveButton("Upload history"){_,_->a.startActivity(MainActivity.savingHistory(a))}
             dialog.show()

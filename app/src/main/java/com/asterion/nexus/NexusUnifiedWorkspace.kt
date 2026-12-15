@@ -531,7 +531,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     // Once submitted, the shared dialog owns only the UUID and its admission.
     val draftSaver=remember{
         androidx.compose.runtime.saveable.Saver<String,String>(
-            save={it.takeUnless(AsterionSearchHub::isDirectAddress)},restore={it})
+            save={it.takeIf(AsterionSearchHub::publicDraft)},restore={it.takeIf(AsterionSearchHub::publicDraft)})
     }
     var term by rememberSaveable(stateSaver=draftSaver){mutableStateOf("")}
     var reviewVideo by rememberSaveable{mutableStateOf(false)}
@@ -732,8 +732,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
             reviewVideo=true
             return
         }
+        if(!AsterionSearchHub.isDirectAddress(query)&&!AsterionSearchHub.publicDraft(query)){
+            status="Use 2–180 characters of search text. Paste a link by itself in Add a link."
+            return
+        }
         if(onlineMode==8){
-            if(AsterionSearchHub.isDirectAddress(query)||query.length !in 2..180){
+            if(!AsterionSearchHub.watchable(query)){
                 status="Enter 2–180 characters of search text, not a private or signed URL";return
             }
             val token=generation.incrementAndGet()
