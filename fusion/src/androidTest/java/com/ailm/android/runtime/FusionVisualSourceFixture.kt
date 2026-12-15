@@ -37,6 +37,20 @@ object FusionVisualSourceFixture {
                 val ranked=index.similar(1,1)
                 check(ranked.compared==261 && ranked.matches.single().imageId==5)
                 check(!index.similar(2,1).indexed)
+                val old=5.toString(16).padStart(64,'0')
+                db.execSQL("UPDATE fusion_image_fingerprints SET source_modified_ms=-1 WHERE image_id=5")
+                check(!index.similar(5,1).indexed)
+                check(store.findExactDuplicate(6,old)==null)
+                store.upsertImageFingerprint(5,old,"",10,10,99L,10L)
+                check(index.similar(5,1).indexed)
+                val evidence=NexusCorpusFusion(db)
+                db.execSQL("INSERT INTO library_folders(folder_uri,enabled,added_at_ms) VALUES('fixture',0,1)")
+                val disabled=evidence.imageEvidence("",0,"","","content://fixture/item/5",old,99L)
+                check(disabled.getString("knowledgeStatus")=="selected-binding-unavailable")
+                db.execSQL("UPDATE library_folders SET enabled=1 WHERE folder_uri='fixture'")
+                store.upsertImageFingerprint(5,"a".repeat(64),"",10,10,99L,10L)
+                check(!db.rawQuery("SELECT 1 FROM fusion_visual_search_index WHERE image_id=5",null)
+                    .use{it.moveToFirst()})
             }
         } finally { context.deleteDatabase(name) }
     }

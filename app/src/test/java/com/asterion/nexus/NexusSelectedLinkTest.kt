@@ -31,6 +31,20 @@ class NexusSelectedLinkTest{
         input.body().appendElement("section").attr("id","panel")
         assertThrows(SelectedPageTransfer.FragmentUnavailable::class.java){SelectedPageTransfer.isolate(input,"panel")}
     }
+    @Test fun equalSizedOriginalsCannotShareALiveRateWindow(){
+        fun original(position:Int,received:Long)=NexusDownloadMeter.Bytes("job",received,3000,
+            listOf(SelectedPageTransfer.unit(position,2,false)))
+        val baseline=NexusDownloadMeter.observe(emptyMap(),listOf(original(1,100)),0)
+        val same=NexusDownloadMeter.observe(baseline,listOf(original(1,250)),1000)
+        assertTrue(same.getValue("job").moving(1000))
+        val next=NexusDownloadMeter.observe(same,listOf(original(2,450)),2000)
+        assertFalse(next.getValue("job").moving(2000))
+        assertNull(next.getValue("job").speed)
+        assertEquals("Page 2 of 3",SelectedPageTransfer.unit(2,3,true))
+        assertEquals("Assembling 3 pages",SelectedPageTransfer.unit(0,3,true))
+        assertNull(SelectedPageTransfer.unit(1,1,false))
+    }
+
     @Test fun exactFormatsAndSelectionRestrictionsSurviveRouting(){
         val book="https://catalog.example.org/edition.epub"
         assertEquals("BOOKS",NexusSelectedLink.nativeEntry(book,"BOOKS").area)

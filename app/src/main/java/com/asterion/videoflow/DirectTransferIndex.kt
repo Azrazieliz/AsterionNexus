@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * The only replay input stays in DirectTransferControl's sealed receipt.
  */
 internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
-    "nexus-direct-history.sqlite",null,1){
+    "nexus-direct-history.sqlite",null,2){
     private val app=context.applicationContext
     private val worker=NexusDirectAcquisitionWorker
     init{setWriteAheadLoggingEnabled(true)}
@@ -33,30 +33,40 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             problem TEXT, blocked INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0,
             uri TEXT, mime TEXT, bytes INTEGER NOT NULL DEFAULT -1, receiving INTEGER NOT NULL DEFAULT 0,
             expected INTEGER NOT NULL DEFAULT -1, percent INTEGER NOT NULL DEFAULT -1,
+            publication INTEGER, selection_unit TEXT,
             UNIQUE(root,listed))""")
         db.execSQL("CREATE INDEX direct_phase ON attempts(listed,phase,stamp DESC,root DESC)")
         db.execSQL("CREATE INDEX direct_order ON attempts(listed,stamp DESC,root DESC)")
         db.execSQL("CREATE INDEX direct_dirty ON attempts(seq) WHERE finished=0")
         db.execSQL("CREATE TABLE imported(version INTEGER PRIMARY KEY)")
     }
-    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int)=Unit
+    override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
+        if(oldVersion<2){
+            // Unknown pre-upgrade destinations are never reconstructed
+            // from today's account or inferred from a saved item.
+            db.execSQL("ALTER TABLE attempts ADD COLUMN publication INTEGER")
+            db.execSQL("ALTER TABLE attempts ADD COLUMN selection_unit TEXT")
+        }
+    }
 
     internal data class Record(
         val id:UUID,val root:UUID,val stamp:Long,val name:String,val phase:String,val finished:Boolean,
         val detail:String?,val blocked:Boolean,val retry:Boolean,val uri:String?,val mime:String?,
-        val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean,val canPause:Boolean
+        val received:Long,val expected:Long,val percent:Int?,val receiving:Boolean,val canPause:Boolean,
+        val publication:Boolean?=null,val unit:String?=null
     )
     data class Edge(val stamp:Long,val root:String,val newer:Boolean)
     data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?)
     private data class Ticket(val seq:Long,val job:UUID,val root:UUID,val stamp:Long,
                               val offered:Long,val rev:Long,val listed:Boolean)
     private val columns="""job,root,stamp,name,phase,finished,problem,blocked,retry,uri,mime,bytes,
-        expected,percent,receiving"""
+        expected,percent,receiving,publication,selection_unit"""
     private fun row(c:Cursor)=Record(UUID.fromString(c.getString(0)),UUID.fromString(c.getString(1)),
         c.getLong(2),c.getString(3),c.getString(4),c.getInt(5)!=0,c.getString(6),c.getInt(7)!=0,
         c.getInt(8)!=0,c.getString(9),c.getString(10),c.getLong(11),c.getLong(12),
         c.getInt(13).takeIf{it in 0..100},c.getInt(14)!=0,
-        c.getInt(5)==0&&DirectTransferControl.supportsPause(app,UUID.fromString(c.getString(0))))
+        c.getInt(5)==0&&DirectTransferControl.supportsPause(app,UUID.fromString(c.getString(0))),
+        if(c.isNull(15))null else c.getInt(15)==1,c.getString(16))
     private inline fun <R> write(block:(SQLiteDatabase)->R):R{
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -69,13 +79,15 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     }
     /** Reserve before the scheduler IPC. The unique pending slot also
      * protects concurrent Retry taps from different Android processes. */
-    fun offer(job:UUID,root:UUID,stamp:Long,name:String,previous:UUID?){
+    fun offer(job:UUID,root:UUID,stamp:Long,name:String,previous:UUID?,publication:Boolean?=null){
         write{db->
             check(!DirectTransferControl.hidden(app,root))
             val prior=db.rawQuery("SELECT job FROM attempts WHERE root=? AND listed=1",
                 arrayOf(root.toString())).use{if(it.moveToFirst())it.getString(0)else null}
             check(prior==previous?.toString()){"Direct selection changed"}
-            db.insertOrThrow("attempts",null,fields(job,root,stamp,name))
+            db.insertOrThrow("attempts",null,fields(job,root,stamp,name).apply{
+                publication?.let{put("publication",it)}
+            })
         }
     }
     /** Android DownloadManager has released its private temporary ID.
@@ -132,6 +144,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             put("bytes",bytes);put("expected",if(active)progress.getLong("expectedBytes",-1L)else bytes)
             put("percent",if(phase=="DONE")100 else progress.getInt("percent",-1))
             put("receiving",active&&progress.getBoolean("receiving",false))
+            put("selection_unit",progress.getString("selectionUnit")?.takeIf{active}?.take(48))
         }
     }
 
@@ -170,8 +183,11 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         }
         if(retired!=null)DirectTransferControl.release(app,retired)
         if(state!=null&&info?.state?.isFinished==true&&state.getAsString("phase")!="PAUSED"&&
-            !state.getAsBoolean("retry")&&exact(t.job)?.finished==true)
+            !state.getAsBoolean("retry")&&exact(t.job)?.finished==true){
             DirectTransferControl.release(app,t.job)
+            if(info.state==WorkInfo.State.SUCCEEDED)
+                runCatching{com.azrael.galleryflow.SelectedPageTransfer.releaseSelection(app,t.root)}
+        }
     }
 
     fun confirm(job:UUID,info:WorkInfo){

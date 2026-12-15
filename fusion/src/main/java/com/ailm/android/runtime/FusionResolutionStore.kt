@@ -73,9 +73,12 @@ internal class FusionResolutionStore(
         else -> """
             i.active = 1 AND (
                 fp.image_id IS NULL OR s.image_id IS NULL OR
+                fp.source_modified_ms<>COALESCE(i.modified_at_ms,i.last_modified_ms,0) OR
+                (fp.source_modified_ms IS NULL AND fp.updated_at_ms<i.scanned_at_ms) OR
+                (i.size_bytes>0 AND fp.source_size_bytes<>i.size_bytes) OR
                 s.state IN ('pending', 'retry_required', 'failed') OR
                 (s.state IN ('complete', 'review_pending', 'waiting_for_knowledge') AND
-                 COALESCE(i.modified_at_ms, i.last_modified_ms, 0) > COALESCE(s.source_modified_at_ms, 0))
+                 COALESCE(i.modified_at_ms, i.last_modified_ms, 0) <> COALESCE(s.source_modified_at_ms, 0))
             )
         """.trimIndent()
     } + ") AND (" + NexusArtworkCatalogStore.ELIGIBLE_SCOPE + ")"
@@ -193,23 +196,26 @@ internal class FusionResolutionStore(
         sourceModifiedMs: Long? = null,
         capturedLocal: String? = null,
     ) {
-        database.writableDatabase.insertWithOnConflict(
-            FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS,
-            null,
-            ContentValues().apply {
-                put("image_id", imageId)
-                put("sha256", sha256.trim().lowercase())
-                put("perceptual_hash", perceptualHash.trim().lowercase())
-                put("pixel_width", width.coerceAtLeast(0))
-                put("pixel_height", height.coerceAtLeast(0))
-                put("source_size_bytes", sizeBytes.coerceAtLeast(0L))
-                // Null (legacy) is distinct from a checked unknown timestamp.
-                put("source_modified_ms", sourceModifiedMs?.takeIf{it>0}?:0L)
-                put("captured_local",capturedLocal)
-                put("updated_at_ms", System.currentTimeMillis())
-            },
-            SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        val values=ContentValues().apply {
+            put("image_id", imageId)
+            put("sha256", sha256.trim().lowercase())
+            put("perceptual_hash", perceptualHash.trim().lowercase())
+            put("pixel_width", width.coerceAtLeast(0))
+            put("pixel_height", height.coerceAtLeast(0))
+            put("source_size_bytes", sizeBytes.coerceAtLeast(0L))
+            // Null (legacy) is distinct from a checked unknown timestamp.
+            put("source_modified_ms", sourceModifiedMs?.takeIf{it>0}?:0L)
+            put("captured_local",capturedLocal)
+            put("updated_at_ms", System.currentTimeMillis())
+        }
+        // REPLACE may omit DELETE triggers when recursive_triggers is off.
+        // A real UPDATE fires the derived-vector invalidators on a digest
+        // change, but keeps identical-source features on re-observation.
+        database.writableDatabase.transaction(exclusive=false) {
+            val table=FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS
+            if(update(table,values,"image_id=?",arrayOf(imageId.toString()))==0)
+                insertOrThrow(table,null,values)
+        }
     }
 
     fun findExactDuplicate(imageId: Int, sha256: String): ImageFingerprintMatch? {
@@ -222,6 +228,7 @@ internal class FusionResolutionStore(
             FROM ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} f
             JOIN images i ON i.image_id = f.image_id
             WHERE f.sha256 = ? AND f.image_id < ? AND i.active = 1
+              AND ${FusionArtworkOrder.currentFingerprint}
               AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             ORDER BY f.image_id ASC
             LIMIT 1
@@ -256,6 +263,7 @@ internal class FusionResolutionStore(
                 FROM ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} f
                 JOIN images i ON i.image_id = f.image_id
                 WHERE f.image_id < ? AND i.active = 1
+                  AND ${FusionArtworkOrder.currentFingerprint}
                   AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                   AND f.pixel_width = ? AND f.pixel_height = ?
                   AND f.perceptual_hash != ''

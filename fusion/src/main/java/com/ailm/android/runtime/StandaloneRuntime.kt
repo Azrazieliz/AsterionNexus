@@ -74,8 +74,10 @@ object StandaloneRuntime {
         if(generation!=null&&!automationRunIsCurrent(generation))return interruptedAutomationResult()
         val size=record.sizeBytes?:0L
         val sha=database.readableDatabase.rawQuery(
-            "SELECT sha256 FROM fusion_image_fingerprints WHERE image_id=? AND source_size_bytes=?",
-            arrayOf(record.imageId.toString(),size.toString())
+            "SELECT f.sha256 FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id "+
+                "WHERE f.image_id=? AND f.source_size_bytes=? AND i.uri=? AND i.active=1 "+
+                "AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}",
+            arrayOf(record.imageId.toString(),size.toString(),record.uri)
         ).use{if(it.moveToFirst())it.getString(0).orEmpty() else ""}
         if(size<=0||!sha.matches(Regex("[a-f0-9]{64}")))return mapOf("ok" to false,"status" to "cloud_identity_missing","message" to "Verified source fingerprint required.")
         return mover(NexusCloudArtworkRequest(record.imageId,record.uri,record.folderUri,record.relativePath,size,sha,folders.map(::safeAutomationPathSegment),prefix,extension,generation))
@@ -91,7 +93,9 @@ object StandaloneRuntime {
         try{
             val row=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()?:return false
             if(row.sizeBytes!=bytes||row.uri !in setOf(oldUri,newUri))return false
-            val fingerprint=db.rawQuery("SELECT 1 FROM fusion_image_fingerprints WHERE image_id=? AND sha256=? AND source_size_bytes=?",
+            val fingerprint=db.rawQuery("SELECT 1 FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id "+
+                "WHERE f.image_id=? AND f.sha256=? AND f.source_size_bytes=? AND i.active=1 "+
+                "AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}",
                 arrayOf(imageId.toString(),sha,bytes.toString())).use{it.moveToFirst()}
             if(!fingerprint)return false
             val changed=row.uri==newUri||repository.updateImagePathAndClearThumbnails(imageId,newUri,filename,folderUri,folderUri,folderName,relativePath,row.modifiedAtMs,oldUri)
@@ -2329,9 +2333,7 @@ object StandaloneRuntime {
             )
         }
         stage("Image #$imageId: native Fusion visual classification")
-        val sourceHash = database.readableDatabase.rawQuery(
-            "SELECT sha256 FROM fusion_image_fingerprints WHERE image_id=?", arrayOf(imageId.toString()),
-        ).use { if (it.moveToFirst()) it.getString(0) else null }
+        val sourceHash = nexusRatingSource(imageId)?.sha256
         val checkpoint = VisualStageCheckpoint.open(database, imageId, sourceHash, nativeTagger.packageHash,
             nativeTagger.id, nativeTagger.version, FusionVisualLabelMapper.candidateHeadLabels(installedTaxonomy, nativeTagger.labels))
         val classifierResponse = runVisualStage(checkpoint, "image",
@@ -5288,7 +5290,7 @@ object StandaloneRuntime {
             return direct
         }
         if(sha256==null||!sha256.matches(Regex("[0-9a-f]{64}")))return null
-        return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND f.source_size_bytes=i.size_bytes AND i.active=1 AND "+
+        return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND ${FusionArtworkOrder.currentFingerprint} AND i.active=1 AND "+
             NexusArtworkCatalogStore.ELIGIBLE_SCOPE+" LIMIT 2",arrayOf(sha256))
     }
 
@@ -5361,7 +5363,7 @@ object StandaloneRuntime {
             """SELECT i.uri,i.size_bytes,COALESCE(i.modified_at_ms,i.last_modified_ms),
                     NULLIF(f.sha256,''),b.account,b.path,b.remote_id,b.checksum
                 FROM images i
-                LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND f.source_size_bytes=i.size_bytes
+                LEFT JOIN fusion_image_fingerprints f ON f.image_id=i.image_id AND ${FusionArtworkOrder.currentFingerprint}
                 LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
                 WHERE i.image_id=? AND i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent(),
             arrayOf(imageId.toString())
@@ -5410,7 +5412,7 @@ object StandaloneRuntime {
         return database.readableDatabase.rawQuery(
             """SELECT 1 FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
                 WHERE i.image_id=? AND i.uri=? AND i.active=1 AND f.sha256=?
-                AND f.source_size_bytes=i.size_bytes AND i.size_bytes>0
+                AND ${FusionArtworkOrder.currentFingerprint}
                 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                 LIMIT 1""".trimIndent(),arrayOf(imageId.toString(),uri,sha256)
         ).use { it.moveToFirst() } && !nexusArtworkCatalogStore().hasSourceConflict(imageId)
@@ -5427,7 +5429,10 @@ object StandaloneRuntime {
                 JOIN fusion_image_profiles p ON p.image_id=i.image_id
                 LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id
                 WHERE i.image_id=? AND i.uri=? AND i.active=1
-                AND (s.image_id IS NULL OR s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0))
+                AND (s.image_id IS NULL OR (s.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                     AND s.state NOT IN ('pending','retry_required','failed')))
+                AND NOT EXISTS (SELECT 1 FROM fusion_image_fingerprints f WHERE f.image_id=i.image_id
+                    AND COALESCE((${FusionArtworkOrder.currentFingerprint}),0)=0)
                 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
                 LIMIT 1""".trimIndent(),
             arrayOf(imageId.toString(), sourceUri)

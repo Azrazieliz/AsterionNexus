@@ -1593,11 +1593,20 @@ object UnifiedDownloadsUi {
                 }
             }
         }
-        return NexusQueueEntry("nexus-direct:"+job.id,"Direct original",job.name,
+        // The meter's subject includes the title. Changing original/page
+        // resets the rate baseline even when sizes happen to match.
+        val subject=job.unit?.takeIf{phase=="ACTIVE"}?.let{job.name+" · "+it}?:job.name
+        val destination=when{
+            phase=="DONE"&&job.uri!=null->"Library"
+            job.publication==true->"Library · TeraBox requested"
+            job.publication==false->"Library · on device"
+            else->null
+        }
+        return NexusQueueEntry("nexus-direct:"+job.id,"Direct original",subject,
             detail,phase,job.percent,job.received,job.expected,
             label,if(label!=null)({submitAction(false)}) else null,{submitAction(true)},
             job.uri,job.mime?:"video/*",phase=="ACTIVE"&&job.receiving,
-            routeBlocked=phase=="HELD"&&job.blocked,destination=if(phase=="DONE"&&job.uri!=null)"Library" else null)
+            routeBlocked=phase=="HELD"&&job.blocked,destination=destination)
     }
 
     private fun project(row:Row):NexusQueueEntry=

@@ -769,7 +769,7 @@ def catalogue_scope_regression():
         CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY);
         CREATE TABLE nexus_artwork_catalog_roots(folder_uri TEXT PRIMARY KEY,account TEXT,path TEXT);
         CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,source_modified_at_ms INTEGER);
-        CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY);
+        CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY,source_size_bytes INTEGER DEFAULT 50,source_modified_ms INTEGER DEFAULT 100,updated_at_ms INTEGER DEFAULT 150);
         INSERT INTO library_folders VALUES('a-root',1),('a-art',1),('local-disabled',0);
         INSERT INTO nexus_artwork_catalog_accounts VALUES('a',1),('b',0);
         INSERT INTO nexus_artwork_catalog_roots VALUES('a-root','a','/'),('a-art','a','/Art');
@@ -778,12 +778,24 @@ def catalogue_scope_regression():
         db.executemany("INSERT INTO nexus_artwork_catalog_bindings VALUES(?,?,?,?,?)",[(i,"b" if i==4 else "a","/Other/8" if i==8 else f"/Art/{i}",1,int(i==5)) for i in [1,2,3,4,5,6,8]])
         db.execute("INSERT INTO nexus_artwork_catalog_exclusions VALUES(9)")
         db.executemany("INSERT INTO fusion_automation_state VALUES(?,?,100)",[(2,"failed"),(3,"complete"),(8,"retry_required")])
-        db.executemany("INSERT INTO fusion_image_fingerprints VALUES(?)",[(2,),(3,),(8,)])
+        db.execute("ALTER TABLE images ADD COLUMN size_bytes INTEGER DEFAULT 50")
+        db.execute("ALTER TABLE images ADD COLUMN scanned_at_ms INTEGER DEFAULT 150")
+        db.executemany("INSERT INTO fusion_image_fingerprints(image_id) VALUES(?)",[(2,),(3,),(8,)])
         joins=" LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id LEFT JOIN fusion_image_fingerprints fp ON fp.image_id=i.image_id "
         for base,expected,remaining in [(pending,3,1),("i.active=1",4,2),("i.active=1 AND s.state IN ('failed','retry_required')",2,1)]:
             sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+base+") AND ("+scope+")"
             assert db.execute(sql).fetchone()[0]==expected
             assert db.execute(sql+cursor,(100,100,100,2)).fetchone()[0]==remaining
+        single="SELECT COUNT(*) FROM images i"+joins+"WHERE i.image_id=3 AND ("+pending+") AND ("+scope+")"
+        for mutation in ("UPDATE images SET modified_at_ms=99 WHERE image_id=3",
+                         "UPDATE images SET size_bytes=51 WHERE image_id=3",
+                         "UPDATE fusion_image_fingerprints SET source_modified_ms=NULL,updated_at_ms=149 WHERE image_id=3",
+                         "UPDATE fusion_image_fingerprints SET source_modified_ms=-1 WHERE image_id=3"):
+            db.execute("SAVEPOINT changed")
+            db.execute(mutation)
+            assert db.execute(single).fetchone()[0]==1
+            db.execute("ROLLBACK TO changed")
+            db.execute("RELEASE changed")
         db.execute("UPDATE library_folders SET enabled=0 WHERE folder_uri='a-art'")
         sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+pending+") AND ("+scope+")"
         assert db.execute(sql).fetchone()[0]==1, "A disabled child must exclude already indexed descendants immediately"

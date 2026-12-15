@@ -126,7 +126,9 @@ internal class FusionVisualOnlineHead(private val db: SQLiteDatabase) {
     private var inserts = 0
 
     private fun sourceHash(imageId: Int): String? = db.rawQuery(
-        "SELECT sha256 FROM fusion_image_fingerprints WHERE image_id=? LIMIT 1",
+        "SELECT f.sha256 FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id "+
+            "WHERE f.image_id=? AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint} "+
+            "AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE} LIMIT 1",
         arrayOf(imageId.toString()),
     ).use { rows -> if (rows.moveToFirst()) rows.getString(0)?.lowercase(Locale.ROOT) else null }
         ?.takeIf(hash::matches)
@@ -270,13 +272,15 @@ internal class FusionVisualOnlineHead(private val db: SQLiteDatabase) {
     private fun retrain(id: String, subject: Int, encoder: String) {
         val rows = mutableListOf<FusionVisualLinearMath.Example>()
         val headScope = if (subject >= 0) 0 else -1
-        val subjectFilter = if (subject >= 0) "f.subject_index >= 0" else "f.subject_index = -1"
+        val subjectFilter = if (subject >= 0) "e.subject_index >= 0" else "e.subject_index = -1"
         db.rawQuery("""
-            SELECT f.source_hash,f.label,f.features,f.subject_index
-            FROM fusion_visual_feedback f
-            JOIN fusion_image_fingerprints fp ON fp.image_id=f.image_id AND fp.sha256=f.source_hash
-            WHERE f.canonical_id=? AND $subjectFilter AND f.encoder_hash=?
-            ORDER BY f.source_hash, f.image_id, f.subject_index LIMIT 256
+            SELECT e.source_hash,e.label,e.features,e.subject_index
+            FROM fusion_visual_feedback e
+            JOIN fusion_image_fingerprints f ON f.image_id=e.image_id AND f.sha256=e.source_hash
+            JOIN images i ON i.image_id=f.image_id
+            WHERE e.canonical_id=? AND $subjectFilter AND e.encoder_hash=?
+              AND i.active=1 AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+            ORDER BY e.source_hash, e.image_id, e.subject_index LIMIT 256
         """.trimIndent(), arrayOf(id, encoder)).use { cursor ->
             while (cursor.moveToNext()) {
                 val features = decode(cursor.getBlob(2)) ?: continue

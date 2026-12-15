@@ -83,10 +83,10 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(selected!=null){
                 var last=0L
                 var previous=-1L
-                val saved=SelectedPageTransfer.acquire(app,selected,root,::cancelled){received,expected->
+                val saved=SelectedPageTransfer.acquire(app,selected,root,::cancelled){received,expected,unit->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
-                        setProgressAsync(transferProgress(received,expected,received>0))
+                        setProgressAsync(transferProgress(received,expected,received>0&&received!=expected,unit))
                         last=now;previous=received
                         DownloadStateSignals.changed(app)
                     }
@@ -132,7 +132,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             lastAt=now
                             previous=received
                             total=expected
-                            setProgressAsync(transferProgress(received,expected,true))
+                            setProgressAsync(transferProgress(received,expected,received>0&&received!=expected))
                             DownloadStateSignals.changed(app)
                         }
                     },destination=submitted.destination)
@@ -177,8 +177,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         private const val NAME="nexus-direct-name:"
         private const val TIME="nexus-direct-at:"
         private const val ROOT="nexus-direct-root:"
-        internal fun transferProgress(received:Long,expected:Long?,receiving:Boolean):Data =
+        internal fun transferProgress(received:Long,expected:Long?,receiving:Boolean,unit:String?=null):Data =
             Data.Builder().putBoolean("receiving",receiving).apply {
+                unit?.let{putString("selectionUnit",it)}
                 if(received>=0L)putLong("receivedBytes",received)
                 if(expected!=null && expected>0L && received in 0L..expected){
                     putLong("expectedBytes",expected)
@@ -238,13 +239,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
         internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
-            val sealed=DirectRetryVault.protect(DirectSubmission(job,address,
-                NexusCloudPublication.directDestination(context)).encode())
-            return enqueue(context,address,sealed,job,job)
+            val destination=NexusCloudPublication.directDestination(context)
+            val sealed=DirectRetryVault.protect(DirectSubmission(job,address,destination).encode())
+            return enqueue(context,address,sealed,job,job,destination!=null)
         }
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
             val value=SelectedPageTransfer.request(context,address,area).encoded()
-            return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job)
+            return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job,true)
         }
         /** No manager-id surrogate: an attachment has one sealed request
          * and a real WorkManager root retained through every retry. */
@@ -260,7 +261,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             require(sealed.length<=8192)
             if(!claims.offerWorker(address,root))return null
             try{
-                check(enqueue(context,value,sealed,root,root)==root)
+                check(enqueue(context,value,sealed,root,root,true)==root)
                 check(claims.acceptWorker(address,root))
                 return root
             }catch(e:Unconfirmed){
@@ -330,10 +331,12 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 if(resume)check(DirectTransferControl.held(context,visible))
                 else check(retryable(visible.state,visible.outputData.getString("retrySealedAddress"),sealed))
             }
-            val address=DirectSubmission.decode(root,DirectRetryVault.reveal(sealed)).address
-            if(SelectedPageTransfer.parse(address)==null)
-                NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
-            return enqueue(context,address,sealed,UUID.randomUUID(),root,prior.stamp,previous)
+            val submission=DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))
+            val address=submission.address
+            val selected=SelectedPageTransfer.parse(address)
+            if(selected==null)NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
+            return enqueue(context,address,sealed,UUID.randomUUID(),root,
+                selected!=null||submission.destination!=null,prior.stamp,previous)
         }
 
         @Synchronized internal fun pause(context:Context,job:UUID){
@@ -374,6 +377,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(shown.phase!="DONE")CrossSourceDedup(context).use{it.dismissWorker(root)}
             DirectTransferControl.dismiss(context,root,(attempts.map{it.id}+job).distinct())
             DirectTransferIndex(context).use{it.forget(root)}
+            runCatching{SelectedPageTransfer.releaseSelection(context,root)}
             DownloadStateSignals.changed(context)
             // Dismissing a job must not remove an indexed file, a verified
             // candidate, an independent cloud job or the user's Library copy.
@@ -384,7 +388,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             }
         }
         @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
-                                          previousOrder:Long=0L,previous:UUID?=null):UUID{
+                                          publication:Boolean,previousOrder:Long=0L,previous:UUID?=null):UUID{
             val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
             val request=OneTimeWorkRequestBuilder<NexusDirectAcquisitionWorker>().setId(job)
                 .setInputData(workDataOf("sealedAddress" to sealed,"originalJob" to root.toString()))
@@ -395,7 +399,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val work=WorkManager.getInstance(context)
             DirectTransferControl.retain(context,job,root,sealed)
             try{
-                DirectTransferIndex(context).use{it.offer(job,root,stamp,title(address),previous)}
+                DirectTransferIndex(context).use{it.offer(job,root,stamp,title(address),previous,publication)}
             }catch(e:Exception){
                 DirectTransferControl.release(context,job)
                 throw e

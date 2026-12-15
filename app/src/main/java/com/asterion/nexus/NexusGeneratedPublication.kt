@@ -17,7 +17,8 @@ internal object NexusGeneratedPublication {
         if(!fileName.matches(saved.file)||saved.bytes<=0L||!NexusCorpusProtocol.sha.matches(saved.sha)
             ||saved.name.isBlank())return null
         val extension=saved.file.substringAfterLast('.')
-        if(allowed[saved.profile]?.get(extension)!=saved.mime)return null
+        val expected=allowed[saved.profile]?.get(extension)?:return null
+        if(saved.mime!=expected&&!(expected=="audio/wav"&&saved.mime=="audio/x-wav"))return null
         return saved.name+"."+extension
     }
 }

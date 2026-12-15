@@ -226,11 +226,14 @@ internal object AcquisitionRecoverySimulation {
     private fun directProjection(context:IsolatedContext){
         val root=java.util.UUID.randomUUID()
         com.asterion.videoflow.DirectTransferIndex(context).use{index->
-            index.offer(root,root,8L,"Neutral",null)
+            index.offer(root,root,8L,"Neutral",null,publication=true)
             check(index.pending(root)&&index.exact(root)==null)
             check(runCatching{index.offer(java.util.UUID.randomUUID(),root,9L,"Other",null)}.isFailure)
             val sql=index.writableDatabase
-            sql.execSQL("UPDATE attempts SET listed=1,finished=1,phase='FAILED' WHERE job=?",arrayOf(root.toString()))
+            sql.execSQL("UPDATE attempts SET listed=1,phase='ACTIVE',selection_unit='Page 2 of 7' WHERE job=?",arrayOf(root.toString()))
+            val receiving=checkNotNull(index.exact(root))
+            check(receiving.publication==true&&receiving.unit=="Page 2 of 7")
+            sql.execSQL("UPDATE attempts SET finished=1,phase='FAILED',selection_unit=NULL WHERE job=?",arrayOf(root.toString()))
             val retry=java.util.UUID.randomUUID()
             index.offer(retry,root,9L,"Neutral",root)
             check(index.pending(root)&&index.exact(root)?.phase=="FAILED"&&index.exact(retry)==null)
@@ -249,7 +252,9 @@ internal object AcquisitionRecoverySimulation {
             check(third.after==null)
             check((first.rows+second.rows+third.rows).map{it.root}.toSet().size==81)
             check(index.retainedPage(null,checkNotNull(third.before)).rows==second.rows)
-            check(index.retainedPage("FAILED",null).rows.single().root==root)
+            val failed=index.retainedPage("FAILED",null).rows.single()
+            check(failed.root==root&&failed.publication==true&&failed.unit==null)
+            check(index.retainedPage("DONE",null).rows.all{it.publication==null})
         }
     }
     private fun missingVideoEvidence(context:IsolatedContext){

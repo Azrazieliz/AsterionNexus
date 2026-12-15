@@ -408,7 +408,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 }
                 val sourceChanged = old != null && (old.sizeBytes != entry.bytes ||
                     (entry.modifiedAtMs > 0 && (old.modifiedAtMs ?: old.lastModifiedMs ?: 0) != entry.modifiedAtMs) ||
-                    (binding?.checksum?.isNotEmpty() == true && entry.checksum.isNotEmpty() && binding.checksum != entry.checksum))
+                    (binding?.checksum?.isNotEmpty() == true && !binding.checksum.equals(entry.checksum,ignoreCase=true)))
                 if (old != null && old.uri != entry.uri) {
                     check(repository.updateImagePathAndClearThumbnails(old.imageId, entry.uri, entry.filename,
                         entry.folderUri, entry.parentUri, entry.path.substringBeforeLast('/'), entry.path,
@@ -428,6 +428,15 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 if (old == null) registered++
                 if (sourceChanged) {
                     changed++
+                    // A checksum replacement can keep the same ID, extent
+                    // and provider clock. Fence the old fingerprint in this
+                    // transaction; never erase owner edits or assign the old
+                    // digest to that replacement. A full new observation
+                    // writes a checked clock (zero for a checked unknown).
+                    db.execSQL("UPDATE fusion_image_fingerprints SET source_modified_ms=-1 WHERE image_id=?",
+                        arrayOf(result.imageId))
+                    db.execSQL("""UPDATE images SET width=NULL,height=NULL,aspect_ratio=NULL,
+                        resolution_text=NULL,orientation=NULL WHERE image_id=?""",arrayOf(result.imageId))
                     db.delete("thumbnail_cache", "image_uri IN (?,?)", arrayOf(old!!.uri, entry.uri))
                     db.delete("thumbnail_generation_state", "image_uri IN (?,?)", arrayOf(old.uri, entry.uri))
                     // A changed source never inherits the previous completed

@@ -48,7 +48,8 @@ class MediaStoreFiles @JvmOverloads constructor(
     private val http:HttpClient,
     private val checkpoint:()->Boolean=SyncControl::checkpoint,
     private val selectedScope:String?=null,
-    private val onBytes:((Long,Long?)->Unit)?=null
+    private val onBytes:((Long,Long?)->Unit)?=null,
+    private val onIllustratedPage:((Int,Int)->Unit)?=null
 ) {
     private fun report(value:String){if(onBytes==null)SyncControl.updateMessage(value)}
 
@@ -220,6 +221,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                 val pages=ArrayList<File>()
                 for((index,page) in media.illustratedPages.withIndex()){
                     checkActive()
+                    onIllustratedPage?.invoke(index+1,media.illustratedPages.size)
                     report("Preparing illustrated page "+(index+1)+" / "+media.illustratedPages.size)
                     val key="%06d".format(java.util.Locale.ROOT,index+1)
                     val receiptFile=android.util.AtomicFile(File(dir,key+".json"))
@@ -274,6 +276,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                     pages.add(checkNotNull(stored));receipts.put(checkNotNull(receipt))
                 }
                 checkActive()
+                onIllustratedPage?.invoke(0,media.illustratedPages.size)
                 val part=File(dir,"complete.zip.part")
                 try{
                     java.io.FileOutputStream(part).use{raw->

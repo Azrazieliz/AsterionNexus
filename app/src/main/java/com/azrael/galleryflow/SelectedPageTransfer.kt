@@ -148,14 +148,31 @@ internal object SelectedPageTransfer {
     }
 
     class Receipt(val first:DownloadResult,val count:Int,val bytes:Long)
+    // A transfer counter measures a single original, not the combined size
+    // of unrelated files, extracted archives or a derived illustrated ZIP.
+    internal fun unit(position:Int,count:Int,page:Boolean):String?{
+        require(count>0 && (position in 1..count || page&&position==0))
+        return when{
+            position==0->"Assembling $count pages"
+            page->"Page $position of $count"
+            count>1->"Original $position of $count"
+            else->null
+        }
+    }
+
+    /** Only the sealed selection metadata. Never remove gallery data,
+     * verified originals or publication receipts here. */
+    fun releaseSelection(context:Context,root:UUID){
+        AtomicFile(File(context.noBackupFilesDir,"nexus-selected-originals/$root.selection")).delete()
+    }
     fun acquire(app:Context,request:Request,root:UUID,stopped:()->Boolean,
-                bytes:(Long,Long?)->Unit):Receipt{
+                bytes:(Long,Long?,String?)->Unit):Receipt{
         request.validate()
         val grants=if(request.creator==null)null else VideoDb(app)
         return try{acquireChecked(app,request,root,stopped,bytes,grants)}finally{grants?.close()}
     }
     private fun acquireChecked(app:Context,request:Request,root:UUID,stopped:()->Boolean,
-                               bytes:(Long,Long?)->Unit,grants:VideoDb?):Receipt{
+                               bytes:(Long,Long?,String?)->Unit,grants:VideoDb?):Receipt{
         val address=request.address
         val binding=digest(root.toString()+"\n"+request.encoded())
         val host=checkNotNull(AdaptiveProviderUrl.parse(address)).host
@@ -213,11 +230,19 @@ internal object SelectedPageTransfer {
         }
         val outputs=if(request.area=="COMICS"&&media.all{it.kind==MediaKind.IMAGE})
             listOf(GalleryIllustratedSelection.compose(gallery,media)) else media
-        val files=MediaStoreFiles(app,HttpClient(app),{checkActive();true},request.account,bytes)
+        var subject:String?=null
+        fun begin(label:String?){
+            subject=label
+            bytes(-1L,null,label)
+        }
+        val files=MediaStoreFiles(app,HttpClient(app),{checkActive();true},request.account,
+            onBytes={received,expected->bytes(received,expected,subject)},
+            onIllustratedPage={position,count->begin(unit(position,count,true))})
         var first:DownloadResult?=null
         var total=0L
-        for(item in outputs){
+        for((index,item) in outputs.withIndex()){
             checkActive()
+            begin(unit(index+1,outputs.size,false))
             val result=if(request.creator==null)files.download(gallery,item).primary else{
                 val entry=request.creator
                 CreatorTransferGrant.bind(checkNotNull(grants),entry.grant,entry.creator,

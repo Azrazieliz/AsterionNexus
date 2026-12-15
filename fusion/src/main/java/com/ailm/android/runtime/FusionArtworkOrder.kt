@@ -9,8 +9,8 @@ internal object FusionArtworkOrder {
     /** Same freshness rule as dimensions, with a mandatory exact extent for
      * operations that actually bind a digest. SQL aliases: f → fingerprint,
      * i → image. Legacy null clocks never outrank a newer scan. */
-    const val currentFingerprint="length(f.sha256)=64 AND f.source_size_bytes>0 AND f.source_size_bytes=i.size_bytes "+
-        "AND (f.source_modified_ms=$observed OR (f.source_modified_ms IS NULL AND f.updated_at_ms>=i.scanned_at_ms))"
+    const val currentFingerprint="""length(f.sha256)=64 AND f.source_size_bytes>0 AND f.source_size_bytes=i.size_bytes
+        AND (f.source_modified_ms=$observed OR (f.source_modified_ms IS NULL AND f.updated_at_ms>=i.scanned_at_ms))"""
     const val join=" LEFT JOIN fusion_image_fingerprints dimensions ON dimensions.image_id=i.image_id "+
         "AND length(dimensions.sha256)=64 AND dimensions.source_size_bytes>0 "+
         "AND (i.size_bytes IS NULL OR i.size_bytes<=0 OR dimensions.source_size_bytes=i.size_bytes) "+

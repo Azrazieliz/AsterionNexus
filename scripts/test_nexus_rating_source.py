@@ -13,9 +13,13 @@ def query(name):
     return body.split('"""', 2)[1].replace("$ELIGIBLE_SCOPE", SCOPE)
 
 RUNTIME = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text()
+ORDER = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/FusionArtworkOrder.kt").read_text()
+OBSERVED = re.search(r'const val observed="(.*?)"', ORDER).group(1)
+CURRENT = re.search(r'const val currentFingerprint="""(.*?)"""', ORDER, re.S).group(1).replace("$observed", OBSERVED)
 def runtime_query(name):
     body = RUNTIME.split("fun " + name + "(", 1)[1]
-    return body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE)
+    return body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE).replace(
+        "${FusionArtworkOrder.currentFingerprint}", CURRENT)
 
 PIN = runtime_query("nexusRatingSource")
 MANUAL = runtime_query("manualArtworkRating")
@@ -90,13 +94,12 @@ class RatingSourceTest(unittest.TestCase):
     def test_suggestion_requires_current_scoped_metadata_without_mutating_owner_score(self):
         source = (ROOT / "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text()
         body = source.split("fun nexusRetainedRatingSuggestion(", 1)[1].split("fun artworkRating(", 1)[0]
-        sql = body.split('"""', 2)[1].replace("${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}", SCOPE)
+        sql = runtime_query("nexusRetainedRatingSuggestion")
+        self.rating_revision()
         self.db.executescript("""
-            ALTER TABLE images ADD COLUMN modified_at_ms INTEGER;
-            ALTER TABLE images ADD COLUMN last_modified_ms INTEGER;
             UPDATE images SET modified_at_ms=41;
-            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER);
-            INSERT INTO fusion_automation_state VALUES (7,41);
+            CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY, source_modified_at_ms INTEGER, state TEXT);
+            INSERT INTO fusion_automation_state VALUES (7,41,'complete');
         """)
         record = '{"precision_overall_set":true,"aesthetic_score":7.8,"aesthetic_model_source":"source"}'
         self.db.execute("INSERT INTO fusion_image_profiles VALUES(7,99,?)", (record,))
@@ -106,6 +109,8 @@ class RatingSourceTest(unittest.TestCase):
         self.assertIsNone(read(GALLERY))  # only a separately verified binding can resolve the alias
         for change in ("UPDATE nexus_artwork_catalog_accounts SET authorized=0",
                        "UPDATE nexus_artwork_catalog_bindings SET conflicted=1",
+                       "UPDATE fusion_image_fingerprints SET source_modified_ms=-1",
+                       "UPDATE fusion_automation_state SET state='pending'",
                        "UPDATE images SET modified_at_ms=42", "UPDATE images SET active=0",
                        "INSERT INTO library_folders VALUES('root',0)"):
             self.db.execute("SAVEPOINT prior")
@@ -121,12 +126,27 @@ class RatingSourceTest(unittest.TestCase):
         self.db.executescript("""
             ALTER TABLE images ADD COLUMN modified_at_ms INTEGER;
             ALTER TABLE images ADD COLUMN last_modified_ms INTEGER;
+            ALTER TABLE images ADD COLUMN scanned_at_ms INTEGER DEFAULT 100;
             UPDATE images SET last_modified_ms=41;
-            CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY, sha256 TEXT, source_size_bytes INTEGER);
+            CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY, sha256 TEXT,
+                source_size_bytes INTEGER, source_modified_ms INTEGER, updated_at_ms INTEGER);
         """)
         sha = "cd" * 32
-        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(7,?,128)",(sha,))
+        self.db.execute("INSERT INTO fusion_image_fingerprints VALUES(7,?,128,41,100)",(sha,))
         return sha
+
+    def test_equal_length_replacement_and_stale_legacy_clock_are_not_fingerprints(self):
+        sha=self.rating_revision()
+        def exact():
+            return self.db.execute(FINGERPRINT,("7",CANON,sha)).fetchone()
+        self.assertEqual(exact(),(1,))
+        self.db.execute("UPDATE images SET last_modified_ms=40")
+        self.assertIsNone(exact())
+        self.assertIsNone(self.db.execute(PIN,("7",)).fetchone()[3])
+        self.db.execute("UPDATE fusion_image_fingerprints SET source_modified_ms=NULL,updated_at_ms=99")
+        self.assertIsNone(exact())
+        self.db.execute("UPDATE fusion_image_fingerprints SET updated_at_ms=100")
+        self.assertEqual(exact(),(1,))
 
     def test_rating_selection_pins_uri_revision_fingerprint_and_cloud_object(self):
         sha = self.rating_revision()

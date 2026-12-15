@@ -201,18 +201,36 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             .put("recognitionOrder",JSONArray(order)).put("sourceAuthority","Fusion")
             .put("coverage","installed-canonical-tables")
     }
-    /** Do not join visually equal or equal-hash files from different source
-     * locations. Evidence is associated only through an exact registered URI
-     * or a current authorized account+remote ID+path+digest binding. */
+    /** A read-only legacy projection cannot install newer schema. Missing
+     * authority tables mean no artwork evidence, not implicit access. */
+    private val currentImage by lazy {
+        val scopes=db.rawQuery("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
+            ('library_folders','nexus_artwork_catalog_accounts','nexus_artwork_catalog_bindings',
+            'nexus_artwork_catalog_exclusions','nexus_artwork_catalog_roots')""",null).use{
+            it.moveToFirst() && it.getInt(0)==5
+        }
+        val clock=db.rawQuery("PRAGMA table_info(fusion_image_fingerprints)",null).use{c->
+            var found=false
+            while(c.moveToNext())if(c.getString(1)=="source_modified_ms")found=true
+            found
+        }
+        if(!scopes)null else {
+            val fresh=if(clock)FusionArtworkOrder.currentFingerprint else
+                "length(f.sha256)=64 AND f.source_size_bytes>0 AND f.source_size_bytes=i.size_bytes AND f.updated_at_ms>=i.scanned_at_ms"
+            "($fresh) AND (${NexusArtworkCatalogStore.ELIGIBLE_SCOPE})"
+        }
+    }
+
     /** Exact active source binding permits reading an already observed
      * digest/rating even before the registry has a separate SHA receipt. */
     fun exactCloudDigest(account:String,remoteId:Long,path:String,checksum:String,bytes:Long):String?{
         if(!checksum.matches(Regex("^[0-9a-f]{32}$")))return null
+        val current=currentImage?:return null
         return db.rawQuery("SELECT f.sha256 FROM nexus_artwork_catalog_bindings b "+
             "JOIN nexus_artwork_catalog_accounts a ON a.account=b.account JOIN images i ON i.image_id=b.image_id "+
             "JOIN fusion_image_fingerprints f ON f.image_id=i.image_id "+
             "WHERE b.account=? AND b.remote_id=? AND b.path=? AND b.checksum=? AND b.authorized=1 AND b.conflicted=0 "+
-            "AND a.authorized=1 AND i.active=1 AND f.source_size_bytes=? LIMIT 2",
+            "AND a.authorized=1 AND i.active=1 AND f.source_size_bytes=? AND $current LIMIT 2",
             arrayOf(account,remoteId.toString(),path,checksum,bytes.toString())).use{r->
             if(!r.moveToFirst())null else r.getString(0)?.takeIf{it.matches(Regex("^[0-9a-f]{64}$"))&&!r.moveToNext()}
         }
@@ -221,15 +239,16 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
         val associations=JSONArray();val observations=JSONArray();val corrections=JSONArray()
         val out=JSONObject().put("canonicalAssociations",associations).put("observations",observations)
             .put("corrections",corrections)
+        val current=currentImage?:return out.put("knowledgeStatus","source-authority-unavailable")
         val sql=if(remoteId>0)
             "SELECT i.image_id,i.width,i.height,f.pixel_width,f.pixel_height,f.updated_at_ms "+
                 "FROM nexus_artwork_catalog_bindings b JOIN nexus_artwork_catalog_accounts a ON a.account=b.account "+
                 "JOIN images i ON i.image_id=b.image_id JOIN fusion_image_fingerprints f ON f.image_id=i.image_id "+
                 "WHERE b.account=? AND b.remote_id=? AND b.path=? AND b.checksum=? AND b.authorized=1 AND b.conflicted=0 "+
-                "AND a.authorized=1 AND i.active=1 AND f.sha256=? AND f.source_size_bytes=? LIMIT 2"
+                "AND a.authorized=1 AND i.active=1 AND f.sha256=? AND f.source_size_bytes=? AND $current LIMIT 2"
         else "SELECT i.image_id,i.width,i.height,f.pixel_width,f.pixel_height,f.updated_at_ms "+
                 "FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id "+
-                "WHERE i.uri=? AND i.active=1 AND f.sha256=? AND f.source_size_bytes=? LIMIT 2"
+                "WHERE i.uri=? AND i.active=1 AND f.sha256=? AND f.source_size_bytes=? AND $current LIMIT 2"
         val args=if(remoteId>0)arrayOf(account,remoteId.toString(),path,checksum,sha,bytes.toString())
             else arrayOf(uri,sha,bytes.toString())
         var id:String?=null
@@ -242,6 +261,12 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
                 }else out.put("knowledgeStatus","ambiguous-source-binding")
             }
         }
+        // Only a genuinely absent registration may consult the old
+        // content-addressed alias. Never substitute it for a present but
+        // disabled, stale or otherwise ineligible selected location.
+        if(id==null && remoteId<=0 && db.rawQuery("SELECT 1 FROM images WHERE uri=? LIMIT 1",
+                arrayOf(uri)).use{it.moveToFirst()})
+            return out.put("knowledgeStatus","selected-binding-unavailable")
         val image=id?:return out.put("knowledgeStatus",out.optString("knowledgeStatus","unindexed-or-unverified-binding"))
         out.put("knowledgeStatus","exact-source-and-digest-bound")
         for((table,key) in listOf("fusion_image_series" to "series_code",
