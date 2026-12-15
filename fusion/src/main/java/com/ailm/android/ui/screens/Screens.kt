@@ -261,13 +261,16 @@ fun ScreenScaffold(
         ArtworkPreferenceSuggestions(
             lowRatingSuggestions = state.lowRatingSuggestions,
             lowRatingLoading = state.lowRatingLoading,
+            lowRatingScanning = state.lowRatingScanning,
+            lowRatingKept = state.lowRatingKept,
             lowRatingHasMore = state.lowRatingHasMore,
             lowRatingStatus = state.lowRatingStatus,
             lowRatingExamples = state.lowRatingExamples,
             lowRatingAppliedThreshold = state.lowRatingAppliedThreshold,
             onKeepLowRated = appViewModel::keepLowRatedArtwork,
             onFindLowRated = appViewModel::findLowRatedArtwork,
-            onOpenImageById={id->appViewModel.openImageById(id){onNavigate(AppDestination.ImageViewer)}}
+            onStop = appViewModel::cancelLowRatingScan,
+            onOpenSuggestion={item->appViewModel.openLowRatedArtwork(item){onNavigate(AppDestination.ImageViewer)}}
         )
         return
     }
@@ -3319,106 +3322,116 @@ private fun CanonicalTagPicker(
 private fun ArtworkPreferenceSuggestions(
     lowRatingSuggestions: List<Map<String, Any>>,
     lowRatingLoading: Boolean,
+    lowRatingScanning: Boolean,
+    lowRatingKept: Boolean,
     lowRatingHasMore: Boolean,
     lowRatingStatus: String,
     lowRatingExamples: Pair<Int, Int>?,
     lowRatingAppliedThreshold: Int,
-    onKeepLowRated: (Int, String, Int) -> Unit,
-    onFindLowRated: (Int, Boolean) -> Unit,
-    onOpenImageById:(Int)->Unit
-){
-    var lowRatingThreshold by rememberSaveable{mutableStateOf(25f)}
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)){
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Personalized low-rating suggestions",
-                    style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Review artwork you rated below the threshold. Personalized predictions appear " +
-                        "once enough ratings support them.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text("Suggest images below ${lowRatingThreshold.toInt()}/100",
-                    style = MaterialTheme.typography.bodyMedium)
-                Slider(
-                    value = lowRatingThreshold,
-                    onValueChange = { lowRatingThreshold = it },
-                    valueRange = 1f..100f,
-                    steps = 98,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onFindLowRated(lowRatingThreshold.toInt(), true) },
-                        enabled = !lowRatingLoading,
-                    ) { Text(if (lowRatingLoading) "Checking…" else "Find suggestions") }
-                    if (lowRatingHasMore &&
-                        lowRatingAppliedThreshold == lowRatingThreshold.toInt()) {
-                        TextButton(
-                            onClick = { onFindLowRated(lowRatingThreshold.toInt(), false) },
-                            enabled = !lowRatingLoading,
-                        ) { Text("Next candidates") }
-                    }
-                }
-                if (lowRatingStatus.isNotBlank()) {
-                    Text(lowRatingStatus, style = MaterialTheme.typography.bodySmall)
-                    lowRatingExamples?.let { (available, minimum) ->
-                        if (available < minimum) Text(
-                            "$available of $minimum eligible examples for predictions. Your own ratings can still appear.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                lowRatingSuggestions.forEach { suggestion ->
-                    val suggestedId = (suggestion["image_id"] as? Number)?.toInt() ?: 0
-                    val source = suggestion["rating_source"]?.toString().orEmpty()
-                    val predicted = (suggestion["effective_score"] as? Number)?.toInt() ?: -1
-                    val base = (suggestion["automatic_base_score"] as? Number)?.toInt() ?: -1
-                    val matched = (suggestion["established_features"] as? Number)?.toInt() ?: 0
-                    val path = suggestion["path"]?.toString().orEmpty()
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(suggestion["filename"]?.toString().orEmpty(),
-                                style = MaterialTheme.typography.titleSmall)
-                            if (path.isNotBlank()) {
-                                ImageTile(
-                                    model = path,
-                                    contentDescription = "Low-rated artwork candidate",
-                                    modifier = Modifier.fillMaxWidth().height(180.dp),
-                                    contentScale = ContentScale.Fit,
-                                    preferPreview = true,
-                                )
-                            }
-                            val offset = (suggestion["preference_adjustment_points"] as? Number)
-                                ?.toDouble() ?: 0.0
-                            Text(
-                                if (source == "manual") "Your rating of $predicted/100 is below $lowRatingAppliedThreshold." else
-                                    "Predicted $predicted/100 · Base $base/100 · " +
-                                    "preference ${if (offset >= 0) "+" else ""}" +
-                                    String.format(java.util.Locale.ROOT, "%.1f", offset) +
-                                    " · $matched established personal feature(s)",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            Text("Deletion is never automatic.",
-                                style = MaterialTheme.typography.bodySmall)
-                            TextButton(
-                                onClick = { onOpenImageById(suggestedId) },
-                                enabled = suggestedId > 0,
-                            ) { Text("Inspect image") }
-                            TextButton(
-                                onClick = { onKeepLowRated(suggestedId, source, predicted) },
-                                enabled = suggestedId > 0 && predicted in 0..100,
-                            ) { Text("Keep artwork") }
-                        }
-                    }
+    onKeepLowRated: (Map<String,Any>) -> Unit,
+    onFindLowRated: (Int, Boolean, Boolean) -> Unit,
+    onStop: () -> Unit,
+    onOpenSuggestion:(Map<String,Any>)->Unit
+) {
+    var threshold by rememberSaveable { mutableStateOf(lowRatingAppliedThreshold.toFloat()) }
+    val scroll=rememberScrollState()
+    val scope=rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Text("Preference suggestions",style=MaterialTheme.typography.titleLarge)
+        Text("Review your own ratings and personal predictions separately. Nothing is deleted or moved.",
+            style=MaterialTheme.typography.bodyMedium)
+        Text("Show ratings below ${threshold.toInt()}/100")
+        Slider(value=threshold,onValueChange={threshold=it},valueRange=1f..100f,steps=98,
+            enabled=!lowRatingLoading)
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            Button(onClick={onFindLowRated(threshold.toInt(),true,false)},enabled=!lowRatingLoading) {
+                Text("Find suggestions")
+            }
+            TextButton(onClick={onFindLowRated(threshold.toInt(),true,true)},enabled=!lowRatingLoading) {
+                Text("Kept artwork")
+            }
+            if(lowRatingScanning)TextButton(onClick=onStop){Text("Stop")}
+        }
+        if(lowRatingStatus.isNotBlank()) {
+            Text(if(lowRatingKept)"Kept artwork" else "Below $lowRatingAppliedThreshold/100",
+                style=MaterialTheme.typography.titleMedium)
+            Text(lowRatingStatus,style=MaterialTheme.typography.bodySmall)
+            lowRatingExamples?.let { (available,minimum) ->
+                if(available<minimum)Text("$available of $minimum examples for predictions. Your own ratings can still appear.",
+                    style=MaterialTheme.typography.bodySmall)
+            }
+        }
+        lowRatingSuggestions.forEach { suggestion ->
+            androidx.compose.runtime.key(suggestion["choice"]) {
+                PreferenceReviewCard(suggestion,lowRatingKept,lowRatingLoading,
+                    {onOpenSuggestion(suggestion)},{onKeepLowRated(suggestion)})
+            }
+        }
+        if(lowRatingHasMore && (lowRatingKept || lowRatingAppliedThreshold==threshold.toInt())) {
+            TextButton(onClick={
+                onFindLowRated(lowRatingAppliedThreshold,false,lowRatingKept)
+                scope.launch { scroll.scrollTo(0) }
+            },enabled=!lowRatingLoading) { Text(if(lowRatingKept)"Next kept artwork" else "Next candidates") }
+        }
+        Spacer(Modifier.height(112.dp))
+    }
+}
+
+@Composable
+private fun PreferenceReviewCard(item:Map<String,Any>,kept:Boolean,busy:Boolean,
+                                 onInspect:()->Unit,onDecide:()->Unit) {
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var verified by remember(item) { mutableStateOf<Boolean?>(null) }
+    var preview by remember(item) { mutableStateOf<String?>(null) }
+    // Returning from Inspect, backgrounding and revoking a folder can all
+    // change the row. Never fetch an original as fallback for a stale tile.
+    LaunchedEffect(item,lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                preview=withContext(Dispatchers.IO){StandaloneRuntime.reviewRatingPreview(item)}
+                verified=true
+                kotlinx.coroutines.awaitCancellation()
+            } catch(cancelled:kotlinx.coroutines.CancellationException) { throw cancelled }
+              catch(_:Exception) { verified=false }
+            finally {
+                if(verified==true)verified=null
+                preview=null
+            }
+        }
+    }
+    Card(modifier=Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(verified!=true) {
+                Text(if(verified==false)"Artwork or rating changed. Refresh the list." else "Checking saved artwork…")
+                return@Column
+            }
+            val score=(item["effective_score"] as Number).toInt()
+            val manual=item["rating_source"]=="manual"
+            Text(item["filename"].toString(),style=MaterialTheme.typography.titleSmall)
+            preview?.let { path ->
+                ImageTile(model=java.io.File(path),contentDescription="Saved artwork preview",
+                    modifier=Modifier.fillMaxWidth().height(180.dp),contentScale=ContentScale.Fit,preferPreview=false)
+            }
+            Text(when {
+                kept -> if(manual)"Kept at your rating of $score/100" else "Kept at a prediction of $score/100"
+                manual -> "Your rating · $score/100"
+                else -> "Personal prediction · $score/100"
+            },style=MaterialTheme.typography.bodyMedium)
+            if(!manual && !kept) {
+                val base=(item["automatic_base_score"] as Number).toInt()
+                val tags=(item["established_features"] as Number).toInt()
+                val visual=(item["visual_model_confidence"] as Number).toDouble()>0
+                val delta=score-base
+                Text("Base $base/100 · Combined preference ${if(delta>0)"+" else ""}$delta points",
+                    style=MaterialTheme.typography.bodySmall)
+                Text("$tags established tags"+if(visual)" · ${item["visual_training_examples"]} visual examples" else "",
+                    style=MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick=onInspect,enabled=!busy){Text("Inspect image")}
+                TextButton(onClick=onDecide,enabled=!busy){
+                    Text(if(kept)"Undo Keep" else if(item["supersedes"]==true)"Replace previous Keep" else "Keep artwork")
                 }
             }
         }

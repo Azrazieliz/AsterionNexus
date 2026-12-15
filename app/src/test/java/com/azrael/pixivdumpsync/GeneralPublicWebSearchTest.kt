@@ -4,6 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun followsTheActualOrganicOrdinalWithoutReplayingOpaqueParameters(){
+        val query="open source"
+        fun page(link:String)=KeywordSources.publicWebPage(
+            "<a class='sb_pagN' href='$link'>Next</a>",query,1L)
+        assertEquals(11L,page("?q=open+source&amp;first=11&amp;other=opaque").nextFirst)
+        for(link in listOf("?q=open+source&first=1","?q=other&first=11","?q=open+source&first=11&first=31",
+            "https://other.invalid/search?q=open+source&first=11","/other?q=open+source&first=11")){
+            val result=page(link)
+            assertNull(result.nextFirst)
+            assertTrue(result.incomplete)
+        }
+        val gap=KeywordSources.publicWebPage(
+            "<div class='b_pag'><a href='?q=open+source&first=21'>3</a></div>",query,1L)
+        assertTrue(gap.incomplete)
+        assertNull(gap.nextFirst)
+        assertTrue(KeywordSources.generalWebIndexUrl(query,100).endsWith("first=3001"))
+    }
+
+    @Test fun organicCardsDoNotMergeDifferentOrderedSelections(){
+        val first="https://publisher.example/show?id=a&id=b"
+        val second="https://publisher.example/show?id=b&id=a"
+        val page=KeywordSources.publicWebPage(listOf(first,second,first).joinToString(""){
+            "<li class=b_algo><h2><a href='$it'>Alphabet</a></h2></li>"
+        },"Alphabet",1L)
+        assertEquals(listOf(first,second),page.hits.map{it.url})
+    }
+
     @Test fun noVideoOrRegisteredProviderFilter(){
         val url=KeywordSources.generalWebIndexUrl("open source astronomy",2)
         assertTrue(url.contains("q=open+source+astronomy&"))

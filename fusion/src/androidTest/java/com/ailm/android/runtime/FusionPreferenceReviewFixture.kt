@@ -1,0 +1,80 @@
+package com.ailm.android.runtime
+
+import android.content.Context
+import androidx.core.database.sqlite.transaction
+import java.util.UUID
+
+/** Disposable, source-only Android fixture. No real originals or model run. */
+object FusionPreferenceReviewFixture {
+    fun verify(context:Context) {
+        val name="rating-review-"+UUID.randomUUID()+".sqlite"
+        val prefs=context.getSharedPreferences(name,Context.MODE_PRIVATE)
+        try {
+            check(prefs.edit().putInt("examples",30).putInt("count_ZZ99",4)
+                .putFloat("sum_ZZ99",0f).commit())
+            LocalDatabase(context,name).use { fixture ->
+                fixture.writableDatabase.transaction {
+                    // Same-version repair: an existing v20 without the new column.
+                    execSQL("ALTER TABLE fusion_low_rating_kept RENAME TO unused_empty_kept")
+                    execSQL("""CREATE TABLE fusion_low_rating_kept(
+                        image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+                        rating_source TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100))""")
+                    execSQL("INSERT INTO library_folders(folder_uri,enabled,added_at_ms) VALUES('disabled',0,1)")
+                    for(id in 1..9) {
+                        val root=if(id==3)"disabled" else "enabled"
+                        val uri=if(id==9)"content://com.asterion.nexus.terabox.documents/x" else "content://fixture/$id"
+                        execSQL("""INSERT INTO images(image_id,uri,filename,folder_uri,active,
+                            size_bytes,modified_at_ms,imported_order,scanned_at_ms) VALUES(?,?,?,?,?,99,10,?,10)""",
+                            arrayOf(id,uri,"image $id.jpg",root,if(id==2)0 else 1,id))
+                        if(id==5 || id==8) {
+                            execSQL("""UPDATE fusion_image_profiles SET metadata_json=
+                                '{"aesthetic_score":1.5,"aesthetic_model_source":"fixture"}' WHERE image_id=?""",arrayOf(id))
+                            execSQL("""INSERT INTO fusion_image_canonical_tags(image_id,tag_id,tag_scope,
+                                confidence,source,added_at_ms) VALUES(?,'ZZ99',?,0.97,'ai',10)""",
+                                arrayOf(id,if(id==5)"character_reference" else "character_observed"))
+                        } else execSQL("""UPDATE fusion_image_profiles SET rating=?,
+                            metadata_json='{"precision_overall_set":true}' WHERE image_id=?""",
+                            arrayOf(if(id==1)0 else 20,id))
+                    }
+                    execSQL("INSERT INTO fusion_low_rating_kept VALUES(6,'manual',12),(7,'unknown',20)")
+                    FusionResolutionStore(fixture).upsertImageFingerprint(4,"a".repeat(64),"",10,10,99L,9L)
+                }
+            }
+            LocalDatabase(context,name).use { fixture ->
+                val db=fixture.writableDatabase
+                val review=FusionPreferenceReview(fixture,ArtworkPreferenceLearning(prefs))
+                @Suppress("UNCHECKED_CAST")
+                fun rows(kept:Boolean=false,after:Int=0,limit:Int=12)=
+                    review.page(25,after,limit,kept,null)["suggestions"] as List<Map<String,Any>>
+                check(rows().map{it["image_id"]}==listOf(1,6,8))
+                check(rows(limit=1).single()["effective_score"]==0)
+                check(rows(after=1,limit=1).single()["image_id"]==6)
+                check(rows(true).isEmpty())
+                val first=rows().first()
+                db.execSQL("UPDATE images SET active=0 WHERE image_id=1")
+                check(runCatching { review.decide(first) }.isFailure)
+                db.execSQL("UPDATE images SET active=1 WHERE image_id=1")
+                check(review.decide(rows().first()))
+                val oldUndo=rows(true).single()
+                check(!review.decide(oldUndo))
+                check(review.decide(rows().first()))
+                check(runCatching { review.decide(oldUndo) }.isFailure)
+                val current=rows(true).single()
+                db.execSQL("UPDATE images SET modified_at_ms=11 WHERE image_id=1")
+                check(runCatching { review.decide(current) }.isFailure)
+                check(rows(true).isEmpty())
+                val supersede=rows().single { it["image_id"]==6 }
+                check(supersede["supersedes"]==true && review.decide(supersede))
+                check(!review.decide(rows(true).single()))
+                check(db.rawQuery("""SELECT 1 FROM fusion_low_rating_kept WHERE image_id=6 AND
+                    source_key IS NULL AND rating_source='manual' AND score=12""",null).use { it.moveToFirst() })
+                check(db.rawQuery("SELECT 1 FROM fusion_low_rating_kept WHERE image_id=7 AND rating_source='unknown'",
+                    null).use { it.moveToFirst() })
+                check(db.rawQuery("SELECT count(*) FROM images",null).use { it.moveToFirst() && it.getInt(0)==9 })
+            }
+        } finally {
+            context.deleteDatabase(name)
+            context.deleteSharedPreferences(name)
+        }
+    }
+}

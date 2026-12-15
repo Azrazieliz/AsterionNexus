@@ -73,6 +73,8 @@ data class AppUiState(
     val reviewQueueError: String? = null,
     val lowRatingSuggestions: List<Map<String, Any>> = emptyList(),
     val lowRatingLoading: Boolean = false,
+    val lowRatingScanning: Boolean = false,
+    val lowRatingKept: Boolean = false,
     val lowRatingHasMore: Boolean = false,
     val lowRatingNextCursor: Int = 0,
     val lowRatingAppliedThreshold: Int = 25,
@@ -233,58 +235,92 @@ class AppViewModel : ViewModel() {
      * Each page processes a bounded set of existing Fusion profiles without
      * reopening or rerunning AI models on the entire gallery.
      */
-    fun keepLowRatedArtwork(imageId: Int, source: String, score: Int) {
+    private var lowRatingCancellation:android.os.CancellationSignal?=null
+
+    fun cancelLowRatingScan() { lowRatingCancellation?.cancel() }
+
+    fun keepLowRatedArtwork(item:Map<String,Any>) = reviewLowRating(item,null)
+
+    fun openLowRatedArtwork(item:Map<String,Any>,onOpened:()->Unit) = reviewLowRating(item,onOpened)
+
+    private fun reviewLowRating(item:Map<String,Any>,onOpened:(()->Unit)?) {
+        val state=_uiState.value
+        if(state.lowRatingLoading || item !in state.lowRatingSuggestions)return
+        _uiState.value=state.copy(lowRatingLoading=true)
         runIoAction {
-            StandaloneRuntime.keepLowRatedArtwork(imageId, source, score)
-            withContext(Dispatchers.Main) {
-                val current = _uiState.value
-                _uiState.value = current.copy(lowRatingSuggestions = current.lowRatingSuggestions.filterNot {
-                    it["image_id"] == imageId && it["rating_source"] == source && it["effective_score"] == score
-                })
+            try {
+                if(onOpened!=null) {
+                    val image=StandaloneRuntime.openRatingReview(item)
+                    withContext(Dispatchers.Main) {
+                        _uiState.value=_uiState.value.copy(lowRatingLoading=false)
+                        setActiveViewerContext(listOf(image))
+                        selectImage(image)
+                        onOpened()
+                    }
+                } else {
+                    val retained=StandaloneRuntime.keepLowRatedArtwork(item)
+                    withContext(Dispatchers.Main) {
+                        val current=_uiState.value
+                        _uiState.value=current.copy(lowRatingLoading=false,
+                            lowRatingSuggestions=current.lowRatingSuggestions-item,
+                            lowRatingStatus=if(retained)"Kept. Open Kept artwork to undo this dismissal."
+                                else "Keep undone. Find suggestions again to check the current rating.")
+                    }
+                }
+            } catch(cancelled:CancellationException) {
+                throw cancelled
+            } catch(_:Exception) {
+                withContext(Dispatchers.Main) {
+                    val current=_uiState.value
+                    _uiState.value=current.copy(lowRatingLoading=false,
+                        lowRatingSuggestions=current.lowRatingSuggestions-item,
+                        lowRatingStatus="Couldn't verify the current artwork and rating. Refresh the list.")
+                }
             }
         }
     }
 
-    fun findLowRatedArtwork(threshold: Int, reset: Boolean = true) {
-        if (threshold !in 1..100 || _uiState.value.lowRatingLoading) return
-        if (!reset && (!_uiState.value.lowRatingHasMore ||
-                threshold != _uiState.value.lowRatingAppliedThreshold)) return
-        val cursor = if (reset) 0 else _uiState.value.lowRatingNextCursor
-        _uiState.value = _uiState.value.copy(
-            lowRatingLoading = true,
-            lowRatingAppliedThreshold = threshold,
-            lowRatingSuggestions = if (reset) emptyList() else _uiState.value.lowRatingSuggestions,
-            lowRatingStatus = if (reset) "Checking saved ratings…" else "Checking next batch…",
-            lowRatingExamples = null,
-        )
+    fun findLowRatedArtwork(threshold: Int, reset: Boolean, kept:Boolean) {
+        val state=_uiState.value
+        if(threshold !in 1..100 || state.lowRatingLoading)return
+        if(!reset && (!state.lowRatingHasMore || threshold!=state.lowRatingAppliedThreshold ||
+            kept!=state.lowRatingKept))return
+        val cursor=if(reset)0 else state.lowRatingNextCursor
+        val signal=android.os.CancellationSignal()
+        lowRatingCancellation=signal
+        _uiState.value=state.copy(lowRatingLoading=true,lowRatingScanning=true,
+            lowRatingAppliedThreshold=threshold,lowRatingKept=kept,
+            lowRatingSuggestions=if(reset)emptyList() else state.lowRatingSuggestions,
+            lowRatingHasMore=!reset,lowRatingNextCursor=cursor,
+            lowRatingStatus=if(reset)"Checking saved ratings…" else "Checking next batch…",
+            lowRatingExamples=null)
         runIoAction {
-            val response = runCatching {
-                StandaloneRuntime.lowRatingDeletionSuggestions(threshold, cursor, 12)
-            }.getOrElse { error ->
-                mapOf<String, Any>("ready" to false, "has_more" to false,
-                    "message" to ("Rating review unavailable: " +
-                        (error.message ?: error.javaClass.simpleName)))
-            }
-            @Suppress("UNCHECKED_CAST")
-            val rows = response["suggestions"] as? List<Map<String, Any>> ?: emptyList()
-            val scanned = (response["scanned"] as? Number)?.toInt() ?: 0
+            val response=try {
+                StandaloneRuntime.lowRatingDeletionSuggestions(threshold,cursor,12,kept,signal)
+            } catch(cancelled:CancellationException) { throw cancelled }
+              catch(_:Exception) { emptyMap() }
             withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    lowRatingLoading = false,
-                    lowRatingSuggestions = rows,
-                    lowRatingHasMore = response["has_more"] == true,
-                    lowRatingNextCursor = (response["next_cursor"] as? Number)
-                        ?.toInt() ?: cursor,
-                    lowRatingExamples = if (response["ready"] == true) {
-                        val observed = (response["training_examples"] as? Number)?.toInt()
-                        val required = (response["minimum_examples"] as? Number)?.toInt()
-                        if (observed != null && observed >= 0 && required != null && required > 0) observed to required
-                        else null
-                    } else null,
-                    lowRatingStatus = response["message"]?.toString().orEmpty() +
-                        if (response["ready"] == true)
-                            " Checked $scanned saved profiles in this batch." else "",
-                )
+                if(lowRatingCancellation!==signal)return@withContext
+                lowRatingCancellation=null
+                val current=_uiState.value
+                if(signal.isCanceled || response["ready"]!=true) {
+                    _uiState.value=current.copy(lowRatingLoading=false,lowRatingScanning=false,
+                        lowRatingStatus=if(signal.isCanceled)"Stopped. No decisions were changed."
+                            else "Rating review unavailable. Retry this batch.")
+                    return@withContext
+                }
+                @Suppress("UNCHECKED_CAST")
+                val rows=response["suggestions"] as? List<Map<String,Any>> ?: emptyList()
+                val scanned=(response["scanned"] as? Number)?.toInt() ?: 0
+                val available=(response["training_examples"] as? Number)?.toInt()
+                val required=(response["minimum_examples"] as? Number)?.toInt()
+                _uiState.value=current.copy(lowRatingLoading=false,lowRatingScanning=false,
+                    lowRatingSuggestions=rows,lowRatingHasMore=response["has_more"]==true,
+                    lowRatingNextCursor=(response["next_cursor"] as? Number)?.toInt() ?: cursor,
+                    lowRatingExamples=if(!kept && available!=null && required!=null)available to required else null,
+                    lowRatingStatus=response["message"].toString()+
+                        " Checked $scanned saved profiles in this batch."+
+                        if(rows.isEmpty())" No matches here." else "")
             }
         }
     }
@@ -3112,6 +3148,7 @@ class AppViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        lowRatingCancellation?.cancel()
         searchCancellation?.cancel()
         scanPollingJob?.cancel()
         super.onCleared()

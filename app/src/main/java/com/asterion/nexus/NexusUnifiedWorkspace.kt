@@ -563,6 +563,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     var providerCursor by remember{mutableStateOf<String?>(null)}
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
+    var nextWebStart by remember{mutableStateOf<Long?>(null)}
     var providerArea by remember{mutableStateOf<String?>(null)}
     var openedSource by rememberSaveable{mutableStateOf<String?>(null)}
     var openedModule by rememberSaveable{mutableStateOf("ALL")}
@@ -572,17 +573,24 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
         if(mode==8){
-            val result=runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.KeywordSources.generalWeb(ctx,query,page)}
+            val first=if(page==0)1L else checkNotNull(nextWebStart)
+            val result=runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.KeywordSources.generalWeb(ctx,query,first)}
             if(token!=generation.get())return
             val incoming=result.hits.map{NexusUnifiedEntry(it.title,it.description,it.source,
                 web=it.url,area="WEB",kind="public_web",sources=listOf(it.source))}
             val before=hits.size
-            hits=(hits+incoming).distinctBy{SearchRanking.canonicalKey(it.web.orEmpty())}
+            hits=(hits+incoming).distinctBy{com.azrael.pixivdumpsync.KeywordSources.publicPageKey(it.web.orEmpty())}
             providerCount=1
             completedQuery=query;completedMode=mode;searchPage=page
-            moreOnline=result.more&&hits.size>before
+            nextWebStart=result.nextFirst
+            moreOnline=result.nextFirst!=null
             autoContinue=false
-            status="${hits.size} public webpage candidates · not verified downloads"
+            status="${hits.size} public webpages · "+when{
+                result.incomplete->"more pages could not be verified"
+                !moreOnline->"no next page offered"
+                before==hits.size->"no new links on this page"
+                else->"not verified downloads"
+            }
             return
         }
         if (AdaptiveProviderActions.supports(query)) {
@@ -1042,11 +1050,19 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
                             Text(item.title,color=C_TEXT,fontWeight=FontWeight.Medium,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Text(Uri.parse(item.web.orEmpty()).host.orEmpty(),color=C_SILVER,fontSize=11.sp)
                             Text(item.detail,color=C_MUTED,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
-                            TextButton(onClick={
-                                val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
-                                if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
-                                    .onFailure{status="No application can open this webpage"}
-                            }){Text("Open webpage")}
+                            Row{
+                                TextButton(onClick={
+                                    val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
+                                    if(destination!=null)runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(destination)))}
+                                        .onFailure{status="No application can open this webpage"}
+                                }){Text("Open webpage")}
+                                if(ctx is NexusPremiumHomeActivity)TextButton(onClick={
+                                    val destination=com.azrael.pixivdumpsync.KeywordSources.generalPublisherUrl(item.web.orEmpty())
+                                    if(destination==null||destination.toByteArray(Charsets.UTF_8).size>=4096)
+                                        status="This complete link cannot be retained. Open the publisher page instead."
+                                    else ctx.reviewLink(destination)
+                                }){Text("Review link")}
+                            }
                         }
                     }
                 }else NexusExternalSearchTile(item){

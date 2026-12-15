@@ -467,9 +467,14 @@ object KeywordSources {
     /** General public webpages are a separate search scope, not video discovery.
      * No registered-site allowlist, download suffix, account or local index is sent. */
     internal fun generalWebIndexUrl(query:String,page:Int):String {
-        require(query.trim().length in 2..180 && page in 0..99)
+        require(page>=0)
+        return generalWebAddress(query,page.toLong()*30L+1L)
+    }
+
+    private fun generalWebAddress(query:String,first:Long):String {
+        require(query.trim().length in 2..180 && first>0L&&!AsterionSearchHub.isDirectAddress(query))
         return "https://www.bing.com/search?q="+URLEncoder.encode(query.trim(),"UTF-8")+
-            "&adlt=strict&count=30&first="+(page.toLong()*30L+1L)
+            "&adlt=strict&count=30&first="+first
     }
 
     /** Organic links only; allow publisher home pages as well as articles. */
@@ -477,7 +482,7 @@ object KeywordSources {
         val outer=runCatching{URI(raw)}.getOrNull()?:return null
         val host=outer.host.orEmpty().lowercase(Locale.ROOT)
         val candidate=if(host=="bing.com"||host=="www.bing.com"){
-            if(outer.path!="/ck/a"||outer.userInfo!=null||outer.port!=-1)return null
+            if(outer.scheme!="https"||outer.path!="/ck/a"||outer.userInfo!=null||outer.port!=-1)return null
             val tokens=outer.rawQuery.orEmpty().split('&').filter{it.startsWith("u=")}
             if(tokens.size!=1)return null
             val token=tokens.single().removePrefix("u=")
@@ -499,6 +504,19 @@ object KeywordSources {
 
     internal fun parseGeneralWeb(html:String,base:String,rss:Boolean=false):List<RankedHit>{
         val doc=if(rss)Jsoup.parse(html,base,org.jsoup.parser.Parser.xmlParser()) else Jsoup.parse(html,base)
+        return organicLinks(doc,base,rss)
+    }
+
+    internal fun publicPageKey(url:String):String{
+        val query=runCatching{URI(url).rawQuery}.getOrNull()
+        if(query!=null){
+            val names=query.split('&').map{it.substringBefore('=')}
+            if(names.size!=names.distinct().size)return url // repeated selection keys are ordered
+        }
+        return SearchRanking.canonicalKey(url)
+    }
+
+    private fun organicLinks(doc:Document,base:String,rss:Boolean):List<RankedHit>{
         val hits=linkedMapOf<String,RankedHit>()
         for(node in doc.select(if(rss)"rss > channel > item" else "li.b_algo").take(60)){
             val link=node.selectFirst(if(rss)"link" else "h2 a[href]")?:continue
@@ -512,26 +530,61 @@ object KeywordSources {
             val title=(if(rss)node.selectFirst("title")?.text() else link.text()).orEmpty().trim().take(220)
             if(title.length<3)continue
             val snippet=node.selectFirst(if(rss)"description" else ".b_caption p,.compText")?.text().orEmpty().take(400)
-            hits.putIfAbsent(SearchRanking.canonicalKey(url),RankedHit(title,url,"Public web index",snippet))
+            hits.putIfAbsent(publicPageKey(url),RankedHit(title,url,"Public web index",snippet))
         }
         return hits.values.toList()
     }
 
-    data class GeneralWebPage(val hits:List<RankedHit>,val more:Boolean)
-    fun generalWeb(context:Context,query:String,page:Int):GeneralWebPage{
-        val address=generalWebIndexUrl(query,page)
+    internal data class GeneralWebPage(val hits:List<RankedHit>,val nextFirst:Long?,val incomplete:Boolean=false)
+
+    /** A public index can serve fewer rows than requested. Stepping by the
+     * requested count skips actual results. Read only the validated ordinal;
+     * never follow opaque attributes or send the query to a linked host. */
+    internal fun publicWebPage(html:String,query:String,first:Long):GeneralWebPage{
+        val base=generalWebAddress(query,first)
+        val doc=Jsoup.parse(html,base)
+        val hits=organicLinks(doc,base,false)
+        fun offset(href:String):Long?=runCatching{
+            val link=if(href.startsWith('?'))URI(base.substringBefore('?')+href) else URI(base).resolve(URI(href))
+            if(link.scheme!="https"||link.host?.lowercase(Locale.ROOT) !in setOf("www.bing.com","bing.com")||
+                link.port!=-1||link.rawUserInfo!=null||link.rawPath!="/search"||link.rawFragment!=null)return@runCatching null
+            fun decode(value:String)=java.net.URLDecoder.decode(value,"UTF-8")
+            val args=link.rawQuery.orEmpty().split('&').groupBy(
+                {decode(it.substringBefore('=')).lowercase(Locale.ROOT)},{decode(it.substringAfter('=',""))})
+            if(args["q"]?.singleOrNull()!=query.trim())return@runCatching null
+            val start=args["first"]?.singleOrNull()?.toLongOrNull()?:return@runCatching null
+            start.takeIf{it>first&&it-first<=30L}
+        }.getOrNull()
+        val next=doc.select("a.sb_pagN, .b_pag a[rel~=next], link[rel~=next]")
+            .filterNot{it.hasAttr("disabled")||it.attr("aria-disabled").equals("true",true)}
+        if(next.isNotEmpty()){
+            val ordinal=next.map{offset(it.attr("href"))}.distinct().singleOrNull()
+            return GeneralWebPage(hits,ordinal,ordinal==null)
+        }
+        val current=doc.selectFirst(".b_pag [aria-current=page],.b_pag .sb_pagS")?.text()?.trim()?.toLongOrNull()
+            ?:if(first==1L)1L else null
+        val numbered=doc.select(".b_pag a[href]").mapNotNull{node->
+            node.text().trim().toLongOrNull()?.let{it to node.attr("href")}
+        }
+        val later=numbered.filter{current==null||it.first>current}
+        val following=later.filter{current!=null&&it.first-current==1L}.map{offset(it.second)}.distinct().singleOrNull()
+        return GeneralWebPage(hits,following,following==null&&(later.isNotEmpty()||doc.select("li.b_algo").size>=30))
+    }
+
+    internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage{
+        val address=generalWebAddress(query,first)
         val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
             .maxBodySize(3_000_000).timeout(12_000).execute()
         require(response.statusCode() in 200..299){"Public web index unavailable (HTTP "+response.statusCode()+")"}
-        val results=parseGeneralWeb(response.body(),address)
-        if(results.isNotEmpty())return GeneralWebPage(results,page<99)
-        check(page==0){"No additional organic page could be read"}
+        val results=publicWebPage(response.body(),query,first)
+        if(results.hits.isNotEmpty()||results.nextFirst!=null)return results
+        check(first==1L){"No additional organic page could be read"}
         val fallback=connection(context,address+"&format=rss").followRedirects(false)
             .ignoreHttpErrors(true).maxBodySize(3_000_000).timeout(10_000).execute()
         require(fallback.statusCode() in 200..299){"Public web index unavailable"}
         val rss=parseGeneralWeb(fallback.body(),address,true)
         check(rss.isNotEmpty()){"No organic results could be verified from the index response"}
-        return GeneralWebPage(rss,false)
+        return GeneralWebPage(rss,null,incomplete=true)
     }
 
     /** Bing organic web index, paged and never mistaken for original media. */

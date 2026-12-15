@@ -5266,7 +5266,7 @@ object StandaloneRuntime {
     }
 
     /** Stable, versioned decoded-pixel vector; no invented values for missing images. */
-    private fun artworkVisualFeatures(json: org.json.JSONObject): List<Double> {
+    internal fun artworkVisualFeatures(json: org.json.JSONObject): List<Double> {
         val array = json.optJSONArray("artwork_visual_features_v1") ?: return emptyList()
         val values = (0 until array.length()).map { array.optDouble(it, Double.NaN) }
         return if (ArtworkVisualPreferenceModel.valid(values)) values else emptyList()
@@ -5470,9 +5470,7 @@ object StandaloneRuntime {
         val source = data.optString("aesthetic_model_source", "")
         val base = ArtworkPrecisionRatingPolicy.automaticScore(data.optDouble("aesthetic_score", Double.NaN))
             ?.takeIf { source.isNotBlank() } ?: return ArtworkPrecisionRatingPolicy.suggestionLabel(emptyMap())
-        val features = FusionResolutionStore(libraryDatabase(context)).currentImageCanonicalTags(imageId)
-            .filter { it.tagId.take(2) != "RT" && (it.source == "manual" || it.confidence >= 0.65) }
-            .map { it.tagId }
+        val features = FusionResolutionStore(libraryDatabase(context)).preferenceTagIds(imageId)
         val preferences = ArtworkPreferenceLearning(context.applicationContext.getSharedPreferences(
             "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
         val tags = preferences.evidence(features)
@@ -5546,9 +5544,7 @@ object StandaloneRuntime {
         }
         val automaticBase=ArtworkPrecisionRatingPolicy.automaticScore(rawScore)
             ?.takeIf{source.isNotBlank()&&!nexusArtworkCatalogStore().hasSourceConflict(imageId)}
-        val features = resolutionStore.currentImageCanonicalTags(imageId)
-            .filter { it.tagId.take(2) != "RT" &&
-                (it.source == "manual" || it.confidence >= 0.65) }.map { it.tagId }
+        val features = resolutionStore.preferenceTagIds(imageId)
         val learned = ArtworkPreferenceLearning(appContext.getSharedPreferences(
             "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
         val learnedEvidence = learned.evidence(features)
@@ -5598,96 +5594,24 @@ object StandaloneRuntime {
         threshold: Int = ArtworkDeletionSuggestionPolicy.DEFAULT_THRESHOLD,
         afterImageId: Int = 0,
         limit: Int = 12,
-    ): Map<String, Any> {
+        kept: Boolean = false,
+        signal: android.os.CancellationSignal? = null,
+    ): Map<String, Any> = preferenceReview().page(threshold,afterImageId,limit,kept,signal)
+
+    private fun preferenceReview():FusionPreferenceReview {
         ensureInitialized()
-        require(threshold in 1..100 && afterImageId >= 0 && limit in 1..25)
-        val learning = ArtworkPreferenceLearning(appContext.getSharedPreferences(
-            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE))
-        val samples = learning.examples()
-        val suggestions = mutableListOf<Map<String, Any>>()
-        var cursor = afterImageId
-        var scanned = 0
-        val maxScan = 12000
-        database.readableDatabase.rawQuery(
-            """SELECT i.image_id, i.uri, i.filename, p.metadata_json, p.rating, k.rating_source, k.score
-                FROM images i
-                INNER JOIN fusion_image_profiles p ON p.image_id = i.image_id
-                LEFT JOIN fusion_low_rating_kept k ON k.image_id = i.image_id
-                WHERE i.active = 1 AND i.image_id > ?
-                ORDER BY i.image_id ASC LIMIT ?""".trimIndent(),
-            arrayOf(afterImageId.toString(), maxScan.toString()),
-        ).use { rows ->
-            while (rows.moveToNext() && suggestions.size < limit) {
-                val imageId = rows.getInt(0)
-                cursor = imageId
-                scanned++
-                val metadata = runCatching { org.json.JSONObject(rows.getString(3).orEmpty()) }
-                    .getOrNull() ?: continue
-                if (metadata.optBoolean("precision_overall_set", false)) {
-                    val manual = rows.getInt(4)
-                    if (ArtworkDeletionSuggestionPolicy.eligible(manual, threshold, samples, 0, 0, true) &&
-                        !(rows.getString(5) == "manual" && rows.getInt(6) == manual)) {
-                        suggestions += mapOf("image_id" to imageId, "path" to rows.getString(1).orEmpty(),
-                            "filename" to rows.getString(2).orEmpty(), "effective_score" to manual,
-                            "rating_source" to "manual", "deletion_performed" to false)
-                    }
-                    continue
-                }
-                if (samples < ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES) continue
-                val base = ArtworkPrecisionRatingPolicy.automaticScore(
-                    metadata.optDouble("aesthetic_score", Double.NaN)) ?: continue
-                // Neither trained channel can lower the baseline by more than 50 points.
-                if (base >= threshold + 50) continue
-                val tags = resolutionStore.currentImageCanonicalTags(imageId)
-                    .filter { it.tagId.take(2) != "RT" &&
-                        (it.source == "manual" || it.confidence >= 0.65) }
-                    .map { it.tagId }
-                val evidence = learning.evidence(tags)
-                val vision = learning.visualEvidence(artworkVisualFeatures(metadata))
-                val predicted = ArtworkPrecisionRatingPolicy.personalizedScore(base, evidence, vision)
-                if (rows.getString(5) == "automatic" && rows.getInt(6) == predicted) continue
-                if (!ArtworkDeletionSuggestionPolicy.eligible(
-                        predicted, threshold, samples, evidence.establishedTags,
-                        evidence.maximumTagVotes, manuallyRated = false,
-                        personalVisualConfidence = vision.confidence,
-                    )) continue
-                suggestions += mapOf<String, Any>(
-                    "image_id" to imageId,
-                    "path" to rows.getString(1).orEmpty(),
-                    "filename" to rows.getString(2).orEmpty(),
-                    "effective_score" to predicted,
-                    "automatic_score" to predicted,
-                    "automatic_base_score" to base,
-                    "preference_adjustment_points" to evidence.points,
-                    "visual_preference_points" to vision.points,
-                    "visual_model_confidence" to vision.confidence,
-                    "visual_training_examples" to vision.examples,
-                    "matching_features" to evidence.matchingTags,
-                    "established_features" to evidence.establishedTags,
-                    "rating_source" to "automatic",
-                    "deletion_performed" to false,
-                )
-            }
-        }
-        return mapOf(
-            "ready" to true,
-            "threshold" to threshold,
-            "training_examples" to samples,
-            "minimum_examples" to ArtworkDeletionSuggestionPolicy.MIN_TRAINING_EXAMPLES,
-            "scanned" to scanned,
-            "next_cursor" to cursor,
-            "has_more" to (scanned == maxScan || suggestions.size == limit),
-            "suggestions" to suggestions,
-            "message" to "Review only. No image is deleted, moved or queued for deletion.",
-        )
+        return FusionPreferenceReview(database, ArtworkPreferenceLearning(appContext.getSharedPreferences(
+            "asterion_art_preference_precision_v2", Context.MODE_PRIVATE)))
     }
 
-    fun keepLowRatedArtwork(imageId: Int, source: String, score: Int) {
-        require(imageId > 0 && source in setOf("manual", "automatic") && score in 0..100)
-        database.writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO fusion_low_rating_kept(image_id,rating_source,score) VALUES(?,?,?)",
-            arrayOf(imageId, source, score),
-        )
+    internal fun reviewRatingPreview(item:Map<String,Any>):String? =
+        preferenceReview().checkedPreview(repository,item)
+
+    internal fun openRatingReview(item:Map<String,Any>):Map<String,Any> =
+        preferenceReview().checkedImage(repository,item)
+
+    internal fun keepLowRatedArtwork(item:Map<String,Any>):Boolean = synchronized(ratingEditLock) {
+        preferenceReview().decide(item)
     }
 
     private val ratingEditLock = Any()
@@ -5704,9 +5628,7 @@ object StandaloneRuntime {
         val baseline = ArtworkPrecisionRatingPolicy.automaticScore(
             json.optDouble("aesthetic_score", Double.NaN)) ?: return@synchronized
         if (manual !in 0..100) return@synchronized
-        val features = resolutionStore.currentImageCanonicalTags(imageId)
-            .filter { it.tagId.take(2) != "RT" && (it.source == "manual" || it.confidence >= 0.65) }
-            .map { it.tagId }
+        val features = resolutionStore.preferenceTagIds(imageId)
         ArtworkPreferenceLearning(appContext.getSharedPreferences(
             "asterion_art_preference_precision_v2", Context.MODE_PRIVATE
         )).revise(imageId, manual, baseline, features, artworkVisualFeatures(json))
@@ -5785,9 +5707,7 @@ object StandaloneRuntime {
                 a && b
             } finally { db.endTransaction() }
             if (ok) {
-                val features = resolutionStore.currentImageCanonicalTags(imageId)
-                    .filter { it.tagId.take(2) != "RT" &&
-                        (it.source == "manual" || it.confidence >= 0.65) }.map { it.tagId }
+                val features = resolutionStore.preferenceTagIds(imageId)
                 val base = ArtworkPrecisionRatingPolicy.automaticScore(
                     json.optDouble("aesthetic_score", Double.NaN))
                 ArtworkPreferenceLearning(appContext.getSharedPreferences(

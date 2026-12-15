@@ -491,6 +491,13 @@ internal class FusionResolutionStore(
         )
     }
 
+    /** Reference-sheet attributes are not evidence of this image's
+     * appearance. Do not mix them or content ratings into taste learning. */
+    fun preferenceTagIds(imageId: Int): List<String> = currentImageCanonicalTags(imageId)
+        .filter { it.scope != "character_reference" && !it.tagId.startsWith("RT") &&
+            (it.source == "manual" || it.confidence in 0.65..1.0) }
+        .map { it.tagId }.distinct()
+
     fun currentImageCanonicalTags(imageId: Int): List<CanonicalTagObservation> {
         return buildList {
             database.readableDatabase.rawQuery(

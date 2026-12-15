@@ -374,10 +374,18 @@ object FusionDatabaseSchema {
             CREATE TABLE ${ifNotExistsSql}fusion_low_rating_kept (
                 image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
                 rating_source TEXT NOT NULL,
-                score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100)
+                score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),
+                source_key TEXT
             )
             """.trimIndent(),
         )
+        // ensureArtifacts also runs on existing v20 databases. Never infer
+        // which bytes an old choice referred to from today's image row.
+        if (!db.isReadOnly && db.rawQuery("PRAGMA table_info(fusion_low_rating_kept)",null).use { rows ->
+            var present=false
+            while(rows.moveToNext()) if(rows.getString(1)=="source_key") present=true
+            !present
+        }) db.execSQL("ALTER TABLE fusion_low_rating_kept ADD COLUMN source_key TEXT")
 
         db.execSQL(
             """

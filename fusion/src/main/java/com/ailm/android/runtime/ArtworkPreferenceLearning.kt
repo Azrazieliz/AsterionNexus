@@ -50,15 +50,17 @@ internal class ArtworkPreferenceLearning(private val prefs: SharedPreferences) {
     fun adjustment(features: Collection<String>): Double = evidence(features).points
     fun examples(): Int = prefs.getInt("examples", 0).coerceAtLeast(0)
 
-    fun visualEvidence(features: List<Double>): VisualEvidence {
+    /** One immutable local model for a page. Parsing all coefficients for
+     * every candidate made a sparse gallery scan needlessly expensive. */
+    fun visualPredictor(): (List<Double>) -> VisualEvidence {
         val model = readVisualModel()
-        val prediction = ArtworkVisualPreferenceModel.predict(model, features)
-        return VisualEvidence(
-            points = prediction.adjustment,
-            confidence = prediction.confidence,
-            examples = prediction.trainingExamples,
-        )
+        return { features ->
+            val prediction = ArtworkVisualPreferenceModel.predict(model, features)
+            VisualEvidence(prediction.adjustment,prediction.confidence,prediction.trainingExamples)
+        }
     }
+
+    fun visualEvidence(features: List<Double>): VisualEvidence = visualPredictor()(features)
 
     private fun readJsonList(array: JSONArray?): List<Double> {
         if (array == null) return emptyList()
