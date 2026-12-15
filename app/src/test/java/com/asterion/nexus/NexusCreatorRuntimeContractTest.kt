@@ -18,6 +18,7 @@ class NexusCreatorRuntimeContractTest {
     private val reviewed = mapOf(
         ("c4875d5b5da0441ff63887ee6b4b5108ffabcfdc" to "90d70e9bc6a077391219c30bb6ca56beeb705f97") to Bridge.CREATOR_VERIFICATION,
         ("435384cccbb04ec1fce65f4c03b42200cca1f0b3" to "b2fa36aabcdd1815542525ea43e339765f2f85e5") to Bridge.CREATOR_VERIFICATION,
+        ("57d35dc3626f51a3f1b539eba1f33dbd8cf38d4e" to "6a7920f382228a041750761677053c173668ea21") to Bridge.CREATOR_VERIFICATION,
         ("b517b7bcefc1e427ed5c1dd099a4625d7b58ee4a" to "03b2a37acf515deb4fe53b29ba23863691c7ffc0") to Bridge.CREATOR_VERIFICATION,
         ("2b64b48bfd6144812721883ef1a13faac2f471aa" to "0ce2258284698af1b2d7cccd9f390f394a56779b") to Bridge.CREATOR_VERIFICATION,
         ("e44d5e042be07220213c175f39f1ffed65114c8f" to "b9b74cfa1d992395f4c3ccbc6e61f50aed3284a3") to Bridge.CREATOR_VERIFICATION,
