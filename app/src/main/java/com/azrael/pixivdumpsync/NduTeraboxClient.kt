@@ -180,7 +180,7 @@ class NduTeraboxClient(private val ndus: String,
             if (result.optInt("errno",0)!=0) {
                 // Directory already existing: verify via API before ignoring failure.
                 val check=request("/api/list","GET",mapOf("dir" to dir,"page" to "1","num" to "1"))
-                ok(check,"Check directory $dir")
+                ok(check,"Check directory")
             }
             createdFolders.add(dir)
         }
@@ -225,6 +225,7 @@ class NduTeraboxClient(private val ndus: String,
             val response=request("/api/filemetas","GET",mapOf(
                 "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
             NduBoundUpload.active(cancelled)
+            ok(response,"File metadata")
             response
         }?:return null
         val remoteSize=item.optLong("size",-1L)
@@ -376,6 +377,9 @@ class NduTeraboxClient(private val ndus: String,
             ok(finalized,"Finalize upload")
             return complete()
         }catch(e:ProviderRejected){
+            // Metadata rejection is failed evidence, not a rejected write
+            // or permission to replace a multipart session.
+            if(e.step=="File metadata")throw e
             // A lost network reply, cancellation or malformed response never
             // reaches here. Reconcile the exact path before any renewal.
             active()

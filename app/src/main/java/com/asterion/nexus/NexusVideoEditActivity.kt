@@ -427,8 +427,53 @@ class NexusVideoEditActivity:ComponentActivity(){
         sequence.value=NexusReviewSequence(rows.map{row->NexusReviewClip(row.source,
             NexusCutLayout.Span(row.start.toLongOrNull(),row.end.toLongOrNull(),row.source.duration))},focused,running)
     }
-    private fun trackScope(items:List<Row>)=NexusOriginalStore.sourceKey(
-        "episode-audio-v1:"+mute.isChecked+":"+items.joinToString(","){it.source.item.sha256+":"+it.audioTrack})
+    private fun trackScope(items:List<Row>)=NexusEpisodeLanguage.scope(
+        items.map{it.source},items.map{it.audioTrack},mute.isChecked)
+
+    private fun chooseSharedAudio(){
+        if(!ready||running||draftProblem!=null)return
+        if(mute.isChecked){status.text="Turn off Remove audio in Output settings first.";return}
+        sync()
+        val choices=NexusEpisodeLanguage.sharedTracks(rows.map{it.source.audioTracks}).entries.toList()
+        if(choices.isEmpty()){
+            status.text="No language has one clear track in every clip. Use the individual track controls."
+            return
+        }
+        val previous=trackScope(rows)
+        val labels=choices.map{(language,selection)->
+            val label=java.util.Locale.forLanguageTag(language).displayLanguage
+            val code=language.uppercase(java.util.Locale.ROOT)
+            val title=if(label.isBlank()||label.equals(code,true))code else "$label ($code)"
+            if(rows.indices.all{rows[it].audioTrack==selection[it]})"$title · selected" else title
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Apply one language to all ${rows.size} clips")
+            .setItems(labels.toTypedArray()){_,which->
+                if(running||isFinishing||isDestroyed||trackScope(rows)!=previous)return@setItems
+                val (language,indices)=choices[which]
+                sync()
+                // Never carry over evidence that depended on a different
+                // dub, or discard a joined scene to make a new choice fit.
+                if(reviewLog.length()>0){
+                    val valid=runCatching{
+                        val proposed=rows.mapIndexed{i,row->
+                            NexusVideoExport.Clip(row.source.item.sha256,row.start.toLong(),row.end.toLong(),indices[i])
+                        }
+                        NexusSceneCutReceipt.requireValid(proposed,reviewLog,false)
+                        NexusEpisodeProofReceipt.requireValid(proposed,rows.associate{
+                            it.source.item.sha256 to it.source.duration},reviewLog,false,true)
+                    }
+                    if(valid.isFailure){
+                        status.text="These tracks don’t match the reviewed cuts. Nothing changed. Restore the reviewed settings or reset the draft before choosing another language."
+                        return@setItems
+                    }
+                }
+                for(i in rows.indices)rows[i].audioTrack=indices[i]
+                acceptTrackSelection.isChecked=false
+                renderRows()
+                status.text=if(saveDraft(true))"Selected ${language.uppercase(java.util.Locale.ROOT)} for every clip. Check the preview before exporting."
+                    else "Tracks changed here but the draft could not be saved."
+            }.setNegativeButton("Cancel",null).show()
+    }
 
     private fun refreshTrackScope():Boolean {
         val mixed=!mute.isChecked && NexusEpisodeLanguage.mixed(
@@ -521,6 +566,10 @@ class NexusVideoEditActivity:ComponentActivity(){
                     }
                 })
             }
+            if(rows.size>1&&rows.any{it.source.audioTracks.size>1})entry.addView(Button(this).apply{
+                text="Match audio language across clips";isAllCaps=false;isEnabled=!running&&draftProblem==null
+                setOnClickListener{chooseSharedAudio()}
+            })
             entry.addView(Button(this).apply{text="Preview / mark clip";isEnabled=!running;setOnClickListener{sync();preview(row)}})
             timeline.addView(entry)
         }
@@ -922,16 +971,20 @@ class NexusVideoEditActivity:ComponentActivity(){
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
         val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,acceptTrackSelection.isChecked)
         val name=titleField.text.toString().trim()
-        if(name.isBlank()||name.length>150){titleField.error="Enter an output title (1–150 characters)";return}
+        if(!NexusEpisodeOrder.validTitle(name)){titleField.error="Enter 1–150 characters without slashes or control characters";return}
         if(!saveDraft(true)){status.text="Could not retain the exact export timeline";return}
         val reviewEvidence=reviewLog.toString()
         val selectedLocations=rows.associate{it.source.item.sha256 to it.source.item.locationId}
+        val reviewedTracks=trackScope(rows)
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=false
         status.text="Preparing export…"
         worker.execute{
             val result=runCatching{
-                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,ownerEdit=true,locations=selectedLocations){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
+                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,
+                    ownerEdit=true,locations=selectedLocations,reviewedTracks=reviewedTracks){percent->
+                    runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}
+                }
                 // A failed cloud reservation does not undo a finished,
                 // readback-verified local export. Keep the two outcomes
                 // distinct and never query provider state on the UI thread.

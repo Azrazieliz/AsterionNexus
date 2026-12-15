@@ -143,7 +143,8 @@ object NexusVideoExport {
         return pin
     }
     @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
-        locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
+        locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},reviewedTracks:String?=null,
+        onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
         // intervals. The number of distinct admitted originals stays bounded.
@@ -153,6 +154,10 @@ object NexusVideoExport {
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
         val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L)}
         val sources=clips.map{inputs.getValue(it.sha)}
+        if(ownerEdit)require(locations.isNotEmpty() &&
+            reviewedTracks==NexusEpisodeLanguage.scope(sources,clips.map{it.audioTrack},profile.mute)){
+            "The reviewed audio or original location changed. Reopen this timeline and check its tracks."
+        }
         fun bound(originals:Map<String,NexusRegistry.Item>):JSONArray=JSONArray(locations.keys.sorted().map{sha->
             val item=originals.getValue(sha)
             require(item.locationId==locations.getValue(sha))

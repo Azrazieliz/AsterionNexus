@@ -23,7 +23,7 @@ object NduUploadEngine {
                 index.noteVerifiedFile(scope,receipt.path,receipt.size,receipt.fsId,receipt.remoteMd5,
                     receipt.remoteModifiedSeconds,receipt.previewUnavailable)
             }
-        }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred",it) }
+        }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred ("+it.javaClass.simpleName+")") }
     }
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null,val continuation:Boolean=false)
@@ -56,7 +56,7 @@ object NduUploadEngine {
                     client.connect()
                 } catch(e:Exception) {
                     return Result(0,0,queue.status().pending,
-                        e.message ?: "NDUS session invalid")
+                        NexusPublicationIssue.explain(e.message.orEmpty()))
                 }
                 while (attempted<maximum && !cancelled() &&
                     SystemClock.elapsedRealtime()-begin<durationMs) {
@@ -272,10 +272,12 @@ object NduUploadEngine {
                             if(!sourceAllowed())queue.deferSource(job)
                             continue
                         }
-                        error=t.message?.take(180)?:t.javaClass.simpleName
+                        val reason=t.message?:t.javaClass.simpleName
+                        error=NexusPublicationIssue.explain(reason)
                         val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
-                        queue.failed(job,error?:"Publication failed",throttle?:0L)
-                        if(throttle!=null||!clients.containsKey(account.scope))failedAccounts.add(account.scope)
+                        queue.failed(job,reason,throttle?:0L)
+                        if(throttle!=null||!clients.containsKey(account.scope)||NexusPublicationIssue.needsReconnect(reason))
+                            failedAccounts.add(account.scope)
                     }
                 }
                 if(!advanced)break
@@ -319,7 +321,7 @@ object NduUploadEngine {
                         }
                         val notice="TeraBox verified; temporary cleanup pending"
                         error=notice
-                        registry.cleanupFailed(location,failure.message?:failure.javaClass.simpleName)
+                        registry.cleanupFailed(location,NexusPublicationIssue.storable(failure.message.orEmpty()))
                         report(notice)
                     }
                 }

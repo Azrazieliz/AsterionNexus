@@ -27,6 +27,54 @@ internal object NexusEpisodeLanguage {
         return sources.mapIndexed { i,source -> source.audioTracks.firstOrNull{it.index==tracks[i]}?.language }
     }
 
+    /** An explicit timeline shortcut, never an automatic choice. Each
+     * occurrence must have exactly one declared track for that language;
+     * a second dub or commentary cannot be resolved from its index. */
+    fun sharedTracks(inventories:List<List<NexusVideoExport.AudioTrack>>):Map<String,List<Int>>{
+        if(inventories.size<2)return emptyMap()
+        val common=sortedMapOf<String,MutableList<Int>>()
+        inventories.forEachIndexed{i,tracks->
+            if(tracks.any{it.index<0}||tracks.distinctBy{it.index}.size!=tracks.size)return emptyMap()
+            val unique=tracks.groupBy{declared(it.language)}
+            if(i==0){
+                for((code,choices) in unique)
+                    if(code!=null&&choices.size==1)common[code]=mutableListOf(choices.single().index)
+            }else{
+                val iterator=common.entries.iterator()
+                while(iterator.hasNext()){
+                    val (code,indices)=iterator.next()
+                    val track=unique[code]?.singleOrNull()
+                    if(track==null)iterator.remove() else indices.add(track.index)
+                }
+            }
+            if(common.isEmpty())return emptyMap()
+        }
+        return common
+    }
+
+    /** A cut may still be useful on identical bytes, but a prior acceptance
+     * of a track inventory never transfers to another source location. */
+    fun inventory(source:NexusVideoExport.Source)=NexusOriginalStore.sourceKey(buildString{
+        fun field(text:String){append(text.length).append(':').append(text)}
+        append("episode-inventory-v1:").append(source.item.sha256).append(':').append(source.item.locationId).append(':')
+        field(source.item.sourceKind);field(source.item.accountKey)
+        append(':').append(source.videoTrack).append(':').append(source.otherTracks)
+        for(track in source.audioTracks){
+            append(':').append(track.index).append(':').append(track.main).append(':')
+            field(track.language);field(track.mime)
+        }
+    })
+    fun scope(sources:List<NexusVideoExport.Source>,tracks:List<Int>,mute:Boolean):String{
+        require(sources.size==tracks.size)
+        val bindings=java.util.IdentityHashMap<NexusVideoExport.Source,String>()
+        return NexusOriginalStore.sourceKey(buildString{
+            append("episode-audio-v2:").append(mute)
+            sources.forEachIndexed{i,source->
+                append(':').append(bindings.getOrPut(source){inventory(source)}).append(':').append(tracks[i])
+            }
+        })
+    }
+
     /** MediaPlayer indices are not MediaExtractor indices. Admit one
      * unambiguous language mapping across the two reported inventories, or
      * the sole track when the declarations do not contradict one another.

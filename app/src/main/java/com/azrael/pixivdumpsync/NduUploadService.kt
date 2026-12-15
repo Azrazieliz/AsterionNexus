@@ -101,7 +101,7 @@ class NduUploadService : Service() {
                 }
             } catch(t:Throwable) {
                 currentStatus="TeraBox connection failed: " +
-                    (t.message ?: t.javaClass.simpleName)
+                    NexusPublicationIssue.explain(t.message.orEmpty())
                 notifyNow()
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)

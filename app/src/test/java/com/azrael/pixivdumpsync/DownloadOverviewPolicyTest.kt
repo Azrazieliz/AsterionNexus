@@ -32,6 +32,23 @@ class DownloadOverviewPolicyTest {
         assertTrue(NexusPublicationIssue.explain("Insufficient temporary part space").contains("space"))
     }
 
+    @Test fun outboxPersistsOnlyActionableFamiliesAndResetsOnlyConfirmedAccountFailures(){
+        val renew="Renew TeraBox access for this destination"
+        for(op in listOf("Precreate","Upload part","File metadata","Finalize upload")){
+            val saved=NexusPublicationIssue.storable("$op rejected by TeraBox (code -6)")
+            assertTrue(saved==renew&&NexusPublicationIssue.needsReconnect(saved))
+        }
+        for(issue in listOf("Download destination: /private/Books","Connection reset: https://private.test/path",
+            "Upload part rejected by TeraBox (code -6) /private/receipt","/private/unknown",
+            "Account changed for /private/source","Another object occupies the publication destination /private")){
+            val saved=NexusPublicationIssue.storable(issue)
+            assertFalse(saved==renew||"private" in saved)
+            assertTrue(NexusPublicationIssue.explain(saved)==NexusPublicationIssue.explain(issue))
+        }
+        assertTrue(NexusPublicationIssue.storable("Download destination: /private").startsWith("Download destination:"))
+        assertTrue("Another file" in NexusPublicationIssue.explain("An object occupies the publication destination"))
+    }
+
     @Test fun reconnectIsAnAccountActionNotAGenericRetry(){
         for(issue in listOf("NDUS is expired or the account is not signed in on this host",
             "TeraBox file metadata error code -6 (session may have expired)",

@@ -381,7 +381,7 @@ class NduCloudQueue(context: Context) :
         writableDatabase.update("jobs",ContentValues().apply {
             put("attempts",job.attempts+1)
             put("retry_after",maxOf(System.currentTimeMillis()+backoff,providerRetryAt))
-            put("last_error",reason.take(180))
+            put("last_error",NexusPublicationIssue.storable(reason))
             if(providerRetryAt>0L)put("provider_hold",providerRetryAt)
         },runnable,worker(job))
     }
@@ -798,7 +798,7 @@ class NduCloudQueue(context: Context) :
                 "ORDER BY verified_at DESC LIMIT 1",arrayOf(scope)).use{
             if(it.moveToFirst())it.getString(0)else null
         }
-        return Status(pending,complete,err,rechecking,last)
+        return Status(pending,complete,err?.let(NexusPublicationIssue::explain),rechecking,last)
     }
     /** Scan only files owned by this app, never a user's whole photo library. */
     fun enqueueExisting(ctx:Context, includeKuroha:Boolean=true,
