@@ -10,6 +10,20 @@ import java.util.UUID
  * image catalog, rating store, or copied media bytes. */
 class FusionSmartCollections(private val database:LocalDatabase){
     companion object{
+        internal fun foldOption(value:String?):String=java.text.Normalizer
+            .normalize(value.orEmpty(),java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+        internal fun aliasTerms(raw:String?):String {
+            if(raw.isNullOrBlank())return ""
+            val values=try{org.json.JSONArray(raw)}catch(_:org.json.JSONException){return ""}
+            return buildString{
+                for(i in 0 until values.length()){
+                    val alias=values.opt(i) as? String?:continue
+                    if(alias.isBlank())continue
+                    if(isNotEmpty())append('\u001f')
+                    append(foldOption(alias))
+                }
+            }
+        }
         internal fun explicitRating(metadata:String?):Boolean{
             if(metadata.isNullOrBlank())return false
             return try{JSONObject(metadata).optBoolean("precision_overall_set",false)}
@@ -51,14 +65,50 @@ class FusionSmartCollections(private val database:LocalDatabase){
         "artist"->Triple("fusion_artists","artist_id","display_name")
         else->throw IllegalArgumentException("Invalid canonical rule")
     }
-    fun options(kind:String,query:String):List<Option>{
+    data class OptionPage(val rows:List<Option>,val previous:Boolean,val next:Boolean)
+    fun options(kind:String,query:String):List<Option> = optionPage(kind,query,limit=60).rows
+    fun optionPage(kind:String,query:String,anchor:Option?=null,backwards:Boolean=false,limit:Int=24):OptionPage{
+        require(limit in 1..100&&(!backwards||anchor!=null))
         val (table,id,name)=catalog(kind)
-        val escaped=query.trim().take(128).replace("\\","\\\\").replace("%","\\%").replace("_","\\_")
-        return database.readableDatabase.rawQuery("SELECT "+id+","+name+" FROM "+table+
-            " WHERE "+name+" LIKE ? ESCAPE '\\' OR "+id+"=? ORDER BY "+name+" COLLATE NOCASE,"+id+" LIMIT 60",
-            arrayOf("%"+escaped+"%",query.trim())).use{c->
+        val term=foldOption(query.trim())
+        require(term.length<=512&&term.none{it.isISOControl()}){"Use a shorter search term"}
+        // Names and aliases discover choices, never select an identity. In
+        // particular a shared historical alias can produce multiple IDs.
+        val args=mutableListOf<String>()
+        val match=if(term.isEmpty())"1" else{
+            val lookups=mutableListOf("instr(nexus_collection_fold(c.$name),?)>0","nexus_collection_fold(c.$id)=?")
+            when(kind){
+                "tag"->lookups.add("EXISTS(SELECT 1 FROM fusion_tag_aliases a WHERE a.tag_id=c.tag_id AND instr(nexus_collection_fold(a.alias_value),?)>0)")
+                "character"->{
+                    lookups.add("instr(nexus_collection_fold(c.localized_name),?)>0")
+                    lookups.add("instr(nexus_collection_fold(c.romaji_name),?)>0")
+                }
+                "series"->{
+                    lookups.add("instr(nexus_collection_fold(c.localized_title),?)>0")
+                    lookups.add("instr(nexus_collection_aliases(c.aliases_json),?)>0")
+                }
+                "artist"->lookups.add("instr(nexus_collection_aliases(c.aliases_json),?)>0")
+            }
+            repeat(lookups.size){args.add(term)}
+            lookups.joinToString(" OR ","(",")")
+        }
+        val db=database.readableDatabase
+        val cmp=if(backwards)"<" else ">"
+        val direction=if(backwards)"DESC" else "ASC"
+        val resume=if(anchor==null)"" else{
+            check(db.rawQuery("SELECT 1 FROM $table c WHERE $match AND c.$id=? AND c.$name=?",
+                (args+anchor.id+anchor.title).toTypedArray()).use{it.moveToFirst()}){"Choices changed. Search again."}
+            args.addAll(listOf(anchor.title,anchor.title,anchor.id))
+            " AND (c.$name COLLATE NOCASE $cmp ? OR (c.$name COLLATE NOCASE=? AND c.$id $cmp ?))"
+        }
+        val rows=db.rawQuery("SELECT c.$id,c.$name FROM $table c WHERE $match$resume "+
+            "ORDER BY c.$name COLLATE NOCASE $direction,c.$id $direction LIMIT ?",
+            (args+(limit+1).toString()).toTypedArray()).use{c->
             buildList{while(c.moveToNext())add(Option(c.getString(0),c.getString(1)))}
         }
+        val visible=rows.take(limit)
+        return if(backwards)OptionPage(visible.reversed(),rows.size>limit,true)
+            else OptionPage(visible,anchor!=null,rows.size>limit)
     }
     fun list(limit:Int=100,offset:Int=0):List<Collection>{
         require(limit in 1..200&&offset>=0)
@@ -103,24 +153,32 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }finally{db.endTransaction()}
     }
 
-    fun create(name:String,rule:Rule?):String{
+    fun create(name:String,rule:Rule?):String=create(name,rule,null)
+    fun create(name:String,rule:Rule?,expected:Option?):String{
         val title=name.trim()
-        require(title.length in 1..100&&!title.any{it.isISOControl()})
+        require(title.length in 1..100&&!title.any{it.isISOControl()}){"Use a name of 1 to 100 characters."}
         val db=database.writableDatabase
-        if(rule!=null&&rule.coreRule&&rule.kind!="manual_rating"){
-            val (table,id,_)=catalog(rule.kind)
-            require(db.rawQuery("SELECT 1 FROM "+table+" WHERE "+id+"=?",arrayOf(rule.value)).use{it.moveToFirst()}){"Canonical identity no longer exists"}
-        }
-        val id="nexus-"+UUID.randomUUID()
-        val now=System.currentTimeMillis()
-        db.insertOrThrow("fusion_collections",null,ContentValues().apply{
-            put("collection_id",id);put("collection_name",title)
-            put("collection_kind",if(rule==null)"manual" else "smart")
-            put("smart_filter_json",rule?.json()?:"{}")
-            put("metadata_json",JSONObject().put("origin","nexus").toString())
-            put("created_at_ms",now);put("updated_at_ms",now)
-        })
-        return id
+        db.beginTransactionNonExclusive()
+        try{
+            if(rule!=null&&rule.coreRule&&rule.kind!="manual_rating"){
+                val (table,id,label)=catalog(rule.kind)
+                val chosen=db.rawQuery("SELECT $label FROM $table WHERE $id=?",arrayOf(rule.value)).use{
+                    if(it.moveToFirst())Option(rule.value,it.getString(0))else null
+                }
+                check(chosen!=null&&(expected==null||chosen==expected)){"Identity changed. Choose it again."}
+            }else require(expected==null)
+            val id="nexus-"+UUID.randomUUID()
+            val now=System.currentTimeMillis()
+            db.insertOrThrow("fusion_collections",null,ContentValues().apply{
+                put("collection_id",id);put("collection_name",title)
+                put("collection_kind",if(rule==null)"manual" else "smart")
+                put("smart_filter_json",rule?.json()?:"{}")
+                put("metadata_json",JSONObject().put("origin","nexus").toString())
+                put("created_at_ms",now);put("updated_at_ms",now)
+            })
+            db.setTransactionSuccessful()
+            return id
+        }finally{db.endTransaction()}
     }
     /** Never substitute a user folder with a similar name. The ID is
      * derived from the Nexus-approved project and Control certificate.

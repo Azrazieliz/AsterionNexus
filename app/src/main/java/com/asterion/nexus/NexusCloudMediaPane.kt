@@ -664,6 +664,8 @@ internal fun NexusCloudMediaPane(
                     rowItems(files,key={it.version}){item->
                         NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
+                            audioKey=if(!item.folder&&item.mime.startsWith("audio/"))
+                                remember(item.version){NexusObservedAudio.cloud(item.uri)} else null,
                             selected=item.version in selectedLookup,
                             onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)},
                             onSelect={toggle(item)},

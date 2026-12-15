@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise production reading/watching SQL without reading original media."""
 import base64
+import hashlib
 import pathlib
 import random
 import shutil
@@ -52,7 +53,7 @@ class ContinuationOrderTest(unittest.TestCase):
         code=HARNESS.replace("/* MIGRATION */",methods)
         cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"HistorySqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
-        subprocess.run(compiler+["-d",cls.temp.name,str(APP/"NexusContinuationOrder.java"),str(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionCollectionOrder.java"),str(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java"),str(harness)],check=True)
+        subprocess.run(compiler+["-d",cls.temp.name,str(APP/"NexusContinuationOrder.java"),str(APP/"NexusCollectionAlias.java"),str(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionCollectionOrder.java"),str(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgDirectoryOrder.java"),str(harness)],check=True)
         cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.asterion.nexus.HistorySqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 
     @classmethod
@@ -67,8 +68,12 @@ class ContinuationOrderTest(unittest.TestCase):
 
     def population(self,legacy=False):
         db=sqlite3.connect(":memory:")
+        db.create_function("nexus_collection_origin",1,lambda value:hashlib.sha256(value.encode()).hexdigest())
         db.executescript("""
-          CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER,sha256 TEXT,display_name TEXT);
+          CREATE TABLE local_evictions(sha256 TEXT);
+          CREATE TABLE remote_locations(account TEXT,fs_id INTEGER,bytes INTEGER,sha256 TEXT,remote_md5 TEXT,pinned INTEGER);
+          CREATE TABLE remote_content_proofs(account TEXT,fs_id INTEGER,bytes INTEGER,sha256 TEXT,md5 TEXT);
+          CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);
           CREATE TABLE playback_progress(sha256 TEXT,position_ms INTEGER,duration_ms INTEGER,updated_at INTEGER);
           CREATE TABLE reading_progress(sha256 TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
           CREATE TABLE device_progress(uri TEXT,kind TEXT,name TEXT,mime TEXT,identity TEXT,position INTEGER,total INTEGER,updated_at INTEGER);
@@ -82,7 +87,7 @@ class ContinuationOrderTest(unittest.TestCase):
             kind="watch" if i%2 else "read";mime="video/mp4" if kind=="watch" else "text/plain"
             source=i%3
             if source==0:
-                db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,max(size,1),mime));db.execute("INSERT INTO locations VALUES(?,?,?)",(i+1,sha,name))
+                db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,max(size,1),mime));db.execute("INSERT INTO locations VALUES(?,?,?,'device','','')",(i+1,sha,name))
                 db.execute("INSERT INTO "+("playback_progress" if kind=="watch" else "reading_progress")+" VALUES(?,?,?,?)",(sha,position,total,updated))
                 self.rows.append(("local",sha,name,mime,sha,position,total,updated,max(size,1),0,"local:"+sha))
             elif source==1:
@@ -125,6 +130,23 @@ class ContinuationOrderTest(unittest.TestCase):
                             r=page[-1];anchor=(r[10],r[2],r[8],r[11])
                         self.assertEqual(self.expected(order,name,minimum,maximum,watching),[r[:11] for r in found])
                         self.assertEqual(len(found),len({r[10] for r in found}))
+
+    def test_registry_history_uses_the_eligible_selected_location_and_exact_pin(self):
+        with self.population() as db:
+            sha="a"*64
+            db.execute("INSERT INTO originals VALUES(?,12,'text/plain')",(sha,))
+            db.execute("INSERT INTO reading_progress VALUES(?,4,10,99999)",(sha,))
+            for location,scope,pinned in [(601,"gone",0),(602,"offline",1),(603,"a",0)]:
+                origin=hashlib.sha256(f"terabox:{scope}:{location}".encode()).hexdigest()
+                db.execute("INSERT INTO locations VALUES(?,?,?,'cloud-verified',?,?)",(location,sha,scope,scope,origin))
+                db.execute("INSERT INTO remote_locations VALUES(?,?,12,?,'abc',?)",(scope,location,sha,pinned))
+                db.execute("INSERT INTO remote_content_proofs VALUES(?,?,12,?,'abc')",(scope,location,sha))
+            sql,*args=self.query(limit=1)
+            self.assertEqual((602,1),db.execute(sql,args).fetchone()[12:])
+            db.execute("INSERT INTO local_evictions VALUES(?)",(sha,))
+            self.assertEqual((603,0),db.execute(sql,args).fetchone()[12:])
+            db.execute("UPDATE remote_content_proofs SET md5='changed' WHERE account='a'")
+            self.assertNotEqual(sha,db.execute(sql,args).fetchone()[1])
 
     def test_history_metadata_upgrade_preserves_positions_and_missing_values(self):
         with self.population(legacy=True) as db:

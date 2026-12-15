@@ -79,7 +79,7 @@ internal class NexusCampaignMeasures(
             .put("baseline",baseline).put("certificate",certificate).put("suite",suite)
             .put("installed",app.lastUpdateTime).put("application",context.applicationInfo.sourceDir)
             .put("platform",android.os.Build.FINGERPRINT))
-        scope=scopeFor(comparison,replayToken,acceptedReport?.let{p.digest(it)})
+        scope=scopeFor(comparison,replayToken,acceptedReport?.let{NexusComparisonRecord.digest(it)})
         // Storage is per profile, not per release. Fully owned prior slots
         // can be retired only after the new campaign has an approved pair.
         val head=AtomicFile(File(root,"scope"))

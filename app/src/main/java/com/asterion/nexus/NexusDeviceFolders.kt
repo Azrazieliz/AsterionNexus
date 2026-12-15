@@ -489,6 +489,9 @@ internal fun NexusDeviceFolders(
                     LazyColumn(state=list,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(vertical=4.dp)){
                         items(shown,key=::version){row->
                             NexusCompactFileRow(row.name,row.resolved,row.size,row.modified,row.folder,
+                                audioKey=if(row.resolved.startsWith("audio/"))remember(row.version){
+                                    NexusObservedAudio.device(row.uri,row.size,row.modified)
+                                }else null,
                                 selected=row.version in selectionLookup,onOpen={open(row)},onSelect={toggle(row)},
                                 onDetails=if(row.folder)null else ({NexusFileDetails.show(activity,row.uri,row.resolved,row.name)}))
                         }

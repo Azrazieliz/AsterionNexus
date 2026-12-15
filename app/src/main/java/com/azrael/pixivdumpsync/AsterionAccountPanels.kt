@@ -698,11 +698,7 @@ object AsterionAccountPanels {
             val address=if(raw.startsWith("@"))"https://x.com/"+raw.removePrefix("@")
                 else if(raw.matches(Regex("[A-Za-z0-9_]{1,15}")))
                     "https://x.com/$raw" else raw
-            val ok=XPhotoQueue(a).use{it.addSource(address)}
-            if(ok){
-                XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
-                say(a,"X account linked and backfill queued");refresh()
-            }else say(a,"Invalid or already followed X account")
+            XProfileAdmission.followAndBackfill(a,address,{say(a,it)},refresh)
         }
         val xLists=card(a,p)
         add(a,xLists,ui.text(a,"DOWNLOAD A SPECIFIC X LIST",17f,ui.white,true),0)

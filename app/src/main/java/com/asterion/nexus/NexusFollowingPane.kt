@@ -104,7 +104,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             .putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
             .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY,id==null)
         if(id!=null)intent.putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,id)
-        a.startForegroundService(intent)
+        PixivForegroundAdmission.launch(a,intent,expectedOwner)
     }
     fun read(provider:String):List<Subscription> = when(provider){
         "ARTWORK"->AppDb(a).use{db->
@@ -388,13 +388,13 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                         scope.launch{
                             busy=true
                             try{
-                                val local=withContext(Dispatchers.IO){XPhotoQueue(a).use{it.preparePublicWatch(observed.account,observed.userId)}}
+                                val local=withContext(Dispatchers.IO){XPhotoQueue(a).use{it.preparePublicWatch(observed)}}
                                 xAccount=null;selectedProvider="X";selectedKey="x:"+local;refresh++
                             }catch(cancelled:CancellationException){throw cancelled}
                             catch(e:Exception){message=e.message.orEmpty().take(160)}
                             finally{busy=false}
                         }
-                    }){Text("Open local public tracking")}
+                    }){Text(if(member.localSource==null)"Create paused public watch" else "Open local public tracking")}
                 }
                 if(row.toggle!=null&&row.live!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Text(if(row.provider=="X")"Local public live sync" else "Automatic live sync",modifier=Modifier.weight(1f))
@@ -424,6 +424,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     modifier=Modifier.fillMaxWidth(),singleLine=true)
                 else Text("Use the selected source's search and follow controls.")
                 if(addProvider=="ARTWORK")Text("Check profiles with Pixiv. New artists start paused.",color=NexusVisual.muted)
+                if(addProvider=="X")Text("Verify the public X profile. New watches start paused.",color=NexusVisual.muted)
             }},confirmButton={TextButton(enabled=!busy&&(query.isNotBlank()||addProvider !in setOf("ARTWORK","X","COMICS")),onClick={
                 val provider=addProvider
                 val owner=if(provider=="ARTWORK")SessionStore.verifiedAccount(a) else null
@@ -433,7 +434,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 else runAction{
                     when(provider){
                         "ARTWORK"->{val ids=InputParser.parseUserIds(value);require(ids.isNotEmpty()){"Enter a valid artist ID"};PixivProfileAdmission.save(a,owner,ids)}
-                        "X"->{val url=if(value.startsWith("@"))"https://x.com/"+value.drop(1) else if(value.matches(Regex("[A-Za-z0-9_]{1,15}")))"https://x.com/"+value else value;check(XPhotoQueue(a).use{it.addPausedSource(url)}){"Invalid or already followed account"}}
+                        "X"->{val url=if(value.startsWith("@"))"https://x.com/"+value.drop(1) else if(value.matches(Regex("[A-Za-z0-9_]{1,15}")))"https://x.com/"+value else value;XProfileAdmission.save(a,url,false,false)}
                         else->{check(AppPower.enabled(a)){"Resume downloads first"};check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};require(SourceIndexParser.safe(value)&&!ChapterScraper.isSingleChapter(value)){"Select the complete series"};val title=android.net.Uri.parse(value).lastPathSegment.orEmpty().replace('-',' ').ifBlank{"Comic"};check(ChapterQueue(a).use{it.enqueue(value,title)}){"Already followed"};ChapterArchives.start(a)}
                     }
                 }

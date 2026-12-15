@@ -40,7 +40,8 @@ internal object NexusTrackMapping {
         }finally{ex.release()}
         return Proof(count,hash.digest())
     }
-    fun stage(input:File,output:File,video:Int,audio:Int,cancel:AtomicBoolean){
+    fun stage(input:File,output:File,video:Int,audio:Int,cancel:AtomicBoolean,
+              room:(packetBytes:Long,indexBytes:Long)->Unit={_,_->}){
         require(video>=0&&audio>=0&&video!=audio)
         val ex=MediaExtractor()
         var mux:MediaMuxer?=null
@@ -49,6 +50,10 @@ internal object NexusTrackMapping {
             ex.setDataSource(input.absolutePath)
             val vf=ex.getTrackFormat(video);val af=ex.getTrackFormat(audio)
             require(vf.getString("mime").orEmpty().startsWith("video/")&&af.getString("mime").orEmpty().startsWith("audio/"))
+            // The MP4 sample tables are finalized at stop, so price their
+            // accumulated entries before each packet, not only its data.
+            var indexBytes=65536L
+            room(0L,indexBytes)
             val m=MediaMuxer(output.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             mux=m
             if(vf.containsKey("rotation-degrees"))m.setOrientationHint(vf.getInteger("rotation-degrees"))
@@ -62,6 +67,8 @@ internal object NexusTrackMapping {
                 val size=ex.sampleSize;val flags=ex.sampleFlags
                 require(size in 1..(32L*1024*1024)&&ex.sampleTime>=0){"Unsupported selected sample"}
                 require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){"Encrypted or partial samples cannot be staged"}
+                indexBytes=Math.addExact(indexBytes,128L)
+                room(size,indexBytes)
                 if(data.capacity()<size)data=ByteBuffer.allocateDirect(size.toInt())
                 data.clear();check(ex.readSampleData(data,0)==size.toInt()){"Selected sample truncated"}
                 info.set(0,size.toInt(),ex.sampleTime,if(flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
@@ -69,6 +76,7 @@ internal object NexusTrackMapping {
                 m.writeSampleData(if(ex.sampleTrackIndex==video)vi else ai,data,info)
                 ex.advance()
             }
+            room(0L,indexBytes)
             m.stop();started=false;m.release();mux=null
             val read=MediaExtractor()
             var v=-1;var a=-1

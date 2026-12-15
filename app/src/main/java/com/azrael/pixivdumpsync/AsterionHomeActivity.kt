@@ -831,9 +831,7 @@ class AsterionHomeActivity:Activity(){
                 AsterionSmartAdd.enrollFromSearch(this,value,{message->toast(message)},{})
             }
             DownloadKind.X->{
-                val ok=XPhotoQueue(this).use{it.addSource(value)}
-                if(ok){XPhotoScheduler.ensure(this);XPhotoEngine.start(this)}
-                toast(if(ok)"X images queued" else "X account/post already saved")
+                AsterionSmartAdd.enrollFromSearch(this,value,{message->toast(message)},{})
             }
             DownloadKind.COMIC->{
                 val ok=ChapterQueue(this).use{it.enqueue(value,URI(value).path.takeLast(70))}

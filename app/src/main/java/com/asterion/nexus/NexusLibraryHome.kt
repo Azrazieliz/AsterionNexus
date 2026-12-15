@@ -1111,7 +1111,8 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
                 else if(uri.authority==context.packageName+".library"){
-                    NexusContentThumbnail.loadChecked(context,NexusLibraryProvider.selectedOriginal(context,uri))
+                    NexusContentThumbnail.loadChecked(context,NexusLibraryProvider.selectedOriginal(context,uri),
+                        retainedPin=NexusLibraryProvider.retainedPin(context,uri))
                 }else{
                     val actual=NexusDeviceRevision.read(context,uri)
                     if(actual==null||actual.identity()!=entry.identity())null
@@ -1147,6 +1148,17 @@ internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continua
 }
 
 private fun homePlaybackBinding(context: Context, entry: NexusRegistry.Continuation):NexusPlaybackHistory.Binding {
+    val uri=entry.uri()
+    if(uri.authority==context.packageName+".library"&&uri.getQueryParameter("location")!=null){
+        val item=NexusLibraryProvider.selectedOriginal(context,uri)
+        check(item.displayName==entry.name()&&(entry.originalBytes()<0||entry.originalBytes()==item.length)){
+            "The selected Library location changed. Refresh before continuing."
+        }
+        if(item.sourceKind=="cloud-verified"&&!NexusLibraryProvider.retainedPin(context,uri)){
+            val exact=checkNotNull(NexusRegistry(context).exactVerifiedCloudLocation(item)){"The verified original changed."}
+            FgTeraboxClient.forScope(context,exact.account).requireScope(exact.account)
+        }
+    }
     val binding=NexusPlaybackHistory.bind(context,
         NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity()),entry.identity().takeIf{
             entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY||it.startsWith("device-revision:")

@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlin.math.roundToInt
 import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runInterruptible
@@ -234,7 +236,7 @@ private fun requireCurrentCollectionItem(ctx:android.content.Context,item:Collec
         val exact=checkNotNull(registry.exactVerifiedCloudLocation(current)){"Collection proof changed."}
         // A retained offline pin is a local copy of the registered content.
         // A location-qualified cloud URI intentionally requires the remote.
-        if(local&&exact.pinned)return item.uri
+        if(local&&exact.pinned)return NexusLibraryProvider.uriForCollection(ctx,current.sha256,current.locationId,true)
         com.openlocal.office.core.FgTeraboxClient.forScope(ctx,exact.account).requireScope(exact.account)
     }else if(!local){
         val connected=com.openlocal.office.core.FgTeraboxClient.accounts(ctx).map{it.scope}.toSet()
@@ -251,16 +253,16 @@ private fun requireCollectionView(ctx:android.content.Context,core:String,local:
     }
 }
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
-    requireCurrentCollectionItem(ctx,item)
-    val cover=decodeCollectionCover(ctx,item)
-    requireCurrentCollectionItem(ctx,item)
+    val exact=requireCurrentCollectionItem(ctx,item)
+    val cover=decodeCollectionCover(ctx,item,exact)
+    check(requireCurrentCollectionItem(ctx,item)==exact){"Collection source changed."}
     return cover
 }
-private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
+private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMedia,exact:Uri):Bitmap?{
     return runCatching{
     if(item.sha!=null){
-        val original=item.registryEntry?:NexusRegistry(ctx).find(item.sha)?:return null
-        return NexusContentThumbnail.load(ctx,original)
+        val original=item.registryEntry?:NexusLibraryProvider.selectedOriginal(ctx,exact)
+        return NexusContentThumbnail.loadChecked(ctx,original,retainedPin=NexusLibraryProvider.retainedPin(ctx,exact))
     }
     if(item.mime.startsWith("video/")&&item.uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
         val file=if(item.uri.scheme=="file")item.uri.path?.let{java.io.File(it)} else null
@@ -282,6 +284,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var saved by remember{mutableStateOf<List<FusionSmartCollections.Collection>>(emptyList())}
     var selected by remember{mutableStateOf<FusionSmartCollections.Collection?>(null)}
     var create by remember{mutableStateOf(false)}
+    var madeCollection by remember{mutableStateOf(false)}
     var folders by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
     var retryRead by remember{mutableStateOf(false)}
@@ -433,6 +436,9 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         return
     }
     val chosen=selected
+    LaunchedEffect(chosen?.id,busy,madeCollection){
+        if(chosen==null&&madeCollection&&!busy){madeCollection=false;refresh()}
+    }
     var collectionOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
@@ -609,7 +615,9 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     }
     }
 
-    if(create)CreateCollectionDialog(onClose={create=false},onCreated={create=false;refresh()})
+    if(create)CreateCollectionDialog(onClose={create=false},onCreated={created->
+        create=false;madeCollection=true;select(created)
+    })
     if(orderMenu)AlertDialog(onDismissRequest={orderMenu=false},title={Text("Sort collection")},text={
         Column{FusionCollectionOrder.ORDERS.forEach{value->TextButton(enabled=!busy,onClick={orderMenu=false;order=value;entries=emptyList();load(true)}){
             Text(if(value=="Collection order"&&chosen?.rule?.kind in setOf("continue_reading","continue_watching"))"Last opened" else value)
@@ -690,67 +698,125 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,re
     }
 }
 @Composable
-private fun CreateCollectionDialog(onClose:()->Unit,onCreated:()->Unit){
+private fun CreateCollectionDialog(onClose:()->Unit,onCreated:(FusionSmartCollections.Collection)->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var name by remember{mutableStateOf("")}
     var type by remember{mutableStateOf("manual")}
+    var openType by remember{mutableStateOf(false)}
     var query by remember{mutableStateOf("")}
     var choice by remember{mutableStateOf<FusionSmartCollections.Option?>(null)}
-    var opts by remember{mutableStateOf<List<FusionSmartCollections.Option>>(emptyList())}
-    var rating by remember{mutableStateOf(80f)}
+    var anchor by remember(type,query){mutableStateOf<FusionSmartCollections.Option?>(null)}
+    var backwards by remember(type,query){mutableStateOf(false)}
+    var page by remember(type,query,anchor,backwards){mutableStateOf<FusionSmartCollections.OptionPage?>(null)}
+    var rating by remember{mutableFloatStateOf(80f)}
+    var requireRating by remember(type){mutableStateOf(false)}
     var media by remember{mutableStateOf("books")}
     var busy by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
     val canonical=type in setOf("character","series","tag","artist")
-    val types=listOf("manual","character","series","tag","artist","manual_rating","local_rating","media_type","offline_pin","continue_reading","continue_watching","related_output")
-    LaunchedEffect(type,query){
-        opts=emptyList()
+    val types=remember{linkedMapOf(
+        "manual" to "I’ll choose the items","character" to "Character","series" to "Series",
+        "tag" to "Artwork tag","artist" to "Artist","manual_rating" to "My artwork ratings",
+        "local_rating" to "My file ratings","media_type" to "Type of file","offline_pin" to "Offline pins",
+        "continue_reading" to "Continue reading","continue_watching" to "Continue watching","related_output" to "Related editions"
+    )}
+    val list=rememberLazyListState()
+    LaunchedEffect(type,query,anchor,backwards){
         if(canonical){
-            kotlinx.coroutines.delay(200)
-            try{opts=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).options(type,query)}}
-            catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){status="Canonical choices unavailable"}
+            val kind=type;val term=query;val boundary=anchor;val previous=backwards
+            try{
+                if(boundary==null)kotlinx.coroutines.delay(200)
+                page=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).optionPage(kind,term,boundary,previous)}
+                if(boundary!=null)list.scrollToItem(0)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){status=if(e is IllegalStateException||e is IllegalArgumentException)
+                e.message?:"Choices unavailable" else "Couldn’t load choices. Try another search."}
         }
     }
     AlertDialog(onDismissRequest={if(!busy)onClose()},title={Text("New collection")},text={
-        LazyColumn(Modifier.heightIn(max=480.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-            item{OutlinedTextField(name,{name=it},label={Text("Name")},singleLine=true)}
-            items(types){t->Row(verticalAlignment=Alignment.CenterVertically){
-                RadioButton(selected=type==t,onClick={type=t;query="";choice=null},enabled=!busy)
-                Text(t.replace('_',' '))
-            }}
-            if(canonical){
-                item{OutlinedTextField(query,{query=it;choice=null},label={Text("Search canonical identity")},singleLine=true)}
-                choice?.let{item{Text("Selected: "+it.title+" · "+it.id)}}
-                items(opts,key={it.id}){opt->
-                    TextButton(onClick={choice=opt}){Text(opt.title+" · "+opt.id)}
+        LazyColumn(Modifier.heightIn(max=480.dp),state=list,verticalArrangement=Arrangement.spacedBy(6.dp)){
+            item{OutlinedTextField(name,{name=it;status=""},enabled=!busy,label={Text("Name")},singleLine=true)}
+            item{
+                Box{
+                    OutlinedButton(enabled=!busy,onClick={openType=true}){Text(types.getValue(type)+"  ▾")}
+                    DropdownMenu(expanded=openType,onDismissRequest={openType=false}){
+                        types.forEach{(id,title)->
+                            DropdownMenuItem(text={Text(title)},onClick={
+                                openType=false;type=id;query="";choice=null;status=""
+                            })
+                        }
+                    }
                 }
             }
-            if(type=="manual_rating"||type=="local_rating")item{
-                Text("Minimum manual rating: "+rating.toInt());Slider(rating,{rating=it},valueRange=0f..100f)
-            }
-            if(type=="media_type")items(listOf("image","video","audio","books","assets")){m->Row(verticalAlignment=Alignment.CenterVertically){
-                RadioButton(selected=media==m,onClick={media=m});Text(m)
-            }}
             if(status.isNotEmpty())item{Text(status,color=MaterialTheme.colorScheme.error)}
+            if(type=="manual")item{Text("Open an original and choose Add to collection.",style=MaterialTheme.typography.bodySmall)}
+            if(canonical)item{
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=requireRating,onCheckedChange={requireRating=it},enabled=!busy)
+                    Text("Also filter by my rating")
+                }
+            }
+            if(type=="manual_rating"||type=="local_rating"||canonical&&requireRating)item{
+                Text("My rating: "+rating.roundToInt()+" or higher")
+                Slider(rating,{rating=it},valueRange=0f..100f,steps=99,enabled=!busy)
+                Text("Unrated items stay out, even at 0.",style=MaterialTheme.typography.bodySmall)
+            }
+            if(type=="media_type")items(listOf("image","video","audio","books","assets")){m->
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(enabled=!busy){media=m},verticalAlignment=Alignment.CenterVertically){
+                    RadioButton(selected=media==m,onClick=null,enabled=!busy)
+                    Text(m.replaceFirstChar{it.uppercaseChar()})
+                }
+            }
+            if(canonical){
+                item{OutlinedTextField(query,{query=it;choice=null;status=""},enabled=!busy,label={Text("Name, alias or ID")},singleLine=true)}
+                choice?.let{picked->item{Text("Selected: "+picked.title+" · "+picked.id)}}
+                val options=page
+                if(options==null&&status.isEmpty())item{LinearProgressIndicator(Modifier.fillMaxWidth())}
+                if(options!=null){
+                    val navigation:@Composable ()->Unit={
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                            TextButton(enabled=options.previous&&!busy&&options.rows.isNotEmpty(),
+                                onClick={status="";anchor=options.rows.first();backwards=true}){Text("Previous")}
+                            TextButton(enabled=options.next&&!busy&&options.rows.isNotEmpty(),
+                                onClick={status="";anchor=options.rows.last();backwards=false}){Text("Next")}
+                        }
+                    }
+                    if(options.rows.isEmpty())item{Text("No matches. Try another name or ID.")}
+                    if(options.previous||options.next)item{navigation()}
+                    items(options.rows,key={"choice:"+it.id}){opt->
+                        TextButton(enabled=!busy,onClick={choice=opt;status=""},modifier=Modifier.fillMaxWidth()){
+                            Column(Modifier.fillMaxWidth()){
+                                Text(opt.title)
+                                Text(opt.id,style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if(options.previous||options.next)item{navigation()}
+                }
+            }
         }
     },confirmButton={TextButton(enabled=name.isNotBlank()&&!busy&&(!canonical||choice!=null),onClick={
+        val selected=choice
+        val title=name.trim()
         val rule=when{
             type=="manual"->null
-            canonical->FusionSmartCollections.Rule(type,choice!!.id)
-            type=="manual_rating"||type=="local_rating"->FusionSmartCollections.Rule(type,"",rating.toInt())
+            canonical->FusionSmartCollections.Rule(type,checkNotNull(selected).id,if(requireRating)rating.roundToInt() else -1)
+            type=="manual_rating"||type=="local_rating"->FusionSmartCollections.Rule(type,"",rating.roundToInt())
             type=="media_type"->FusionSmartCollections.Rule(type,media)
             else->FusionSmartCollections.Rule(type,"")
         }
-        busy=true;scope.launch{
-            runCatching{withContext(Dispatchers.IO){StandaloneRuntime.nexusSmartCollections(ctx).create(name,rule)}}
-                .onSuccess{onCreated()}.onFailure{
-                    if(it is CancellationException)throw it
-                    status=if(it is SQLiteException)"Collection save interrupted. Refresh to check before trying again."
-                        else it.message?:"Collection not saved"
-                }
-            busy=false
+        busy=true
+        scope.launch{
+            try{
+                val id=withContext(Dispatchers.IO){StandaloneRuntime.nexusSmartCollections(ctx).create(title,rule,selected)}
+                onCreated(FusionSmartCollections.Collection(id,title,if(rule==null)"manual" else "smart",rule,true))
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){
+                status=if(e is SQLiteException)"Save interrupted. Refresh before trying again."
+                    else e.message?:"Collection not saved"
+                list.scrollToItem(0)
+            }finally{busy=false}
         }
     }){Text("Create")}},dismissButton={TextButton(enabled=!busy,onClick=onClose){Text("Cancel")}})
 }

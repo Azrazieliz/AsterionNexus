@@ -11,6 +11,11 @@ class FusionSmartCollectionsTest{
         assertFalse(FusionSmartCollections.explicitRating("{\"precision_overall_set\":true"))
         assertFalse(FusionSmartCollections.explicitRating(null))
     }
+    @Test fun aliasesAreDiscoveryTermsAndDoNotFuseNeighboringStringsOrStructuredFields(){
+        assertEquals("tina",FusionSmartCollections.foldOption("ＴｉｎＡ"))
+        assertEquals("mo\u001fon",FusionSmartCollections.aliasTerms("""["Mo","on",{"title":"not a name"}]"""))
+        assertEquals("",FusionSmartCollections.aliasTerms("[invalid"))
+    }
     @Test fun canonicalRuleRetainsExactIdentity(){
         val rule=FusionSmartCollections.Rule("character","CH00013",75)
         assertEquals(rule,FusionSmartCollections.Rule.parse(rule.json()))

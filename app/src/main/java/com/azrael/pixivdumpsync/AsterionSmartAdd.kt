@@ -158,12 +158,7 @@ object AsterionSmartAdd {
                         }
                     }
                     kind==Kind.X->{
-                        val url=XPhotoQueue(app).use{
-                            it.retainProfile(address,action.live,action.history)
-                        }
-                        if(action.live||action.history)XPhotoScheduler.ensure(app)
-                        if(action.live||action.history)
-                            XPhotoEngine.startSelectedProfile(app,url,action.history)
+                        XProfileAdmission.save(app,address,action.live,action.history)
                         when{
                             action.history->"X photo history enabled for this profile. Check Downloads for progress."
                             action.live->"X profile followed for new photos."

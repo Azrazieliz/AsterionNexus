@@ -172,14 +172,7 @@ internal object NexusProductionComparison {
             require(cases.rows().none{normalized(it.getString("brief"))==normalized(brief)||
                 row.has("source")&&it.optString("source")==row.optString("source")}){"Choose distinct instructions and references"}
             cases.put(row)
-            // Bound the retained report and both per-arm recovery streams.
-            // Admission of actual serialized records is still enforced on write.
-            val arms=2L*cases.length()*NexusPairedDecision.streams(profile)
-            val projected=arms*4096L
-            require(projected<=NexusCampaignMeasures.MAX&&
-                projected+2L*p.utf8(spec.toString()).size<=NexusJournalWire.request){
-                "The planned cases and their matched measurements exceed this phone’s journal window"
-            }
+            NexusComparisonRecord.admit(spec,profile)
         }
     }
     fun preserve(spec:JSONObject){
@@ -190,9 +183,8 @@ internal object NexusProductionComparison {
             if(row.has("source"))seen.add(row.getString("source"))
             row.put("purpose","preserve").put("caseId",NexusPairedDecision.caseId(row))
         }
-        // Keep the first two anchors and a sliding window of recent failures.
-        // Old evidence stays in the revision record, ineligible for novelty.
-        while(a.length()>16)a.remove(2)
+        // The previous signed suite is a regression obligation, not a
+        // sliding sample. Preserve every condition and its exact ordering.
         spec.put("protectedCases",a.length()).put("automatic",false).put("used",JSONArray(seen.toList()))
     }
     fun configure(c:Context,profile:String,old:JSONObject,freeze:Boolean,activate:Boolean=false)=store.updateProbeReview(c,profile,old.getString("baseline")){spec->
@@ -247,8 +239,7 @@ internal object NexusProductionComparison {
     fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal,
                 progress:NexusCampaignMeasures?=null):JSONObject{
         val cases=suite.getJSONArray("cases").rows().associateBy{it.getString("caseId")}
-        val replay=p.copy(report)
-        replay.remove("proof")
+        val replay=NexusComparisonRecord.measurements(report)
         progress?.start(suite,replay.getJSONArray("measurements").length())
         var changed=0
         val selected=NexusJointActivation.development(c,pin.profile,suite,"after")
@@ -337,7 +328,7 @@ internal object NexusProductionComparison {
                 measured.put(JSONObject().put("case",id).put("purpose",case.getString("purpose"))
                     .put("seed",NexusPairedDecision.seed(id,stream)))
             }
-            progress?.start(spec,2*measured.length())
+            progress?.start(spec,Math.multiplyExact(2,measured.length()))
             val indexed=cases.associateBy{it.getString("caseId")}
             require(indexed.size==cases.size)
             for((name,revision) in listOf("before" to current,"after" to pin)){

@@ -57,6 +57,12 @@ public final class FgMediaPlayer implements AutoCloseable {
     private final ExoPlayer player;
     private AutoCloseable audioSubscription;
     private FgPlaybackTracks playbackTracks;
+    private FgAudioPortrait audioPage;
+    public record AudioObservation(String title,String artist,String album,long durationMs,android.graphics.Bitmap artwork){}
+    public void audioAppearance(int canvas,int panel,int text,int muted,int accent,
+                                java.util.function.Consumer<AudioObservation> observer){
+        if(audioPage!=null&&!closed)audioPage.palette(canvas,panel,text,muted,accent,observer);
+    }
     private final ExecutorService io=Executors.newSingleThreadExecutor();
     private volatile boolean closed;
     private volatile boolean fallbackStarted;
@@ -128,7 +134,8 @@ public final class FgMediaPlayer implements AutoCloseable {
         }
         FrameLayout.LayoutParams videoLayout=new FrameLayout.LayoutParams(-1,-1);
         videoLayout.gravity=Gravity.CENTER;
-        root.addView(display,videoLayout);
+        if(video)root.addView(display,videoLayout);
+        else display.setArtworkDisplayMode(PlayerView.ARTWORK_DISPLAY_MODE_OFF);
         frameCurtain=new android.widget.ImageView(activity);
         frameCurtain.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
         frameCurtain.setBackgroundColor(android.graphics.Color.BLACK);
@@ -136,6 +143,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         frameCurtain.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(frameCurtain,new FrameLayout.LayoutParams(-1,-1));
         player=new ExoPlayer.Builder(activity).build();
+        try {
         player.setSeekParameters(SeekParameters.EXACT);
         display.setPlayer(player);
         final Button audioToggle=new Button(activity);
@@ -171,25 +179,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                 if(duplicate!=null)duplicate.setVisibility(View.GONE);
             }
         }
-        TextView title=new TextView(activity);
-        title.setText(filename);
-        title.setTextColor(0xffffffff);
-        title.setBackgroundColor(0xcc152039);
-        title.setPadding(20,16,(int)(170*activity.getResources().getDisplayMetrics().density),16);
-        title.setTextSize(14);
-        if(!video)root.addView(title,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
-        Button back=new Button(activity);
-        back.setText("Back");
-        back.setOnClickListener(v->onExit.run());
-        if(!video){
-            root.addView(back,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT));
-            float audioDp=activity.getResources().getDisplayMetrics().density;
-            FrameLayout.LayoutParams audioParams=new FrameLayout.LayoutParams((int)(76*audioDp),(int)(48*audioDp),Gravity.TOP|Gravity.RIGHT);
-            audioParams.rightMargin=(int)(88*audioDp);
-            root.addView(audioToggle,audioParams);
-            if(onDetails!=null){title.setOnClickListener(v->onDetails.run());title.setContentDescription("File details: "+filename);title.setFocusable(true);}
-        }
-        else {
+        if(video){
             // Aloha-style fullscreen video chrome: one narrow title/action row,
             // central transport, native seek timeline and compact mode bar.
             // No duplicate Media3 transport or oversized PREV/NEXT panels.
@@ -583,19 +573,26 @@ public final class FgMediaPlayer implements AutoCloseable {
         status.setTextSize(13);
         status.setBackgroundColor(0xbb101827);
         status.setPadding(14,12,14,12);
-        root.addView(status,new FrameLayout.LayoutParams(
-            video?-2:-1,-2,video?(Gravity.TOP|Gravity.CENTER_HORIZONTAL):Gravity.BOTTOM));
         if(video){
+            root.addView(status,new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL));
             FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)status.getLayoutParams();
             lp.topMargin=(int)(65*activity.getResources().getDisplayMetrics().density);
             status.setLayoutParams(lp);
+        }else{
+            playbackTracks=new FgPlaybackTracks(activity,player,original);
+            audioPage=new FgAudioPortrait(activity,root,player,display,filename,status,audioToggle,
+                mediaNavigator,()->playbackMode==1?"Repeat":completionNavigator==null?"Stop":playbackModeName(),()->{
+                    playbackMode=completionNavigator==null?(playbackMode==1?0:1):(playbackMode+1)%3;
+                    activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).edit()
+                            .putInt("mode",playbackMode).apply();
+                },playbackTracks::open,onDetails,onExit);
         }
         final int[] bufferingSequence={0};
         status.setOnClickListener(v->{
             if(closed)return;
             status.setClickable(false);
             frameReason="retry";
-            showMessage("Retrying video stream…");
+            showMessage("Retrying media stream…");
             try{
                 long position=requestedPositionMs();
                 boolean shouldPlay=player.getPlayWhenReady();
@@ -605,7 +602,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     player.seekTo(position);player.prepare();player.setPlayWhenReady(shouldPlay);
                 }else play(original,position,shouldPlay);
             }catch(Exception retryError){
-                showMessage("Video stream retry failed. Reopen the file.");
+                showMessage("Media stream retry failed. Reopen the file.");
             }
         });
         status.setClickable(false);
@@ -639,7 +636,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     if(endHandled)return;
                     endHandled=true;
                     if(pendingPosition>=0){
-                        showMessage("Reached end before a new frame was displayed. Tap to retry.");
+                        showMessage("Reached end before the requested position was ready. Tap to retry.");
                         status.setClickable(true);return;
                     }
                     completed=true;
@@ -703,6 +700,11 @@ public final class FgMediaPlayer implements AutoCloseable {
             playTeraboxRanges(Math.max(0L,initialPosition),initiallyPlaying);
             if(video)loadOpeningPoster();
         }else play(original,Math.max(0L,initialPosition),initiallyPlaying);
+        }catch(RuntimeException|Error setup){
+            // The owner cannot close an instance whose constructor threw.
+            try{close();}catch(RuntimeException release){setup.addSuppressed(release);}
+            throw setup;
+        }
     }
 
     /** Include the activity's asynchronous source/history lookup in startup latency. */
@@ -990,7 +992,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             if(pendingPosition>=0&&message.startsWith("Streaming "))return;
             // Download progress must not cover the video seek bar or remain
             // visible throughout normal progressive playback.
-            String shown=video && player.getPlaybackState()==Player.STATE_READY &&
+            String shown=player.getPlaybackState()==Player.STATE_READY &&
                 message.startsWith("Streaming ")?"":message;
             status.setText(posterVisible&&!shown.isEmpty()?"Preview · "+shown:shown);
             status.setVisibility(shown.isEmpty()?View.GONE:View.VISIBLE);
@@ -1071,7 +1073,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                         Log.i("FG_MEDIA","PROGRESSIVE_PLAYBACK_START "+filename);
                     }catch(Exception e){
                         Log.e("FG_MEDIA","PROGRESSIVE_PREPARE_FAILED",e);
-                        showMessage("Video cannot start: "+e.getMessage());
+                        showMessage("Media cannot start: "+e.getMessage());
                     }
                 });
                 long written=0,reported=0;
@@ -1111,7 +1113,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     progress.finished=true;progress.wake();
                 }
                 if(!closed&&version==session)
-                    showMessage("Video stream failed: "+e.getMessage());
+                    showMessage("Media stream failed: "+e.getMessage());
             }finally{
                 // Closing during scratch creation must not leave a full or
                 // partial original in the temporary session directory.
@@ -1126,8 +1128,10 @@ public final class FgMediaPlayer implements AutoCloseable {
         clearOpeningPoster();
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
         if(growing!=null){growing.cancelled=true;growing.wake();}
+        if(audioPage!=null)audioPage.close();
         if(playbackTracks!=null)playbackTracks.close();
-        player.stop();player.release();
+        try{player.stop();}catch(RuntimeException ignored){}
+        try{player.release();}catch(RuntimeException ignored){}
         io.shutdownNow();
         File scratch=transientMediaFile;
         transientMediaFile=null;

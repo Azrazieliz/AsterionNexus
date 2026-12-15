@@ -32,7 +32,7 @@ class XFollowingImportActivity:Activity(){
     private var writing=false
     private var evaluating=false
     private var finished=false
-    private var generation=0L
+    @Volatile private var generation=0L
     private var owner=""
     private var account=""
     private var requested=""
@@ -240,7 +240,7 @@ class XFollowingImportActivity:Activity(){
                 val user=array.getJSONObject(i)
                 XFollowedIdentity(user.getString("id"),canonical(user.getString("handle")))
             }.also{list->require(list.map{it.id}.distinct().size==list.size&&list.all{
-                it.id.matches(Regex("[0-9]+"))&&validHandle(it.handle)
+                XFollowIdentityStore.validId(it.id)&&it.id!=id&&validHandle(it.handle)&&!it.handle.equals(pageOwner,true)
             })}
         }.getOrElse{fail("Following page contains invalid account identities");return}
         account=id
@@ -260,7 +260,11 @@ class XFollowingImportActivity:Activity(){
         writer.execute{
             val result=runCatching{
                 XPhotoQueue(app).use{queue->queue.commitFollowingPage(sessionAccount,sessionOwner,
-                    signature,pageCursor,users,next,terminal,count)}
+                    signature,pageCursor,users,next,terminal,count){
+                        // The verified page may finish during Stop & return,
+                        // never after another document has replaced it.
+                        check(token==generation){"Following page changed"}
+                    }}
             }
             runOnUiThread{
                 writing=false
@@ -300,6 +304,7 @@ class XFollowingImportActivity:Activity(){
         super.onPause()
     }
     override fun onDestroy(){
+        generation++
         stopped=true;handler.removeCallbacksAndMessages(null)
         script?.remove();script=null
         if(::browser.isInitialized){browser.stopLoading();browser.destroy()}

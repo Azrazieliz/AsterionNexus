@@ -19,12 +19,12 @@ internal data class XFollowedIdentity(val id:String,val handle:String)
 internal data class XRetainedFollowingAccount(val id:String,val handle:String,val observed:Int,val total:Int?,
     val complete:Boolean,val inProgress:Boolean)
 internal data class XRetainedFollowingMember(val account:String,val userId:String,val observedHandle:String,
-    val localSource:XSourceRecord?)
+    val localSource:XSourceRecord?,val observation:String)
 internal data class XRetainedFollowingSnapshot(val account:XRetainedFollowingAccount,val members:List<XRetainedFollowingMember>)
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue internal constructor(private val context:Context,private val captureOwner:()->String?):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,11) {
+class XPhotoQueue internal constructor(private val context:Context,private val captureOwner:()->String?):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,12) {
     constructor(context:Context):this(context,XCaptureSelection::currentOwner)
     private fun createCaptureGrants(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS x_capture_grants(
@@ -38,7 +38,7 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
             account TEXT PRIMARY KEY, owner TEXT NOT NULL, first_digest TEXT NOT NULL,
             next_cursor TEXT NOT NULL, declared_total INTEGER, observed INTEGER NOT NULL,
-            newly_added INTEGER NOT NULL)""")
+            newly_added INTEGER NOT NULL,revision TEXT NOT NULL)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_seen(
             account TEXT NOT NULL, user_id TEXT NOT NULL, handle TEXT NOT NULL,
             PRIMARY KEY(account,user_id)) WITHOUT ROWID""")
@@ -79,10 +79,12 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
         if(oldVersion<8)createFollowingJournal(db)
         if(oldVersion<9)createFollowingReceipts(db)
-        if(oldVersion<10){
-            XFollowIdentityStore.schema(db)
-            XFollowIdentityStore.recoverLegacy(db)
+        if(oldVersion in 8..11){
+            db.execSQL("ALTER TABLE following_import ADD COLUMN revision TEXT NOT NULL DEFAULT ''")
+            db.execSQL("UPDATE following_import SET revision=lower(hex(randomblob(16)))")
         }
+        if(oldVersion<12)XFollowIdentityStore.schema(db)
+        if(oldVersion<10)XFollowIdentityStore.recoverLegacy(db)
         if(oldVersion<11)createCaptureGrants(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
@@ -130,32 +132,29 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
     /** A profile selection may enable one mode, not every mode that was
      * set before its master switch was turned off. Keep prior history and
      * never remap an old URL under a changed publisher handle. */
-    internal fun retainProfile(address:String,live:Boolean,history:Boolean):String{
-        val profile=requireNotNull(XProfileUrlPolicy.parse(address))
+    internal fun retainVerifiedProfile(profile:XProfileUrlPolicy.Profile,observed:XFollowedIdentity,
+                                       live:Boolean,history:Boolean):String{
         val db=writableDatabase
         db.beginTransactionNonExclusive()
+        val url:String
         try{
-            addPausedSource(profile.canonical)
-            val url=db.rawQuery("SELECT url,state FROM sources WHERE lower(handle)=? LIMIT 2",
-                arrayOf(profile.handle)).use{c->
-                check(c.moveToFirst())
-                val retained=c.getString(0)
-                val disabled=c.getString(1)=="disabled"
-                check(!c.moveToNext()&&XProfileUrlPolicy.parse(retained)==profile)
-                if(live||history){
-                    check(db.update("sources",ContentValues().apply{
-                        if(live||disabled)put("live_enabled",if(live)1 else 0)
-                        if(history||disabled)put("backfill_enabled",if(history)1 else 0)
-                        if(history)put("history_complete",0)
-                        put("state","queued");putNull("last_error")
-                        put("updated",System.currentTimeMillis())
-                    },"url=? AND lower(handle)=?",arrayOf(retained,profile.handle))==1)
+            url=XFollowIdentityStore.retainPublic(db,profile,observed)
+            if(live||history){
+                val disabled=db.rawQuery("SELECT state FROM sources WHERE url=?",arrayOf(url)).use{c->
+                    check(c.moveToFirst());c.getString(0)=="disabled"
                 }
-                retained
+                check(db.update("sources",ContentValues().apply{
+                    if(live||disabled)put("live_enabled",if(live)1 else 0)
+                    if(history||disabled)put("backfill_enabled",if(history)1 else 0)
+                    if(history)put("history_complete",0)
+                    put("state","queued");putNull("last_error")
+                    put("updated",System.currentTimeMillis())
+                },"url=? AND lower(handle)=?",arrayOf(url,profile.handle))==1)
             }
             db.setTransactionSuccessful()
-            return url
         }finally{db.endTransaction()}
+        if(live)context.getSharedPreferences("asterion_x_live",0).edit().putBoolean(url,true).apply()
+        return url
     }
 
     /** Commit one authorized Following page atomically. Preserve the settings
@@ -198,17 +197,21 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
      * cursor and next cursor commit together. No full seen-list serialization
      * per page and no unbounded in-memory accumulated handle set. */
     internal fun commitFollowingPage(account:String,owner:String,firstDigest:String,cursor:String,
-        users:List<XFollowedIdentity>,next:String,terminal:Boolean,total:Int?):XFollowingPageReceipt{
-        require(account.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(owner,true))
+        users:List<XFollowedIdentity>,next:String,terminal:Boolean,total:Int?,
+        current:()->Unit={}):XFollowingPageReceipt{
+        current()
+        require(XFollowIdentityStore.validId(account)&&XFollowingImportPolicy.isFollowedAccount(owner,true))
         require(firstDigest.matches(Regex("[0-9a-f]{64}"))&&cursor.length<=8192&&next.length<=8192)
         require(users.size<=2048&&users.map{it.id}.distinct().size==users.size&&
             users.map{it.handle.lowercase(java.util.Locale.ROOT)}.distinct().size==users.size&&users.all{
-            it.id.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(it.handle,true)
+            XFollowIdentityStore.validId(it.id)&&it.id!=account&&!it.handle.equals(owner,true)&&
+                XFollowingImportPolicy.isFollowedAccount(it.handle,true)
         })
         require(total==null||total>=0)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
+            current()
             val old=followingState(db,account)
             if(cursor.isEmpty()&&old!=null&&old.owner.equals(owner,true)&&old.first==firstDigest&&
                 old.next.isNotEmpty()){
@@ -220,6 +223,7 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                     db.execSQL("UPDATE following_import SET declared_total=? WHERE account=?",arrayOf(total,account))
                 }
                 val receipt=XFollowingPageReceipt(old.observed,old.added,old.next,old.total?:total,false,false)
+                current()
                 db.setTransactionSuccessful()
                 return receipt
             }
@@ -244,6 +248,7 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
             var observed=prior?.observed?:0
             var added=prior?.added?:0
             for(user in users){
+                current()
                 // WITHOUT ROWID tables do not report the inserted identity
                 // through SQLite's last_insert_rowid(). Test membership under
                 // the same writer transaction and count only actual new IDs.
@@ -281,11 +286,13 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                     put("next_cursor",if(terminal)"" else next)
                     if(known==null)putNull("declared_total")else put("declared_total",known)
                     put("observed",observed);put("newly_added",added)
+                    put("revision",java.util.UUID.randomUUID().toString())
                 }
                 check(db.insertWithOnConflict("following_import",null,state,SQLiteDatabase.CONFLICT_REPLACE)>=0){
                     "Unable to retain Following continuation"
                 }
             }
+            current()
             db.setTransactionSuccessful()
             return XFollowingPageReceipt(observed,added,if(terminal)"" else next,known,terminal,complete)
         }finally{db.endTransaction()}
@@ -293,16 +300,16 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
     /** Account Following is an authenticated observation, not the global
      * device's public X photo watch list. Never claim these receipts identify
      * the currently signed-in WebView session or authorize a transfer. */
-    private data class RetainedSelection(val account:XRetainedFollowingAccount,val receipt:String?)
+    private data class RetainedSelection(val account:XRetainedFollowingAccount,val receipt:String?,val revision:String)
     private fun retainedSelection(db:SQLiteDatabase,account:String):RetainedSelection?{
-        val active=db.rawQuery("SELECT owner,observed,declared_total FROM following_import WHERE account=?",arrayOf(account)).use{r->
+        val active=db.rawQuery("SELECT owner,observed,declared_total,revision FROM following_import WHERE account=?",arrayOf(account)).use{r->
             if(r.moveToFirst())RetainedSelection(XRetainedFollowingAccount(account,r.getString(0),r.getInt(1),
-                if(r.isNull(2))null else r.getInt(2),false,true),null)else null
+                if(r.isNull(2))null else r.getInt(2),false,true),null,"active:"+r.getString(3))else null
         }
         if(active!=null)return active
-        return db.rawQuery("SELECT receipt_id,owner,observed,declared_total,confirmed FROM following_receipts WHERE account=? ORDER BY created_at DESC,receipt_id DESC LIMIT 1",
+        return db.rawQuery("SELECT receipt_id,owner,observed,declared_total,confirmed FROM following_receipts WHERE account=? ORDER BY rowid DESC LIMIT 1",
             arrayOf(account)).use{r->if(r.moveToFirst())RetainedSelection(XRetainedFollowingAccount(account,r.getString(1),r.getInt(2),
-                if(r.isNull(3))null else r.getInt(3),r.getInt(4)==1,false),r.getString(0))else null}
+                if(r.isNull(3))null else r.getInt(3),r.getInt(4)==1,false),r.getString(0),"saved:"+r.getString(0))else null}
     }
     internal fun retainedFollowingAccounts():List<XRetainedFollowingAccount>{
         val db=readableDatabase;db.beginTransactionNonExclusive()
@@ -332,7 +339,7 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
                 buildList{while(r.moveToNext()){
                     val local=if(r.isNull(2))null else XSourceRecord(r.getString(2),r.getString(3).orEmpty(),r.getString(4),
                         r.getString(5)!="disabled",r.getString(5),r.getString(6),r.getLong(7),r.getInt(8)==1,r.getInt(9)==1,r.getInt(10)==1,r.getString(0))
-                    add(XRetainedFollowingMember(account,r.getString(0),r.getString(1),local))
+                    add(XRetainedFollowingMember(account,r.getString(0),r.getString(1),local,selected.revision))
                 }}
             }
             check(members.size==selected.account.observed){"Retained Following receipt extent differs from member rows"}
@@ -341,19 +348,28 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
     }
     /** Explicitly prepare a local, paused PUBLIC watch from a retained
      * numeric identity; never reuse an account's following as authorization. */
-    internal fun preparePublicWatch(account:String,userId:String):String{
+    internal fun preparePublicWatch(member:XRetainedFollowingMember):String{
+        val account=member.account
+        val userId=member.userId
         val db=writableDatabase;db.beginTransactionNonExclusive()
         try{
             val selected=retainedSelection(db,account)?:error("Following account observation unavailable")
+            check(selected.revision==member.observation){"Following list changed. Review this account again."}
             val table=if(selected.receipt==null)"following_seen" else "following_receipt_members"
             val key=if(selected.receipt==null)"account" else "receipt_id"
             val handle=db.rawQuery("SELECT handle FROM $table WHERE $key=? AND user_id=?",arrayOf(selected.receipt?:account,userId)).use{r->
                 check(r.moveToFirst()){"This identity is not in the selected retained account observation"};r.getString(0)
             }
-            XFollowIdentityStore.importObserved(db,XFollowedIdentity(userId,handle),restoreRemoved=true)
-            val source=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(userId)).use{r->
-                check(r.moveToFirst());r.getString(0)
+            check(handle==member.observedHandle){"Following identity changed"}
+            fun linked()=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(userId)).use{r->
+                if(r.moveToFirst())r.getString(0)else null
             }
+            val existing=linked()
+            check(existing==member.localSource?.url){"Public tracking changed. Check this account again."}
+            // Opening an existing watch may not relabel it from an older
+            // account's historical Following observation.
+            if(existing==null)XFollowIdentityStore.importObserved(db,XFollowedIdentity(userId,handle),restoreRemoved=true)
+            val source=existing?:checkNotNull(linked())
             db.setTransactionSuccessful();return source
         }finally{db.endTransaction()}
     }

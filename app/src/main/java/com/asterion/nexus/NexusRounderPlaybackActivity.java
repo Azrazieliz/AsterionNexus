@@ -205,12 +205,31 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     openedBinding=opened.binding();
                     long offset=start>=0?start:opened.position();
                     resumeAfterPause=!resumed&&initiallyPlaying;
+                    try{
                     player=new FgMediaPlayer(this,opened.playbackUri(),item.name(),!item.mime().startsWith("audio/"),
                         this::finish,hasQueueNavigation()?this::navigate:null,
                         ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
                         hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying);
                     player.includeSourceLookup(startedAt);
+                    if(item.mime().startsWith("audio/")){
+                        final var binding=opened.binding();
+                        player.audioAppearance(NexusViewRoles.CANVAS,NexusViewRoles.PANEL,NexusViewRoles.TEXT,
+                            NexusViewRoles.MUTED,NexusViewRoles.ACCENT,metadata->{
+                                if(request==openingGeneration&&binding!=null&&!isDestroyed()&&!isFinishing())
+                                    NexusObservedAudio.observe(opened.playbackUri(),binding.kind(),binding.identity(),metadata);
+                            });
+                    }
                     setContentView(player.getView());
+                    }catch(RuntimeException unavailable){
+                        if(player!=null){player.close();player=null;}
+                        loading.setText("Player unavailable");
+                        new AlertDialog.Builder(this).setTitle("Could not prepare playback")
+                            .setMessage("The original is unchanged. Retry here or return to the source.")
+                            .setNegativeButton("Close",(d,w)->finish())
+                            .setPositiveButton("Retry",(d,w)->open(start,initiallyPlaying,restoredRevision))
+                            .setOnCancelListener(d->finish()).show();
+                        return;
+                    }
                     if(resumed&&pendingAdvance)navigate(pendingDirection,pendingShuffle,true);
                 });
             }catch(Exception failure){

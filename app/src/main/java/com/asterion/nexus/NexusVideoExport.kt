@@ -120,6 +120,15 @@ object NexusVideoExport {
         catch(e:Exception){atomic.failWrite(stream);throw e}
     }
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
+    /** Actual physical ownership differs by phase. Selected-track copies
+     * coexist with the encoder output, not with publication of a second copy. */
+    internal fun phaseBytes(newOutput:Long,selectedTracks:Long,metadata:Long=0L):Long{
+        require(newOutput>=0&&selectedTracks>=0&&metadata>=0)
+        return Math.addExact(Math.addExact(newOutput,selectedTracks),metadata)
+    }
+    private fun room(dir:File,bytes:Long){
+        require(NexusPhoneBudget.spendable(dir)>=bytes){"Not enough private storage above the reserve for the current video phase"}
+    }
     @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
         locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
@@ -187,7 +196,8 @@ object NexusVideoExport {
             if(error!=null)row.put("error",error.take(500))
             save(receipt,row)
         }
-        val estimate=Math.multiplyExact(duration,profile.bitrate.toLong()+512000)/8000
+        val estimate=maxOf(1L,Math.multiplyExact(duration,profile.bitrate.toLong()+512000)/8000)
+        val indexHeadroom=1L shl 20
         val output=File(dir,identity.substringAfter(':')+".partial.mp4")
         val mime=if(profile.hevc)MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         fun publish():NexusRegistry.Item{
@@ -205,7 +215,13 @@ object NexusVideoExport {
             NexusVideoInputs.recheck(context,locations)
             stopped(cancel)
             registry.job(identity,"VERIFIED",exact.bytes(),null)
-            val item=output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,exact.bytes(),exact.sha256())}
+            val existing=registry.findSourceIdentity("nexus-video-edit","device",identity)
+                ?.takeIf{it.sha256==exact.sha256()&&it.length==exact.bytes()&&registry.verifyOriginal(it)}
+            val item=existing?:run{
+                room(dir,phaseBytes(exact.bytes(),0L,indexHeadroom))
+                output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4",
+                    "video/mp4","nexus-video-edit","device",identity,exact.bytes(),exact.sha256())}
+            }
             check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&registry.verifyOriginal(item)){"Registered video differs from the verified output"}
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
             journal("INDEXED")
@@ -232,7 +248,7 @@ object NexusVideoExport {
             check(output.renameTo(historical)){"Historical output could not be preserved"}
         }
         if(output.exists())check(output.delete()){"Old incomplete export cannot be cleared"}
-        check(dir.usableSpace>Math.addExact(Math.multiplyExact(estimate,3),64L*1024*1024)){"Insufficient export storage"}
+        room(dir,phaseBytes(estimate,0L,indexHeadroom))
         val stageDir=File(dir,identity.substringAfter(':')+".staging")
         val worker=HandlerThread("Nexus video codec").apply{start()}
         val handler=Handler(worker.looper)
@@ -251,8 +267,7 @@ object NexusVideoExport {
             val stageKeys=clips.indices.filter{selected[it]>=0&&sources[it].audioTracks.size>1}
                 .distinctBy{sources[it].item.sha256 to selected[it]}
             val stagingBytes=stageKeys.fold(0L){total,i->Math.addExact(total,sources[i].item.length)}
-            check(stagingBytes<=8L*1024*1024*1024){"Selected-track staging exceeds 8 GiB; choose a smaller project"}
-            check(dir.usableSpace>Math.addExact(Math.multiplyExact(estimate,3),Math.addExact(stagingBytes,64L*1024*1024))){"Insufficient space for selected track staging"}
+            room(dir,phaseBytes(estimate,stagingBytes,indexHeadroom))
             val staged=mutableMapOf<Pair<String,Int>,File>()
             if(stageKeys.isNotEmpty()){
                 check(stageDir.mkdirs())
@@ -260,7 +275,28 @@ object NexusVideoExport {
                     stopped(cancel)
                     val source=sources[i];val key=source.item.sha256 to selected[i]
                     val target=File(stageDir,source.item.sha256+"-"+selected[i]+".mp4")
-                    NexusTrackMapping.stage(source.file,target,source.videoTrack,selected[i],cancel)
+                    val writeRoom=object{
+                        var window=0L
+                        var priorIndex=0L
+                        var until=0L
+                        fun allocate(packet:Long,index:Long){
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            val step=phaseBytes(packet,index-priorIndex)
+                            if(window<step||now>=until||packet==0L){
+                                val available=NexusPhoneBudget.spendable(dir)
+                                val reserved=phaseBytes(estimate,index,indexHeadroom)
+                                require(available>=phaseBytes(reserved,packet)){"Selected-track staging reached the phone reserve"}
+                                window=minOf(4L shl 20,available-reserved)
+                                // A single supported packet may be larger than
+                                // the polling window. Its full bytes were priced.
+                                if(window<packet)window=packet
+                                window-=packet
+                                until=now+1000L
+                            }else window-=step
+                            priorIndex=index
+                        }
+                    }
+                    NexusTrackMapping.stage(source.file,target,source.videoTrack,selected[i],cancel,writeRoom::allocate)
                     staged[key]=target
                 }
             }
@@ -296,6 +332,9 @@ object NexusVideoExport {
             val progress=ProgressHolder()
             while(!done.await(500,TimeUnit.MILLISECONDS)){
                 stopped(cancel)
+                // The codec remains the actual writer. Check live free
+                // space periodically instead of treating bitrate as a limit.
+                room(dir,maxOf(indexHeadroom,(profile.bitrate.toLong()+512000L)/4L))
                 handler.post{
                     runCatching{if(transformer.get()?.getProgress(progress)==Transformer.PROGRESS_STATE_AVAILABLE)onProgress(progress.progress)}
                 }
@@ -306,6 +345,14 @@ object NexusVideoExport {
             journal("BYTES_COMPLETE")
             preserveComplete=true;durableState="BYTES_COMPLETE"
             registry.job(identity,"BYTES_COMPLETE",checkNotNull(proof).bytes(),null)
+            // No selected-track copy is needed for publication. Do not
+            // remove it until Media3 has fully surrendered the codec thread.
+            if(stageDir.exists()){
+                handler.post{worker.quitSafely()}
+                worker.join(10000L)
+                if(worker.isAlive)throw IOException("Encoded bytes retained. Retry publication after the codec releases its tracks.")
+                check(stageDir.deleteRecursively()){"Encoded bytes retained. The private track staging could not be retired."}
+            }
             return publish()
         }catch(e:Exception){
             try{

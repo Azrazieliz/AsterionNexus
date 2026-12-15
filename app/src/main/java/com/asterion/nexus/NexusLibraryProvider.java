@@ -43,6 +43,13 @@ public final class NexusLibraryProvider extends ContentProvider {
             catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
         }else item=registry.find(sha);
         if(item==null)throw new IllegalArgumentException("Unknown verified original");
+        if(uri.getQueryParameter("localPin")!=null){
+            if(location==null||uri.getQueryParameters("localPin").size()!=1||!"1".equals(uri.getQueryParameter("localPin")))
+                throw new IllegalArgumentException("Invalid retained pin");
+            NexusRegistry.RemoteLocation exact=registry.exactVerifiedCloudLocation(item);
+            if(exact==null||!exact.pinned||!registry.localPresent(item))
+                throw new IllegalArgumentException("The retained pin is no longer available");
+        }
         return item;
     }
     @Override public String getType(Uri uri){return find(uri).mime;}
@@ -83,6 +90,18 @@ public final class NexusLibraryProvider extends ContentProvider {
                     return opened;
                 }catch(Exception closed){opened.close();throw closed;}
             }
+            // This explicit local-only selection never falls through to another
+            // account, a hash-equivalent cloud object or a network request.
+            if("1".equals(uri.getQueryParameter("localPin"))){
+                ParcelFileDescriptor opened=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+                try{
+                    NexusRegistry.Item confirmed=selectedOriginal(getContext(),uri);
+                    if(confirmed.locationId!=item.locationId||!confirmed.sha256.equals(item.sha256)||
+                        !confirmed.accountKey.equals(item.accountKey)||confirmed.length!=item.length)
+                        throw new IOException("Retained pin changed");
+                    return opened;
+                }catch(Exception changed){opened.close();throw changed;}
+            }
             if(uri.getQueryParameter("location")!=null&&"cloud-verified".equals(item.sourceKind)){
                 long identity=android.os.Binder.clearCallingIdentity();
                 try{return NexusCloudRetention.openExactRemote(getContext(),item);}
@@ -112,8 +131,17 @@ public final class NexusLibraryProvider extends ContentProvider {
     }
     public static Uri uriForItem(android.content.Context context,NexusRegistry.Item item){
         if(item==null||item.locationId<=0)throw new IllegalArgumentException("Selected location required");
-        return uriFor(context,item.sha256).buildUpon()
-            .appendQueryParameter("location",Long.toString(item.locationId)).build();
+        return uriForCollection(context,item.sha256,item.locationId,false);
+    }
+    static boolean retainedPin(android.content.Context context,Uri uri){
+        return uri!=null&&"content".equals(uri.getScheme())&&(context.getPackageName()+".library").equals(uri.getAuthority())&&
+            "1".equals(uri.getQueryParameter("localPin"));
+    }
+    static Uri uriForCollection(android.content.Context context,String sha,long location,boolean retainedPin){
+        if(location<=0)throw new IllegalArgumentException("Selected location required");
+        Uri.Builder uri=uriFor(context,sha).buildUpon().appendQueryParameter("location",Long.toString(location));
+        if(retainedPin)uri.appendQueryParameter("localPin","1");
+        return uri.build();
     }
     public static Uri uriFor(android.content.Context context,String contentSha256){
         if(contentSha256==null||!contentSha256.matches("[0-9a-f]{64}"))

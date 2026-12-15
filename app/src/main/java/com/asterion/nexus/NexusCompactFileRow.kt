@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -27,8 +30,10 @@ import java.util.Locale
 internal fun NexusCompactFileRow(
     name:String,mime:String,length:Long,modified:Long,folder:Boolean=false,
     account:String?=null,selected:Boolean=false,onOpen:()->Unit,
-    onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null
+    onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null,audioKey:String?=null
 ){
+    val audio=if(!folder&&mime.startsWith("audio/"))NexusObservedAudio.current(audioKey) else null
+    val artwork=audio?.artwork()?.takeUnless{it.isRecycled}
     val extension=name.substringAfterLast('.',"").take(12).uppercase(Locale.ROOT)
     val kind=remember(folder,name,mime){
         when{
@@ -65,14 +70,26 @@ internal fun NexusCompactFileRow(
         verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.size(44.dp).background(NexusVisual.panel,RoundedCornerShape(8.dp)),
             contentAlignment=Alignment.Center){
-            if(folder)NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(25.dp))
+            if(artwork!=null)Image(artwork.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else if(folder)NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(25.dp))
             else Text(extension.ifBlank{kind.uppercase(Locale.ROOT)}.take(6),fontSize=10.sp,
                 color=NexusVisual.silver,maxLines=1)
         }
         Column(Modifier.weight(1f).padding(start=11.dp,end=5.dp)){
-            Text(name,color=NexusVisual.text,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            val title=audio?.title()?.takeIf{it.isNotBlank()&&it!=name}
+            Text(title?:name,color=NexusVisual.text,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if(audio!=null){
+                val credits=listOf(audio.artist(),audio.album()).filter{it.isNotBlank()}.joinToString(" · ")
+                if(credits.isNotBlank())Text(credits,color=NexusVisual.silver,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(title!=null)Text(name,color=NexusVisual.muted,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
             val facts=buildList{
-                if(!folder){add(kind);add(size);if(date.isNotBlank())add(date)}
+                if(!folder){
+                    audio?.let{NexusVideoHandoff.time(it.durationMs())}?.let{add(it)}
+                    add(if(kind=="Audio"&&extension.isNotBlank())"Audio · "+extension else kind)
+                    add(size)
+                    if(date.isNotBlank())add(date)
+                }
                 account?.takeIf{it.isNotBlank()}?.let{add(it)}
             }
             if(facts.isNotEmpty())Text(facts.joinToString(" · "),color=NexusVisual.muted,fontSize=11.sp,

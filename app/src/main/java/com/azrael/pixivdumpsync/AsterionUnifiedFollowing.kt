@@ -127,10 +127,7 @@ object AsterionUnifiedFollowing {
                 v.matches(Regex("[A-Za-z0-9_]{1,15}"))->"https://x.com/"+v
                 else->v
             }
-            if(XPhotoQueue(a).use{it.addSource(url)}){
-                CreatorNames.remember(a,"@"+url.substringAfterLast("/"),"X",true)
-                XPhotoScheduler.ensure(a);XPhotoEngine.start(a);refresh()
-            }else notice(a,"Invalid or already followed X account")
+            XProfileAdmission.followAndBackfill(a,url,{notice(a,it)},refresh)
         }
         put(a,p,follow,10)
         val recentBySource=photos.groupBy{it.source}

@@ -19,6 +19,8 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("PRAGMA foreign_keys = ON")
         // JSON1 isn't guaranteed on every supported phone. Apply the same
         // explicit-rating test as the owner editor, before SQL LIMIT/COUNT.
+        db.setCustomScalarFunction("nexus_collection_fold"){value->FusionSmartCollections.foldOption(value)}
+        db.setCustomScalarFunction("nexus_collection_aliases"){json->FusionSmartCollections.aliasTerms(json)}
         db.setCustomScalarFunction("nexus_explicit_rating"){metadata->
             if(FusionSmartCollections.explicitRating(metadata))"1" else "0"
         }

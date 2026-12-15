@@ -64,7 +64,7 @@ internal object NexusImageIntervention {
 
     fun diagnose(c:Context,previous:NexusPrivateReviewSource.Binding,trial:NexusPrivateReviewSource.Binding,
                  cases:List<JSONObject>,signal:CancellationSignal):JSONObject{
-        require(cases.size in 2..6&&cases.all{it.getString("purpose")=="diagnostic"})
+        require(cases.size>=2&&cases.all{it.getString("purpose")=="diagnostic"})
         val roles=listOf("native-conditioning",if(trial.profile=="E02")"realistic-image-flow" else "image-flow","codec")
         val results=JSONArray()
         val objectives=NexusImageComparison.dimensions

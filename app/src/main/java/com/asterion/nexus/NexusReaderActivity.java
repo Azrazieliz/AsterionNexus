@@ -825,6 +825,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 NexusRarBook opened;
                 if(com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())){
                     opened=NexusRarBook.scopedCloud(this,source);
+                }else if(NexusLibraryProvider.retainedPin(this,source)){
+                    opened=NexusRarBook.scopedDocument(this,source);
                 }else if(NexusArchiveOperation.available(this,source)){
                     NexusRegistry.Item original=NexusLibraryProvider.selectedOriginal(this,source);
                     opened=NexusCloudRetention.openRar(this,original);

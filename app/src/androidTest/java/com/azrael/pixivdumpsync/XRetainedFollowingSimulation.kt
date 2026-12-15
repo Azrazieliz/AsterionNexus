@@ -27,12 +27,15 @@ internal object XRetainedFollowingSimulation{
                 check(db.retainedFollowingSnapshot("101")!!.members.map{it.userId}==listOf("42"))
                 check(db.retainedFollowingSnapshot("202")!!.members.map{it.userId}==listOf("84"))
                 check(db.allSources().all{!it.enabled&&!it.liveEnabled&&!it.backfillEnabled})
-                check(runCatching{db.preparePublicWatch("101","84")}.isFailure)
-                val watch=db.preparePublicWatch("101","42")
+                fun member(account:String)=db.retainedFollowingSnapshot(account)!!.members.single()
+                check(runCatching{db.preparePublicWatch(member("101").copy(userId="84"))}.isFailure)
+                val first=member("101")
+                val watch=db.preparePublicWatch(member("101"))
                 check(!db.sourceAllowsTransfer(watch,false))
                 db.removeSource(watch)
                 check(db.retainedFollowingSnapshot("101")!!.members.single().localSource==null)
-                check(db.preparePublicWatch("101","42")==watch)
+                check(runCatching{db.preparePublicWatch(first)}.isFailure)
+                check(db.preparePublicWatch(member("101"))==watch)
                 check(!db.sourceAllowsTransfer(watch,false))
                 // A new incomplete observation does not become a complete
                 // account list or destroy a different owner's receipt.
@@ -42,13 +45,40 @@ internal object XRetainedFollowingSimulation{
                 check(db.retainedFollowingSnapshot("202")!!.account.complete)
                 // The replaced incomplete frontier remains an independent
                 // exact observation, and removed watches stay removed.
-                val third=db.preparePublicWatch("101","43")
+                val incomplete=member("101")
+                val third=db.preparePublicWatch(incomplete)
                 db.removeSource(third)
                 db.commitFollowingPage("101","ownerone","d".repeat(64),"",listOf(XFollowedIdentity("43","thirdartist")),"",true,1)
                 check(db.retainedFollowingSnapshot("101")!!.members.single().localSource==null)
                 db.readableDatabase.rawQuery("SELECT m.user_id,r.confirmed FROM following_receipts r JOIN following_receipt_members m ON m.receipt_id=r.receipt_id WHERE r.account='101' AND r.first_digest=?",arrayOf("c".repeat(64))).use{
                     check(it.moveToFirst()&&it.getString(0)=="43"&&it.getInt(1)==0&&!it.moveToNext())
                 }
+                check(runCatching{db.preparePublicWatch(incomplete)}.isFailure)
+                val retained=member("101")
+                var checks=0
+                check(runCatching{
+                    db.commitFollowingPage("101","ownerone","6".repeat(64),"",
+                        listOf(XFollowedIdentity("90","anotherartist")),"",true,1){
+                        checks++;check(checks<4)
+                    }
+                }.isFailure)
+                check(checks==4&&member("101")==retained&&db.allSources().none{it.userId=="90"})
+                check(runCatching{
+                    db.commitFollowingPage("101","ownerone","7".repeat(64),"",
+                        listOf(XFollowedIdentity("101","ownerone")),"",true,1)
+                }.isFailure)
+                val handle=checkNotNull(XProfileUrlPolicy.parse("https://x.com/sharedartist"))
+                check(runCatching{
+                    db.retainVerifiedProfile(handle,XFollowedIdentity("42","unrelated"),true,false)
+                }.isFailure)
+                check(db.retainVerifiedProfile(handle,XFollowedIdentity("42","sharedartist"),false,false)==watch)
+                check(!db.sourceAllowsTransfer(watch,false))
+                val another=db.retainVerifiedProfile(handle,XFollowedIdentity("910","sharedartist"),true,false)
+                check(another!=watch&&db.identity(another)=="910"&&db.identity(watch)=="42")
+                check(!db.sourceAllowsTransfer(watch,false)&&db.liveEnabled(another)&&!db.wantsBackfill(another))
+                db.removeSource(another)
+                check(db.retainVerifiedProfile(handle,XFollowedIdentity("910","sharedartist"),false,true)==another)
+                check(!db.liveEnabled(another)&&db.wantsBackfill(another))
                 val original=XOriginalPhotoSelection.original("https://pbs.twimg.com/media/AbC123?format=png&name=small")
                 check(original=="https://pbs.twimg.com/media/AbC123?format=png&name=orig")
                 check(runCatching{XOriginalPhotoSelection.original("https://pbs.twimg.com/profile_images/123/abc.png")}.isFailure)

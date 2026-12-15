@@ -18,7 +18,7 @@ import org.json.JSONObject
  * searchable view has no aliases, inferred phones or outside vocabulary. */
 internal object NexusVoiceInventory{
     data class Phone(val language:String,val id:Int,val symbol:String)
-    data class Snapshot(val capacity:Int,val samples:Int,val rate:Int,val phones:List<Phone>)
+    data class Snapshot(val capacity:Int,val samples:Int,val rate:Int,val phones:List<Phone>,val textBytes:Int)
     data class Page(val rows:List<Phone>,val total:Int)
     const val PAGE=24
     fun read(info:JSONObject,revision:String):Snapshot{
@@ -34,7 +34,8 @@ internal object NexusVoiceInventory{
                 }
             }
         }
-        return Snapshot(info.getInt("phoneCapacity"),info.getInt("maximumSamples"),info.getInt("sampleRate"),phones)
+        return Snapshot(info.getInt("phoneCapacity"),info.getInt("maximumSamples"),info.getInt("sampleRate"),phones,
+            Math.toIntExact(NexusNativeTaskOptions.positiveInteger(info,"textBytes")))
     }
     fun page(phones:List<Phone>,query:String,page:Int,check:()->Unit={}):Page{
         require(page>=0)

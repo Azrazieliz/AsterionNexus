@@ -132,7 +132,7 @@ internal object NexusPairedDecision {
         return JSONObject().put("decision",result).put("coverage",coverage).put("regressions",adverse)
             .put("critical",veto).put("gains",gains).put("novelWins",qualified.size).put("intervals",trace)
     }
-    private fun payload(report:JSONObject)=p.utf8(policy+"/"+p.digest(p.copy(report).apply{remove("proof")}))
+    private fun payload(report:JSONObject)=p.utf8(policy+"/"+NexusComparisonRecord.digest(report,detached=true))
     fun seal(report:JSONObject){report.put("proof",p.hex(NexusExecutableKeys.sign(payload(report))))}
     fun verify(report:JSONObject){
         val signature=report.getString("proof")

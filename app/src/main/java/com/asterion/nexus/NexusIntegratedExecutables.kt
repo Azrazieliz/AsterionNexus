@@ -537,7 +537,7 @@ internal object NexusIntegratedExecutables {
         require(link.getString("candidate")==sha&&p.sha.matches(sha))
         val report=read(File(dir,sha+".comparison.json"))
         require(report.getString("candidate")==sha&&report.getString("state")=="beneficial")
-        if(link.has("reportDigest"))require(p.digest(report)==link.getString("reportDigest"))
+        if(link.has("reportDigest"))require(NexusComparisonRecord.digest(report)==link.getString("reportDigest"))
         else require(p.same(link,report))
         NexusPairedDecision.verify(report)
         return report
@@ -547,7 +547,7 @@ internal object NexusIntegratedExecutables {
     // pointer to that immutable record changes at commit/rollback.
     private fun activationLink(report:JSONObject,competence:JSONObject,pins:JSONObject?)=JSONObject()
         .put("candidate",report.getString("candidate")).put("baseline",report.getString("baseline"))
-        .put("reportDigest",p.digest(report)).put("competenceProfile",competence.getString("certificateDigest"))
+        .put("reportDigest",NexusComparisonRecord.digest(report)).put("competenceProfile",competence.getString("certificateDigest"))
         .put("rollbackAuthorized",true).apply{if(pins!=null)put("jointKnowledgeDigest",p.digest(pins))}
 
     private fun approvedKnowledge(s:JSONObject,report:JSONObject):JSONObject?{
@@ -1037,7 +1037,7 @@ internal object NexusIntegratedExecutables {
                 result.put("restored",target).put("retainedRegression",active.sha)
                     .put("summary","Measured regression restored the previously accepted edition. The regressed edition and its evidence remain retained.")
                 state.put("rollback",JSONObject().put("source",active.sha).put("target",target)
-                    .put("activationReport",p.digest(report)).put("observation",result).put("time",System.currentTimeMillis()))
+                    .put("activationReport",NexusComparisonRecord.digest(report)).put("observation",result).put("time",System.currentTimeMillis()))
                 restoreActivation(c,dir,state,previous.binding,baseline,signal)
                 state.remove("monitorSuite");state.remove("retryBasis")
                 state.remove("suggestedFocus");state.remove("refinementFocus");state.remove("architectureExpansion")
@@ -1050,7 +1050,7 @@ internal object NexusIntegratedExecutables {
             if(campaign!=null){
                 require(p.sha.matches(campaign)&&expected==active.sha)
                 val body=JSONObject().put("schema","nexus.campaign-replay/1").put("profile",profile)
-                    .put("token",campaign).put("candidate",active.sha).put("report",p.digest(report))
+                    .put("token",campaign).put("candidate",active.sha).put("report",NexusComparisonRecord.digest(report))
                     .put("observation",p.digest(result)).put("summary",result.getString("summary"))
                 NexusPairedDecision.seal(body)
                 state.put("campaignReplay",JSONObject().put("token",campaign).put("body",body))
@@ -1268,7 +1268,7 @@ internal object NexusIntegratedExecutables {
             require(p.same(next,report.getJSONObject("frozenCases")))
             if(visual){
                 require(report.getString("profile")==pin.profile&&report.getString("afterRevision")==pin.revision)
-                val audit=NexusImageComparison.assess(next,p.copy(report))
+                val audit=NexusImageComparison.assess(next,NexusComparisonRecord.measurements(report))
                 require(p.same(audit,report.getJSONObject("assessment"))&&audit.getString("regression").isEmpty()&&
                     !audit.getBoolean("uncertain")&&audit.getJSONObject("wins").length()>=2)
                 require(report.getString("schema")=="nexus.image-fidelity-decision/1"&&
@@ -1362,7 +1362,7 @@ internal object NexusIntegratedExecutables {
                 require(read(File(dir,"$baseline.json")).has("journal"))
                 signal.throwIfCanceled()
                 s.put("refinementFocus",role).put("retryBasis",JSONObject().put("baseline",baseline)
-                    .put("trial",pin.sha).put("report",p.digest(report)).put("component",role))
+                    .put("trial",pin.sha).put("report",NexusComparisonRecord.digest(report)).put("component",role))
                 retire(dir,s,pin)
             }
         }
@@ -1508,12 +1508,7 @@ internal object NexusIntegratedExecutables {
             identity.put("learning",JSONObject.NULL)
             identity.put("acquisition",current.optJSONObject("journal")?:JSONObject.NULL)
             identity.optJSONObject("probeReview")?.let{NexusProductionComparison.preserve(it)}
-            identity.optJSONObject("imageReview")?.let{suite->
-                val roster=suite.getJSONArray("cases")
-                if((0 until roster.length()).any{roster.getJSONObject(it).optString("purpose")=="diagnostic"}){
-                    suite.put("automatic",false).put("protectedCases",roster.length())
-                }
-            }
+            identity.optJSONObject("imageReview")?.takeIf{it.optBoolean("automatic")}?.let{NexusImageComparison.preserve(it)}
         }
         write(File(dir,"identity.json"),identity)
     }

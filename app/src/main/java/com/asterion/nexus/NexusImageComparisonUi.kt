@@ -11,6 +11,25 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 @Composable
+private fun NexusComparisonRoster(spec:JSONObject?,visual:Boolean){
+    val rows=spec?.optJSONArray("cases")?:return
+    if(rows.length()==0)return
+    val count=rows.length()
+    val perPage=8
+    var first by remember(count){mutableIntStateOf(0)}
+    val end=minOf(count,first+perPage)
+    Text("Cases "+(first+1)+"–"+end+" of "+count+" · "+spec.optInt("protectedCases")+" retained")
+    if(first>0)TextButton(onClick={first-=perPage}){Text("Previous cases")}
+    for(i in first until end){
+        val row=rows.getJSONObject(i)
+        val identity=row.getString(if(visual)"sha256" else "caseId")
+        Text(row.getString("purpose")+" · "+row.getString("brief").take(76)+" · "+identity.take(12))
+    }
+    if(end<count)TextButton(onClick={first=end}){Text("More cases")}
+    if(end+perPage<count)TextButton(onClick={first=(count-1)/perPage*perPage}){Text("Latest cases")}
+}
+
+@Composable
 internal fun NexusImageComparisonUi(profile:String){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -58,11 +77,7 @@ internal fun NexusImageComparisonUi(profile:String){
         if(active!=null)TextButton(onClick={active?.cancel()}){Text("Cancel")}
         if(notice.isNotEmpty())Text(notice)
         Text("Before refinement reserve at least two preservation cases and two unfamiliar cases. Include each reference file in the approved held-out roster for this run. Use distinct works and instructions outside training.")
-        val list=spec?.getJSONArray("cases")
-        if(list!=null)for(i in 0 until list.length()){
-            val row=list.getJSONObject(i)
-            Text(row.getString("purpose")+" · "+row.getString("brief")+" · "+row.getString("sha256").take(12))
-        }
+        NexusComparisonRoster(spec,true)
         if(spec?.optBoolean("automatic")!=true){
             OutlinedTextField(value=brief,onValueChange={brief=it},enabled=active==null,label={Text("Reserved instruction · up to 46 UTF-8 bytes")})
             Text(NexusSceneGoals.help)
@@ -70,7 +85,7 @@ internal fun NexusImageComparisonUi(profile:String){
                 Checkbox(diagnostic,{diagnostic=it},enabled=active==null)
                 Text("Use only for component diagnosis")
             }
-            if(diagnostic)Text("Reserve 2–6 distinct extra works. Compare all eight conditioning, flow and decoder combinations on two seeds after an unsuccessful trial. These cases cannot justify activation.")
+            if(diagnostic)Text("Reserve at least two distinct extra works. Compare all eight conditioning, flow and decoder combinations on two seeds after an unsuccessful trial. These cases cannot justify activation.")
             if(!diagnostic)TextButton(enabled=active==null,onClick={preserve=!preserve}){Text(if(preserve)"Preservation case · change" else "Unfamiliar case · change")}
             OutlinedButton(enabled=active==null&&brief.isNotBlank(),onClick={picker.launch(arrayOf("image/png"))}){Text("Reserve reference PNG")}
         }
@@ -454,11 +469,7 @@ internal fun NexusProbeUi(profile:String){
             "E08"->"Annotated foreground only. Canonical decisions unchanged."
             else->"Include a cross-path assertion. Numeric dependencies can use total=@sum a b, @product or @ratio with two paths. Proposal trees only. Downstream use unverified."
         })
-    val list=spec?.getJSONArray("cases")
-    if(list!=null)for(i in 0 until list.length()){
-        val row=list.getJSONObject(i)
-        Text(row.getString("purpose")+" · "+row.getString("brief").take(76)+" · "+row.getString("caseId").take(12))
-    }
+    NexusComparisonRoster(spec,false)
     if(!frozen){
         OutlinedTextField(brief,{brief=it},label={Text(if(profile=="E07")"Premise" else "Instruction")})
         if(args.first.isNotEmpty())OutlinedTextField(argument,{argument=it},label={Text(args.first)})

@@ -70,6 +70,16 @@ object XPhotoEngine {
         }
         throw last?:IllegalStateException("X metadata service unavailable")
     }
+    internal fun observeProfile(handle:String):XFollowedIdentity{
+        require(XFollowingImportPolicy.isFollowedAccount(handle,true))
+        val profile=json("https://api.fxtwitter.com/2/profile/"+handle).getJSONObject("user")
+        val id=profile.getString("id")
+        val actual=profile.getString("screen_name")
+        require(XFollowIdentityStore.validId(id)&&actual.equals(handle,true)){
+            "X profile identity unavailable or changed"
+        }
+        return XFollowedIdentity(id,actual.lowercase(java.util.Locale.ROOT))
+    }
     private fun enqueuePhotos(db:XPhotoQueue,source:String,entry:JSONObject,modes:Int):Int {
         if(modes==0)return 0
         val photos=entry.optJSONObject("media")?.optJSONArray("photos")?:return 0
@@ -127,10 +137,7 @@ object XPhotoEngine {
             }
             if(newestModes()==0)return false
             val identity=db.identity(source)?:run{
-                require(XFollowingImportPolicy.isFollowedAccount(handle,true))
-                val profile=json("https://api.fxtwitter.com/2/profile/"+handle).getJSONObject("user")
-                val id=profile.getString("id");val actual=profile.getString("screen_name")
-                require(XFollowIdentityStore.validId(id)&&actual.equals(handle,true)){"X profile identity unavailable or changed"}
+                val (id,actual)=observeProfile(handle)
                 if(stop())return false
                 db.bindProfile(source,id,actual)
                 id

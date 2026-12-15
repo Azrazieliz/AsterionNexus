@@ -24,17 +24,14 @@ internal object NexusImageComparison {
     fun preserve(spec:JSONObject){
         val cases=spec.getJSONArray("cases")
         val used=spec.optJSONArray("used")?.texts()?.toMutableSet()?:mutableSetOf<String>()
-        val keep=mutableListOf<JSONObject>()
-        val anchors=cases.rows().filter{it.getString("purpose")!="diagnostic"}
-        val recent=(anchors.take(2)+anchors.drop(2).takeLast(14)).toSet()
+        // All measured examples remain regression obligations, even when
+        // a failed trial is archived. Never recycle an older unfamiliar case
+        // or silently discard a protected scene to make room for a new one.
         for(row in cases.rows()){
             used.addAll(keys(row))
-            if(row.getString("purpose")=="diagnostic"||row in recent)keep.add(row)
+            if(row.getString("purpose")!="diagnostic")row.put("purpose","preserve")
         }
-        // Keep the existing array so the atomic install sees its new size.
-        while(cases.length()>0)cases.remove(cases.length()-1)
-        keep.forEach{cases.put(it)}
-        spec.put("used",JSONArray(used.toList()))
+        spec.put("used",JSONArray(used.toList())).put("protectedCases",cases.length()).put("automatic",false)
     }
     fun reserve(c:Context,profile:String,brief:String,preserve:Boolean,uri:Uri,signal:CancellationSignal,diagnostic:Boolean=false):JSONObject{
         val baseline=checkNotNull(store.current(c,profile,signal)){"Learn a baseline first"}
@@ -52,13 +49,13 @@ internal object NexusImageComparison {
         require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
         return store.updateImageReview(c,profile,baseline.binding.sha){spec->
             val cases=spec.getJSONArray("cases")
-            require(!spec.optBoolean("automatic")&&cases.length()<32){"The comparison is already frozen or full"}
+            require(!spec.optBoolean("automatic")){"The comparison is already frozen"}
             val used=spec.optJSONArray("used")?.texts()?.toSet().orEmpty()
             require(keys(row).none{it in used}){"Previously measured references and instructions cannot be reserved as new works"}
             require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
                 it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(instruction)}){"Duplicate comparison case"}
-            if(diagnostic)require(cases.rows().count{it.getString("purpose")=="diagnostic"}<6)
             cases.put(row)
+            NexusComparisonRecord.admit(spec,profile)
         }
     }
     fun configure(c:Context,profile:String,spec:JSONObject,freeze:Boolean)=store.updateImageReview(c,profile,spec.getString("baseline")){current->
@@ -179,7 +176,7 @@ internal object NexusImageComparison {
     fun assess(spec:JSONObject,report:JSONObject):JSONObject{
         val cases=spec.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
         val measured=report.getJSONArray("measurements")
-        require(cases.size in 4..32&&measured.length()==cases.size*2)
+        require(cases.size>=4&&measured.length()==Math.multiplyExact(cases.size,2))
         require(cases.map{it.getString("sha256")}.distinct().size==cases.size)
         val migration=report.optJSONObject("capacityMigration")
         val wins=JSONObject()
@@ -236,8 +233,7 @@ internal object NexusImageComparison {
 
     fun monitor(c:Context,pin:NexusPrivateReviewSource.Binding,suite:JSONObject,report:JSONObject,signal:CancellationSignal,
                 progress:NexusCampaignMeasures?=null):JSONObject{
-        val replay=p.copy(report)
-        replay.remove("proof")
+        val replay=NexusComparisonRecord.measurements(report)
         val cases=suite.getJSONArray("cases").rows().filter{it.getString("purpose")!="diagnostic"}
         val measured=replay.getJSONArray("measurements").rows()
         progress?.start(suite,Math.addExact(measured.size,Math.multiplyExact(2,cases.count{it.has("width")})))
@@ -314,7 +310,7 @@ internal object NexusImageComparison {
         if(expectedCertificate!=null)require(report.getJSONObject("qualification").getJSONObject("verification")
             .getString("certificateDigest")==expectedCertificate){"The campaign qualification changed before measurement"}
         try{
-            require(cases.size in 4..32&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
+            require(cases.size>=4&&cases.count{it.getString("purpose")=="novel"}>=2&&cases.count{it.getString("purpose")=="preserve"}>=2)
             if(migration!=null)require(cases.all{it.has("width")&&it.has("height")}){
                 "Capacity comparisons require original-size references for both revisions"
             }
@@ -340,7 +336,7 @@ internal object NexusImageComparison {
                 val seed=p.digest("nexus.image-fidelity/1/"+case.getString("sha256")+"/"+stream)
                 measured.put(JSONObject().put("case",case.getString("sha256")).put("purpose",case.getString("purpose")).put("seed",seed))
             }
-            progress?.start(spec,2*(measured.length()+2*cases.count{it.has("width")}))
+            progress?.start(spec,Math.multiplyExact(2,Math.addExact(measured.length(),Math.multiplyExact(2,cases.count{it.has("width")}))))
             // Separate native sessions keep the simultaneous parameter working
             // set at one revision. Both executions use identical input bytes.
             for((name,revision) in listOf("before" to current.binding,"after" to pin)){

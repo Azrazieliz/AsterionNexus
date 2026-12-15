@@ -14,6 +14,7 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 FUSION=ROOT/"fusion/src/main/java/com/ailm/android/runtime"
 APP=ROOT/"app/src/main/java/com/asterion/nexus"
 HARNESS=r'''
+package com.asterion.nexus;
 import java.io.*;
 import java.util.*;
 import com.ailm.android.runtime.FusionCollectionOrder;
@@ -76,7 +77,7 @@ class CollectionOrderTest(unittest.TestCase):
         code=HARNESS.replace("/* CORE_REVISION */",installer(FUSION/"FusionCollectionRevision.java","installCore"))
         code=code.replace("/* REGISTRY_REVISION */",installer(APP/"NexusCollectionRevision.java","installRegistry"))
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('    public List<Item> collectionPage(String kind,String value,long after,int limit,')
-        alias=registry.index("    private static String collectionAlias(",start)
+        alias=registry.index("    private static final class CollectionPopulation",start)
         population_end=registry.index('    long collectionCount(',alias)
         code=code.replace("/* REGISTRY_ALIAS */",registry[alias:population_end])
         tail=registry.index('            String continuation;',population_end)
@@ -87,8 +88,8 @@ class CollectionOrderTest(unittest.TestCase):
         code=code.replace("/* REGISTRY_QUERY */",registry[query:query_end])
         cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"CollectionSqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
-        subprocess.run(compiler+["-d",cls.temp.name,str(FUSION/"FusionCollectionOrder.java"),str(harness)],check=True)
-        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"CollectionSqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        subprocess.run(compiler+["-d",cls.temp.name,str(FUSION/"FusionCollectionOrder.java"),str(APP/"NexusCollectionAlias.java"),str(harness)],check=True)
+        cls.java=subprocess.Popen(["java","-cp",cls.temp.name,"com.asterion.nexus.CollectionSqlHarness"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
 
     @classmethod
     def tearDownClass(cls):

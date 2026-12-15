@@ -1456,7 +1456,7 @@ public final class NexusRegistry {
         List<String> scopes=connectedHistoryScopes();
         org.json.JSONObject selection=new org.json.JSONObject();
         try{
-            selection.put("watching",watching).put("order",view.order).put("name",view.name)
+            selection.put("current_alias",1).put("watching",watching).put("order",view.order).put("name",view.name)
                 .put("minimum",view.minimum==null?org.json.JSONObject.NULL:view.minimum)
                 .put("maximum",view.maximum==null?org.json.JSONObject.NULL:view.maximum).put("scopes",new org.json.JSONArray(scopes));
             String pin=NexusCorpusProtocol.INSTANCE.digest(selection);
@@ -1473,6 +1473,7 @@ public final class NexusRegistry {
             Database helper=new Database(app);
             try{
                 SQLiteDatabase db=helper.getReadableDatabase();
+                db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
                 String historyStamp=NexusCollectionRevision.stamp(db);
                 while(!finished){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("History query stopped");
@@ -1484,7 +1485,10 @@ public final class NexusRegistry {
                             NexusContinuationOrder.Anchor observed=new NexusContinuationOrder.Anchor(c.getString(10),c.getString(2),c.getLong(8),c.getLong(11));
                             anchor=observed;
                             String source=c.getString(0);Uri uri;String identity=c.getString(4);
-                            if(source.equals("local")){uri=NexusLibraryProvider.uriFor(app,c.getString(1));identity=uri.toString();}
+                            if(source.equals("local")){
+                                uri=NexusLibraryProvider.uriForCollection(app,c.getString(1),c.getLong(12),c.getInt(13)==1);
+                                identity=uri.toString();
+                            }
                             else{
                                 uri=Uri.parse(c.getString(1));
                                 if(source.equals("device")){
@@ -1562,13 +1566,19 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
             String historyStamp=NexusCollectionRevision.stamp(db);
-            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length FROM "+table+
-                " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.id=(SELECT MIN(id) FROM locations WHERE sha256=p.sha256)"+
+            List<String> args=new ArrayList<>();
+            String selected=NexusCollectionAlias.eligible(scopes,com.ailm.android.runtime.FusionCollectionOrder.filter(
+                new com.ailm.android.runtime.FusionCollectionOrder.View()),args);
+            Collections.addAll(args,time,time,afterKey,size);
+            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length,l.id,"+
+                NexusCollectionAlias.retainedPin()+" FROM "+table+
+                " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.sha256=p.sha256 AND "+selected+
                 " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
-                " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",new String[]{time,time,afterKey,size})){
+                " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",args.toArray(new String[0]))){
                 while(c.moveToNext()){
-                    Uri uri=NexusLibraryProvider.uriFor(app,c.getString(0));
+                    Uri uri=NexusLibraryProvider.uriForCollection(app,c.getString(0),c.getLong(7),c.getInt(8)==1);
                     result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),0));
                 }
             }
@@ -1772,23 +1782,6 @@ public final class NexusRegistry {
     List<Item> collectionEpisodePage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view){
         return collectionPage(kind,value,after,limit,view,true);
     }
-    /** Resolve a current alias before canonicalizing by digest, sorting or
-     * paging. A proof for an equal hash on a different account or fsId is
-     * not authority for a cloud-only location. A local pin remains local. */
-    private static String collectionAlias(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args){
-        String connected=scopes.isEmpty()?"0":"r.account IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
-        args.addAll(scopes);args.addAll(metadata.args);
-        String local="NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256=other.sha256)";
-        String device="other.source_kind<>'cloud-verified'";
-        String accessible="(("+device+" AND "+local+") OR EXISTS("+
-            "SELECT 1 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
-            "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
-            "WHERE r.sha256=other.sha256 AND r.bytes=o.byte_length AND ("+connected+" OR (r.pinned=1 AND "+local+")) "+
-            "AND ("+device+" OR (other.account_key=r.account AND other.origin_key=nexus_collection_origin('terabox:'||r.account||':'||r.fs_id)))))";
-        // Only the library's typed predicate is projected onto a matching alias.
-        String filter=metadata.sql.replace("i.filename","other.display_name").replace("i.size_bytes","o.byte_length");
-        return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256 AND "+accessible+" AND ("+filter+"))";
-    }
     /** A page and its count must query the identical eligible population. */
     private static final class CollectionPopulation {
         final boolean membershipOrder;
@@ -1829,7 +1822,7 @@ public final class NexusRegistry {
             com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
             String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
                 (manual?"cm.added_at":"0")+" AS membership_added_at FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
-                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+collectionAlias(scopes,metadata,args);
+                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+NexusCollectionAlias.eligible(scopes,metadata,args);
             from=" FROM ("+population+") i WHERE 1=1";
         }
     }

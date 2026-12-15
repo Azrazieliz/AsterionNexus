@@ -246,6 +246,8 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     val c=activity.applicationContext
     val scope=rememberCoroutineScope()
     var script by remember{mutableStateOf("")}
+    var suggested by remember(pin.sha){mutableStateOf<Pair<String,NexusVoicePhrasePlan.Draft>?>(null)}
+    var planning by remember(pin.sha){mutableStateOf(false)}
     val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val measured=permit!=null
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
@@ -269,7 +271,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Voice inventory unavailable"}
     }
-    val idle=active==null
+    val idle=active==null&&!planning
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
@@ -278,8 +280,37 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!measured)NexusAssetBriefPanel(activity,pin,idle)
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
-        OutlinedTextField(script,{script=it},enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
+        OutlinedTextField(script,{script=it;suggested=null},enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
         if(!measured){
+            val signedBytes=inventory?.textBytes
+            TextButton(enabled=idle&&script.isNotBlank()&&signedBytes!=null,onClick={
+                val original=script;val bytes=checkNotNull(signedBytes);planning=true;suggested=null
+                scope.launch{
+                    try{
+                        val draft=withContext(Dispatchers.Default){
+                            val job=kotlinx.coroutines.currentCoroutineContext()
+                            NexusVoicePhrasePlan.draft(original,bytes,job::ensureActive)
+                        }
+                        if(script==original){
+                            if(draft.created>0)suggested=original to draft
+                            else status="Your existing phrase breaks fit this edition’s text allowance."
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){status=e.message?:"Could not suggest phrase breaks"}
+                    finally{planning=false}
+                }
+            }){Text(if(planning)"Checking phrase lengths…" else "Suggest phrase breaks")}
+            suggested?.let{(original,draft)->
+                Text("Proposed "+draft.created+" additional breaks. This checks the signed text limit only, not pronunciation or the final phone count.",
+                    style=MaterialTheme.typography.bodySmall)
+                Text(draft.text.take(600)+(if(draft.text.length>600)"…" else ""),style=MaterialTheme.typography.bodySmall)
+                Row{
+                    TextButton(onClick={if(script==original){script=draft.text;status="Breaks applied to the editable draft. Review it before rendering."};suggested=null}){
+                        Text("Use these breaks")
+                    }
+                    TextButton(onClick={suggested=null}){Text("Keep my text")}
+                }
+            }
             OutlinedTextField(gap,{gap=it.take(4)},enabled=idle,label={Text("Pause in milliseconds · 0–5000")})
             OutlinedTextField(seed,{seed=it.take(128)},enabled=idle,label={Text("Seed")})
         }
@@ -310,7 +341,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
                 finally{active=null}
             }
         }){Text("Render or resume phrases")}
-        else TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
+        else if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop and keep progress")}
         Text(status)
         TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,pin.profile,activity.intent.getStringExtra("project").orEmpty()))}){Text("Listen and export")}
     }
