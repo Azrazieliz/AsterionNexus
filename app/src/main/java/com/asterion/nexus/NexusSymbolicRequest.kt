@@ -58,7 +58,15 @@ internal object NexusSymbolicRequest {
                 super.write(bytes, offset, length)
             }
         }
-        val text = OutputStreamWriter(encoded, Charsets.UTF_8).buffered()
+        stream(staged,encoded)
+        NexusJournalWire.admit(encoded.size(), maximum)
+        return encoded.toByteArray()
+    }
+
+    /** Same exact UTF-8 and typed numbers for an already bounded sink.
+     * The caller owns the destination, cancellation and durability. */
+    internal fun stream(staged: JSONObject,output:java.io.OutputStream) {
+        val text = OutputStreamWriter(output, Charsets.UTF_8).buffered()
         fun emit(x: Any, depth: Int) {
             require(depth <= 128)
             when (x) {
@@ -87,8 +95,7 @@ internal object NexusSymbolicRequest {
                 else -> text.append(NexusCorpusProtocol.canonical(x))
             }
         }
-        text.use { emit(staged, 0) }
-        NexusJournalWire.admit(encoded.size(), maximum)
-        return encoded.toByteArray()
+        emit(staged,0)
+        text.flush()
     }
 }

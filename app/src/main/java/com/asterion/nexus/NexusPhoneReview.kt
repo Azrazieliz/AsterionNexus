@@ -277,9 +277,12 @@ internal object NexusPhoneReview {
     }
     internal fun resumable(c:Context,pin:NexusPrivateReviewSource.Binding):Boolean=store.learningLease(c,pin.profile){
         val state=load(job(c,pin.sha))?:return@learningLease false
-        val request=state.getJSONObject("request")
-        state.getString("schema")=="nexus.phone-qualification/1"&&request.getString("profile")==pin.profile&&
-            request.getJSONObject("target").getString("candidateSha256")==pin.sha&&
+        if(state.getString("phase")=="withdrawn")return@learningLease false
+        val matches=if(state.has("sealedRequest"))state.getString("reviewProfile")==pin.profile&&
+            state.getJSONObject("sealedRequest").getString("candidate")==pin.sha
+            else state.getJSONObject("request").getString("profile")==pin.profile&&
+                state.getJSONObject("request").getJSONObject("target").getString("candidateSha256")==pin.sha
+        state.getString("schema")=="nexus.phone-qualification/1"&&matches&&
             !state.optBoolean("reservedOnly")&&state.getString("phase") !in setOf("routed","restored","withdrawn")&&
             (state.getString("phase")=="delivered"||state.getInt("remaining")>0)
     }
@@ -303,6 +306,28 @@ internal object NexusPhoneReview {
             initVerify(keys.operator());update(bytes,split+1,bytes.size-split-1);verify(proof)
         }){"Campaign authorization changed"}
         return JSONObject(String(bytes,split+1,bytes.size-split-1,Charsets.UTF_8))
+    }
+    private fun loadGrant(file:AtomicFile,signal:CancellationSignal?=null):JSONObject?=
+        load(file)?.let{state->
+            // An authenticated, unused withdrawal needs no reconstruction.
+            if(state.getString("phase")=="withdrawn")state else NexusReviewEnvelope.reopen(file,state,signal)
+        }
+    private fun saveGrant(file:AtomicFile,state:JSONObject){
+        val control=NexusReviewEnvelope.checkpoint(file,state)
+        save(file,control)
+        if(control.has("sealedRequest")){
+            val signed=checkNotNull(load(file))
+            check(p.same(signed,control)){"Review progress could not be saved. Reopen this exact trial."}
+            if(signed.getString("phase")=="withdrawn")NexusReviewEnvelope.release(file,signed)
+        }
+    }
+    private fun observe(c:Context,state:JSONObject,signal:CancellationSignal,action:String?=null,value:Any?=null):JSONObject{
+        val request=NexusReviewEnvelope.step(state)
+        if(action!=null){
+            require(action in setOf("reviewControl","productionReplay","historicalReplay")&&!request.has(action))
+            request.put(action,checkNotNull(value))
+        }
+        return try{keys.observe(c,request,signal)}finally{if(action!=null)request.remove(action)}
     }
     private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
                       text:String,key:String,history:History,files:List<Uri>,signal:CancellationSignal,memory:Long,whole:Boolean,
@@ -397,7 +422,6 @@ internal object NexusPhoneReview {
             q.put("productionMonitor",NexusProductionHistory.GRANT)
         }
         require(rows.length().toLong()*arms*65536<=memory/2){"Increase the memory allowance or reduce the case list"}
-        require(p.utf8(q.toString()).size<=8*MIB-4096){"Sealed request exceeds the native request window"}
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
             .put("remaining",rows.length()*arms+8).put("phase","approved")
     }
@@ -424,7 +448,7 @@ internal object NexusPhoneReview {
         return verified
     }
     private fun approvedHistory(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject?{
-        val state=load(job(c,pin.sha))?:return null
+        val state=loadGrant(job(c,pin.sha))?:return null
         if(state.optBoolean("historyStopped")||state.optString("phase")!="delivered"||!state.optBoolean("eligible"))return null
         val q=state.getJSONObject("request")
         if(q.optString("productionMonitor")!=NexusProductionHistory.GRANT)return null
@@ -437,7 +461,7 @@ internal object NexusPhoneReview {
     }
     internal fun stopProductionHistory(c:Context,pin:NexusPrivateReviewSource.Binding)=store.learningLease(c,pin.profile){
         val state=checkNotNull(approvedHistory(c,pin))
-        save(job(c,pin.sha),state.put("historyStopped",true))
+        saveGrant(job(c,pin.sha),state.put("historyStopped",true))
     }
 
     /** Called only inside an already authorized workload monitor, with the
@@ -469,7 +493,7 @@ internal object NexusPhoneReview {
         val scratch=if(pin.profile=="E07")rows.getJSONObject(0).getLong("textBytes")else NexusVisualReview.scratch(rows)
         require(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB,scratch)){"Make room for the approved private production check."}
         NexusNativeHost.initialize(c)
-        val reply=try{keys.observe(c,q.put("productionReplay",check),signal)}finally{q.remove("productionReplay")}
+        val reply=observe(c,state,signal,"productionReplay",check)
         require(issuer(enrolled(c,pin.profile))==trusted&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust))
         return NexusProductionHistory.verify(check,reply)
     }
@@ -480,7 +504,7 @@ internal object NexusPhoneReview {
         val capability=checkNotNull(store.scopedCapability(pin.profile))
         store.installScoped(c,pin,capability,verified,state.getString("allocation"),signal)
         state.put("phase","routed").put("result","Active for "+capability+". Other operations are unchanged.")
-        save(job(c,pin.sha),state)
+        saveGrant(job(c,pin.sha),state)
         return state.getString("result")
     }
     private fun available(c:Context,memory:Long){
@@ -496,9 +520,9 @@ internal object NexusPhoneReview {
         store.stopScoped(c,profile,capability,route,"owner restored baseline")
         val message="Restored the original "+capability+" operation."
         val file=job(c,route.getString("candidate"))
-        load(file)?.let{state->
+        loadGrant(file)?.let{state->
             if(state.optString("allocation")==route.getString("allocation")){
-                save(file,state.put("phase","restored").put("result",message))
+                saveGrant(file,state.put("phase","restored").put("result",message))
             }
         }
         message
@@ -519,7 +543,7 @@ internal object NexusPhoneReview {
             if(route!=null){
                 val pin=store.retainedBinding(c,profile,route.getString("candidate"))
                 val file=job(c,pin.sha)
-                val state=checkNotNull(load(file))
+                val state=checkNotNull(loadGrant(file,signal))
                 val certificate=qualified(c,pin,state,signal)
                 require(certificate.getString("certificateDigest")==route.getString("certificate")&&
                     route.getString("allocation")==state.getString("allocation"))
@@ -533,7 +557,7 @@ internal object NexusPhoneReview {
                         .put("certificate",route.getString("certificate"))
                     require(NexusPhoneBudget.spendable(root(c))>=48*MIB)
                     available(c,q.getJSONObject("budget").getLong("memory_bytes"))
-                    val replay=try{keys.observe(c,q.put("historicalReplay",check),signal)}finally{q.remove("historicalReplay")}
+                    val replay=observe(c,state,signal,"historicalReplay",check)
                     require(replay.getString("schema")=="asterion.retired-replay/1"&&replay.getInt("index")==index&&
                         replay.getString("allocation")==route.getString("allocation")&&!replay.getBoolean("published"))
                     state.put("lastReplay",replay.getString("receipt")).put("nextHistorical",(index+1)%q.getJSONArray("cases").length())
@@ -546,7 +570,7 @@ internal object NexusPhoneReview {
                         note="Historical output changed · original "+profile+" edition restored"
                         state.put("phase","restored").put("result",note)
                     }
-                    save(file,state)
+                    saveGrant(file,state)
                 }
             }
             NexusPhoneBudget.ready(c,signal)
@@ -678,12 +702,13 @@ internal object NexusPhoneReview {
             NexusPhoneBudget.exclusive(c,signal){
                 require(action in setOf("withdraw","status","extend","pause"))
                 val file=job(c,pin.sha)
-                val state=load(file)?:return@exclusive "No review has been submitted."
+                val state=(if(action=="pause")load(file)else loadGrant(file,signal))?:return@exclusive "No review has been submitted."
                 if(action=="pause"){
                     state.remove("background")
                     state.remove("scheduledReview")
                     state.remove("queuedAt")
                     save(file,state)
+                    check(p.same(state,checkNotNull(load(file)))){"Could not save the pause. Try again."}
                     return@exclusive "Background continuation paused. The signed ledger is preserved."
                 }
                 val phase=state.getString("phase")
@@ -692,9 +717,7 @@ internal object NexusPhoneReview {
                 require(q.getString("profile")==pin.profile&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
                     q.getString("evaluatorNamespace")==issuer(enrolled(c,pin.profile)))
                 NexusNativeHost.initialize(c)
-                val reply=try{
-                    keys.observe(c,q.put("reviewControl",if(action=="withdraw")"withdraw" else "status"),signal)
-                }finally{q.remove("reviewControl")}
+                val reply=observe(c,state,signal,"reviewControl",if(action=="withdraw")"withdraw" else "status")
                 val id=reply.getString("allocation")
                 require(reply.getString("schema")=="asterion.phone-review/1"&&p.sha.matches(id)&&
                     (!state.has("allocation")||state.getString("allocation")==id))
@@ -702,12 +725,12 @@ internal object NexusPhoneReview {
                 if(actual=="withdrawn"||action=="withdraw"&&actual=="unallocated"){
                     require(actual!="unallocated"||phase=="approved"&&!state.has("allocation")){"Reservation history is missing"}
                     val message=if(state.optBoolean("reservedOnly"))"Unused request withdrawn. Reopen the private draft to correct labels and reattach the exact originals." else "Unused request withdrawn. You can now submit corrected cases."
-                    save(file,state.put("phase","withdrawn").put("result",message).put("withdrawal",id))
+                    saveGrant(file,state.put("phase","withdrawn").put("result",message).put("withdrawal",id))
                     return@exclusive message
                 }
                 if(action=="extend"){
                     require(state.getInt("remaining")==0){"The approved allowance still has steps remaining"}
-                    save(file,state.put("remaining",8).put("extensions",Math.addExact(state.optInt("extensions"),1)))
+                    saveGrant(file,state.put("remaining",8).put("extensions",Math.addExact(state.optInt("extensions"),1)))
                 }
                 val prefix=if(action=="withdraw")"Evidence is locked. Resume this review. " else ""
                 val queue=if(!state.has("background"))"" else " · "+NexusReviewWorker.status(c,pin.sha)
@@ -725,7 +748,7 @@ internal object NexusPhoneReview {
             val capability=checkNotNull(store.scopedCapability(pin.profile))
             require(pin.kind=="integrated")
             val file=job(c,pin.sha)
-            val previous=load(file)?.takeUnless{it.getString("phase")=="withdrawn"}
+            val previous=loadGrant(file,signal)?.takeUnless{it.getString("phase")=="withdrawn"}
             if(reservation!=null){
                 require(previous==null&&!queue&&worker==null&&!startReserved&&reservation.edition==whole){
                     "Resolve any existing review before reserving a new independent set."
@@ -766,7 +789,8 @@ internal object NexusPhoneReview {
                             NexusReviewDraftVault.Owner(root(c),pin,base,issuer(key)).save(reservation,signal)
                             grant.put("reservedOnly",true)
                         }
-                        save(file,grant);onFrozen()
+                        NexusReviewEnvelope.freeze(file,grant,signal)
+                        saveGrant(file,grant);onFrozen()
                     }
             }
             val q=state.getJSONObject("request")
@@ -777,7 +801,9 @@ internal object NexusPhoneReview {
             protectCases(pin.profile,q.getJSONArray("cases"),history,false)
             require(state.getString("schema")=="nexus.phone-qualification/1"&&q.getString("profile")==pin.profile&&q.getString("evaluatorNamespace")==issuer(key)&&
                 q.getJSONObject("target").getString("baselineSha256")==base.sha&&q.getJSONObject("target").getString("candidateSha256")==pin.sha&&
-                q.getJSONArray("excluded").toString()==history.excluded.toString()){"The producer, acquired roots or development history changed"}
+                q.getJSONArray("excluded").let{held->
+                    held.length()==history.excluded.length()&&(0 until held.length()).all{held.getString(it)==history.excluded.getString(it)}
+                }){"The producer, acquired roots or development history changed"}
             // A crash after saving the grant but before key deletion can
             // only resume this exact job. Destroy the editable preparation
             // before any step capable of exposing evidence or starting work.
@@ -787,19 +813,19 @@ internal object NexusPhoneReview {
                     require(startReserved&&worker==null)
                     signal.throwIfCanceled()
                     state.remove("reservedOnly")
-                    save(file,state)
+                    saveGrant(file,state)
                 }
             }
             if(queue){
                 require(worker==null&&state.getInt("remaining")>0)
                 val generation=p.digest(java.util.UUID.randomUUID().toString())
-                save(file,state.put("scheduledReview",q.getString("generation")).put("background",generation).put("queuedAt",System.currentTimeMillis()))
+                saveGrant(file,state.put("scheduledReview",q.getString("generation")).put("background",generation).put("queuedAt",System.currentTimeMillis()))
                 NexusReviewWorker.enqueue(c,pin,generation)
                 return@exclusive "Queued on power. Check sealed progress or pause background work here."
             }
             if(worker==null&&state.has("background")){
                 state.remove("background");state.remove("scheduledReview");state.remove("queuedAt")
-                save(file,state)
+                saveGrant(file,state)
             }
             val until=android.os.SystemClock.elapsedRealtime()+180000L
             NexusNativeHost.initialize(c)
@@ -816,18 +842,17 @@ internal object NexusPhoneReview {
                     .getJSONObject("study").getLong("maximumBytes")else 0L
                 check(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB+scratch,issuance)){"Preserve space for private review scratch and the next ledger transaction"}
                 state.put("remaining",state.getInt("remaining")-1)
-                save(file,state)
+                saveGrant(file,state)
                 if(reservation!=null){
                     require(state.getBoolean("reservedOnly")&&state.getString("phase")=="approved")
-                    val reply=try{keys.observe(c,q.put("reviewControl","reserve"),signal)}
-                        finally{q.remove("reviewControl")}
+                    val reply=observe(c,state,signal,"reviewControl","reserve")
                     val id=reply.getString("allocation")
                     require(reply.getString("schema")=="asterion.phone-review/1"&&p.sha.matches(id)&&
                         reply.getString("phase")=="reserved"&&reply.getInt("finishedArms")==0)
-                    save(file,state.put("allocation",id).put("phase","reserved"))
+                    saveGrant(file,state.put("allocation",id).put("phase","reserved"))
                     return@exclusive "Reserved. No trial output has been produced. Start this sealed review, or withdraw it and reopen the private draft to correct an entry."
                 }
-                val result=keys.observe(c,q,signal)
+                val result=observe(c,state,signal)
                 if(result.getString("schema")=="asterion.independent-outcome/1"){
                     require(result.getJSONObject("diagnosis").getJSONObject("body").getJSONObject("review")
                         .getJSONObject("body").getString("allocation")==state.getString("allocation"))
@@ -838,14 +863,14 @@ internal object NexusPhoneReview {
                         else if(q.has("edition"))"Signed review for these conditions retained. Activation still requires the approved workload comparison."
                         else "Qualified for "+capability+" only. No whole-edition change."
                     state.put("phase","delivered").put("eligible",review.qualification!=null).put("result",status).put("reviewDigest",result.getString("reviewDigest"))
-                    save(file,state)
+                    saveGrant(file,state)
                     return@exclusive activate(c,pin,state,signal)
                 }
                 require(result.getString("schema")=="asterion.phone-review/1")
                 val id=result.getString("allocation")
                 require(!state.has("allocation")||state.getString("allocation")==id)
                 state.put("allocation",id).put("phase",result.getString("phase"))
-                save(file,state)
+                saveGrant(file,state)
                 progress(result.getString("phase")+" · "+result.getInt("finishedArms")+" / "+result.getInt("arms"))
             }
             error("Evaluation authorization exhausted. No further work started.")
