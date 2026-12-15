@@ -170,19 +170,19 @@ internal object PixivUnifiedFeatures {
 
     }
 
-    fun controls(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val owner=SessionStore.verifiedAccount(a)?:return
+    fun controls(a:Activity,p:LinearLayout,refresh:()->Unit,owner:String,following:Boolean){
         val feedSwitch=android.widget.Switch(a).apply{
             text="Archive new artwork from Pixiv Following"
             minimumHeight=ui.px(a,48)
             textSize=14f
             setTextColor(ui.white)
-            isChecked=SessionStore.followingFeedEnabled(a)
+            isChecked=following
             setOnCheckedChangeListener{_,on->
                 if(!isAttachedToWindow||SessionStore.verifiedAccount(a)!=owner){refresh();return@setOnCheckedChangeListener}
-                SessionStore.setFollowingFeedEnabled(a,on)
-                if(on && SessionStore.autoSync(a) && AppPower.enabled(a))Scheduler.ensure(a)
-                refresh()
+                AsterionAccountPanels.pixivWrite(a,p,refresh){ctx->
+                    SessionStore.setFollowingFeedEnabled(ctx,on,owner)
+                    Scheduler.ensure(ctx)
+                }
             }
         }
         p.addView(feedSwitch,ui.lp(a,7))

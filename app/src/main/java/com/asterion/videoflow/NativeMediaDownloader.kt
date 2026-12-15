@@ -77,6 +77,13 @@ internal object NativeMediaDownloader {
 
     private class ChangedOverlap:IOException("Media resume source changed; discarded mismatched partial")
 
+    /** A verified prefix is already on disk. Check only the additional
+     * bytes, leaving the phone reserve intact even on a chunked stream. */
+    internal fun requireDirectSpace(usable:Long,remaining:Long){
+        if(remaining<0L||remaining>com.asterion.nexus.NexusPhoneBudget.spendableFrom(usable))
+            throw IOException("Insufficient temporary original storage")
+    }
+
     /** java.net.URI.resolve("?ticket=...") can drop the final path
      * segment. A signed redirect must update only the raw query and leave
      * the publisher-selected path and its percent escapes byte-for-byte. */
@@ -287,6 +294,13 @@ internal object NativeMediaDownloader {
                     (fullRange==null || fullRange.total!=continuationTotal))
                     throw IOException("Media source changed or ignored continued byte range")
                 val append=status==206 && offset>0L
+                val advertised=fullRange?.total?:conn.contentLengthLong.takeIf{it>=0L}
+                if(journal!=null&&advertised!=null){
+                    // Reject an impossible replacement before invalidating
+                    // the earlier confirmed prefix. Recheck after truncation.
+                    val retained=if(append)offset else partial.length().coerceIn(0L,advertised)
+                    requireDirectSpace(directory.usableSpace,advertised-retained)
+                }
                 if(!append){
                     if(journal!=null)journal.begin(current,etag,
                         fullRange?.total ?: conn.contentLengthLong.takeIf{it>0})
@@ -317,6 +331,7 @@ internal object NativeMediaDownloader {
                 val whole=fullRange?.total?:expected?.plus(base)
                 var written=0L
                 var consumed=0L
+                var room=0L
                 conn.inputStream.use{input->
                     if(append && overlap>0) {
                         // Revalidate actual publisher bytes before appending.
@@ -358,6 +373,16 @@ internal object NativeMediaDownloader {
                             if(n==0)continue
                             if(expected!=null && n>expected-consumed)
                                 throw IOException("Original response exceeds the declared range")
+                            if(journal!=null){
+                                // Re-read the live allowance at least once
+                                // per journal block, not on every socket read.
+                                if(n>room){
+                                    val available=directory.usableSpace
+                                    requireDirectSpace(available,whole?.minus(base+written)?:n.toLong())
+                                    room=minOf(4L*1024*1024,com.asterion.nexus.NexusPhoneBudget.spendableFrom(available))
+                                }
+                                room-=n
+                            }
                             output.write(buffer,0,n)
                             written+=n
                             consumed+=n

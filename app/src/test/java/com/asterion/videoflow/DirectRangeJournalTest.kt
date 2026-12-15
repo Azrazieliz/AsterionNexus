@@ -81,6 +81,29 @@ class DirectRangeJournalTest {
         assertNull(full.getRequestProperty("Range"))
     }
 
+    @Test fun impossibleReplacementDoesNotEraseAnAlreadyVerifiedPrefix()=stage{dir->
+        interrupted(dir)
+        val prefix=File(dir,"native_original.mp4.part")
+        val before=prefix.readBytes()
+        val full=Reply(original,validator="\"replacement\"",size=Long.MAX_VALUE)
+        val failure=assertThrows(java.io.IOException::class.java){transfer(dir,full)}
+        assertTrue(failure.message.orEmpty().contains("storage"))
+        assertArrayEquals(before,prefix.readBytes())
+        val tail=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        assertArrayEquals(original,transfer(dir,tail).readBytes())
+        assertEquals("bytes=8128-",tail.getRequestProperty("Range"))
+        assertEquals(tag,tail.getRequestProperty("If-Range"))
+    }
+
+    @Test fun phoneReserveDoesNotRequireSpaceForTwoCompleteFiles(){
+        val usable=10L shl 30
+        val room=com.asterion.nexus.NexusPhoneBudget.spendableFrom(usable)
+        NativeMediaDownloader.requireDirectSpace(usable,room)
+        assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(usable,room+1L)}
+        assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(0L,1L)}
+        assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(usable,-1L)}
+    }
+
     @Test fun changedRevisionOrTotalCannotAppendEvenWithMatchingOverlap(){
         for((etag,total) in listOf(null to 16384,"\"v2\"" to 16384,tag to 16385)){
             stage{dir->

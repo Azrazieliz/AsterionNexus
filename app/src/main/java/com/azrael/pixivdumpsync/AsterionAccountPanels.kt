@@ -92,7 +92,8 @@ object AsterionAccountPanels {
                 else "Pixiv "+mode.name.lowercase()+" requested for artist "+id)}
             .onFailure{say(a,"Pixiv sync error: "+it.message)}
     }
-    data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String,val owner:String?=null)
+    data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String,val owner:String?=null,
+                            val automatic:Boolean=false,val following:Boolean=false,val revision:Long=0)
     class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false){
         private var boundOwner:String?=null
         var position=0
@@ -122,13 +123,40 @@ object AsterionAccountPanels {
     }
     internal fun artistPageKey(owner:String?)="artists_page:"+owner.orEmpty()
 
+    // An in-flight edit may finish between Activity recreation and delivery
+    // of the replacement panel's SQLite read. Only attached panels observe
+    // invalidations; no credentials or preview contents are broadcast.
+    private val pixivRevision=java.util.concurrent.atomic.AtomicLong()
+    private val attachedPixiv=mutableSetOf<()->Unit>()
+    private fun watchPixiv(view:View,revision:Long,refresh:()->Unit){
+        val changed:()->Unit={
+            if(view.isAttachedToWindow&&revision!=pixivRevision.get())refresh()
+        }
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View){attachedPixiv.add(changed);v.post{changed()}}
+            override fun onViewDetachedFromWindow(v:View){attachedPixiv.remove(changed)}
+        })
+        if(view.isAttachedToWindow){attachedPixiv.add(changed);view.post{changed()}}
+    }
+    /** Main thread only. Refresh even if the initiating panel was replaced. */
+    internal fun pixivChanged(){
+        pixivRevision.incrementAndGet()
+        attachedPixiv.toList().forEach{it()}
+    }
+
     fun readPixivSnapshot(c:android.content.Context):PixivSnapshot{
+        val revision=pixivRevision.get()
         val owner=SessionStore.verifiedAccount(c)
         // An empty owner is neither a live account nor permission to inspect
         // legacy subscriptions. Keep connect reachable even if a DB is unavailable.
-        if(owner==null)return PixivSnapshot(AppDb.ArtistPage(emptyList(),0,0,0,20),false,"")
+        if(owner==null)return PixivSnapshot(AppDb.ArtistPage(emptyList(),0,0,0,20),false,"",revision=revision)
         val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt(artistPageKey(owner),0)
-        val result=PixivSnapshot(AppDb(c,owner).use{it.readArtistPage(page)},owner!=null,SessionStore.lastSyncSummary(c),owner)
+        // Settings are publication-table reads, not cheap UI preferences.
+        // Opening Options or choosing a tab must never block on SQLite.
+        val result=AppDb(c,owner).use{db->
+            PixivSnapshot(db.readArtistPage(page),true,SessionStore.lastSyncSummary(c),owner,
+                db.accountPublicationSetting(owner,"automatic"),db.accountPublicationSetting(owner,"feed"),revision)
+        }
         check(SessionStore.verifiedAccount(c)==owner){"Pixiv account changed during refresh"}
         return result
     }
@@ -183,21 +211,20 @@ object AsterionAccountPanels {
     internal fun pixivWrite(a:Activity,p:LinearLayout,refresh:()->Unit,work:(android.content.Context)->Unit){
         if(!p.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
         if(!pixivMutation.compareAndSet(false,true)){
-            say(a,"An artist change is already in progress")
+            say(a,"A Pixiv change is already in progress")
             // Reconcile any optimistic switch with the stored value.
             if(p.isAttachedToWindow)refresh()
             return
         }
         kotlin.concurrent.thread(name="nexus-pixiv-artist-change"){
             val result=runCatching{work(a.applicationContext)}
-            pixivMutation.set(false)
             a.runOnUiThread{
-                if(a.isDestroyed||a.isFinishing||!p.isAttachedToWindow)return@runOnUiThread
-                if(result.isFailure){
+                pixivMutation.set(false)
+                if(result.isFailure&&!a.isDestroyed&&!a.isFinishing&&p.isAttachedToWindow){
                     android.util.Log.w("NexusPixiv","artist_change_failed type="+result.exceptionOrNull()?.javaClass?.simpleName)
-                    say(a,"Artist change failed. Refresh and retry.")
+                    say(a,"Could not confirm the change. Check the refreshed settings before retrying.")
                 }
-                refresh()
+                pixivChanged()
             }
         }
     }
@@ -217,6 +244,7 @@ object AsterionAccountPanels {
             return owner
         }
         val account=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        watchPixiv(account,snapshot.revision,refresh)
         add(a,p,account,8)
         add(a,account,ui.text(a,"Pixiv",21f,ui.white,true).apply{isAccessibilityHeading=true},0)
         if(!connected||owner==null){
@@ -239,13 +267,13 @@ object AsterionAccountPanels {
         primary.addView(ui.action(a,"Sync new art",true){
             if(current())pixivSync(a,SyncMode.LIVE,expectedOwner=owner)
         }.apply{
-            isEnabled=snapshot.page.selected>0||SessionStore.followingFeedEnabled(a)
+            isEnabled=snapshot.page.selected>0||snapshot.following
             if(!isEnabled)alpha=.6f
         },LinearLayout.LayoutParams(0,-2,1f))
         val options=ui.action(a,"Options",false){}
         primary.addView(options,LinearLayout.LayoutParams(-2,-2))
         add(a,account,primary)
-        if(snapshot.page.selected==0&&!SessionStore.followingFeedEnabled(a))
+        if(snapshot.page.selected==0&&!snapshot.following)
             add(a,account,ui.text(a,"Import follows or select an artist to sync new works.",13f,ui.secondary),4)
         PixivUnifiedFeatures.runControls(a,account,refresh)
         PixivUnifiedFeatures.importControl(a,account,refresh)
@@ -253,16 +281,18 @@ object AsterionAccountPanels {
         var prepared=false
         fun prepareAccountOptions(){
             if(!prepared){
-                switch(a,advanced,"Automatic Pixiv updates",SessionStore.autoSync(a)){
-                    if(owner!=null&&SessionStore.verifiedAccount(a)==owner){
-                        SessionStore.setAutoSync(a,it)
-                        if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
-                    }else refresh()
+                switch(a,advanced,"Check Following automatically",snapshot.automatic){enabled->
+                    if(current())pixivWrite(a,advanced,refresh){ctx->
+                        SessionStore.setAutoSync(ctx,enabled,owner)
+                        Scheduler.ensure(ctx)
+                    }
                 }
+                if(snapshot.automatic&&!snapshot.following)
+                    add(a,advanced,ui.text(a,"Automatic checks are waiting for Following archiving to be enabled.",13f,ui.secondary),3)
                 pair(a,advanced,"Enable all artists","Disable all artists",
                     {pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{it.setAllSelected(true);it.setAllLiveEnabled(true)}}},
                     {pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{it.setAllSelected(false);it.setAllLiveEnabled(false)}}})
-                PixivUnifiedFeatures.controls(a,advanced,refresh)
+                PixivUnifiedFeatures.controls(a,advanced,refresh,owner,snapshot.following)
                 prepared=true
             }
         }

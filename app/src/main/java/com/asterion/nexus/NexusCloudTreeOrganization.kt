@@ -50,14 +50,29 @@ internal object NexusCloudTreeOrganization {
         if(stop.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Organization stopped")
         client.requireScope(scope)
     }
-    internal fun targets(items:List<Pick>,destination:String,newName:String?):List<String>{
-        require(items.isNotEmpty()&&items.map{it.scope}.distinct().size==1)
-        require(items.all{it.id>0&&it.path!="/"&&it.path.startsWith("/")})
-        require(items.map{it.id}.distinct().size==items.size&&items.map{it.path}.distinct().size==items.size)
-        require(newName==null||items.size==1)
-        for(item in items)require(items.none{it!=item&&item.path.startsWith(it.path+"/")}){
-            "Select a parent folder or its descendants, not both"
+    /** A large selection used to compare every item to every other item
+     * twice, on the UI thread. Only actual directory boundaries can be an
+     * ancestor. Frozen order is still the order reviewed and performed. */
+    private fun validatePicks(items:List<Pick>){
+        val scope=requireNotNull(items.firstOrNull()).scope
+        val paths=HashSet<String>()
+        val ids=HashSet<Long>()
+        for(item in items){
+            require(item.scope==scope && item.id>0 && ids.add(item.id) && paths.add(item.path))
+            require(item.path.startsWith('/') &&
+                NexusCloudOperations.target(parent(item.path),item.path.substringAfterLast('/'))==item.path)
         }
+        for(path in paths){
+            var slash=path.lastIndexOf('/')
+            while(slash>0){
+                require(path.substring(0,slash) !in paths){"Select a parent folder or its descendants, not both"}
+                slash=path.lastIndexOf('/',slash-1)
+            }
+        }
+    }
+    internal fun targets(items:List<Pick>,destination:String,newName:String?):List<String>{
+        validatePicks(items)
+        require(newName==null||items.size==1)
         val paths=items.map{item->
             val name=newName?:item.path.substringAfterLast('/')
             val target=NexusCloudOperations.target(destination,name)
@@ -70,12 +85,7 @@ internal object NexusCloudTreeOrganization {
         return paths
     }
     internal fun crossTargets(items:List<Pick>,destination:String):List<String>{
-        require(items.isNotEmpty()&&items.map{it.scope}.distinct().size==1)
-        require(items.all{it.id>0&&it.path!="/"&&it.path.startsWith("/")})
-        require(items.map{it.id}.distinct().size==items.size&&items.map{it.path}.distinct().size==items.size)
-        for(item in items)require(items.none{it!=item&&item.path.startsWith(it.path+"/")}){
-            "Select a parent folder or its descendants, not both"
-        }
+        validatePicks(items)
         val paths=items.map{NexusCloudOperations.target(destination,it.path.substringAfterLast('/'))}
         require(paths.map(::fold).distinct().size==paths.size){"Selected filenames collide in the destination"}
         return paths
@@ -158,11 +168,21 @@ internal object NexusCloudTreeOrganization {
         }
         return rows.sortedBy{it.relative}
     }
+    private fun complete(rows:List<Node>):Boolean {
+        val paths=HashMap<String,Boolean>()
+        val ids=HashSet<Long>()
+        for(row in rows){
+            if(row.id<=0 || row.bytes<0 || !ids.add(row.id) || paths.put(row.relative,row.folder)!=null)return false
+            if(row.relative.isNotEmpty() && row.relative.split('/').any{it.isBlank()||it=="."||it==".."})return false
+        }
+        return "" in paths && rows.all { row ->
+            row.relative.isEmpty() || paths[row.relative.substringBeforeLast('/',"")]==true
+        }
+    }
     internal fun sameTree(expected:List<Node>,actual:List<Node>,copy:Boolean):Boolean{
-        if(expected.size!=actual.size||expected.isEmpty())return false
+        if(expected.size!=actual.size||!complete(expected)||!complete(actual))return false
         val byPath=actual.associateBy{it.relative}
         val sourceIds=expected.map{it.id}.toHashSet()
-        if(byPath.size!=actual.size||actual.map{it.id}.distinct().size!=actual.size)return false
         return expected.all{old->
             val now=byPath[old.relative]?:return@all false
             old.folder==now.folder&&old.bytes==now.bytes&&
@@ -264,8 +284,7 @@ internal object NexusCloudTreeOrganization {
         catch(e:Exception){file.failWrite(out);throw e}
     }
     internal fun sameCrossTree(expected:List<Node>,actual:List<Node>,identities:Map<String,Long>):Boolean{
-        if(expected.size!=actual.size||expected.size!=identities.size||expected.isEmpty()||
-            actual.map{it.id}.distinct().size!=actual.size)return false
+        if(expected.size!=actual.size||expected.size!=identities.size||!complete(expected)||!complete(actual))return false
         val byPath=actual.associateBy{it.relative}
         return byPath.size==actual.size&&expected.all{old->
             val copied=byPath[old.relative]?:return@all false
@@ -602,12 +621,20 @@ internal object NexusCloudTreeOrganization {
 internal object NexusCloudTreeActions{
     private val worker=Executors.newSingleThreadExecutor()
     private fun active(a:Activity)=!a.isDestroyed&&!a.isFinishing
-    private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,changed:()->Unit){
+    private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,changed:()->Unit) =
+        running(a,label,{stop,_->action(stop)},done,changed)
+
+    private fun <T> running(a:Activity,label:String,action:(AtomicBoolean,(String)->Unit)->T,
+                            done:(T)->Unit,changed:()->Unit){
         val stop=AtomicBoolean(false)
-        val progress=AlertDialog.Builder(a).setTitle(label).setMessage("Verifying exact cloud objects and folder contents")
+        val progress=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected items")
             .setCancelable(false).setNegativeButton("Stop",null).show()
-        val future=worker.submit{
-            val result=runCatching{action(stop)}
+        worker.submit{
+            val result=runCatching{action(stop){message->
+                a.runOnUiThread{
+                    if(active(a) && progress.isShowing && !stop.get())progress.setMessage(message)
+                }
+            }}
             a.runOnUiThread{
                 if(!active(a))return@runOnUiThread
                 progress.dismiss();changed()
@@ -621,7 +648,93 @@ internal object NexusCloudTreeActions{
             stop.set(true);progress.setMessage("Stopping; any submitted operation retains its recovery receipt")
         }
     }
-    fun show(a:Activity,items:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
+
+    private fun literal(path:String):String=buildString {
+        for(ch in path)if(ch.isISOControl() || ch in '\u202a'..'\u202e' || ch in '\u2066'..'\u2069')
+            append("[U+"+ch.code.toString(16).uppercase(Locale.ROOT).padStart(4,'0')+"]")
+        else append(ch)
+    }
+
+    /** Recycle the visible rows rather than formatting all selected paths
+     * into a single dialog-sized string. All pairs remain inspectable. */
+    private fun lines(a:Activity,size:Int,label:(Int)->String)=object:android.widget.BaseAdapter(){
+        override fun getCount()=size
+        override fun getItem(position:Int)=label(position)
+        override fun getItemId(position:Int)=position.toLong()
+        override fun areAllItemsEnabled()=false
+        override fun isEnabled(position:Int)=false
+        override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View {
+            val row=convertView as? TextView ?: TextView(a).apply {
+                val inset=(18*resources.displayMetrics.density).toInt()
+                setPadding(inset,inset/2,inset,inset/2)
+                textSize=15f
+            }
+            row.text=label(position)
+            return row
+        }
+    }
+
+    private data class Batch(val complete:Int,val note:String?)
+
+    private fun review(a:Activity,items:List<NexusCloudTreeOrganization.Pick>,mode:String,
+                       folder:String,newName:String?,changed:()->Unit,account:FgTeraboxClient.Account?=null){
+        task(a,"Review "+items.size+" items",{stop->
+            val result=if(account==null)NexusCloudTreeOrganization.targets(items,folder,newName)
+                else NexusCloudTreeOrganization.crossTargets(items,folder)
+            if(stop.get())null else result
+        },{targets->
+            if(targets!=null) {
+                val count=items.size
+                val title=if(account==null)"Confirm "+mode.lowercase(Locale.ROOT)+" · "+count
+                    else "Copy $count to "+literal(account.label)
+                AlertDialog.Builder(a).setTitle(title).setAdapter(lines(a,count){index->
+                    "${index+1}. "+literal(items[index].path)+"\n→ "+literal(targets[index])
+                },null).setNegativeButton("Cancel",null).setPositiveButton(mode){_,_->
+                    running(a,mode,{stop,progress->
+                        var complete=0
+                        var note:String?=null
+                        for(index in items.indices) {
+                            if(stop.get()){ note="Stopped before this item";break }
+                            val item=items[index]
+                            val target=targets[index]
+                            progress("Verified $complete / $count\nChecking "+literal(item.path))
+                            try {
+                                // Tree receipts can each contain thousands of nodes.
+                                // The original journal owns them, not this UI list.
+                                val receipt=if(account==null)
+                                    NexusCloudTreeOrganization.perform(a.applicationContext,item,target,mode=="Copy",stop)
+                                else NexusCloudTreeOrganization.performCrossCopy(a.applicationContext,item,account.scope,target,stop)
+                                if(receipt.getString("state")!="COMPLETED") {
+                                    note="Not verified · Check history"
+                                    break
+                                }
+                                complete++
+                            } catch(error:Exception) {
+                                note=if(stop.get())"Stopped · Check history" else
+                                    "Not verified · "+literal(error.message.orEmpty().take(180).ifBlank{"Check history"})
+                                break
+                            }
+                        }
+                        Batch(complete,note)
+                    },{batch->
+                        AlertDialog.Builder(a).setTitle("${batch.complete} / $count verified")
+                            .setAdapter(lines(a,count){index->
+                                val status=when {
+                                    index<batch.complete -> "Verified"
+                                    index==batch.complete -> batch.note?:"Not verified"
+                                    else -> "Not started"
+                                }
+                                "${index+1}. $status\n"+literal(targets[index])
+                            },null).setPositiveButton("Close",null)
+                            .setNeutralButton("History"){_,_->history(a,changed)}.show()
+                    },changed)
+                }.show()
+            }
+        },{})
+    }
+
+    fun show(a:Activity,selected:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
+        val items=selected.toList()
         if(items.isEmpty()||items.map{it.scope}.distinct().size!=1){
             AlertDialog.Builder(a).setMessage("Select items within one connected account.").setPositiveButton("Close",null).show();return
         }
@@ -643,30 +756,10 @@ internal object NexusCloudTreeActions{
             val dialog=AlertDialog.Builder(a).setTitle(mode).setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Review",null).create()
             dialog.setOnShowListener{
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                    val targets=runCatching{NexusCloudTreeOrganization.targets(items,directory.text.toString(),
-                        if(items.size==1)name.text.toString()else null)}.getOrElse{
-                        if(items.size==1)name.error=it.message?:"Invalid destination" else directory.error=it.message?:"Invalid destination"
-                        return@setOnClickListener
-                    }
+                    val folder=directory.text.toString()
+                    val newName=if(items.size==1)name.text.toString()else null
                     dialog.dismiss()
-                    AlertDialog.Builder(a).setTitle("Confirm "+mode.lowercase()).setMessage(items.zip(targets).joinToString("\n"){(item,target)->item.path+" → "+target})
-                        .setNegativeButton("Cancel",null).setPositiveButton(mode){_,_->
-                            task(a,mode,{stop->
-                                val receipts=ArrayList<JSONObject>()
-                                for((item,target) in items.zip(targets)){
-                                    if(stop.get())break
-                                    val receipt=NexusCloudTreeOrganization.perform(a.applicationContext,item,target,mode=="Copy",stop)
-                                    receipts.add(receipt)
-                                    if(receipt.getString("state")!="COMPLETED")break
-                                }
-                                receipts
-                            },{receipts->
-                                AlertDialog.Builder(a).setTitle("Organization results")
-                                    .setMessage(receipts.count{it.getString("state")=="COMPLETED"}.toString()+" / "+items.size+" verified\n"+
-                                        receipts.joinToString("\n"){it.getString("target")+" · "+it.getString("state")})
-                                    .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
-                            },changed)
-                        }.show()
+                    review(a,items,mode,folder,newName,changed)
                 }
             }
             dialog.show()
@@ -689,28 +782,9 @@ internal object NexusCloudTreeActions{
                 .setNegativeButton("Cancel",null).setPositiveButton("Review",null).create()
             dialog.setOnShowListener{
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                    val targets=runCatching{NexusCloudTreeOrganization.crossTargets(items,directory.text.toString())}.getOrElse{
-                        directory.error=it.message?:"Invalid destination";return@setOnClickListener
-                    }
+                    val folder=directory.text.toString()
                     dialog.dismiss()
-                    AlertDialog.Builder(a).setTitle("Confirm cross-account copy")
-                        .setMessage(account.label+"\n"+items.zip(targets).joinToString("\n"){(item,target)->item.path+" → "+target})
-                        .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
-                            task(a,"Copy across accounts",{stop->
-                                val receipts=ArrayList<JSONObject>()
-                                for((item,target) in items.zip(targets)){
-                                    if(stop.get())break
-                                    val receipt=NexusCloudTreeOrganization.performCrossCopy(a.applicationContext,item,account.scope,target,stop)
-                                    receipts.add(receipt);if(receipt.getString("state")!="COMPLETED")break
-                                }
-                                receipts
-                            },{rows->
-                                AlertDialog.Builder(a).setTitle("Cross-account copy results")
-                                    .setMessage(rows.count{it.getString("state")=="COMPLETED"}.toString()+" / "+items.size+" verified\n"+
-                                        rows.joinToString("\n"){it.getString("target")+" · "+it.getString("state")})
-                                    .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
-                            },changed)
-                        }.show()
+                    review(a,items,"Copy",folder,null,changed,account)
                 }
             }
             dialog.show()

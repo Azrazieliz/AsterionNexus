@@ -49,7 +49,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
         if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
             return Result.failure(workDataOf("problem" to "Request stopped by owner."))
-        fun cancelled()=isStopped||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
+        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.enabled(app)
+        fun cancelled()=isStopped||powerOff()||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
         val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
         }
@@ -60,7 +61,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         if(selected==null)NexusDirectAcquisition.admissionProblem(address)?.let{
             return Result.failure(workDataOf("problem" to it))
         }
-        if(!com.azrael.pixivdumpsync.AppPower.enabled(app))return Result.retry()
+        if(powerOff())return Result.retry()
         var observed:DirectTransferIndex.Seen?=null
         var lastSaved:DirectTransferIndex.Seen?=null
         var nextSave=0L
@@ -138,13 +139,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 registry.job(origin,"INDEXED",existing.length,null)
                 existing
             } else {
-                val route=try{NetworkRoute.bindAcquisition(app,address)}
-                catch(e:Exception){
-                    return Result.failure(workDataOf("routeBlocked" to true,
-                        "problem" to "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry.",
-                        "retrySealedAddress" to sealed))
-                }
-                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,::cancelled,{},false,route,
+                NexusDirectAcquisition.acquireRegistered(app,address,null,origin,::cancelled,{},false,
                     onBytesComplete={
                         progress(previous,total,false)
                     },measured={received,expected->
@@ -160,6 +155,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         }
                     },destination=submitted.destination)
             }
+            if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             // Publication is separate from durable verified acquisition. A failure there
             // must not lose the saved original or force the source to be downloaded again.
             val location=NexusLibraryProvider.uriForItem(app,item).toString()
@@ -178,7 +174,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }catch(e:java.util.concurrent.CancellationException){
             // WorkManager owns the cancelled state. Do not misreport a
             // stopped request as a provider or integrity failure.
-            if(isStopped)Result.retry()
+            if(isStopped||powerOff())Result.retry()
             else Result.failure(workDataOf("problem" to "Transfer interrupted; retry the selected original.","retrySealedAddress" to sealed))
         }catch(e:InterruptedException){
             Thread.currentThread().interrupt()
@@ -186,7 +182,9 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }catch(e:Exception){
             // Reuse the app's keystore-sealed locator for explicit retry only.
             // Exceptions/provider URLs are not echoed into UI or logs.
-            val routeBlocked=selected!=null&&e.message.orEmpty().contains("VPN",true)
+            if(isStopped||powerOff())return Result.retry()
+            val routeBlocked=e is NexusDirectAcquisition.RouteRequired||
+                e.message.orEmpty().startsWith("Acquisition route changed;")||e.message.orEmpty().contains("VPN",true)
             Result.failure(workDataOf("problem" to safeFailure(e),"routeBlocked" to routeBlocked,
                 "retrySealedAddress" to sealed))
         }finally{
@@ -222,6 +220,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         ?.substringBefore(';')?.toIntOrNull()
                 }
             return when {
+                e is NexusDirectAcquisition.RouteRequired||message.startsWith("Acquisition route changed;")->
+                    "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry."
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
                 e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
                 e is com.azrael.galleryflow.AdaptiveInspectionLimit->"This selection exceeds the inspection budget. Choose a narrower item."

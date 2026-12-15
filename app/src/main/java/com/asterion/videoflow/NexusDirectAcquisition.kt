@@ -9,6 +9,7 @@ import com.asterion.nexus.NexusPublicationLock
 
 /** Actual native Downloader original -> verified bytes -> persistent Nexus registry. */
 object NexusDirectAcquisition {
+    internal class RouteRequired(cause:Exception):java.io.IOException("Authorized download route required",cause)
     @JvmStatic
     fun acquire(context: Context, url: String): NexusRegistry.Item =
         acquire(context,url,null)
@@ -27,7 +28,8 @@ object NexusDirectAcquisition {
 
     @JvmStatic
     fun acquire(context: Context, url: String, referer: String?): NexusRegistry.Item =
-        acquireRegistered(context,url,referer,url,{false},{},true)
+        acquireRegistered(context,url,referer,url,{Thread.currentThread().isInterrupted||
+            !com.azrael.pixivdumpsync.AppPower.enabled(context)},{},true)
 
     internal fun acquireRegistered(
         context:Context,url:String,referer:String?,origin:String,
@@ -37,13 +39,9 @@ object NexusDirectAcquisition {
         destination:String?=com.asterion.nexus.NexusCloudPublication.directDestination(context)
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
-        // Every public entry point, including synchronous callers, must own
-        // the same authorized route. Never fall back to an ordinary network.
-        val binding=route?:NetworkRoute.bindAcquisition(context,referer?:url,url)
-        binding.checkCurrent()
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
-            receive(context,url,referer,origin,cancelled,progress,publish,binding,onBytesComplete,privateStage,measured,destination)
+            receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination)
         }
     }
 
@@ -111,7 +109,7 @@ object NexusDirectAcquisition {
 
     private fun receive(context:Context,url:String,referer:String?,origin:String,
                         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
-                        binding:NetworkRoute.AcquisitionBinding,onBytesComplete:()->Unit,
+                        route:NetworkRoute.AcquisitionBinding?,onBytesComplete:()->Unit,
                         privateStage:File,measured:((Long,Long?)->Unit)?,destination:String?):NexusRegistry.Item{
         check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
         fun retained()=privateStage.listFiles()?.firstOrNull{
@@ -132,11 +130,18 @@ object NexusDirectAcquisition {
                     return prior
                 }
             }
+            // Adopting already sealed, playback-verified private bytes is
+            // local. Every other path, including synchronous callers, must
+            // own the authorized route before entering the downloader.
+            if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
+            val binding=try{
+                (route?:NetworkRoute.bindAcquisition(context,referer?:url,url)).also{it.checkCurrent()}
+            }catch(e:Exception){throw RouteRequired(e)}
             registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
                 cancelled=cancelled,connection=binding::open,durableDirect=true,measured=measured)
-            binding.checkCurrent()
+            try{binding.checkCurrent()}catch(e:Exception){throw RouteRequired(e)}
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
             val receipt = File(privateStage, media.name + ".receipt")

@@ -126,9 +126,14 @@ object SessionStore {
 
     fun setAutoSync(context: Context, enabled: Boolean) {
         val owner=verifiedAccount(context)?:return
+        setAutoSync(context,enabled,owner)
+    }
+
+    internal fun setAutoSync(context: Context,enabled:Boolean,owner:String){
         AppDb(context,owner).use{db->db.changePublicationSession{
             check(db.currentPixivAccount()==owner&&verifiedAccount(context)==owner){"Pixiv account changed"}
             db.setPublicationSetting("automatic:"+owner,if(enabled)"1" else "0")
+            check(db.accountPublicationSetting(owner,"automatic")==enabled){"Pixiv automatic setting not saved"}
         }}
     }
 
@@ -136,9 +141,14 @@ object SessionStore {
 
     fun setFollowingFeedEnabled(context: Context, enabled: Boolean) {
         val owner=verifiedAccount(context)?:return
+        setFollowingFeedEnabled(context,enabled,owner)
+    }
+
+    internal fun setFollowingFeedEnabled(context: Context,enabled:Boolean,owner:String){
         AppDb(context,owner).use{db->db.changePublicationSession{
             check(db.currentPixivAccount()==owner&&verifiedAccount(context)==owner){"Pixiv account changed"}
             db.setPublicationSetting("feed:"+owner,if(enabled)"1" else "0")
+            check(db.accountPublicationSetting(owner,"feed")==enabled){"Pixiv Following setting not saved"}
         }}
     }
 

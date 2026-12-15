@@ -201,17 +201,18 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
         post{
             refreshPosted=false
             if(!alive())return@post
-            val position=scrollY
             if(module==AcquisitionModule.Pixiv){
                 val request=pixivLoad?:LatestSuggestionWork().also{pixivLoad=it}
                 request.submit({AsterionAccountPanels.readPixivSnapshot(activity.applicationContext)}){token,result->
                     post{
-                        if(alive()&&pixivLoad===request&&request.isCurrent(token)){
-                            result.onSuccess{renderPanel(position,it)}.onFailure{renderFailure(it)}
+                        if(alive()&&!refreshPosted&&pixivLoad===request&&request.isCurrent(token)){
+                            // A busy catalogue must not snap back to the row
+                            // the owner was reading before the query started.
+                            result.onSuccess{renderPanel(scrollY,it)}.onFailure{renderFailure(it)}
                         }
                     }
                 }
-            }else renderPanel(position,null)
+            }else renderPanel(scrollY,null)
         }
     }
 

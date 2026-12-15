@@ -46,4 +46,24 @@ class NexusCloudTreeOrganizationTest {
         }
         assertEquals(listOf("/out/A","/out/B"),NexusCloudTreeOrganization.targets(listOf(pick("/a/A",1),pick("/a/B",2)),"/out",null))
     }
+
+    @Test fun batchChecksOnlyWholeAncestorsAndPreservesOrder() {
+        val items=(1..5000).map { pick("/root/r$it",it.toLong()) }
+        val targets=NexusCloudTreeOrganization.targets(items,"/out",null)
+        assertEquals((1..5000).map { "/out/r$it" },targets)
+        val mixed=listOf(pick("/root/a/inner/item",1),pick("/root/a",2,true))
+        assertThrows(IllegalArgumentException::class.java){NexusCloudTreeOrganization.targets(mixed,"/out",null)}
+        assertThrows(IllegalArgumentException::class.java){NexusCloudTreeOrganization.crossTargets(mixed,"/out")}
+        assertEquals(2,NexusCloudTreeOrganization.crossTargets(
+            listOf(pick("/root/a",1,true),pick("/root/ab/item",2)),"/out").size)
+    }
+
+    @Test fun aRepeatedOrOrphanedReceiptCannotHideAnotherOutput() {
+        val expected=listOf(node("",1,true),node("a",2),node("a",2))
+        val real=listOf(node("",1,true),node("a",2),node("b",3))
+        assertFalse(NexusCloudTreeOrganization.sameTree(expected,real,false))
+        assertFalse(NexusCloudTreeOrganization.sameCrossTree(expected,real,mapOf("" to 1L,"a" to 2L,"b" to 3L)))
+        val orphan=listOf(node("",1,true),node("missing/file",2))
+        assertFalse(NexusCloudTreeOrganization.sameTree(orphan,orphan,false))
+    }
 }

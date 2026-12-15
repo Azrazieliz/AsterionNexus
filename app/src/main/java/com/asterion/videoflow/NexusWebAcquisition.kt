@@ -12,6 +12,8 @@ object NexusWebAcquisition {
     @JvmStatic
     @Throws(IOException::class)
     fun acquireSelected(context:Context, selectedUrl:String):NexusRegistry.Item {
+        if(Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.enabled(context))
+            throw java.io.InterruptedIOException("Downloads are paused")
         val selected=WebDiscovery.normalize(selectedUrl)
             ?: throw IOException("Selected source URL is invalid")
         val media=if(NativeMediaDownloader.isDirectMediaUrl(selected))
