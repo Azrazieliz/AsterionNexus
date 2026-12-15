@@ -91,6 +91,58 @@ class NexusControlCreativeBriefTest {
         assertTrue(runCatching{NexusCreativeRig.bounds(644,shape,p.copy(surface).put("weightedJoints",6))}.isFailure)
         assertTrue(runCatching{NexusCreativeRig.bounds(644,shape,p.copy(surface).put("pngBytes",Long.MAX_VALUE))}.isFailure)
     }
+    @Test fun aJointClipNeedsThePreviouslyDeliveredRigAndANewGrant(){
+        val service=NexusControlAssets
+        val shape=NexusCreativeMedia.format("E03",JSONObject().put("skin",true)
+            .put("joints",5).put("textureWidth",128).put("textureHeight",64))
+        val rig=body().apply{
+            for(key in listOf("sequence","seed","fps","recall","shots","knowledge"))remove(key)
+            put("schema",service.REQUEST);put("authorization","request-owner-selected-export-only")
+            put("action","deliver");put("profile","E03");put("slot","15b8def4-3711-41f4-aa98-a41893f33706")
+            put("name","sail");put("direction","A jointed sail");put("license","owner approved");put("provenance","owner")
+            put("constraints",shape)
+        }
+        val issuer=service.parse(who,sign(rig,service.SIGN)).key
+        val prior=JSONObject().put("issuer",issuer).put("brief",rig).put("technical",shape).put("sha256",p.digest("source"))
+            .put("dependencies",JSONObject().put("surface",JSONObject().put("paletteSha256",p.digest("palette"))))
+        val info=NexusCreativeMedia.format("E04",p.copy(shape).put("shot",b.id).put("frames",48).put("fps",24)
+            .put("sourceSha256",p.digest("source")).put("sourceDelivery",p.digest("delivery")).put("paletteSha256",p.digest("palette")))
+        val request=p.copy(rig).put("profile","E04").put("slot",a.id).put("request",b.id)
+            .put("constraints",info).put("name","full-sail")
+        fun accept(q:JSONObject,witness:JSONObject=prior){
+            val parsed=service.parse(who,sign(q,service.SIGN))
+            assertTrue(NexusControlRigClip.requested(parsed.body))
+            NexusControlRigClip.requireSource(parsed.body,parsed.key,witness)
+        }
+        accept(request)
+        for(bad in listOf("frames" to 1,"fps" to 65536,"loop" to true,"interpolation" to "LINEAR",
+            "motion" to "none","weightSets" to 1,"shot" to "first","paletteSha256" to p.digest("wrong"),
+            "sourceSha256" to p.digest("other"),"sourceDelivery" to "url","uri" to "local")){
+            val changed=p.copy(request)
+            changed.getJSONObject("constraints").put(bad.first,bad.second)
+            assertTrue(runCatching{accept(changed)}.isFailure)
+        }
+        for(name in listOf("project","usage","license","scope","engine","engineVersion","target"))
+            assertTrue(runCatching{accept(p.copy(request).put(name,"another"))}.isFailure)
+        assertTrue(runCatching{accept(p.copy(request).put("slot",rig.get("slot")))}.isFailure)
+        assertTrue(runCatching{accept(request,p.copy(prior).put("issuer",p.digest("different")))}.isFailure)
+
+        val store=NexusControlGrants(folder.root){1000L}
+        val key=p.digest("receipt")
+        val manifest=NexusControlSources.Pin(p.digest("take"),service.MANIFEST,1234,key,"application/json","receipt",p.digest("slot"),key)
+        val clip=manifest.copy(type=NexusControlRigClip.TYPE,mime=NexusAnimationRigClip.MIME,sha256=p.digest("motion"))
+        assertEquals(clip,NexusControlSources.parse(clip.json()))
+        assertTrue(runCatching{clip.copy(mime="video/quicktime")}.isFailure)
+        fun grant(vararg pins:NexusControlSources.Pin)=store.issueRead(who,pins.map{
+            ControlItem(it.itemId,it.revision,it.sha256,it.bytes,it.type,it.json().toString())
+        },2000)
+        assertThrows(ControlDenied::class.java){grant(clip)}
+        assertThrows(ControlDenied::class.java){grant(manifest,clip.copy(anchor=p.digest("different")))}
+        val token=grant(manifest,clip)
+        assertEquals(2,store.list(who,token).size)
+        assertThrows(ControlDenied::class.java){store.requireWrite(who,token)}
+    }
+
     @Test fun projectExportIsDomainSeparatedFromGeneration(){
         val service=NexusControlAssets
         val asset=body().apply{

@@ -36,10 +36,14 @@ internal object NexusDownloadStaging {
 
     fun enqueue(context: Context, url: String, folder: String, filename: String, referer: String?,
                 cookie: String? = null, userAgent: String = HttpClient.USER_AGENT,
-                uploadScope: String? = NexusCloudPublication.uploadScope(context)): Long? {
+                uploadScope: String? = NexusCloudPublication.directDestination(context)): Long? {
+        val scope=uploadScope?.takeIf{selected->NduSettings.uploadAccounts(context).any{it.scope==selected}}
+            ?:throw com.asterion.nexus.GalleryDestinationDeferred("Choose the TeraBox upload account before starting this download")
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
         val name = NduTeraboxClient.safeFileName(filename)
         NexusBookOutputPolicy.requireInputName(folder,name)
+        val destination=com.asterion.nexus.NexusPublicationFolders.configuredForJob(context,scope,
+            CloudOriginalRouting.category(folder))
         val manager = context.getSystemService(DownloadManager::class.java)
         return CrossSourceDedup(context).use { dedup ->
             if (!dedup.reserve(url)) return@use null
@@ -48,7 +52,7 @@ internal object NexusDownloadStaging {
                 id = manager.enqueue(request(context, url, name, referer, cookie, userAgent))
                 DirectDownloadTracker.record(context, id, name, folder, url, requiresPublication = true)
                 DirectDownloadRetry.remember(context, id, url, folder, name, referer, staged = true,
-                    uploadScope = uploadScope)
+                    uploadScope = scope,destination=destination)
                 dedup.attach(url, id)
                 id
             } catch (problem: Exception) {
@@ -63,7 +67,8 @@ internal object NexusDownloadStaging {
         }
     }
 
-    fun commitVerified(context: Context, manager: DownloadManager, request: DirectRetryVault.Request, length: Long) {
+    fun commitVerified(context: Context, manager: DownloadManager, request: DirectRetryVault.Request, length: Long):DirectPublicationHandoff {
+        check(!request.uploadScope.isNullOrBlank()){"Select the upload account for this original"}
         if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
             throw IOException("Verified temporary download unavailable")
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
@@ -77,6 +82,8 @@ internal object NexusDownloadStaging {
             if(descriptor.statSize!=length||file.length()!=length)
                 throw IOException("Temporary download extent changed")
             val category=CloudOriginalRouting.category(request.folder)
+            val source=request.origin()
+            val route=DirectPublicationHandoff.reserve(context,request)
             if(NexusBookOutputPolicy.pdfInput(category,mime)){
                 val output=NexusPdfBookConversion.convert(context,file,request.name.substringBeforeLast('.'),
                     checkNotNull(NexusBookOutputPolicy.required(category))){
@@ -84,12 +91,12 @@ internal object NexusDownloadStaging {
                     }
                 try{
                     val registry=com.asterion.nexus.NexusRegistry(context)
-                    val prior=registry.findSourceIdentity("downloader/"+category,request.uploadScope?:"device",request.url)
-                    if(prior!=null&&registry.hasDerivedPdfReceipt(prior.sha256,output.sourceSha,output.sourceBytes,output.format)){
-                        check(registry.localPresent(prior)&&registry.verifyOriginal(prior)){"Previously converted edition is not locally available"}
-                        check(NexusCloudPublication.enqueueIfConnected(context,prior)){"Converted edition awaits its publication account"}
+                    val prior=registry.findSourceIdentity("downloader/"+category,route.accountScope,source)
+                    val item=if(prior!=null&&registry.hasDerivedPdfReceipt(prior.sha256,output.sourceSha,output.sourceBytes,output.format)){
+                        checkNotNull(NexusCloudPublication.retainedGalleryOriginal(context,category,source,route)){
+                            "Previously converted edition is no longer available"}
                     }else output.file.inputStream().use{input->
-                        NexusCloudPublication.stage(context,input,output.name,output.mime,category,request.url,
+                        NexusCloudPublication.stage(context,input,output.name,output.mime,category,source,
                             output.file.length(),output.sha,requestedUploadScope=request.uploadScope,
                             stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)},
                             publicationGate={item,submit->
@@ -97,9 +104,10 @@ internal object NexusDownloadStaging {
                                 submit()
                             })
                     }
+                    val handoff=DirectPublicationHandoff.prepare(context,request,item,output.sourceSha,output.sourceBytes)
                     output.accepted()
+                    return handoff
                 }finally{output.close()}
-                return
             }
             val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
             if(bookMime!=null)mime=bookMime
@@ -128,12 +136,12 @@ internal object NexusDownloadStaging {
                     }finally{media.release()}
                 }
             }
-            java.io.FileInputStream(file).use { input ->
-                NexusCloudPublication.stage(
-                    context,input,request.name,mime,CloudOriginalRouting.category(request.folder),
-                    request.url,length,requestedUploadScope=request.uploadScope
-                )
+            val item=java.io.FileInputStream(file).use { input ->
+                NexusCloudPublication.stage(context,input,request.name,mime,category,
+                    source,length,requestedUploadScope=route.accountScope,
+                    stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)})
             }
+            return DirectPublicationHandoff.prepare(context,request,item,item.sha256,length)
         }
     }
 }

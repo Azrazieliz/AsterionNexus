@@ -11,16 +11,22 @@ internal object OriginalReceiptState {
             .getString(key(id),"UNVERIFIED").orEmpty()
     fun set(context:Context,id:Long,state:String){
         require(state in setOf("VERIFIED","INVALID","UNVERIFIED","STALLED","MISSING",
-            "NEEDS_GALLERY","DISMISSED","STORAGE_RETRY"))
+            "NEEDS_GALLERY","DISMISSED","STORAGE_RETRY","SELECT_DESTINATION","CLEANUP_RETRY"))
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(key(id),state).apply()
     }
-    fun recordStaged(context:Context,id:Long){
-        check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
-            .edit().putString(key(id),"STAGED").commit()){"Temporary original handoff could not be saved"}
+    private fun proof(id:Long)="handoff:"+id
+    fun recordStaged(context:Context,id:Long,saved:DirectPublicationHandoff){
+        check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit()
+            .putString(proof(id),saved.encode()).putString(key(id),"STAGED").commit()){
+                "Temporary original handoff could not be saved"}
     }
+    fun staged(context:Context,id:Long):DirectPublicationHandoff?=
+        context.getSharedPreferences(PREF,Context.MODE_PRIVATE).getString(proof(id),null)
+            ?.let(DirectPublicationHandoff::decode)
+
     fun clear(context:Context,id:Long){
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
-            .edit().remove(key(id)).apply()
+            .edit().remove(key(id)).remove(proof(id)).apply()
     }
 }

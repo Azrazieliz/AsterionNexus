@@ -12,14 +12,14 @@ public final class NexusCollectionMembershipFixture {
     }
     public static void run(){
         try(SQLiteDatabase db=SQLiteDatabase.create(null)){
-            db.execSQL("CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,PRIMARY KEY(collection_id,sha256))");
+            db.execSQL("CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(collection_id,sha256))");
             NexusCollectionRevision.install(db);
             String sha="a".repeat(64);
-            db.execSQL("INSERT INTO collection_members VALUES ('album',?)",new Object[]{sha});
+            db.execSQL("INSERT INTO collection_members(collection_id,sha256) VALUES ('album',?)",new Object[]{sha});
             String initial=NexusCollectionRevision.stamp(db);
             // An owner can remove and re-add the same original while the old card is visible.
             db.execSQL("DELETE FROM collection_members");
-            db.execSQL("INSERT INTO collection_members VALUES ('album',?)",new Object[]{sha});
+            db.execSQL("INSERT INTO collection_members(collection_id,sha256) VALUES ('album',?)",new Object[]{sha});
             String current=NexusCollectionRevision.stamp(db);
             rejected(()->NexusRegistry.removeCurrentCollectionMember(db,"album",sha,initial,true));
             rejected(()->NexusRegistry.removeCurrentCollectionMember(db,"album",null,initial,false));

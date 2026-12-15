@@ -51,9 +51,16 @@ private data class CollectionMedia(val key:String,val uri:Uri,val title:String,v
                                    val sha:String?=null,val imageId:Int?=null,
                                    val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key,
                                    val locationId:Long?=null,val coreEntry:FusionSmartCollections.Entry?=null,
-                                   val registryEntry:NexusRegistry.Item?=null)
+                                   val registryEntry:NexusRegistry.Item?=null,val addedAt:Long=0L)
 private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String,
     val coreRows:List<CollectionMedia>,val localRows:List<CollectionMedia>,val coreStamp:String,val localStamp:String)
+private fun collectionPrefix(order:String,core:List<CollectionMedia>,local:List<CollectionMedia>,
+                             moreCore:Boolean,moreLocal:Boolean,limit:Int)=
+    NexusCollectionMerge.prefix(core,local,moreCore,moreLocal,limit){a,b->
+        if(order=="Collection order")a.addedAt.compareTo(b.addedAt)
+        else NexusSearchOrder.compare(order,NexusSearchOrder.Value(a.title,a.bytes,a.modified,false,a.tie),
+            NexusSearchOrder.Value(b.title,b.bytes,b.modified,false,b.tie))
+    }
 private fun continuationMedia(row:NexusRegistry.Continuation):CollectionMedia{
     val uri=row.uri()
     val sha=uri.lastPathSegment?.takeIf{uri.pathSegments.firstOrNull()=="original"&&it.matches(Regex("[0-9a-f]{64}"))}
@@ -73,9 +80,9 @@ private val builtins=listOf(
     FusionSmartCollections.Collection("virtual-rated","Highly rated artwork","smart",FusionSmartCollections.Rule("manual_rating","",80),true)
 )
 private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=CollectionMedia("sha:"+item.sha256,NexusLibraryProvider.uriFor(ctx,item.sha256),item.displayName,item.mime,item.sha256,
-    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId,registryEntry=item)
+    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId,registryEntry=item,addedAt=item.membershipAddedAt)
 private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId,
-    bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'),coreEntry=item)
+    bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'),coreEntry=item,addedAt=item.addedAt)
 /** The content-addressed URI remains the membership key. Resolve the selected
  * location separately, including before serving a cached thumbnail. */
 private fun requireCurrentCollectionItem(ctx:android.content.Context,item:CollectionMedia):Uri {
@@ -240,11 +247,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     if(observedCore!="none")check(observedCore==StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()){"Collection changed · refresh the view"}
                     if(observedLocal!="none")check(observedLocal==NexusRegistry(ctx).let{if(continued)it.historyViewStamp() else it.collectionViewStamp()}){"Collection changed · refresh the view"}
                     val accumulatedCore=previousCore+freshCore;val accumulatedLocal=previousLocal+freshLocal
-                    val visible=if(capturedOrder=="Collection order"||continued)(if(reset)emptyList()else entries)+all else
-                        NexusSearchOrder.prefix(capturedOrder,listOf(NexusSearchOrder.Stream(accumulatedCore,nextCore!=null),
-                            NexusSearchOrder.Stream(accumulatedLocal,nextLocal!=null)),Int.MAX_VALUE){
-                            NexusSearchOrder.Value(it.title,it.bytes,it.modified,false,it.tie)
-                        }.rows
+                    val visible=if(c.kind=="manual")collectionPrefix(capturedOrder,accumulatedCore,accumulatedLocal,
+                        nextCore!=null,nextLocal!=null,Int.MAX_VALUE).rows else (if(reset)emptyList()else entries)+all
                     CollectionPageResult(visible,nextCore,nextLocal,nextContinuation,accumulatedCore,accumulatedLocal,observedCore,observedLocal)
                 }
                 if(selected?.id==c.id&&order==capturedOrder&&metadata==capturedMetadata){

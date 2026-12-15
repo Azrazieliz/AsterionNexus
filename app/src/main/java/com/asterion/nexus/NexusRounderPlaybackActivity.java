@@ -60,14 +60,15 @@ public final class NexusRounderPlaybackActivity extends Activity {
         getWindow().setNavigationBarColor(Color.BLACK);
         Intent intent = getIntent();
         Uri uri = intent.getData();
-        if (uri == null) {
+        String witness=intent.getStringExtra("queue_anchor_witness");
+        if (uri == null && witness==null) {
             finish();
             return;
         }
         String label = intent.getStringExtra("title");
         String type = intent.getType();
         String selectedIdentity=intent.getStringExtra("playback_selected_identity");
-        NexusFileOpen.PlaybackItem single = new NexusFileOpen.PlaybackItem(
+        NexusFileOpen.PlaybackItem single = uri==null?null:new NexusFileOpen.PlaybackItem(
             uri, type == null ? "video/*" : type, label == null ? "Media" : label,
             selectedIdentity==null||selectedIdentity.isBlank()?uri.toString():selectedIdentity);
         String recordedToken=state!=null?state.getString("queue_token",intent.getStringExtra("playback_queue_token")):
@@ -80,14 +81,23 @@ public final class NexusRounderPlaybackActivity extends Activity {
         setContentView(preparing);
         android.content.Context app=getApplicationContext();
         initialQueueWork=queueIO.submit(()->{
-            NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(app,recordedToken,single);
+            NexusPlaybackQueueStore.Snapshot snapshot=single==null?
+                NexusPlaybackQueueStore.readByWitness(app,recordedToken,witness):
+                NexusPlaybackQueueStore.read(app,recordedToken,single);
             if(Thread.currentThread().isInterrupted())return;
             handler.post(()->{
                 if(isDestroyed()||isFinishing())return;
                 initialQueueWork=null;
                 Bundle pending=initialQueueState;
                 initialQueueState=null;
-                restoreQueue(intent,single,pending,recordedToken,snapshot);
+                if(single==null&&snapshot==null){
+                    Toast.makeText(this,"Could not reopen the selected media. Return to its folder and retry.",Toast.LENGTH_LONG).show();
+                    finish();return;
+                }
+                if(recordedToken!=null&&snapshot==null&&single!=null)
+                    Toast.makeText(this,"The full folder queue is unavailable. Only nearby items can be reopened.",Toast.LENGTH_LONG).show();
+                NexusFileOpen.PlaybackItem expected=single!=null?single:snapshot.items().get(snapshot.index());
+                restoreQueue(intent,expected,pending,recordedToken,snapshot);
             });
         });
     }
@@ -103,9 +113,18 @@ public final class NexusRounderPlaybackActivity extends Activity {
         index=anchorIndex;
         boolean restored=false;
         if(state!=null){
+            String currentWitness=state.getString("queue_witness");
+            if(currentWitness!=null){
+                int at=state.getInt("queue_position",-1);
+                if(at<0||at>=queue.size()||!currentWitness.equals(NexusQueueParcel.witness(queue.get(at)))){
+                    Toast.makeText(this,"This playlist changed. Select the original again.",Toast.LENGTH_LONG).show();
+                    finish();return;
+                }
+                index=at;restored=true;
+            }
             String identity=state.getString("queue_identity");
             String savedUri=state.getString("queue_uri");
-            if(identity!=null&&savedUri!=null){
+            if(currentWitness==null&&identity!=null&&savedUri!=null){
                 for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())&&
                     savedUri.equals(queue.get(i).uri().toString())){
                     index=i;restored=true;break;
@@ -390,10 +409,12 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(queueToken!=null)state.putString("queue_token",queueToken);
         if(!queue.isEmpty()){
             NexusFileOpen.PlaybackItem current=queue.get(index);
-            state.putString("queue_identity",current.identity());
-            state.putString("queue_uri",current.uri().toString());
-            state.putString("queue_mime",current.mime());
-            state.putString("queue_name",current.name());
+            if(NexusQueueParcel.inline(current)){
+                state.putString("queue_identity",current.identity());
+                state.putString("queue_uri",current.uri().toString());
+                state.putString("queue_mime",current.mime());
+                state.putString("queue_name",current.name());
+            }else state.putString("queue_witness",NexusQueueParcel.witness(current));
         }
         // Rotation may preserve the in-flight request as transient session
         // intent; the durable resume record above remains confirmed only.

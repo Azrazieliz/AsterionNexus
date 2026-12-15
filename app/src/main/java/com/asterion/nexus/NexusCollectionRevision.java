@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 /** Collection view invalidation in the existing registry, independent of
  * native source proof and learning authority. No content or membership copy. */
 final class NexusCollectionRevision {
-    private static final String[] TABLES={"locations","originals","collection_members","file_ratings","remote_locations","playback_progress","reading_progress","cloud_progress","device_progress","content_relations","local_evictions","publication_staging"};
+    private static final String[] TABLES={"locations","originals","collection_members","file_ratings","remote_locations","remote_content_proofs","playback_progress","reading_progress","cloud_progress","device_progress","content_relations","local_evictions","publication_staging"};
     private static final String[] EVENTS={"INSERT","UPDATE","DELETE"};
 
     /** SQLiteOpenHelper calls onOpen even for a read-only query on a writable file.
@@ -18,8 +18,9 @@ final class NexusCollectionRevision {
         required.add("index:idx_cloud_progress_recent");
         required.add("index:idx_device_progress_recent");
         required.add("index:idx_playback_progress_recent");
+        required.add("index:idx_nexus_collection_time");
         for(String table:TABLES)for(String event:EVENTS)required.add("trigger:collection_view_"+table+"_"+event);
-        try(Cursor c=db.rawQuery("SELECT type,name FROM sqlite_master WHERE name GLOB 'collection_view_*' OR name IN ('idx_cloud_progress_recent','idx_device_progress_recent','idx_playback_progress_recent')",null)){
+        try(Cursor c=db.rawQuery("SELECT type,name FROM sqlite_master WHERE name GLOB 'collection_view_*' OR name IN ('idx_cloud_progress_recent','idx_device_progress_recent','idx_playback_progress_recent','idx_nexus_collection_time')",null)){
             while(c.moveToNext())required.remove(c.getString(0)+":"+c.getString(1));
         }
         if(!required.isEmpty())return false;
@@ -43,6 +44,7 @@ final class NexusCollectionRevision {
         db.execSQL("INSERT OR IGNORE INTO collection_view_revision VALUES(1,lower(hex(randomblob(16))),0)");
         for(String table:TABLES){
             try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{table})){if(!c.moveToFirst())continue;}
+            if("collection_members".equals(table))db.execSQL("CREATE INDEX IF NOT EXISTS idx_nexus_collection_time ON collection_members(collection_id,added_at,sha256)");
             for(String event:EVENTS)
                 db.execSQL("CREATE TRIGGER IF NOT EXISTS collection_view_"+table+"_"+event+" AFTER "+event+" ON "+table+
                     " BEGIN UPDATE collection_view_revision SET revision=revision+1 WHERE id=1; END");

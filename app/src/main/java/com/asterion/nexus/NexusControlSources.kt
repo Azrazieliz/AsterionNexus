@@ -51,6 +51,8 @@ internal object NexusControlSources {
             when (type) {
                 NexusControlAssets.MANIFEST -> require(parent == null && P.sha.matches(locator) &&
                     sha256 == anchor && mime == "application/json")
+                NexusControlRigClip.TYPE -> require(parent == null && P.sha.matches(locator) &&
+                    mime == NexusAnimationRigClip.MIME)
                 "asset.E01", "asset.E02", "asset.E03", "asset.E04", "asset.E05", "asset.E06", "asset.E07" ->
                     require(parent == null && P.sha.matches(locator) &&
                         mime == NexusCreativeMedia.mime(type.removePrefix("asset.")))

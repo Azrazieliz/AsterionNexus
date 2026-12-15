@@ -44,6 +44,7 @@ internal fun NexusEditionHistory(profile:String,refresh:Int){
         }
     }
     Text("Selected edition · "+current.sha.take(16),style=MaterialTheme.typography.titleSmall)
+    NexusIndependentImpactUi(profile,current.sha,running==null)
     if(current.attached){
         TextButton(enabled=running==null,onClick={select(null)}){Text("Recheck learning and recover missing optimizer state")}
     }
@@ -54,6 +55,7 @@ internal fun NexusEditionHistory(profile:String,refresh:Int){
     if(entries.size>1){
         TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide revisions" else "Earlier operational revisions")}
         if(expanded)for(entry in entries.drop(1)){
+            NexusIndependentImpactUi(profile,entry.sha,running==null)
             OutlinedButton(enabled=running==null,onClick={pending=entry}){
                 Text("Restore "+entry.sha.take(16)+if(entry.attached)" · learning linked" else " · journal unlinked")
             }

@@ -6,10 +6,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.AtomicFile;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -19,7 +16,6 @@ import java.util.function.Consumer;
 
 /** Bounded, private metadata snapshot for process recreation; stores no originals. */
 final class NexusPlaybackQueueStore {
-    private static final long MAX_BYTES=16L*1024*1024;
     private static final long RETENTION_MS=14L*24*60*60*1000;
     private static final long TOTAL_BYTES=64L*1024*1024;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
@@ -49,7 +45,7 @@ final class NexusPlaybackQueueStore {
             new Handler(Looper.getMainLooper()).post(()->complete.accept(result));
         });
     }
-    private static boolean valid(NexusFileOpen.PlaybackItem item){
+    static boolean valid(NexusFileOpen.PlaybackItem item){
         return item.uri()!=null&&item.mime()!=null&&item.name()!=null&&item.identity()!=null
             &&!item.identity().isBlank()&&"content".equals(item.uri().getScheme())
             &&(item.mime().startsWith("video/")||item.mime().startsWith("audio/"));
@@ -62,32 +58,31 @@ final class NexusPlaybackQueueStore {
         long cutoff=System.currentTimeMillis()-RETENTION_MS;
         File[] old=dir.listFiles();
         if(old!=null)for(File file:old)if(file.isFile()&&file.lastModified()<cutoff)file.delete();
-        JSONArray rows=new JSONArray();
-        for(NexusFileOpen.PlaybackItem item:items){
-            if(!valid(item))throw new IOException("Invalid queue item");
-            rows.put(new JSONObject().put("uri",item.uri().toString()).put("mime",item.mime())
-                .put("name",item.name()).put("identity",item.identity()));
-        }
-        JSONObject snapshot=new JSONObject().put("version",2).put("index",index).put("items",rows);
-        if(continuation!=null)snapshot.put("continuation",continuation.encode());
-        byte[] bytes=snapshot.toString().getBytes(StandardCharsets.UTF_8);
-        if(bytes.length>MAX_BYTES)throw new IOException("Queue snapshot exceeds cache limit");
-        File[] retained=dir.listFiles(file->file.isFile()&&file.getName().endsWith(".json"));
-        if(retained!=null){
-            java.util.Arrays.sort(retained,java.util.Comparator.comparingLong(File::lastModified));
-            long total=0L;
-            for(File file:retained)total+=file.length();
-            for(File file:retained){
-                if(total+bytes.length<=TOTAL_BYTES)break;
-                long length=file.length();if(file.delete())total-=length;
-            }
-            if(total+bytes.length>TOTAL_BYTES)throw new IOException("Queue cache capacity unavailable");
-        }
+        // This is an evictable metadata cache, not original storage. Its
+        // existing aggregate retention quota is shared among all snapshots.
+        long budget=Math.min(TOTAL_BYTES,dir.getUsableSpace()/16);
         String token=UUID.randomUUID().toString();
         AtomicFile target=new AtomicFile(new File(dir,token+".json"));
         FileOutputStream out=null;
-        try{out=target.startWrite();out.write(bytes);target.finishWrite(out);return token;}
-        catch(Exception failure){if(out!=null)target.failWrite(out);throw failure;}
+        try{
+            out=target.startWrite();
+            long length=NexusQueueStream.write(out,budget,items,index,continuation);
+            if(out.getChannel().size()!=length)throw new IOException("Incomplete queue write");
+            File[] retained=dir.listFiles(file->file.isFile()&&file.getName().endsWith(".json")&&!file.equals(target.getBaseFile()));
+            if(retained!=null){
+                java.util.Arrays.sort(retained,java.util.Comparator.comparingLong(File::lastModified));
+                long total=0L;
+                for(File file:retained)total=Math.addExact(total,file.length());
+                for(File file:retained){
+                    if(total+length<=TOTAL_BYTES)break;
+                    long prior=file.length();if(file.delete())total-=prior;
+                }
+                if(total+length>TOTAL_BYTES)throw new IOException("Queue cache capacity unavailable");
+            }
+            target.finishWrite(out);out=null;
+            if(target.getBaseFile().length()!=length)throw new IOException("Queue publication incomplete");
+            return token;
+        }catch(Exception failure){if(out!=null)target.failWrite(out);throw failure;}
     }
     /** Called only after saving a verified playback checkpoint for this item.
      * Ordering and paging were already determined by the source folder.
@@ -129,49 +124,40 @@ final class NexusPlaybackQueueStore {
         String[] parts=((String)raw).split(":",-1);
         try{
             int index=Integer.parseInt(parts[1]);
-            Snapshot snapshot=read(context,parts[0],selected,binding,index);
+            Snapshot snapshot=read(context,parts[0],selected,binding,index,null);
             return new HistoryOpen(snapshot,snapshot==null);
         }catch(NumberFormatException invalid){return new HistoryOpen(null,true);}
     }
     static Snapshot read(Context context,String token,NexusFileOpen.PlaybackItem selected){
-        return read(context,token,selected,null,-1);
+        return read(context,token,selected,null,-1,null);
+    }
+    static Snapshot readByWitness(Context context,String token,String expected){
+        if(expected==null||!expected.matches("[0-9a-f]{64}"))return null;
+        return read(context,token,null,null,-1,expected);
     }
     private static Snapshot read(Context context,String token,NexusFileOpen.PlaybackItem selected,
-                                 NexusPlaybackHistory.Binding binding,int desired){
+                                 NexusPlaybackHistory.Binding binding,int desired,String witness){
         if(token==null||!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))return null;
         File file=new File(directory(context),token+".json");
         if(!file.isFile())file=new File(previousDirectory(context),token+".json");
         Runtime heap=Runtime.getRuntime();
         long headroom=heap.maxMemory()-(heap.totalMemory()-heap.freeMemory());
-        // Multiple Java strings, JSON nodes and immutable queue entries overlap.
-        // A bounded Intent anchor remains available if memory cannot admit the full snapshot.
-        long budget=Math.min(MAX_BYTES,Math.max(0L,headroom)/24L);
+        long budget=Math.min(TOTAL_BYTES,Math.max(0L,headroom)/6L);
         if(!file.isFile()||file.length()<=0||file.length()>budget)return null;
-        try{
-            byte[] raw=new AtomicFile(file).readFully();
-            if(raw.length>budget)return null;
-            JSONObject root=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-            int version=root.getInt("version");
-            if(version!=1&&version!=2)return null;
-            JSONArray rows=root.getJSONArray("items");
-            int index=binding==null?root.getInt("index"):desired;
-            if(index<0||index>=rows.length())return null;
-            ArrayList<NexusFileOpen.PlaybackItem> items=new ArrayList<>(rows.length());
-            for(int i=0;i<rows.length();i++){
-                JSONObject row=rows.getJSONObject(i);
-                NexusFileOpen.PlaybackItem item=new NexusFileOpen.PlaybackItem(Uri.parse(row.getString("uri")),
-                    row.getString("mime"),row.getString("name"),row.getString("identity"));
-                if(!valid(item))return null;
-                items.add(item);
-            }
+        try(FileInputStream input=new AtomicFile(file).openRead()){
+            if(input.getChannel().size()>budget)return null;
+            Snapshot snapshot=NexusQueueStream.read(input,headroom);
+            int index=binding==null?snapshot.index():desired;
+            List<NexusFileOpen.PlaybackItem> items=snapshot.items();
+            if(index<0||index>=items.size())return null;
             NexusFileOpen.PlaybackItem anchor=items.get(index);
-            if(binding==null){
+            if(witness!=null){
+                if(!witness.equals(NexusQueueParcel.witness(anchor)))return null;
+            }else if(binding==null){
                 if(!selected.uri().equals(anchor.uri())||!selected.identity().equals(anchor.identity()))return null;
             }else if(!matchesHistory(context,selected,anchor,binding))return null;
             file.setLastModified(System.currentTimeMillis());
-            NexusCloudPlaybackCursor cursor=version==2&&root.has("continuation")?
-                NexusCloudPlaybackCursor.decode(root.getString("continuation")):null;
-            return new Snapshot(List.copyOf(items),index,cursor);
+            return new Snapshot(items,index,snapshot.continuation());
         }catch(Exception unavailable){return null;}
     }
     static boolean matchesHistory(Context context,NexusFileOpen.PlaybackItem selected,

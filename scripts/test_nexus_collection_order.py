@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute actual collection metadata predicates, keysets and revisions."""
 import base64
+import hashlib
 import pathlib
 import random
 import shutil
@@ -21,14 +22,16 @@ public class CollectionSqlHarness {
   static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor();}}
   /* CORE_REVISION */
   /* REGISTRY_REVISION */
+  /* REGISTRY_ALIAS */
   static class Query{String sql;List<String> args;Query(String s,List<String>a){sql=s;args=a;}}
-  static Query registry(FusionCollectionOrder.View view,long after,int limit,FusionCollectionOrder.Anchor anchor){
+  static Query registry(FusionCollectionOrder.View view,long after,int limit,FusionCollectionOrder.Anchor anchor,long added,String sha){
     String kind="manual",value="set";
+    boolean videosOnly=false;
+    List<String> scopes=List.of("connected");
     /* REGISTRY_MEMBERSHIP */
     FusionCollectionOrder.Predicate metadata=FusionCollectionOrder.filter(view);
     /* REGISTRY_POPULATION */
-    FusionCollectionOrder.Predicate continuation=FusionCollectionOrder.after(view,after,anchor);
-    args.addAll(continuation.args);args.add(Integer.toString(limit));
+    /* REGISTRY_TAIL */
     return new Query(/* REGISTRY_QUERY */,args);
   }
   static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
@@ -45,7 +48,7 @@ public class CollectionSqlHarness {
       long id=Long.parseLong(p[5]);
       FusionCollectionOrder.Anchor anchor=p.length==7?null:new FusionCollectionOrder.Anchor(id,p[7],Long.parseLong(p[8]),Long.parseLong(p[9]));
       if(p[0].equals("registry-page")){
-        Query q=registry(view,id,Integer.parseInt(p[6]),anchor);
+        Query q=registry(view,id,Integer.parseInt(p[6]),anchor,p.length>10?Long.parseLong(p[10]):0L,p.length>11?p[11]:null);
         System.out.print(encode(q.sql));for(String arg:q.args)System.out.print("\t"+encode(arg));System.out.println();continue;
       }
       FusionCollectionOrder.Predicate filter=FusionCollectionOrder.filter(view),after=FusionCollectionOrder.after(view,id,anchor);
@@ -72,9 +75,14 @@ class CollectionOrderTest(unittest.TestCase):
         code=HARNESS.replace("/* CORE_REVISION */",installer(FUSION/"FusionCollectionRevision.java","installCore"))
         code=code.replace("/* REGISTRY_REVISION */",installer(APP/"NexusCollectionRevision.java","installRegistry"))
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('    public List<Item> collectionPage(String kind,String value,long after,int limit,')
-        membership=registry.index('        String filter;',start);membership_end=registry.index('        ArrayList<Item> rows=',membership)
-        population=registry.index('            String population=',membership_end);token='            args.addAll(metadata.args);';population_end=registry.index(token,population)+len(token)
-        query=registry.index('"SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes"',population_end)
+        alias=registry.index("    private static String collectionAlias(",start)
+        code=code.replace("/* REGISTRY_ALIAS */",registry[alias:registry.index('    private List<Item> collectionPage(',alias)])
+        membership=registry.index('        boolean manual="manual".equals(kind);',start);membership_end=registry.index('        ArrayList<Item> rows=',membership)
+        population=registry.index('            String population=',membership_end);token='            String from=" FROM ("+population+") i WHERE 1=1";';population_end=registry.index(token,population)+len(token)
+        tail=registry.index('            String continuation;',population_end)
+        tail_end=registry.index('            try(Cursor c=db.rawQuery(',tail)
+        code=code.replace("/* REGISTRY_TAIL */",registry[tail:tail_end])
+        query=registry.index('"SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at"',tail_end)
         query_end=registry.index(',args.toArray',query)
         code=code.replace("/* REGISTRY_MEMBERSHIP */",registry[membership:membership_end])
         code=code.replace("/* REGISTRY_POPULATION */",registry[population:population_end]).replace("/* REGISTRY_QUERY */",registry[query:query_end])
@@ -94,6 +102,8 @@ class CollectionOrderTest(unittest.TestCase):
 
     def population(self):
         db=sqlite3.connect(":memory:")
+        db.create_function("nexus_collection_origin",1,lambda text:hashlib.sha256(text.encode()).hexdigest())
+        db.executescript("CREATE TABLE local_evictions(sha256 TEXT);CREATE TABLE remote_locations(sha256 TEXT,account TEXT,fs_id INTEGER,bytes INTEGER,remote_md5 TEXT,pinned INTEGER);CREATE TABLE remote_content_proofs(sha256 TEXT,account TEXT,fs_id INTEGER,bytes INTEGER,md5 TEXT);")
         db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,filename TEXT,uri TEXT,size_bytes INTEGER,modified_at_ms INTEGER,mime_type TEXT,active INTEGER,scanned_at_ms INTEGER)")
         rng=random.Random(7713)
         rows=[(9000000000+i,rng.choice(["Same","same","A%_","Zebra","α"]),"content://fixture/"+str(i),rng.choice([None,-1,0,7,10000000000]),rng.choice([None,0,17,91]),"image/png",int(i%27!=0),0) for i in range(517)]
@@ -132,7 +142,16 @@ class CollectionOrderTest(unittest.TestCase):
 
     def test_core_collection_revision_tracks_relevant_changes_and_ignores_scan_ticks(self):
         with self.population() as db:
-            for table in ["fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags"]:
+            for column in ("folder_uri","folder_name","relative_path","imported_order","tags_text","taxonomy_text","metadata_text","last_modified_ms","extension","width","height","orientation"):
+                db.execute("ALTER TABLE images ADD COLUMN "+column)
+            db.execute("CREATE TABLE fusion_collections(collection_name,collection_id,collection_kind)")
+            db.execute("CREATE TABLE library_folders(enabled,folder_uri,added_at_ms)")
+            db.execute("CREATE TABLE fusion_automation_state(image_id,state,pipeline_complete,needs_review,source_modified_at_ms)")
+            db.execute("CREATE TABLE nexus_artwork_catalog_accounts(authorized,account)")
+            db.execute("CREATE TABLE nexus_artwork_catalog_bindings(authorized,conflicted,image_id,account,path,remote_id,checksum)")
+            for table in ["fusion_visual_search_index","fusion_image_fingerprints","fusion_image_subjects","fusion_tag_aliases",
+                          "nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots","fusion_collection_images",
+                          "fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags"]:
                 db.execute("CREATE TABLE "+table+"(value TEXT)")
             for sql in self.query(operation="core-revision"):db.execute(sql)
             db.commit();before=db.execute("SELECT epoch,revision FROM fusion_collection_revision").fetchone()
@@ -149,61 +168,85 @@ class CollectionOrderTest(unittest.TestCase):
     def test_registered_collection_membership_and_metadata_are_paged_in_sql(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Newest first","Oldest first","Largest first","Smallest first"]:
             with self.subTest(order=order),self.population() as db:
-                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT);")
+                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
                 expected=[]
                 for id,name,size,_ in db.execute("SELECT image_id,filename,size_bytes,modified_at_ms FROM images").fetchall():
                     sha=f"{id:064x}";length=abs(size or 1)+1
                     db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,length,"image/png"))
-                    db.execute("INSERT INTO locations VALUES(?,?,?,?,?)",(id,sha,name,"device",""))
-                    member=id%5!=0;db.execute("INSERT INTO collection_members VALUES(?,?)",("set" if member else "other",sha))
-                    if member:expected.append((id,sha,name,"image/png","device","",length))
+                    db.execute("INSERT INTO locations VALUES(?,?,?,?,?,NULL)",(id,sha,name,"device",""))
+                    member=id%5!=0;added=1_800_000_000_000+(id%13)
+                    db.execute("INSERT INTO collection_members VALUES(?,?,?)",("set" if member else "other",sha,added))
+                    if member:expected.append((id,sha,name,"image/png","device","",length,added))
                 # Another proven location of the same original is not another
                 # collection item and must not change its canonical minimum ID.
-                db.execute("INSERT INTO locations SELECT id+10000,sha256,'Other location',source_kind,account_key FROM locations WHERE id=9000000001")
+                db.execute("INSERT INTO locations SELECT id+10000,sha256,'Other location',source_kind,account_key,origin_key FROM locations WHERE id=9000000001")
                 result=[];after=0;anchor=None
                 while True:
                     sql,*args=self.query(order,after=after,limit=17,anchor=anchor,operation="registry-page")
                     page=db.execute(sql,args).fetchall();result+=page
                     if len(page)<17:break
-                    last=page[-1];after=last[0];anchor=(last[2],last[6],0)
+                    last=page[-1];after=last[0];anchor=(last[2],last[6],0,last[7],last[1])
                 fold=lambda s:s.translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz"))
-                if order=="Collection order":expected.sort(key=lambda r:r[0])
+                if order=="Collection order":expected.sort(key=lambda r:(r[7],r[1]))
                 elif order=="Name Z–A":
                     expected.sort(key=lambda r:r[0]);expected.sort(key=lambda r:fold(r[2]),reverse=True)
                 else:
                     expected.sort(key=lambda r:(((-r[6] if order=="Largest first" else r[6]),) if order in ["Largest first","Smallest first"] else ())+(fold(r[2]),r[0]))
                 self.assertEqual(expected,result)
 
+    def test_disconnected_stale_and_filtered_aliases_do_not_consume_the_page(self):
+        with self.population() as db:
+            db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
+            for i in range(1,7):
+                sha=f"{i:064x}"
+                db.execute("INSERT INTO originals VALUES(?,12,'image/png')",(sha,))
+                db.execute("INSERT INTO collection_members VALUES('set',?,?)",(sha,i))
+                account="connected" if i in (1,3,4,6) else "disconnected"
+                origin=hashlib.sha256(f"terabox:{account}:{i}".encode()).hexdigest()
+                db.execute("INSERT INTO locations VALUES(?,?,'outdated','cloud-verified',?,?)",(i,sha,account,origin))
+                db.execute("INSERT INTO remote_locations VALUES(?,?,?,12,'abc',?)",(sha,account,99 if i==1 else i,int(i==5)))
+                db.execute("INSERT INTO remote_content_proofs VALUES(?,?,?,12,?)",(sha,account,99 if i==1 else i,"changed" if i==3 else "abc"))
+            db.execute("INSERT INTO locations SELECT 99,sha256,'actual','device','',NULL FROM locations WHERE id=4")
+            sql,*args=self.query(limit=2,operation="registry-page")
+            self.assertEqual([4,5],[r[0] for r in db.execute(sql,args)])
+            sql,*args=self.query(name="actual",operation="registry-page")
+            self.assertEqual([99],[r[0] for r in db.execute(sql,args)])
+            db.execute("INSERT INTO local_evictions SELECT sha256 FROM locations WHERE id=5")
+            sql,*args=self.query(limit=2,operation="registry-page")
+            self.assertEqual([4,6],[r[0] for r in db.execute(sql,args)])
+
     def test_registry_collection_frontier_is_additive_and_atomic(self):
         with sqlite3.connect(":memory:") as db:
-            tables=["locations","originals","collection_members","file_ratings","remote_locations","playback_progress","reading_progress","cloud_progress","device_progress","content_relations","local_evictions","publication_staging"]
-            for table in tables:db.execute("CREATE TABLE "+table+"(value TEXT)")
+            tables=["locations","originals","collection_members","file_ratings","remote_locations","remote_content_proofs","playback_progress","reading_progress","cloud_progress","device_progress","content_relations","local_evictions","publication_staging"]
+            for table in tables:
+                extra=",collection_id TEXT,added_at INTEGER,sha256 TEXT" if table=="collection_members" else ""
+                db.execute("CREATE TABLE "+table+"(value TEXT"+extra+")")
             for sql in self.query(operation="registry-revision"):db.execute(sql)
             db.commit();before=db.execute("SELECT epoch,revision FROM collection_view_revision").fetchone()
             for table in tables:
-                db.execute("INSERT INTO "+table+" VALUES('kept')")
+                db.execute("INSERT INTO "+table+"(value) VALUES('kept')")
                 self.assertEqual(before[1]+1,db.execute("SELECT revision FROM collection_view_revision").fetchone()[0])
                 db.rollback();self.assertEqual(before,db.execute("SELECT epoch,revision FROM collection_view_revision").fetchone())
 
     def test_removed_page_tail_rewinds_to_the_last_surviving_membership_without_touching_originals(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Largest first","Smallest first"]:
             with self.subTest(order=order),self.population() as db:
-                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT);")
+                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
                 for id,name,size,_ in db.execute("SELECT image_id,filename,size_bytes,modified_at_ms FROM images").fetchall():
                     sha=f"{id:064x}"
                     db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,abs(size or 1)+1,"image/png"))
-                    db.execute("INSERT INTO locations VALUES(?,?,?,?,?)",(id,sha,name,"device",""))
-                    db.execute("INSERT INTO collection_members VALUES('set',?)",(sha,))
+                    db.execute("INSERT INTO locations VALUES(?,?,?,?,?,NULL)",(id,sha,name,"device",""))
+                    db.execute("INSERT INTO collection_members VALUES('set',?,?)",(sha,id%9))
                 sql,*args=self.query(order,limit=17,operation="registry-page");loaded=db.execute(sql,args).fetchall()
                 removed={loaded[0][1],loaded[-1][1]}
                 db.executemany("DELETE FROM collection_members WHERE collection_id='set' AND sha256=?",[(s,) for s in removed])
                 surviving=[r for r in loaded if r[1] not in removed];found=list(surviving)
-                last=surviving[-1];after=last[0];anchor=(last[2],last[6],0)
+                last=surviving[-1];after=last[0];anchor=(last[2],last[6],0,last[7],last[1])
                 while True:
                     sql,*args=self.query(order,after=after,limit=17,anchor=anchor,operation="registry-page")
                     page=db.execute(sql,args).fetchall();found+=page
                     if len(page)<17:break
-                    last=page[-1];after=last[0];anchor=(last[2],last[6],0)
+                    last=page[-1];after=last[0];anchor=(last[2],last[6],0,last[7],last[1])
                 self.assertEqual(515,len(found));self.assertEqual(515,len({r[0] for r in found}))
                 self.assertTrue(all(r[1] not in removed for r in found))
                 self.assertEqual(517,db.execute("SELECT count(*) FROM originals").fetchone()[0])

@@ -94,17 +94,28 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val pin=candidate.binding
-    if(NexusIntegratedExecutables.scopedCapability(pin.profile)!=null)NexusPhoneReviewUi(pin,refresh)
+    var refreshReview by remember(pin.sha){mutableIntStateOf(0)}
+    val epoch=NexusPhoneBudget.version(pin.profile)
+    if(NexusIntegratedExecutables.scopedCapability(pin.profile)!=null)NexusPhoneReviewUi(pin){
+        refreshReview++
+        refresh()
+    }
     var report by remember{mutableStateOf<JSONObject?>(null)}
     var diagnosis by remember(pin.sha){mutableStateOf<JSONObject?>(null)}
     var interventionSource by remember(pin.sha){mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     DisposableEffect(Unit){onDispose{active?.cancel()}}
-    LaunchedEffect(pin.sha){
-        report=withContext(Dispatchers.IO){NexusIntegratedExecutables.comparison(c,pin)}
-        diagnosis=withContext(Dispatchers.IO){NexusIntegratedExecutables.diagnosis(c,pin)?.optJSONObject("verification")}
-        interventionSource=withContext(Dispatchers.IO){NexusLearningDiagnosis.sourceAvailable(c,pin.profile)}
+    LaunchedEffect(pin.sha,refreshReview,epoch){
+        try{
+            report=withContext(Dispatchers.IO){NexusIntegratedExecutables.comparison(c,pin)}
+            diagnosis=withContext(Dispatchers.IO){NexusIntegratedExecutables.diagnosis(c,pin)?.optJSONObject("verification")}
+            interventionSource=withContext(Dispatchers.IO){NexusLearningDiagnosis.sourceAvailable(c,pin.profile)}
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){
+            diagnosis=null;report=null;interventionSource=false
+            message="The retained trial changed or is busy. Reopen Learning to refresh its independent record."
+        }
     }
     fun run(compare:Boolean){
         val signal=CancellationSignal()
@@ -180,6 +191,7 @@ internal fun NexusTrialDecision(candidate:NexusIntegratedExecutables.Revision,re
     }
     Text(report?.let{it.getString("state")+" · "+it.getString("reason")} ?: "Independent evaluation pending")
     NexusQualificationAuthorityUi(pin.profile)
+    NexusIndependentImpactUi(pin.profile,pin.sha,active==null)
     diagnosis?.let{data->
         Text("Retained independent diagnosis · ${data.getJSONArray("findings").length()} findings · ${data.getJSONArray("unknowns").length()} unresolved explanations")
         Text("Authority and evidence are checked again before an intervention is selected. Fresh teaching approval and independent successor qualification are still required.",

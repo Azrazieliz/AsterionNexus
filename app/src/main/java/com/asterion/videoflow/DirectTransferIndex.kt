@@ -78,6 +78,23 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             db.insertOrThrow("attempts",null,fields(job,root,stamp,name))
         }
     }
+    /** Android DownloadManager has released its private temporary ID.
+     * Project the acknowledged Library copy, not that disappearing OS row,
+     * alongside other direct selections. Never manufacture a WorkInfo. */
+    fun libraryHandoff(root:UUID,item:com.asterion.nexus.NexusRegistry.Item){
+        if(DirectTransferControl.hidden(app,root))return
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriForItem(app,item).toString()
+        val values=fields(root,root,System.currentTimeMillis(),item.displayName).apply{
+            put("listed",1);put("phase","DONE");put("finished",1)
+            put("checked",System.currentTimeMillis());put("uri",uri);put("mime",item.mime)
+            put("bytes",item.length);put("expected",item.length);put("percent",100)
+            put("problem","Original verified in Library · TeraBox publication is tracked separately")
+        }
+        writableDatabase.insertWithOnConflict("attempts",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+        val retained=exact(root)
+        check(DirectTransferControl.hidden(app,root)||retained!=null&&retained.phase=="DONE"&&
+            retained.root==root&&retained.uri==uri&&retained.received==item.length)
+    }
     fun abandon(job:UUID){
         writableDatabase.delete("attempts","job=? AND listed=0",arrayOf(job.toString()))
     }

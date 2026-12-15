@@ -58,6 +58,7 @@ import kotlinx.coroutines.*
     }
     val idle=enabled&&pending==null&&job==null
     Text("Animated GLB · current shot",style=MaterialTheme.typography.titleSmall)
+    Text("Shot "+shot,style=MaterialTheme.typography.bodySmall)
     Text("Includes the entire project model, generated texture, material, weights and local joint rotations. STEP samples follow this shot. No world transform, ground correction, camera, lighting or audio. Check the importer before use.",
         style=MaterialTheme.typography.bodySmall)
     if(chosen==null)OutlinedButton(enabled=idle,onClick={

@@ -266,10 +266,12 @@ object GamePortPlanner {
         thread(name="asterion-port-request"){
             val result=runCatching{
                 val context=a.applicationContext
+                val destination=NexusCloudPublication.directDestination(context)
+                    ?:error("Choose a TeraBox upload account before saving this request")
                 val bytes=json.toByteArray(Charsets.UTF_8)
                 val item=bytes.inputStream().use{input->
                     NexusCloudPublication.stage(context,input,safe+"-android-port.json",
-                        "application/json","games","game-port:"+source,bytes.size.toLong())
+                        "application/json","games","game-port:"+source,bytes.size.toLong(),requestedUploadScope=destination)
                 }
                 NexusCloudPublication.status(context,item)
             }

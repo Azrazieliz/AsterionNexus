@@ -348,10 +348,12 @@ class NduCloudQueue(context: Context) :
     fun receiptFor(uri:String):NduRemoteReceipt?=receiptForScoped(uri,NduSettings.accountScope(app))
     private fun invalidReceipt(alias:String):String{
         val p=if(alias.isEmpty())"" else alias+"."
+        val library="content://"+app.packageName+".library/original/"
         return p+"remote_path IS NULL OR "+p+"remote_size IS NULL OR "+p+"remote_size<=0 OR "+p+"remote_fs_id IS NULL OR "+p+"remote_fs_id<=0 OR "+
             p+"remote_md5 IS NULL OR length("+p+"remote_md5)<>32 OR "+p+"remote_md5 GLOB '*[^0-9a-fA-F]*' OR "+p+"verified_at IS NULL OR "+p+"verified_at<=0"+
             if(app.packageName.startsWith("com.asterion.nexus"))" OR "+p+"destination_folder IS NULL OR "+p+"receipt_path IS NULL OR "+p+"receipt_path<>"+p+"destination_folder||'/'||"+p+"name"+
-                " OR "+p+"remote_sha256 IS NULL OR length("+p+"remote_sha256)<>64 OR "+p+"remote_sha256 GLOB '*[^0-9a-f]*' OR "+p+"readback_at IS NULL OR "+p+"readback_at<=0" else ""
+                " OR "+p+"remote_sha256 IS NULL OR length("+p+"remote_sha256)<>64 OR "+p+"remote_sha256 GLOB '*[^0-9a-f]*' OR "+p+"readback_at IS NULL OR "+p+"readback_at<=0"+
+                " OR ("+p+"content_uri LIKE '"+library+"%' AND "+p+"remote_sha256<>substr("+p+"content_uri,"+(library.length+1)+",64))" else ""
     }
     internal fun reconcileReceiptEvidence(){
         writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")

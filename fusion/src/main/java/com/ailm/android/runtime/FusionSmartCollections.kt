@@ -34,7 +34,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
     }
     data class Option(val id:String,val title:String)
     data class Collection(val id:String,val name:String,val kind:String,val rule:Rule?,val supported:Boolean)
-    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String,val bytes:Long=-1,val modified:Long=0)
+    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String,val bytes:Long=-1,val modified:Long=0,val addedAt:Long=0)
     data class Page(val entries:List<Entry>,val next:Int?)
     private fun catalog(kind:String):Triple<String,String,String> = when(kind){
         "character"->Triple("fusion_characters","character_id","canonical_name")
@@ -185,9 +185,8 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val collection=get(db,id)
         check(collection.supported){"Existing collection rule format is not supported by this viewer"}
         if(collection.kind!="manual"&&collection.rule?.coreRule==false)return Page(emptyList(),null)
-        val (where,args)=if(collection.kind=="manual")
-            "i.image_id IN (SELECT image_id FROM fusion_collection_images WHERE collection_id=?)" to listOf(id)
-        else predicate(collection.rule!!)
+        if(collection.kind=="manual")return query(db,"m.collection_id=?",listOf(id),after,limit,view,manual=true)
+        val (where,args)=predicate(collection.rule!!)
         return query(db,where,args,after,limit,view)
     }
     fun previewRule(rule:Rule,after:Int,limit:Int,view:FusionCollectionOrder.View=FusionCollectionOrder.View()):Page{
@@ -195,24 +194,34 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val (where,args)=predicate(rule)
         return query(database.readableDatabase,where,args,after,limit,view)
     }
-    private fun query(db:SQLiteDatabase,where:String,args:List<String>,after:Int,limit:Int,view:FusionCollectionOrder.View):Page{
+    private fun query(db:SQLiteDatabase,where:String,args:List<String>,after:Int,limit:Int,view:FusionCollectionOrder.View,manual:Boolean=false):Page{
         val filter=FusionCollectionOrder.filter(view)
+        val from=if(manual)" FROM fusion_collection_images m JOIN images i ON i.image_id=m.image_id WHERE " else " FROM images i WHERE "
+        val byOrdinal=manual&&view.order=="Collection order"
         val selected="i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+where+") AND ("+filter.sql+")"
         val bound=args+filter.args
         // Never claim the WAL writer for anchor + page reads. Reject an
         // intervening mutation rather than exposing a mixed snapshot.
         val before=FusionCollectionRevision.stamp(db)
-        val anchor=if(after==0||view.order=="Collection order")null else db.rawQuery(
-            "SELECT i.image_id,i.filename,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+selected+" AND i.image_id=?",
-            (bound+after.toString()).toTypedArray()).use{c->
+        val added=if(manual)"m.added_at_ms" else "0"
+        val ordinal=if(manual)"m.ordinal" else "0"
+        var position=0L
+        val anchor=if(after==0||(!manual&&view.order=="Collection order"))null else db.rawQuery(
+            "SELECT i.image_id,i.filename,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0),"+ordinal+
+                from+selected+" AND i.image_id=?",(bound+after.toString()).toTypedArray()).use{c->
             check(c.moveToFirst()){"Collection membership or metadata changed; refresh the view"}
+            position=c.getLong(4)
             FusionCollectionOrder.Anchor(c.getLong(0),c.getString(1),c.getLong(2),c.getLong(3))
         }
-        val continuation=FusionCollectionOrder.after(view,after.toLong(),anchor)
-        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) FROM images i WHERE "+
-            selected+" AND ("+continuation.sql+") ORDER BY "+FusionCollectionOrder.orderBy(view)+" LIMIT ?",
+        val continuation=if(byOrdinal&&after>0)FusionCollectionOrder.Predicate(
+            "(m.ordinal>CAST(? AS INTEGER) OR (m.ordinal=CAST(? AS INTEGER) AND i.image_id>CAST(? AS INTEGER)))",
+            listOf(position.toString(),position.toString(),after.toString())
+        )else FusionCollectionOrder.after(view,after.toLong(),anchor)
+        val order=if(byOrdinal)"m.ordinal ASC,i.image_id ASC" else FusionCollectionOrder.orderBy(view)
+        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0),"+added+
+            from+selected+" AND ("+continuation.sql+") ORDER BY "+order+" LIMIT ?",
             (bound+continuation.args+(limit+1).toString()).toTypedArray()).use{c->
-            buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5)))}
+            buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5),c.getLong(6)))}
         }
         check(before==FusionCollectionRevision.stamp(db)){"Collection changed during query; refresh the view"}
         val items=rows.take(limit)

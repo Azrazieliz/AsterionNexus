@@ -134,6 +134,35 @@ internal object NexusControlAssets {
                 if(technical.opt("skin")==true)deps.getJSONObject("surface").getString("paletteSha256")else null)
         }
     }
+    /** An earlier GLB delivery is a source witness, not a transferable grant.
+     * Rejoin its private claim and current bytes before offering the motion. */
+    private fun priorRig(c:Context,request:JSONObject,issuer:String,local:String,signal:CancellationSignal):Selected{
+        signal.throwIfCanceled()
+        val key=request.getJSONObject("constraints").getString("sourceDelivery")
+        val signed=receipt(c,key)
+        NexusControlRigClip.requireSource(request,issuer,signed)
+        val before=signed.getJSONObject("brief")
+        val scope=JSONObject().put("key",issuer)
+        for(field in listOf("project","owner","signer","scope","engine","engineVersion","target"))
+            scope.put(field,before.getString(field))
+        val prior=Request(before,issuer,scope)
+        val mapping=projects.load(at(c,"projects",prior.projectKey))
+        require(mapping.get("local")==local&&p.same(mapping.getJSONObject("scope"),scope)&&signed.get("slot")==prior.slot)
+        val link=projects.load(at(c,"asset-links",key))
+        require(link.get("brief")==prior.digest&&link.get("local")==local&&link.get("profile")=="E03"&&
+            projects.load(at(c,"asset-responses",prior.digest)).get("delivery")==key&&p.same(projects.load(claim(c,prior)),link))
+        val item=resolve(c,link).first
+        val actual=media.examine(c,item,local,signal)
+        require(actual.sha==signed.get("sha256")&&actual.file.length()==signed.getLong("bytes")&&
+            p.same(actual.format,signed.getJSONObject("technical"))&&p.same(actual.detail,signed.getJSONObject("dependencies")))
+        return Selected(item,actual)
+    }
+    private fun inspectOutput(c:Context,request:JSONObject,issuer:String,item:NexusIntegratedResults.Saved,
+                              local:String,signal:CancellationSignal):NexusCreativeMedia.Asset=
+        if(NexusControlRigClip.requested(request))
+            NexusControlRigClip.select(c,request,item,local,signal,priorRig(c,request,issuer,local,signal))
+        else media.examine(c,item,local,signal)
+
     fun inspect(c:Context,who:ControlPrincipal,wire:String):Offer{
         val request=parse(who,wire)
         val mapping=at(c,"projects",request.projectKey)
@@ -143,6 +172,12 @@ internal object NexusControlAssets {
             projects.projects(c).filter{it.first==approved.getString("local")}.also{require(it.size==1)}
         }else projects.projects(c)
         require(permitted.isNotEmpty())
+        val motion=NexusControlRigClip.requested(request.body)
+        if(motion){
+            require(mapping.isFile)
+            val key=request.body.getJSONObject("constraints").getString("sourceDelivery")
+            NexusControlRigClip.requireSource(request.body,request.key,receipt(c,key))
+        }
         val origin=at(c,"asset-origins",request.slot)
         val feedback=request.feedback
         if(feedback==null){
@@ -155,6 +190,10 @@ internal object NexusControlAssets {
                 parent.getString("sha256")==feedback.getString("asset")&&p.digest(before)==feedback.getString("parent")&&
                 before.getInt("revision")==request.body.getInt("revision")-1)
             for(key in listOf("profile","usage","license","name"))require(before.get(key)==request.body.get(key))
+            if(motion||NexusControlRigClip.requested(before))
+                require(p.same(request.body.getJSONObject("constraints"),before.getJSONObject("constraints")))
+            if(request.profile=="E03")require(request.body.getJSONObject("constraints").get("skin")==
+                before.getJSONObject("constraints").get("skin"))
             // A sibling request may branch from this receipt, never mutate it.
         }
         val fixed=claim(c,request).takeIf{it.isFile}?.let{path->
@@ -186,7 +225,7 @@ internal object NexusControlAssets {
         val claim=at(c,"claims",p.digest(q.projectKey+":"+before.getString("request")))
         require(p.same(projects.load(claim),link))
         val saved=resolve(c,link).first
-        val output=media.examine(c,saved,local,signal)
+        val output=inspectOutput(c,before,q.key,saved,local,signal)
         val expected=signed.getJSONObject("dependencies")
         val actual=if(q.profile=="E07"&&!expected.has("writing"))
             p.copy(output.detail).apply{remove("writing")}
@@ -202,7 +241,7 @@ internal object NexusControlAssets {
         val q=offer.request
         require(offer.local.any{it.first==project}&&saved.project==project&&saved.profile==q.profile&&
             (offer.fixed==null||saved==offer.fixed))
-        val output=media.examine(c,saved,project,signal)
+        val output=inspectOutput(c,q.body,q.key,saved,project,signal)
         require(p.same(output.format,q.body.getJSONObject("constraints"))){"The requested technical constraints do not match this item"}
         require(q.feedback?.getString("asset")!=output.sha){"Choose a changed result, not the same delivered bytes"}
         return Selected(saved,output)
@@ -214,11 +253,15 @@ internal object NexusControlAssets {
         val label=brief.getString("project")
         val slot=body.getString("slot")
         val version=p.digest(body)
+        val motion=NexusControlRigClip.requested(brief)
+        require(p.same(brief.getJSONObject("constraints"),body.getJSONObject("technical")))
+        val type=if(motion)NexusControlRigClip.TYPE else media.type(profile)
+        val mime=if(motion)NexusAnimationRigClip.MIME else media.mime(profile)
         return listOf(
             NexusControlSources.Pin(version,MANIFEST,at(c,"asset-deliveries",key).length(),key,"application/json",
                 label+" · asset receipt",slot,key),
-            NexusControlSources.Pin(version,media.type(profile),body.getLong("bytes"),body.getString("sha256"),
-                media.mime(profile),label+" · "+profile+" result",slot,key))
+            NexusControlSources.Pin(version,type,body.getLong("bytes"),body.getString("sha256"),
+                mime,label+" · "+profile+if(motion)" joint motion" else " result",slot,key))
     }
 
     @Synchronized fun share(c:Context,offer:Offer,chosen:Selected,signal:CancellationSignal):List<ControlItem>{
@@ -273,6 +316,7 @@ internal object NexusControlAssets {
             item.namespace==producer.getString("namespace")&&item.profile==producer.getString("profile"))
         val source=when{
             pin.type==MANIFEST->at(c,"asset-deliveries",key)
+            pin.type==NexusControlRigClip.TYPE->NexusAnimationRigClip.disclosed(c,item,body)
             item.profile=="E04"->{
                 val binding=NexusIntegratedExecutables.retainedBinding(c,"E04",item.producer)
                 val base=NexusAnimationTakes.base(c,binding)

@@ -772,9 +772,11 @@ object UnifiedDownloadsUi {
         for(item in DirectDownloadTracker.allStates(a)){
             val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
             if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
+            val chooseDestination=cachedReceipt=="SELECT_DESTINATION"
+            val checkRelease=cachedReceipt=="CLEANUP_RETRY"
             val storageRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="STORAGE_RETRY"
-            val awaitingPublication=item.job.requiresPublication &&
-                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY")
+            val awaitingPublication=item.job.requiresPublication && !checkRelease &&
+                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY","SELECT_DESTINATION")
             val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     !item.job.requiresPublication)
                 runCatching{dm.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
@@ -799,6 +801,7 @@ object UnifiedDownloadsUi {
                 else->receipt?.valid==true
             }
             val state=when {
+                chooseDestination||checkRelease -> State.HELD
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
                 storageRetry -> State.HELD
                 awaitingPublication -> State.QUEUED
@@ -831,7 +834,9 @@ object UnifiedDownloadsUi {
                     }
                     State.ACTIVE->"Android DownloadManager · "+item.bytes+
                         " bytes received"+if(item.total>0) " / "+item.total else ""
-                    State.HELD->if(storageRetry)"Original received and verified · saving failed · Retry saving"
+                    State.HELD->if(chooseDestination)"Earlier request · choose a TeraBox destination for this original"
+                        else if(checkRelease)"Temporary copy retained · recheck Library and the publication receipt before cleanup"
+                        else if(storageRetry)"Original received and verified · saving failed · Retry saving"
                         else "Waiting for Android network / retry · "+item.bytes+" bytes received"
                     else->if(awaitingPublication)
                         "Original received · awaiting TeraBox publication"
@@ -840,18 +845,28 @@ object UnifiedDownloadsUi {
                     when(state){
                         State.DONE->original?.let{open(a,it,"*/*",item.job.filename)}
                         State.FAILED,State.HELD->{
-                            val requested=DirectDownloadRetry.retryNow(a,item.job.id)
-                            Toast.makeText(a,if(requested)
-                                if(storageRetry)"Retrying save of the retained original" else "Re-requesting original; watch actual received bytes"
-                                else "Retry unavailable; reconnect source or resume network",
-                                Toast.LENGTH_LONG).show()
+                            if(chooseDestination)DirectDownloadRetry.chooseDestination(a,item.job.id)
+                            else kotlin.concurrent.thread(name="nexus-review-android-retry"){
+                                val requested=runCatching{DirectDownloadRetry.retryNow(a.applicationContext,item.job.id)}.getOrDefault(false)
+                                a.runOnUiThread{
+                                    if(!a.isFinishing&&!a.isDestroyed){
+                                        val message=when{
+                                            !requested->"Retry unavailable. Check the account and connection."
+                                            checkRelease->"Rechecking the saved copy"
+                                            storageRetry->"Retrying save of the retained original"
+                                            else->"Re-requesting original; watch actual received bytes"
+                                        }
+                                        Toast.makeText(a,message,Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
                         }
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
+                    actionText=if(chooseDestination)"Choose TeraBox" else if(checkRelease)"Recheck" else if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
-                    onRemove=if(awaitingPublication||storageRetry)null else when(state){
+                    onRemove=if(awaitingPublication||storageRetry||chooseDestination||checkRelease)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
                             // OS DownloadManager owns this job; use its
                             // existing tracked cancel path so only this
@@ -1245,6 +1260,7 @@ object UnifiedDownloadsUi {
                 val receipt=OriginalReceiptState.get(a,item.job.id)
                 when{
                     receipt in setOf("STAGED","DISMISSED")->null
+                    receipt in setOf("SELECT_DESTINATION","CLEANUP_RETRY")->"HELD"
                     item.status==DownloadManager.STATUS_FAILED->"FAILED"
                     item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
                     item.status==DownloadManager.STATUS_PAUSED->"HELD"

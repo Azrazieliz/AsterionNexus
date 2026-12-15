@@ -289,6 +289,13 @@ single-line strings, `name` a logical token matching
   sample count, not semantic diagnosis. Artwork pixels remain visible in
   the movie as composed; separate originals and local IDs are not granted.
   This does not extend remote animation briefs to request private assets.
+- E04 local pivot motion: same complete skinned E03 technical fields, plus
+  `motion=e04.local-pivots/1`, `interpolation=STEP`, `clock=binary32-seconds`,
+  `loop=false`, `frames` (2 or greater), `fps` (1–65535), `shot` (the existing
+  shot UUID), `sourceDelivery` (digest of the earlier signed E03 receipt),
+  `sourceSha256` (that exact GLB) and `paletteSha256` (its signed
+  dependencies.surface.paletteSha256). This representation delivers
+  **only** a prepared shot-local animated rig, not the picture.
 - E05 arrangement / E06 phrases: format `audio/wav`, sampleRate, channels
   (1 or 2), encoding `pcm24le`, loop false. The receipt includes the actual
   section or phrase sample intervals. No private transcript, script, model,
@@ -307,7 +314,8 @@ The original receipt and all other slots remain available. A retry must
 use the same signed request and result and needs fresh owner approval.
 
 Use the same list/open/close sequence; the two item types are
-`asset.receipt` and `asset.<profile>`. Verify the signed
+`asset.receipt` and `asset.<profile>` (or `asset.E04.motion` for a pivot
+clip, never the timed movie). Verify the signed
 `asterion.control.library.asset-delivery/1` response against the pinned
 Nexus operator, original brief, slot, output digest and technical constraints.
 Revisions are the digest of the response **body**. The feedback delivery
@@ -363,6 +371,22 @@ binary while streaming native curves, resumes at signed byte and sample
 boundaries, reads back every time and unit quaternion, signs the exact
 derivative and checks the chosen new Android document by digest. No
 controller, private plan or learning permission travels inside the GLB.
+
+An optional `request_asset` for that single cut uses the E04 motion shape
+above. Use a new slot; reuse the E03 delivery's identity, signing key,
+scope, project, engine, version, target, usage and license. The previously
+issued read is **not** renewed. The owner prepares a joint clip in Director
+and selects the original retained sequence. Nexus resolves the signed
+E03 source and its underlying result, reopens the cut, checks the exact
+model, palette, shot, clock, key evidence and completed clip, and displays
+the full embedded texture for separate approval before the new paired
+15-minute grant. The signed receipt includes the local curves, binary
+and clock offsets, targets, pose proof digest and producing editions.
+Keep these with the earlier signed source receipt. Corrections preserve
+the exact technical shape and source; a new rig, timing or shot needs
+a separate slot. No picture, prompts, scene, or outside assets are granted.
+
+### Stereo depth evidence
 
 Only the owner can select a same-project retained E03 Stereo surface in Director.
 The E04 camera projects its actual observed triangles. This is separate from

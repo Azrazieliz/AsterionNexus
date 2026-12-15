@@ -46,8 +46,9 @@ internal object NexusCreativeMedia {
                             .put("retarget","preserve-palette")
                     }else put("material","baked-display-baseColor").put("color","unprofiled-rgba8")
                 }
-            "E04"->row.put("width",valid("width")).put("height",valid("height")).put("fps",valid("fps"))
-                .put("codec","png+sowt").put("channels",2).put("sampleRate",valid("sampleRate"))
+            "E04"->if(values.opt("format")==NexusAnimationRigClip.MIME)return NexusControlRigClip.constraints(values)
+                else row.put("width",valid("width")).put("height",valid("height")).put("fps",valid("fps"))
+                    .put("codec","png+sowt").put("channels",2).put("sampleRate",valid("sampleRate"))
             "E05","E06"->row.put("sampleRate",valid("sampleRate")).put("channels",valid("channels").also{require(it<=2)})
                 .put("encoding","pcm24le").put("loop",false)
             "E07"->row.put("encoding","UTF-8").put("locale","unverified").put("markup","plain")

@@ -121,7 +121,7 @@ object DirectDownloadTracker {
                 if(newlyEnqueued && previous!="STALLED" && previous!="MISSING")
                     State(job,DownloadManager.STATUS_PENDING,0L,-1L,0,null)
                 else {
-                    if(previous!="STALLED" && previous!="MISSING")
+                    if(previous!="STALLED" && previous!="MISSING"&&previous!="SELECT_DESTINATION"&&previous!="CLEANUP_RETRY")
                         OriginalReceiptState.set(c,job.id,"MISSING")
                     State(job,DownloadManager.STATUS_FAILED,0L,-1L,
                         DownloadManager.ERROR_UNKNOWN,null)

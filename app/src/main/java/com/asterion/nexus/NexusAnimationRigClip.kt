@@ -115,6 +115,35 @@ internal object NexusAnimationRigClip{
     fun open(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String,shot:String,signal:CancellationSignal):Artifact=
         verified(bind(c,pin,plan,shot,signal),signal)
 
+    /** Only after the Control grant, signed delivery and original APNG
+     * identity were checked. Rejoin the signed private clip; sealAsset
+     * independently checks all returned bytes before exposing a range. */
+    fun disclosed(c:Context,item:NexusIntegratedResults.Saved,delivery:JSONObject):File{
+        val dependencies=delivery.getJSONObject("dependencies")
+        val tech=delivery.getJSONObject("technical")
+        val bindingKey=dependencies.getString("clipBinding")
+        require(item.profile=="E04"&&item.mime=="image/apng"&&!item.project.isNullOrBlank()&&p.sha.matches(bindingKey))
+        val pin=NexusIntegratedExecutables.retainedBinding(c,"E04",item.producer)
+        val dir=File(store.base(c,pin),"pivot-clips/"+bindingKey)
+        require(dir.isDirectory&&dir.canonicalFile==dir)
+        val local=read(File(dir,"receipt"),DOMAIN)
+        val binding=local.getJSONObject("binding")
+        val source=dependencies.getJSONObject("sourceProducer")
+        require(p.digest(binding)==bindingKey&&binding.get("schema")=="nexus.e04-joint-clip/1"&&
+            binding.get("project")==item.project&&binding.get("picture")==item.sha&&binding.get("plan")==dependencies.get("plan")&&
+            binding.get("producer")==item.producer&&binding.get("namespace")==item.namespace&&binding.get("revision")==item.revision&&
+            binding.get("sourceSha256")==tech.get("sourceSha256")&&binding.get("paletteSha256")==tech.get("paletteSha256")&&
+            binding.get("sourceProducer")==source.get("sha256")&&binding.get("sourceRevision")==source.get("revision")&&
+            binding.get("sourceNamespace")==source.get("namespace")&&binding.get("shot")==tech.get("shot")&&
+            binding.get("asset")==dependencies.get("asset")&&binding.get("curves")==p.digest(dependencies.getJSONObject("curves"))&&
+            binding.get("cutEvidence")==dependencies.get("cutEvidence")&&binding.getInt("frameCount")==tech.getInt("frames")&&
+            binding.getInt("fps")==tech.getInt("fps")&&local.get("sha256")==delivery.get("sha256")&&
+            local.getLong("bytes")==delivery.getLong("bytes")&&local.get("mime")==MIME&&tech.get("format")==MIME&&
+            local.get("interpolation")=="STEP"&&local.get("qualityAccepted")==false&&local.get("trainingAuthorized")==false)
+        for(name in listOf("scope","targets","binaryStart","clockStart","samples","clipSpace","clock","headerSha256"))
+            require(p.canonical(local.get(name))==p.canonical(dependencies.get(name)))
+        return File(dir,"joints.glb")
+    }
     private fun extent(header:ByteArray,total:Long,binary:Long){
         require(header.size>=32&&header.size%4==0&&binary==total-header.size)
         val words=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)

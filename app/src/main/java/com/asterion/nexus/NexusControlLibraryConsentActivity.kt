@@ -183,6 +183,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
                 }
+                val motion = NexusControlRigClip.requested(body)
+                if (motion) Text("This is a single shot’s joint motion, not a movie. Prepare the exact shot’s GLB in Director, then choose its completed sequence here. The full texture, material, weights and pivots travel with the mesh.")
                 if (q.profile == "E03" && body.getJSONObject("constraints").opt("skin") == true)
                     Text("This delivers the generated texture, material, pivot hierarchy, inverse binds and all skin weights. Check the license and preserve the joint order on import. No motion or engine compatibility is implied.")
                 else if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
@@ -199,7 +201,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                                 service.select(applicationContext, offer, chosen, item, signal)
                             }
                         } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { error = "This item does not match the project, requested format, dimensions or exact revision." }
+                        catch (_: Exception) { error = if (motion)
+                            "Choose the matching completed sequence after preparing its joint clip. Check the project, shot, rig and frame rate."
+                            else "This item does not match the project, requested format, dimensions or exact revision." }
                         finally { busy = false }
                     }
                 }
@@ -236,8 +240,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     val output = picked.output
                     Text(ControlApprovalDetails.label(picked.saved.name) + "\n" + output.mime + " · " +
                         output.file.length() + " bytes\n" + output.sha)
+                    if (motion) Text("This preview shows the original sequence. Only local joint motion travels with the model, not placement, contact adjustments, sound, lighting or camera.")
                     NexusResultPreview(picked.saved,compact = true)
-                    val surfaceAllowed = if (q.profile == "E03") TextureDisclosure(output, !busy) else true
+                    val surfaceAllowed = if (q.profile == "E03" || motion) TextureDisclosure(output, !busy) else true
                     Text("Control receives these generation and dependency facts, in addition to the signed brief and the file. No source recordings, executable bytes, project paths or credentials.")
                     val facts = remember(picked) { output.detail.toString(2) }
                     var page by remember(picked) { mutableIntStateOf(0) }

@@ -72,6 +72,13 @@ public final class NexusFileOpen {
         String resolved=resolveMime(mime,title);
         Class<? extends Activity> handler=nativeHandler(resolved,title);
         if(handler==null)return false;
+        if(handler==NexusRounderPlaybackActivity.class&&"content".equals(uri.getScheme())){
+            PlaybackItem item=new PlaybackItem(uri,resolved,title==null?"Media":title,uri.toString());
+            if(!NexusQueueParcel.inline(item)){
+                openPlaybackQueue(activity,List.of(item),0,positionMs);
+                return true;
+            }
+        }
         Intent intent=new Intent(activity,handler).setDataAndType(uri,resolved);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra("title",title);
@@ -118,35 +125,42 @@ public final class NexusFileOpen {
     public static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                          NexusCloudPlaybackCursor continuation) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
-        int start = Math.max(0, index - 24);
-        int end = Math.min(files.size(), index + 25);
-        ArrayList<Uri> uris = new ArrayList<>();
-        ArrayList<String> names = new ArrayList<>();
-        ArrayList<String> types = new ArrayList<>();
-        ArrayList<String> identities = new ArrayList<>();
-        for (PlaybackItem item : files.subList(start, end)) {
-            uris.add(item.uri());
-            names.add(item.name());
-            types.add(item.mime());
-            identities.add(item.identity());
+        NexusQueueParcel.Window window=NexusQueueParcel.around(files,index);
+        PlaybackItem chosen=files.get(index);
+        Intent intent=new Intent(activity,NexusRounderPlaybackActivity.class)
+            .putExtra("nexus_position_ms",positionMs);
+        if(window.detached()){
+            // Large SAF document IDs cannot safely travel inside an Intent,
+            // even if there is just one row. This private Activity can resolve
+            // a token only with a matching exact selected-item witness.
+            intent.putExtra("queue_anchor_witness",NexusQueueParcel.witness(chosen));
+        }else{
+            intent.setDataAndType(chosen.uri(),chosen.mime())
+                .putExtra("title",chosen.name())
+                .putExtra("playback_selected_identity",chosen.identity());
+            if(window.size()>1){
+                ArrayList<Uri> uris=new ArrayList<>();
+                ArrayList<String> names=new ArrayList<>(),types=new ArrayList<>(),identities=new ArrayList<>();
+                for(PlaybackItem item:files.subList(window.first(),window.after())){
+                    uris.add(item.uri());names.add(item.name());types.add(item.mime());identities.add(item.identity());
+                }
+                intent.putExtra("playback_queue_index",index-window.first())
+                    .putParcelableArrayListExtra("playback_uris",uris)
+                    .putStringArrayListExtra("playback_mimes",types)
+                    .putStringArrayListExtra("playback_names",names)
+                    .putStringArrayListExtra("playback_ids",identities);
+            }
         }
-        PlaybackItem chosen = files.get(index);
-        Intent intent = new Intent(activity, NexusRounderPlaybackActivity.class)
-            .setDataAndType(chosen.uri(), chosen.mime())
-            .putExtra("title", chosen.name())
-            .putExtra("playback_selected_identity", chosen.identity())
-            .putExtra("nexus_position_ms", positionMs)
-            .putExtra("playback_queue_index", index - start)
-            .putParcelableArrayListExtra("playback_uris", uris)
-            .putStringArrayListExtra("playback_mimes", types)
-            .putStringArrayListExtra("playback_names", names)
-            .putStringArrayListExtra("playback_ids", identities);
         List<PlaybackItem> snapshot=List.copyOf(files);
         NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,continuation,token->{
             if(activity.isFinishing()||activity.isDestroyed())return;
             if(token!=null)intent.putExtra("playback_queue_token",token);
-            else if(snapshot.size()>49||continuation!=null)android.widget.Toast.makeText(activity,
-                "Folder queue could not be retained; reopen the folder to continue",
+            else if(window.detached()){
+                android.widget.Toast.makeText(activity,"Could not retain the selected media location. Check available storage and retry.",
+                    android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }else if(snapshot.size()>Math.max(window.size(),1)||continuation!=null)android.widget.Toast.makeText(activity,
+                "Only the nearby playlist could be opened. Reopen the folder for all items.",
                 android.widget.Toast.LENGTH_LONG).show();
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(intent);

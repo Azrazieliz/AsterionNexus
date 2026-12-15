@@ -363,7 +363,7 @@ object NexusCloudPublication {
                 // The immutable receipt_path proves the original destination.
                 // remote_path may legitimately change after a verified move.
                 val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName,route?.destination)
-                proof!=null&&proof.size==item.length
+                publicationProven(proof,item.sha256,item.length)
             }
         }
         return item.takeIf{recovered}
@@ -395,7 +395,7 @@ object NexusCloudPublication {
             // Actual reads still require NexusCloudRetention authorization
             // and current remote object verification; no access is granted here.
             val proof=queue.receiptForPublication(uri,route.accountScope,route.category,item.displayName,route.destination)
-            return proof!=null&&proof.size==item.length
+            return publicationProven(proof,item.sha256,item.length)
         }
     }
 
@@ -490,15 +490,21 @@ object NexusCloudPublication {
         item.accountKey.takeIf{(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")&&
             it.matches(Regex("[0-9a-f-]{36}"))}
 
+    /** A same-size file, path or account alone is not a publication
+     * receipt for the selected original. */
+    internal fun publicationProven(proof:NduRemoteReceipt?,sha:String,length:Long)=
+        proof!=null&&proof.fullReadbackVerified&&proof.size==length&&proof.readbackSha256==sha
+
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
         if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local"))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
-            // Legacy automatic artwork has no reliable account provenance.
-            // Reconnection alone must not invent a new cloud obligation.
-            if(item.sourceKind in setOf("downloader/x","downloader/kuroha","downloader/videos"))return null
+            // A browsing reconnect or later upload selection is not a
+            // retroactive grant over any unassigned legacy acquisition.
+            // Already recorded NDU obligations remain independently bound.
+            if(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")return null
             return uploadScope(context)
         }
         val registry=NexusRegistry(context)
@@ -549,7 +555,8 @@ object NexusCloudPublication {
             NduCloudQueue(context).use{
                 val assigned=if(route==null&&independentEdition(item))it.publicationScopes(uri,category(item),item.displayName)else emptyList()
                 if(assigned.size>1){
-                    val verified=assigned.count{scope->it.receiptForPublication(uri,scope,category(item),item.displayName)?.size==item.length}
+                    val verified=assigned.count{scope->publicationProven(
+                        it.receiptForPublication(uri,scope,category(item),item.displayName),item.sha256,item.length)}
                     return@use "TeraBox: "+verified+" of "+assigned.size+" assigned accounts verified · "+item.displayName
                 }
                 val scope=route?.accountScope?:assigned.singleOrNull()?:targetUploadScope(context,item)
@@ -557,7 +564,8 @@ object NexusCloudPublication {
                 val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination)
                 val state=it.publicationState(uri,scope,category(item),item.displayName,route?.destination)
                 when{
-                    proof!=null&&proof.size==item.length->"TeraBox verified · "+item.displayName
+                    publicationProven(proof,item.sha256,item.length)->"TeraBox verified · "+item.displayName
+                    state=="VERIFIED"->"TeraBox receipt requires rechecking · "+item.displayName
                     state=="PAUSED"->"TeraBox publication paused · "+item.displayName
                     state=="CANCELLED"->"TeraBox publication cancelled · "+item.displayName
                     state!=null->"TeraBox publication pending · "+item.displayName

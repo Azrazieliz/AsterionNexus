@@ -115,6 +115,8 @@ object KoikatsuCards {
     }
     fun download(a:Activity,url:String,title:String):String{
         require(safe(url)){"Untrusted host"}
+        val scope=com.asterion.nexus.NexusCloudPublication.directDestination(a.applicationContext)
+            ?:error("Choose a TeraBox upload account before downloading cards")
         val conn=URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout=18000
         conn.readTimeout=40000
@@ -135,7 +137,7 @@ object KoikatsuCards {
                 input.reset()
                 val original=com.asterion.nexus.NexusCloudPublication.stage(
                     a.applicationContext,input,name,"image/png","koikatsu",url,
-                    conn.contentLengthLong.coerceAtLeast(-1L))
+                    conn.contentLengthLong.coerceAtLeast(-1L),requestedUploadScope=scope)
                 return com.asterion.nexus.NexusLibraryProvider.uriFor(a,original.sha256).toString()
             }
         }finally{conn.disconnect()}
