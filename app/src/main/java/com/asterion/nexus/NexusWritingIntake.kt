@@ -71,16 +71,18 @@ internal object NexusWritingIntake {
 
     /** Complete teacher forcing, not next-byte component study. Every
      * supervised target is an observed field; truth is never guessed. */
-    private fun pages(records: List<List<List<String>>>, hashes: List<String>): JSONArray {
+    private fun pages(records: List<List<List<String>>>, hashes: List<String>, validateOnly: Boolean = false): JSONArray {
         val samples = JSONArray()
         fun emit(i: Int, role: Int, roots: List<Int>, answer: String, vararg context: Pair<String, String>) {
             valid(context.none { it.second == answer },
                 "Record ${i + 1} repeats the answer in its input. Use a distinct observed answer.")
+            if (role == 6) valid(answer in labels,
+                "Continuity record ${i + 1} needs exactly entailed, contradicted or unknown.")
+            if (validateOnly) return
             val fields = JSONObject()
             for ((name, value) in context) fields.put(name, field(listOf(1) + bytes(value) + 2))
             if (role == 6) {
                 val truth = labels.indexOf(answer)
-                valid(truth >= 0, "Continuity record ${i + 1} needs exactly entailed, contradicted or unknown.")
                 fields.put("truth", JSONObject().put("shape", JSONArray(listOf(1)))
                     .put("dtype", "f32le").put("values", JSONArray(listOf(truth))))
             } else {
@@ -110,6 +112,31 @@ internal object NexusWritingIntake {
             }
         }
         return samples
+    }
+
+    /** Transpose owner-entered examples into the existing four document
+     * roles. No generated answer, authority, job, sample tensor or grant.
+     * The saved bytes still go through inspect() and normal authorization. */
+    fun authored(examples: List<List<String>>): List<String> {
+        valid(examples.size in 1..4, "Write one to four aligned examples.")
+        val widths = studies.map { if (it == "language") 2 else 3 }
+        examples.forEachIndexed { index, fields ->
+            valid(fields.size == widths.sum(), "Complete every field in example ${index + 1}.")
+            fields.forEachIndexed { field, value ->
+                valid(value.length <= EXTENT - 2 && textAllowed(value) && p.utf8(value).size <= EXTENT - 2 &&
+                    p.utf8(value).toString(Charsets.UTF_8) == value,
+                    "Example ${index + 1}, field ${field + 1}: enter one nonblank line of at most 254 UTF-8 bytes.")
+            }
+        }
+        val texts = studies.indices.map { role ->
+            val start = widths.take(role).sum()
+            examples.flatMap { it.subList(start, start + widths[role]) }.joinToString("\n")
+        }
+        val hashes = texts.map { p.digest(it) }
+        valid(hashes.distinct().size == studies.size, "Each role must be a different original.")
+        val records = studies.mapIndexed { i, role -> lines(role, decode(role, p.utf8(texts[i]))) }
+        pages(records, hashes, validateOnly = true)
+        return texts
     }
 
     /** No private text or URI goes into the public job identity. A fresh

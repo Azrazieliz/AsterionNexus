@@ -134,6 +134,14 @@ internal object NexusAstraProfiles {
     }
     LaunchedEffect(workspace,integratedEpoch){
         if(!integrated)return@LaunchedEffect
+        // Director owns its own exact E04 session. Show the common verified
+        // entry actions first instead of mounting a second resident package
+        // behind it. An explicitly opened native workspace is still checked
+        // through current/generalUse every time it returns to the foreground.
+        if(mode.profile=="E04"&&selectedUri.isEmpty()){
+            checkedEntry=true
+            return@LaunchedEffect
+        }
         val signal=android.os.CancellationSignal()
         checkingEdition=true
         try{

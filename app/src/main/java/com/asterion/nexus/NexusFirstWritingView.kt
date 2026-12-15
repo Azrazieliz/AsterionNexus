@@ -34,10 +34,10 @@ private enum class WritingConsent { INSPECT, TRAIN }
 private data class WritingReview(val selection: NexusCreatorWriting.Selection, val source: Source,
                                  val progress: Progress?)
 
-/** Only the document picked for each named role may be read. No work starts
- * on entry, rotation, picker return, status refresh or on a previous consent.
+/** Only the document selected for each named role may be inspected. Creating
+ * a new owner-authored file verifies that write, never authorizes learning.
  * A fresh inspection of the same four originals deterministically finds the
- * same enrolled job without a UI copy of the receipt, text or permissions. */
+ * same enrolled job without a persisted UI copy of text or permissions. */
 @Composable
 internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean = false,
                                    exit: (NexusGenesisJobs.Candidate?) -> Unit) {
@@ -47,6 +47,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
     val list = rememberLazyListState()
     val type = MaterialTheme.typography
     var documents by remember { mutableStateOf(List<Uri?>(Role.entries.size) { null }) }
+    var composing by remember { mutableStateOf(false) }
+    var authored by remember { mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap()) }
     var limits by remember { mutableStateOf("") }
     var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
     var picking by remember { mutableStateOf<Role?>(null) }
@@ -77,11 +79,25 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
                     error = "Choose a different file for each writing task."
                 else -> {
                     documents = documents.toMutableList().apply { set(role.ordinal, uri) }
+                    authored = authored - role
                     protect(uri)
                     error = ""
                 }
             }
         }
+    }
+
+    if (composing) {
+        NexusWritingComposer(documents.filterNotNull()) { saved ->
+            if (saved.size == Role.entries.size) {
+                documents = saved.map { it.uri }
+                authored = Role.entries.associateWith { saved[it.ordinal] }
+                saved.forEach { protect(it.uri) }
+                error = ""
+            }
+            composing = false
+        }
+        return
     }
 
     fun statusOf(source: Source, signal: CancellationSignal): Progress? =
@@ -95,6 +111,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
         val inspecting = action == WritingConsent.INSPECT
         if (inspecting != (reviewed == null) || reviewed?.progress?.complete == true) return
         val originals = documents.filterNotNull()
+        val written = authored
         val boundaries = limits.trim()
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
@@ -116,6 +133,12 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
                         }
                         val selection = NexusCreatorWriting.inspect(app, originals, boundaries, signal,maximum)
                         require(selection.originals == originals && selection.boundaries == boundaries)
+                        for ((role, document) in written) {
+                            if (selection.originals[role.ordinal] != document.uri ||
+                                selection.hashes[role.ordinal] != document.sha)
+                                throw NexusCreatorWriting.Invalid("The authored " + role.title +
+                                    " file changed. Reselect it explicitly to inspect the new text.")
+                        }
                         val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
                         WritingReview(selection, source, statusOf(source, signal))
                     } else {
@@ -196,6 +219,13 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
                     Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                 }
                 if (viewed == null) {
+                    if (integrated) item {
+                        OutlinedButton(enabled = idle && consent == null, onClick = { composing = true }) {
+                            Text("Write examples here")
+                        }
+                        Text("Create four local originals, or choose existing files below. Saving documents is separate from permission to learn.",
+                            style = type.bodySmall)
+                    }
                     item {
                         Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
                         Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
@@ -212,6 +242,8 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
                             val leaf = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
                             Text(leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96)
                                 ?: "Document selected", style = type.bodySmall)
+                            if (role in authored) Text("Saved from the editor · exact text checked again on inspection",
+                                style = type.bodySmall)
                         }
                         OutlinedButton(enabled = idle, onClick = {
                             picking = role

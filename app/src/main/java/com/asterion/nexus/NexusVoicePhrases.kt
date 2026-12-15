@@ -23,7 +23,7 @@ internal object NexusVoicePhrases {
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
     private fun phrase(line:String):JSONObject{
-        val fields=line.split('|').map{it.trim()}
+        val fields=line.split('|',limit=5).map{it.trim()}
         require(fields.size in 1..4)
         val text=if(fields.size==1)fields[0]else fields[1]
         val locale=if(fields.size==1)"" else fields[0]
@@ -40,6 +40,19 @@ internal object NexusVoicePhrases {
         require(notes.isEmpty()||phones.size==notes.size)
         return JSONObject().put("language",locale).put("text",text).put("phones",JSONArray(phones)).put("notes",JSONArray(notes))
     }
+    internal fun scriptRows(script:String):List<JSONObject>{
+        require(script.length<=131072){"This script exceeds the private text allowance."}
+        val bytes=p.utf8(script)
+        require(bytes.size<=131072&&bytes.toString(Charsets.UTF_8)==script){"Use at most 131,072 complete UTF-8 bytes."}
+        val lines=script.lineSequence().filter{it.isNotBlank()}.take(1025).toList()
+        require(lines.size in 1..1024){"Use 1–1,024 nonempty phrase lines."}
+        return lines.mapIndexed{i,line->
+            try{phrase(line)}catch(_:IllegalArgumentException){
+                throw IllegalArgumentException("Phrase ${i+1}: enter words, or language | words | phone IDs | Hz/samples with one note per phone.")
+            }
+        }
+    }
+
     /** The historical acoustic key intentionally excludes the permitted WAV
      * size and private listening choice. Neither can be silently inherited
      * from a previous approval when reopening the same emitted sound. */
@@ -56,9 +69,7 @@ internal object NexusVoicePhrases {
                 signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,reopenOnly:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        require(script.length<=131072&&p.utf8(script).size<=131072){"The unchanged voiced script exceeds this workspace’s private text allowance."}
-        val lines=script.lines().filter{it.isNotBlank()}.map(::phrase)
-        require(lines.isNotEmpty()&&lines.size<=1024)
+        val lines=scriptRows(script)
         val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
             NexusListeningReview.requireReference(it)
         }else null
@@ -99,26 +110,13 @@ internal object NexusVoicePhrases {
                 return JSONObject(raw).also{require(it.getString("revision")==pin.revision)}
             }
             val limits=invoke(JSONObject().put("mode","inspect"))
-            val rate=limits.getInt("sampleRate")
-            require(rate in 1..384000)
-            val capacity=limits.getInt("phoneCapacity")
-            val maximum=limits.getLong("maximumSamples")
-            val gap=(gapMs*rate.toLong()+500)/1000
-            require(maximum>0)
-            // Channel count and actual speech length are known only after
-            // native readback. Do not price every line as eight full channels.
-            var minimumFrames=gap*(lines.size-1)
-            for((i,row) in lines.withIndex()){
-                val notes=row.getJSONArray("notes")
-                if(notes.length()==0)minimumFrames++ else for(j in 0 until notes.length()){
-                    minimumFrames=Math.addExact(minimumFrames,notes.getJSONObject(j).getInt("samples").toLong())
-                }
-                require(row.getJSONArray("phones").length()<=capacity&&p.utf8(row.getString("text")).size<=limits.getInt("textBytes")){
-                    "Split phrase ${i+1} into shorter lines. This edition allows $capacity phones and ${limits.getInt("textBytes")} UTF-8 bytes."
-                }
-            }
-            require(minimumFrames<=(maximumWave-44)/3){"The pauses and notes alone exceed the WAV limit"}
-            val lower=44+minimumFrames*3
+            val inventory=NexusVoiceInventory.read(limits,pin.revision)
+            val rate=inventory.rate
+            val maximum=inventory.samples.toLong()
+            val clock=NexusVoiceScore.bounds(lines,inventory,gapMs,route!=null,signal::throwIfCanceled)
+            val gap=clock.gap
+            val lower=clock.minimumWave
+            require(lower<=maximumWave){"Allow at least ${clock.minimumMiB} MiB for the notes and pauses."}
             require(NexusPhoneBudget.spendable(dir)>=NexusPhoneBudget.privateAudioPeak(lower,16L shl 20,oneCopy)-minOf(lower,wave.length())){
                 "Not enough private space for the verified WAV and the recovery reserve."
             }
@@ -160,6 +158,7 @@ internal object NexusVoicePhrases {
                     val words=Math.multiplyExact(channels,n)
                     val silence=pause.toLong()*channels
                     val next=44L+3L*channels*lastFrame
+                    require(next<=0xffff_ffffL+8L){"This performance exceeds one WAV. Split the script into separate takes."}
                     require(next<=maximumWave){
                         "WAV exceeds the approved allowance. Increase the WAV limit and resume with the same settings."
                     }
@@ -370,7 +369,27 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         Text("Only actual phrase and pause bytes are charged. Allow room for the verified WAV and 16 MiB of timelines and receipts. An incompatible storage volume may require a fallback copy. To resume, repeat the same settings. You can raise the WAV limit without repeating completed phrases.")
         val pause=gap.toIntOrNull()?.takeIf{it in 0..5000}
         if(pause==null)Text("Use a pause from 0 to 5,000 milliseconds.",color=MaterialTheme.colorScheme.error)
-        if(idle)Button(enabled=!inspecting&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
+        if(limit==null)Text("Use a WAV limit from 1 to 4,096 MiB.",color=MaterialTheme.colorScheme.error)
+        val checked=inventory
+        val needsCheck=checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null
+        var forecast by remember(script,checked,pause,limit,measured,listening){mutableStateOf<NexusVoiceScore.Preview?>(null)}
+        LaunchedEffect(script,checked,pause,limit,measured,listening){
+            if(checked!=null&&script.isNotBlank()&&pause!=null&&limit!=null){
+                val text=script
+                val retainWords=listening
+                delay(120)
+                forecast=withContext(Dispatchers.Default){
+                    val task=currentCoroutineContext()
+                    NexusVoiceScore.preview(text,checked,pause,limit,measured,retainWords,task::ensureActive)
+                }
+            }
+        }
+        forecast?.let{result->
+            if(result.text.isNotBlank())Text(result.text)
+            result.issue?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+        }
+        val fits=!needsCheck||forecast?.let{it.issue==null}==true
+        if(idle)Button(enabled=!inspecting&&fits&&script.isNotBlank()&&seed.isNotBlank()&&limit!=null&&pause!=null,onClick={
             val signal=CancellationSignal();active=signal;completed=null
             scope.launch{
                 try{

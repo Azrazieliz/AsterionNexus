@@ -25,6 +25,43 @@ class NexusWritingIntakeTest {
     private fun asset() = listOf(File("src/main/assets"), File("app/src/main/assets"))
         .map { File(it, intake.ASSET) }.first { it.isFile }.readBytes()
     private fun request() = intake.request(asset(), refs, raw, limits, pin)
+
+    @Test fun ownerEditorProducesExactFourDocumentsAndUnchangedSevenStageEvidence() {
+        val first = text.flatMap { it.trimEnd('\r', '\n').lines() }
+        val second = first.toMutableList().apply {
+            set(0, "Other brief")
+            set(1, "Other response")
+            set(7, "unknown")
+        }
+        val files = intake.authored(listOf(first, second))
+        assertEquals(4, files.size)
+        assertEquals("Décris la pluie.\nDes nuages arrivent.\nOther brief\nOther response", files[0])
+        assertEquals(text[1] + "\n" + text[1], files[1])
+        assertEquals(text[2] + "\nThe sky is grey.\nThe sky is blue.\nunknown", files[2])
+        assertEquals(text[3] + "\n" + text[3], files[3])
+        val bytes = files.map { it.toByteArray() }
+        val actual = intake.inspect(refs, bytes, limits)
+        assertEquals(2, actual.records)
+        assertEquals(files.map { NexusCorpusProtocol.digest(it) }, actual.hashes)
+        assertEquals(14, intake.request(asset(), refs, bytes, limits, actual).getJSONArray("samples").length())
+        assertThrows(NexusCreatorWriting.Invalid::class.java) {
+            intake.requireSame(actual, bytes.toMutableList().apply { set(2, raw[2]) })
+        }
+    }
+
+    @Test fun ownerEditorNeverFillsMissingAnswersOrSilentlyRewritesInput() {
+        val row = text.flatMap { it.trimEnd('\r', '\n').lines() }
+        fun reject(rows: List<List<String>>) {
+            assertThrows(NexusCreatorWriting.Invalid::class.java) { intake.authored(rows) }
+        }
+        reject(emptyList())
+        reject(List(5) { row })
+        reject(listOf(row.dropLast(1)))
+        for ((i, value) in listOf(0 to "a\nb", 3 to row[2], 1 to row[4], 5 to "",
+            7 to "Unknown", 8 to "é".repeat(128), 9 to row[8], 10 to row[5])) {
+            reject(listOf(row.toMutableList().apply { set(i, value) }))
+        }
+    }
     private fun strings(a: JSONArray) = (0 until a.length()).map { a.getString(it) }
     private fun values(page: JSONObject, field: String): List<Int> {
         val row = page.getJSONObject("fields").getJSONObject(field).getJSONArray("values")

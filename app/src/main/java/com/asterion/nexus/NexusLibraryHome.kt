@@ -702,9 +702,21 @@ internal fun NexusLibraryHome(
                 HomeShelfHeader("Continue creating",null,{})
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(creative,key={it.uri.toString()+":"+it.specialist+":"+it.mode+":"+it.project}){entry->
-                        Surface(Modifier.width(180.dp).clickable{
-                            runCatching{NexusAstraRecents.activate(activity,entry);onRoute("Astra:"+entry.specialist)}
-                                .onFailure{status=it.message?:"Workspace could not be restored"}
+                        Surface(Modifier.width(180.dp).clickable(enabled=!opening){
+                            opening=true;status=""
+                            tasks.launch{
+                                try{
+                                    val approved=withContext(Dispatchers.IO){
+                                        NexusAstraRecents.approveRecentOpen(activity,entry)
+                                    }
+                                    if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+                                        approved()
+                                        onRoute("Astra:"+entry.specialist)
+                                    }
+                                }catch(cancel:CancellationException){throw cancel}
+                                catch(_:Exception){status="This saved workspace changed or lost access. Open its original from Astra."}
+                                finally{opening=false}
+                            }
                         },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
                             Column(Modifier.padding(10.dp)){
                                 Text(entry.namespace,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)

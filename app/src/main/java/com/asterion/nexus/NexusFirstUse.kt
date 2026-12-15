@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.Intent
 import android.os.CancellationSignal
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -103,15 +104,20 @@ internal fun NexusFirstUsePanel(
         catch (_: Exception) { saved = null; unavailable = true }
         catch (_: LinkageError) { saved = null; unavailable = true }
     }
-    fun verify() {
+    fun verify(director: Boolean) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (director && profile != "E04") return
         val signal = CancellationSignal()
         active = signal
         problem = ""
         scope.launch {
             try {
                 val revision = withContext(Dispatchers.IO) {
-                    NexusIntegratedExecutables.reconcile(app, profile, signal)
+                    // Reconcile inspects the active edition and resolves
+                    // generalUse, never the isolated measured producer.
+                    NexusIntegratedExecutables.reconcile(app, profile, signal)?.also { chosen ->
+                        if (director) NexusMeasuredProduction.current(app, chosen.binding, null)
+                    }
                 }
                 signal.throwIfCanceled()
                 if (active !== signal || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
@@ -122,7 +128,11 @@ internal fun NexusFirstUsePanel(
                     }
                 } else {
                     check(!revision.candidate && revision.binding.kind == "integrated" && revision.binding.profile == profile)
-                    open(revision)
+                    if (director) {
+                        activity.startActivity(Intent(activity, NexusAnimationSequenceActivity::class.java)
+                            .setData(NexusPrivateReviewSource.uri(activity, revision.binding))
+                            .putExtra("project", project))
+                    } else open(revision)
                 }
             } catch (cancel: CancellationException) { signal.cancel(); throw cancel }
             catch (failure: LinkageError) { problem = NexusIntegratedLearning.preparationProblem(failure) }
@@ -154,11 +164,15 @@ internal fun NexusFirstUsePanel(
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
     } else if (observed?.edition == true || (observed?.pending == true && !observed.needsWriting)) {
-        Button(onClick = ::verify, enabled = free, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { verify(profile == "E04") }, enabled = free, modifier = Modifier.fillMaxWidth()) {
             Text(if (observed.edition) "Verify and open · " + guide.output else "Prepare and open · " + guide.output)
         }
+        if (profile == "E04") OutlinedButton(onClick = { verify(false) }, enabled = free,
+            modifier = Modifier.fillMaxWidth()) {
+            Text("Open Animation workspace · tools and reviewed routes")
+        }
     } else if (!inLearning) {
-        TextButton(onClick = ::verify, enabled = free) { Text("Check existing editions") }
+        TextButton(onClick = { verify(false) }, enabled = free) { Text("Check existing editions") }
     }
     if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)
     if (!inLearning) {

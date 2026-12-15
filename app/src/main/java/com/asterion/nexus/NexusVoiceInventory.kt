@@ -34,8 +34,9 @@ internal object NexusVoiceInventory{
                 }
             }
         }
-        return Snapshot(info.getInt("phoneCapacity"),info.getInt("maximumSamples"),info.getInt("sampleRate"),phones,
-            Math.toIntExact(NexusNativeTaskOptions.positiveInteger(info,"textBytes")))
+        fun value(key:String)=Math.toIntExact(NexusNativeTaskOptions.positiveInteger(info,key))
+        require(phones.isNotEmpty())
+        return Snapshot(value("phoneCapacity"),value("maximumSamples"),value("sampleRate"),phones,value("textBytes"))
     }
     fun page(phones:List<Phone>,query:String,page:Int,check:()->Unit={}):Page{
         require(page>=0)
