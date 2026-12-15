@@ -29,9 +29,9 @@ jobs:
         run: |
           set -euxo pipefail
           git rev-parse HEAD HEAD^{tree}
-          test "$(git rev-parse HEAD:vendor/asterion-format)" = 57d35dc3626f51a3f1b539eba1f33dbd8cf38d4e
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 57d35dc3626f51a3f1b539eba1f33dbd8cf38d4e
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 6a7920f382228a041750761677053c173668ea21
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = 6eb7105296b13d9447eb70514394bb7bd5bfb912
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 6eb7105296b13d9447eb70514394bb7bd5bfb912
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = dd27630d2b7915ad0812ef68753b36a17197b1b3
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
       - name: Compile and link Files host runtime
         id: host-link
@@ -95,8 +95,8 @@ jobs:
         run: |
           set -euxo pipefail
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 57d35dc3626f51a3f1b539eba1f33dbd8cf38d4e
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 6a7920f382228a041750761677053c173668ea21
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = 6eb7105296b13d9447eb70514394bb7bd5bfb912
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = dd27630d2b7915ad0812ef68753b36a17197b1b3
       - name: Registered native receipt and serialization regression
         working-directory: vendor/asterion-format
         run: |
