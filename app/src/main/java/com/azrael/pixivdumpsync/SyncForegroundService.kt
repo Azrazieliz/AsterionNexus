@@ -100,11 +100,22 @@ class SyncForegroundService : Service() {
         // A service command is never a start request. Validate the displayed
         // transition before foreground promotion or any queue mutation.
         if(intent!=null&&(intent.data?.scheme=="nexus-sync-command"||
-            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME||intent.action==ACTION_STOP)){
             val address=intent.dataString
-            if(address!=null&&(intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
-                val verified=runCatching{SessionStore.verifiedAccount(this)}.getOrNull()
-                SyncControl.applyNotice(address,intent.action==ACTION_PAUSE,verified)
+            if(address!=null){
+                val owner=runCatching{SessionStore.verifiedAccount(this)}.getOrNull()
+                when(intent.action){
+                    ACTION_STOP->SyncControl.stopVisible(address,owner)?.let{mode->
+                        if(currentRun!=null)stopGeneration=runGeneration
+                        if(mode!=SyncMode.CLOUD&&owner!=null)runCatching{
+                            PixivBackfillRequests.cancel(this,owner)
+                        }.onFailure{
+                            android.widget.Toast.makeText(this,"Sync stopped. Review queued Pixiv requests before resuming.",
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    ACTION_PAUSE,ACTION_RESUME->SyncControl.applyNotice(address,intent.action==ACTION_PAUSE,owner)
+                }
             }
             com.azrael.pixivdumpsync.DownloadStateSignals.changed(this)
             if(currentRun==null)stopSelfResult(startId)
@@ -163,21 +174,6 @@ class SyncForegroundService : Service() {
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
                 }else if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
-                return START_NOT_STICKY
-            }
-            ACTION_STOP -> {
-                // Explicit Stop cancels only the active/current account's
-                // requests, not another account's retained history request.
-                (activeOwner?:SessionStore.verifiedAccount(this))?.let{
-                    runCatching{PixivBackfillRequests.cancel(this,it)}
-                }
-                stopGeneration=runGeneration
-                SyncControl.stop()
-                updateNotification(force = true)
-                if (currentRun == null) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
                 return START_NOT_STICKY
             }
         }
@@ -344,7 +340,7 @@ class SyncForegroundService : Service() {
     }
 
     private fun notification(): Notification {
-        val (s,address)=SyncControl.notice()
+        val (s,address)=SyncControl.noticeFor(runCatching{SessionStore.verifiedAccount(this)}.getOrNull(),includeCloud=true)
         val uploading=s.mode==SyncMode.CLOUD
         val source=if(uploading)com.asterion.nexus.NexusNoticeSource.UPLOADS
             else com.asterion.nexus.NexusNoticeSource.PIXIV

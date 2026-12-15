@@ -155,7 +155,8 @@ internal object NexusWritingEditorial{
 }
 
 @Composable internal fun NexusWritingEditorialReview(file:NexusIntegratedResults.Saved){
-    val context=LocalContext.current.applicationContext
+    val owner=LocalContext.current
+    val context=owner.applicationContext
     val scope=rememberCoroutineScope()
     var visible by remember(file.locator,file.sha){mutableStateOf(false)}
     var section by remember(file.locator,file.sha){mutableIntStateOf(0)}
@@ -216,6 +217,18 @@ internal object NexusWritingEditorial{
             }else if(shown.part+1==shown.parts)TextButton(enabled=!busy,onClick={apply(NexusWritingEditorial.Action.ACCEPT_SECTION)}){
                 Text("Accept this section")
             }
+            if(file.project!=null)OutlinedButton(enabled=!busy,onClick={
+                val target=section+1
+                busy=true;problem=""
+                scope.launch{
+                    try{
+                        val intent=readResultWindow{NexusWritingSequenceActivity.revise(context,file,target,signal)}
+                        owner.startActivity(intent)
+                    }catch(cancel:CancellationException){throw cancel}
+                    catch(_:Exception){problem="This document needs its original general Writing edition and saved project to revise."}
+                    finally{busy=false}
+                }
+            }){Text("Revise this section in a separate draft")}
             if(current.accepted)TextButton(enabled=!busy,onClick={apply(NexusWritingEditorial.Action.WITHDRAW_DRAFT)}){
                 Text("Withdraw draft acceptance")
             }else if(current.sections.size==draft.sections.size)OutlinedButton(enabled=!busy,onClick={apply(NexusWritingEditorial.Action.ACCEPT_DRAFT)}){

@@ -51,6 +51,13 @@ internal object NexusMeasuredProduction {
         val checks=values(cap.getJSONArray("exactChecks"))
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
+        if(NexusVisualReview.CHECK in checks){
+            require(profile in setOf("E01","E02")&&checks==setOf(expected.check,NexusVisualReview.CHECK)&&
+                metrics==setOf(expected.metric)&&conditions==expected.conditions){
+                "The progressive PNG check needs both plain creation and protected editing in the same technical contract."
+            }
+            return true
+        }
         if(profile=="E04"&&(NexusAnimationReview.BRACKET in conditions||NexusAnimationReview.CHECK in checks)){
             require(drawnInterval(contract)){"Drawing production needs the complete independent inbetween contract."}
             return true

@@ -33,6 +33,25 @@ internal object NexusControlAnimation {
         store.write(file,bytes)
     }
     private fun exists(file:File)=file.exists().also{if(it)require(file.canonicalFile==file&&file.isFile)}
+    /** Preserve the exact signature across an interrupted response. The
+     * response index is separate and moves only after real exported bytes
+     * pass readback. This private marker cannot convey a Control grant. */
+    @Synchronized internal fun prepareDelivery(c:Context,kind:String,brief:String,domain:String,
+                                               body:JSONObject,signal:CancellationSignal):JSONObject{
+        val path=at(c,kind,brief)
+        signal.throwIfCanceled()
+        if(!exists(path)){
+            val offer=JSONObject().put("body",body).put("publicKey",p.hex(NexusExecutableKeys.operator().encoded))
+                .put("signature",p.hex(NexusExecutableKeys.sign(p.utf8(domain+p.canonical(body)))))
+            write(path,offer)
+        }
+        val prepared=load(path)
+        require(p.same(prepared.getJSONObject("body"),body)&&contract.verify(prepared,domain)==
+            NexusAnimationSequence.sha(NexusExecutableKeys.operator().encoded)){"The exact prepared delivery changed"}
+        signal.throwIfCanceled()
+        return prepared
+    }
+
     fun projects(c:Context)=DurableWorkspace(File(c.filesDir,"art-reconstruction-v1")).projects().map{it.id to it.name}
     private fun binding(c:Context,sha:String)=profiles.retainedBinding(c,"E04",sha)
     private fun scopeFile(c:Context,q:NexusControlCreativeBrief.Request)=at(c,"projects",q.projectKey)
@@ -281,19 +300,20 @@ internal object NexusControlAnimation {
         val q=review.request
         val index=at(c,"responses",q.digest)
         val key=if(exists(index))load(index).getString("delivery") else{
-            val signed=JSONObject().put("body",response).put("publicKey",p.hex(NexusExecutableKeys.operator().encoded))
-                .put("signature",p.hex(NexusExecutableKeys.sign(p.utf8(contract.RETURN+p.canonical(response)))))
+            val signed=prepareDelivery(c,"prepared-animation-deliveries",q.digest,contract.RETURN,response,signal)
             val sha=p.digest(signed)
             write(at(c,"deliveries",sha),signed)
-            write(index,JSONObject().put("delivery",sha))
             sha
         }
         require(p.same(deliveryBody(c,key),response))
         val pins=pins(c,response,key,output)
-        return pins.map{pin->
+        val checked=pins.map{pin->
             NexusControlSources.verify(c,pin){signal.throwIfCanceled()}
             ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
         }
+        signal.throwIfCanceled()
+        write(index,JSONObject().put("delivery",key))
+        return checked
     }
 
     private fun pins(c:Context,body:JSONObject,key:String,result:NexusAnimationResult):List<NexusControlSources.Pin>{

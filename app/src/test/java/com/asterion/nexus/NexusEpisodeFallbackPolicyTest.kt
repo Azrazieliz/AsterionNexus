@@ -85,6 +85,21 @@ class NexusEpisodeFallbackPolicyTest {
         assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(unexplained,durations,rows,false)}.isFailure)
         val short=linkedMapOf(a to (40000L+guard-1),b to 100000L)
         assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(complete,short,rows,false)}.isFailure)
+        val owner=NexusSceneCutReceipt.bind(JSONObject().put("decision","OWNER_CUT")
+            .put("source_audio_track",1).put("retained_audio_track",1)
+            .put("source_ordinal",1).put("retained_ordinal",0).put("owner_muted",false)
+            .put("matched_samples",15).put("sample_interval_ms",2000).put("guarded_check",row),
+            cut,NexusSceneCutReceipt.OWNER_METHOD)
+        val reviewed=JSONArray().put(owner)
+        NexusSceneCutReceipt.requireValid(complete,reviewed)
+        NexusEpisodeProofReceipt.requireValid(complete,durations,reviewed,false,true)
+        assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(complete,durations,reviewed,false)}.isFailure)
+        assertTrue(runCatching{NexusEpisodeProofReceipt.requireValid(complete,short,reviewed,false,true)}.isFailure)
+        row.put("source_audio_track",2)
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(complete,reviewed)}.isFailure)
+        row.put("source_audio_track",1)
+        owner.remove("guarded_check")
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(complete,reviewed)}.isFailure)
     }
     @Test fun retainedMultiIntervalPlanPreservesColdOpenAndRejectsOverlap(){
         val ids=listOf("a".repeat(64),"b".repeat(64),"c".repeat(64))

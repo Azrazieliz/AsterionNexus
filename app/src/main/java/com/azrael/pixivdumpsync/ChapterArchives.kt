@@ -3,6 +3,7 @@ package com.azrael.pixivdumpsync
 import android.app.*
 import android.content.*
 import android.os.*
+import com.asterion.nexus.NexusComicIntake
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -90,12 +91,12 @@ object ChapterArchives {
                                 com.asterion.nexus.NexusPublicationLock.withFolderLock(
                                     context.noBackupFilesDir,"comic-owner","/${job.id}",::stopped){
                                     val edition=ChapterPublication.target(db,job)
-                                    val base=context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                                        ?:error("External app storage is unavailable")
-                                    val cache=File(base,"chapter-cache/${job.id}")
+                                    val cache=context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                                        ?.let{File(it,"chapter-cache/${job.id}")}
                                     // A kill after sealing the archive, or after Registry
                                     // intake, must not cause another publisher download.
-                                    val item=ChapterPublication.retained(context,edition,File(cache,"complete.cbz.part"),::stopped)
+                                    val item=ChapterPublication.retained(context,db,job,edition,
+                                        cache?.let{File(it,"complete.cbz.part")},::stopped)
                                         ?:run{
                                             val target=ChapterPublication.bindDestination(context,db,job,edition)
                                             if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
@@ -126,8 +127,13 @@ object ChapterArchives {
                                     if(ChapterPublication.commit(context,db,job,item)){
                                         // The queue now has an exact pointer into Registry.
                                         // Retain private page evidence for future editions.
-                                        cache.listFiles()?.forEach{it.delete()}
-                                        cache.delete()
+                                        runCatching{NexusComicIntake.candidate(context,edition).delete()}
+                                        if(cache!=null&&cache.isDirectory)runCatching{
+                                            java.nio.file.Files.newDirectoryStream(cache.toPath()).use{entries->
+                                                for(entry in entries)java.nio.file.Files.deleteIfExists(entry)
+                                            }
+                                            cache.delete()
+                                        }
                                         onStatus("Archive verified · check Downloads for TeraBox confirmation")
                                     }
                                     Unit
@@ -214,7 +220,7 @@ object ChapterArchives {
                     mediaType=="application/octet-stream"){
                     "Image URL did not return an image: ${conn.contentType}"}
                 conn.getInputStream().buffered().use{input->
-                    FileOutputStream(partial).use{output->
+                    ChapterEditionIntegrity.output(partial,stop).use{output->
                         val buffer=ByteArray(128*1024)
                         while(true){
                             if(stop())throw java.util.concurrent.CancellationException(
@@ -265,7 +271,7 @@ object ChapterArchives {
                 }
                 val terminal=t.message.orEmpty().let{message->
                     Regex("(?i)\\b(?:401|403|404|410|429)\\b|"+
-                        "did not return an image|non-image|invalid image")
+                        "did not return an image|non-image|invalid image|free storage")
                         .containsMatchIn(message)
                 }
                 if(terminal)break
@@ -284,15 +290,16 @@ object ChapterArchives {
         require(chapters.isNotEmpty()){"No chapters discovered"}
         val evidence=File(context.noBackupFilesDir,"comic-page-bindings/${task.id}")
         check(evidence.isDirectory || evidence.mkdirs()){"Unable to retain comic page identity"}
-        val out=File(cache,"complete.cbz.part")
-        val manifest=File(cache,"manifest.json.part")
+        val out=NexusComicIntake.candidate(context,target)
+        val manifest=File(out.parentFile,out.name+".manifest")
         var isSealed=false
         try{
             var expectedPages=0
-            ZipOutputStream(FileOutputStream(out).buffered(128*1024)).use{zip->
+            var expectedBytes=0L
+            val manifestHash=ZipOutputStream(ChapterEditionIntegrity.output(out,stopped)).use{zip->
                 // Write the portable index incrementally. Holding every chapter
                 // and all page JSON objects until the final entry exhausted RAM.
-                android.util.JsonWriter(manifest.bufferedWriter(Charsets.UTF_8)).use{index->
+                android.util.JsonWriter(ChapterEditionIntegrity.output(manifest,stopped).bufferedWriter(Charsets.UTF_8)).use{index->
                     index.beginObject().name("version").value(1L).name("title").value(task.title)
                         .name("series_source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(task.url))
                         .name("chapters").beginArray()
@@ -337,6 +344,7 @@ object ChapterArchives {
                             check(copied==digest){"Comic page changed during assembly"}
                             zip.closeEntry()
                             expectedPages=Math.addExact(expectedPages,1)
+                            expectedBytes=Math.addExact(expectedBytes,bytes)
                             index.beginObject().name("page").value(pageIndex+1L).name("entry").value(name)
                                 .name("source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(image))
                                 .name("selection_sha256").value(selected).name("bytes").value(bytes)
@@ -347,20 +355,20 @@ object ChapterArchives {
                     }
                     index.endArray().name("page_count").value(expectedPages.toLong()).endObject()
                 }
-                zip.putNextEntry(ZipEntry("nexus-comic-manifest.json").apply{time=315576000000L})
-                manifest.inputStream().use{ChapterPageBinding.copyDigest(it,zip,manifest.length(),stopped)}
+                zip.putNextEntry(ZipEntry(ChapterEditionIntegrity.MANIFEST).apply{time=315576000000L})
+                val digest=manifest.inputStream().use{ChapterPageBinding.copyDigest(it,zip,manifest.length(),stopped)}
                 zip.closeEntry()
+                digest
             }
             FileOutputStream(out,true).use{it.fd.sync()}
             require(out.length()>100){"Incomplete ZIP archive"}
-            out.inputStream().use{
-                ArchiveIntegrity.inspect(it,"ZIP",expectedImages=expectedPages)
-            }
+            ChapterEditionIntegrity.verify(out,task,chapters,expectedPages,expectedBytes,
+                manifest.length(),manifestHash,stopped)
             val hash=ChapterPageBinding.sha256(out,stopped)
             if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
             val saved=ChapterPublication.seal(db,task,target,out,hash,signature,safeName(task.title)+"-"+hash.take(12)+".cbz")
             isSealed=true
-            return checkNotNull(ChapterPublication.retained(context,saved,out,stopped)){
+            return checkNotNull(ChapterPublication.retained(context,db,task,saved,null,stopped)){
                 "The sealed comic edition could not be reopened"
             }
         }catch(t:Exception){

@@ -27,9 +27,29 @@ object SyncControl {
         snapshot() to ticket?.takeIf{active&&!stopRequested}
     }
 
+    private fun visibleTo(verified:String?,includeCloud:Boolean):Boolean=
+        if(mode==SyncMode.CLOUD)includeCloud else !verified.isNullOrBlank()&&accountScope==verified
+
+    /** Following has no cloud controls. Neither screen discloses messages
+     * about a run belonging to a previously attached account. */
+    internal fun noticeFor(verified:String?,includeCloud:Boolean=false):Pair<Snapshot,String?> = synchronized(lock){
+        when{
+            !active->Snapshot(false,false,false,false,null,"Idle") to null
+            !visibleTo(verified,includeCloud)->Snapshot(true,false,false,false,null,"A separate download is running") to null
+            else->notice()
+        }
+    }
+
+    internal fun stopVisible(address:String,verified:String?):SyncMode? = synchronized(lock){
+        if(!active||stopRequested||ticket!=address||!visibleTo(verified,true))return@synchronized null
+        val stopped=mode
+        stop()
+        stopped
+    }
+
     internal fun applyNotice(address:String,wantPause:Boolean,verified:String?):Boolean = synchronized(lock){
         if(!active||stopRequested||ticket!=address||paused==wantPause)return@synchronized false
-        if(mode!=SyncMode.CLOUD&&(verified.isNullOrBlank()||accountScope!=verified))return@synchronized false
+        if(!visibleTo(verified,true))return@synchronized false
         if(wantPause)pause() else resume()
         true
     }

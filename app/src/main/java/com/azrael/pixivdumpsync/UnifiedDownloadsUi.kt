@@ -1521,6 +1521,8 @@ object UnifiedDownloadsUi {
             else->null
         }
         fun submitAction(remove:Boolean){
+            val host=activity as? com.asterion.nexus.NexusPremiumHomeActivity
+            val shown=host?.claimDirectRetry()
             kotlin.concurrent.thread(name="nexus-direct-command"){
                 val (target,note)=try{
                     when{
@@ -1541,7 +1543,7 @@ object UnifiedDownloadsUi {
                 }catch(_:Exception){null to "The download changed or could not be updated. Refresh and try again."}
                 activity.runOnUiThread{
                     if(!activity.isFinishing&&!activity.isDestroyed){
-                        if(target!=null)(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.followDirectRetry(target)
+                        if(target!=null&&shown!=null)host?.followDirectRetry(target,shown)
                         Toast.makeText(activity,note,Toast.LENGTH_LONG).show()
                         changed()
                     }
@@ -2185,7 +2187,7 @@ object UnifiedDownloadsUi {
                     }
                 }
                 if(source=="Pixiv"){
-                    val (sync,address)=SyncControl.notice()
+                    val (sync,address)=SyncControl.noticeFor(SessionStore.verifiedAccount(a))
                     if(address!=null && sync.mode!=SyncMode.CLOUD){
                         card.addView(ui.action(a,
                             if(sync.paused)"RESUME PIXIV SYNC" else

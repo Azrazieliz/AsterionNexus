@@ -31,6 +31,26 @@ class SyncNoticeTicketTest {
         }finally{SyncControl.forceFinish()}
     }
 
+    @Test fun statusDoesNotRevealOrStopAnotherAccountsWorkOrAnUpload(){
+        SyncControl.forceFinish()
+        try{
+            assertTrue(SyncControl.tryStart(SyncMode.DIRECT,false,"123"))
+            SyncControl.updateMessage("Working on a private artist")
+            val (redacted,foreign)=SyncControl.noticeFor("456")
+            assertTrue(redacted.running)
+            assertFalse(redacted.message.contains("artist"))
+            assertNull(foreign)
+            val first=checkNotNull(SyncControl.noticeFor("123").second)
+            assertNull(SyncControl.stopVisible(first,"456"))
+            SyncControl.forceFinish()
+            assertTrue(SyncControl.tryStart(SyncMode.CLOUD,false,""))
+            assertNull(SyncControl.noticeFor("123").second)
+            assertNotNull(SyncControl.noticeFor(null,true).second)
+            assertNull(SyncControl.stopVisible(first,"123"))
+            assertFalse(SyncControl.isStopping())
+        }finally{SyncControl.forceFinish()}
+    }
+
     @Test fun aGalleryTransitionCannotTargetTheNextAlbumOrCloudWorker(){
         Gallery.finish()
         SyncControl.forceFinish()
@@ -46,6 +66,8 @@ class SyncNoticeTicketTest {
             assertNull(Gallery.notice().second)
             assertTrue(Gallery.tryStart(GalleryMode.BACKFILL))
             assertFalse(Gallery.applyNotice(previous,true))
+            assertFalse(Gallery.stopVisible(previous))
+            assertFalse(Gallery.isStopping())
             assertTrue(SyncControl.tryStart(SyncMode.CLOUD,false,""))
             assertFalse(SyncControl.applyNotice(previous,true,null))
             assertTrue(SyncControl.applyNotice(checkNotNull(SyncControl.notice().second),true,null))

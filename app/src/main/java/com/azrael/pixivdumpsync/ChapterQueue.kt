@@ -90,7 +90,7 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
                 val id=db.rawQuery("SELECT id FROM tasks WHERE url=?",arrayOf(address)).use{c->
                     check(c.moveToFirst());c.getLong(0)
                 }
-                val pending=ChapterPublication.select(app,db,id,address,fresh=inserted||restored,explicit=true)
+                val pending=ChapterPublication.select(app,db,id,address,fresh=inserted||restored,explicit=true,reuseUnfinished=restored)
                 if(restored&&pending)db.execSQL("UPDATE tasks SET state='publication_pending',progress=99 WHERE id=?",arrayOf(id))
             }
             db.setTransactionSuccessful()
@@ -296,7 +296,7 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
         var queued=0
         var after=0L
         val blocked=Regex("(?i)\\b(?:401|402|403|404|410)\\b|subscription|not authorized|non-image|"+
-            "did not return an image|invalid image|login|required sign-in|captcha|choose a TeraBox|folder identity changed")
+            "did not return an image|invalid image|login|required sign-in|captcha|choose a TeraBox|folder identity changed|free storage")
         while(!Thread.currentThread().isInterrupted){
             val rows=readableDatabase.rawQuery("""SELECT id,attempts,updated,error FROM tasks
                 WHERE state='error' AND attempts<4 AND $granted AND id>? ORDER BY id LIMIT 96""",

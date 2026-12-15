@@ -61,6 +61,12 @@ internal object NexusControlAssets {
                 val edit=feedback.getJSONObject("voiceEdit")
                 edit.fields("phrase","policy")
                 require(edit.get("policy")==NexusVoiceRetake.EDIT_POLICY&&(edit.get("phrase") as Int) in 1..1024)
+            }else if(feedback.has("writingEdit")){
+                require(profile=="E07")
+                feedback.fields(*(fields+"writingEdit").toTypedArray())
+                val edit=feedback.getJSONObject("writingEdit")
+                edit.fields("section","policy")
+                require(edit.get("policy")=="replace-one-keep-other-passages/1"&&(edit.get("section") as Int)>0)
             }else feedback.fields(*fields.toTypedArray())
             for(field in listOf("parent","delivery","asset","integration"))require(p.sha.matches(feedback.clean(field)))
             for(field in listOf("diagnostics","observed","violated","correction"))feedback.clean(field)
@@ -264,6 +270,10 @@ internal object NexusControlAssets {
             val edited=NexusVoiceRetake.inspect(c,saved,signal)
             NexusVoiceRetake.verifyScopedEdit(original,edited,edit.getInt("phrase")-1,signal)
         }
+        q.feedback?.optJSONObject("writingEdit")?.let{edit->
+            val prior=checkNotNull(predecessor(c,q,project,signal))
+            NexusWritingSequence.verifyProtected(prior,output,edit.getInt("section"),signal)
+        }
         return Selected(saved,output)
     }
 
@@ -302,12 +312,10 @@ internal object NexusControlAssets {
             .put("dependencies",output.detail).put("qualityAccepted",false).put("engineValidated",false).put("trainingAuthorized",false)
         val index=at(c,"asset-responses",q.digest)
         val key=if(index.exists())projects.load(index).getString("delivery")else{
-            val signed=JSONObject().put("body",body).put("publicKey",p.hex(NexusExecutableKeys.operator().encoded))
-                .put("signature",p.hex(NexusExecutableKeys.sign(p.utf8(RETURN+p.canonical(body)))))
+            val signed=projects.prepareDelivery(c,"prepared-asset-deliveries",q.digest,RETURN,body,signal)
             val digest=p.digest(signed)
             projects.write(at(c,"asset-deliveries",digest),signed)
             projects.write(at(c,"asset-links",digest),link)
-            projects.write(index,JSONObject().put("delivery",digest))
             digest
         }
         val archived=receipt(c,key)
@@ -317,10 +325,13 @@ internal object NexusControlAssets {
             body.put("dependencies",p.copy(output.detail).apply{remove("writing")})
         }
         require(p.same(archived,body))
-        return pins(c,key,body).map{pin->
+        val checked=pins(c,key,body).map{pin->
             NexusControlSources.verify(c,pin){signal.throwIfCanceled()}
             ControlItem(pin.itemId,pin.revision,pin.sha256,pin.bytes,pin.type,pin.json().toString())
         }
+        signal.throwIfCanceled()
+        projects.write(index,JSONObject().put("delivery",key))
+        return checked
     }
 
     fun open(c:Context,pin:NexusControlSources.Pin,check:()->Unit):NexusControlSources.Session{

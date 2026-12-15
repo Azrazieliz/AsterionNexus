@@ -181,6 +181,7 @@ internal object NexusAnimationEditorial{
                 Text("Withdraw take acceptance")
             }else if(decisions.decisions.size==current.cuts.size)OutlinedButton(enabled=!busy,
                 onClick={apply(NexusAnimationEditorial.Action.ACCEPT_TAKE)}){Text("Accept this exact take")}
+            AnimationContinuityPanel(pin,plan,current,cut,busy){busy=it}
             Text("Your review stays in Nexus. It does not qualify Animation, modify the movie or share it.",
                 style=MaterialTheme.typography.bodySmall)
         }else if(problem.isBlank())LinearProgressIndicator()

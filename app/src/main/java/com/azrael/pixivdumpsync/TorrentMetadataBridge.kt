@@ -508,8 +508,8 @@ internal object TorrentMetadataBridge {
                     settled=true;waiting=false;uncertain=true
                     if(!a.isDestroyed&&!a.isFinishing&&!closed){
                         freeze(false)
-                        onState("Admission unconfirmed. Check Transfers before retrying.")
-                        Toast.makeText(a,"No worker receipt. Check Transfers before retrying.",Toast.LENGTH_LONG).show()
+                        onState("Admission unconfirmed. Check Downloads before retrying.")
+                        Toast.makeText(a,"No worker receipt. Check Downloads before retrying.",Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -525,10 +525,10 @@ internal object TorrentMetadataBridge {
                             if(data?.getBoolean("deferred")==true)"queued behind current work" else "worker accepted selection"
                         onState("$message · transfer not yet verified")
                         closeChooser()
-                        Toast.makeText(a,"$message. Check Transfers for verified bytes.",Toast.LENGTH_LONG).show()
+                        Toast.makeText(a,"$message. Check Downloads for verified bytes.",Toast.LENGTH_LONG).show()
                     }else{
                         uncertain=resultCode!=0
-                        val reason=if(uncertain)"Worker receipt did not match. Check Transfers."
+                        val reason=if(uncertain)"Worker receipt did not match. Check Downloads."
                             else data?.getString("error")?:"The selection was not admitted"
                         onState(reason)
                         AlertDialog.Builder(a).setTitle("Check file selection").setMessage(reason)
@@ -633,7 +633,7 @@ internal object TorrentMetadataBridge {
         }
         chooser.setOnDismissListener{
             closed=true
-            if(!submitted)onState(if(waiting||uncertain)"Selection submitted · check Transfers for admission"
+            if(!submitted)onState(if(waiting||uncertain)"Selection submitted · check Downloads for admission"
                 else "File selection closed · no new transfer confirmed")
         }
         chooser.show()

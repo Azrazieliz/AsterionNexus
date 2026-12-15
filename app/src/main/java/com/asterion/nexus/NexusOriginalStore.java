@@ -88,6 +88,35 @@ public final class NexusOriginalStore {
                 !staged.getName().matches("edition[.](cbz|docx|txt|epub)")||
                 !staged.getCanonicalFile().equals(staged.getAbsoluteFile()))
             throw new IOException("Invalid private draft binding");
+        return adoptPrivateEdition(privateRoot,staged,length,sha,stop);
+    }
+
+    /** Only this name in the private assembly area can ever be moved. A
+     * publisher URL or external/provider file is never an adoption path. */
+    static File comicCandidate(File noBackup,String request)throws IOException{
+        if(request==null||!request.matches("comic-selection:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+            throw new IOException("Invalid comic edition request");
+        File area=new File(noBackup.getCanonicalFile(),"nexus-comic-staging");
+        directory(area);
+        File candidate=new File(area,sourceKey(request)+".cbz");
+        if(!candidate.getCanonicalFile().equals(candidate.getAbsoluteFile())||
+                Files.isSymbolicLink(candidate.toPath()))
+            throw new IOException("Invalid comic candidate");
+        return candidate;
+    }
+
+    static VerifiedFile adoptComic(File privateRoot,File noBackup,String request,long length,String sha,
+                                   java.util.function.BooleanSupplier stop)throws IOException{
+        if(length<=0||sha==null||!sha.matches("[0-9a-f]{64}"))
+            throw new IOException("Invalid private comic binding");
+        File staged=comicCandidate(noBackup,request);
+        return adoptPrivateEdition(privateRoot,staged,length,sha,stop);
+    }
+
+    /** Both narrowly typed entry points above derive or validate their own
+     * private path. Neither accepts an arbitrary original as a source. */
+    private static VerifiedFile adoptPrivateEdition(File privateRoot,File staged,long length,String sha,
+                                   java.util.function.BooleanSupplier stop) throws IOException {
         File originals=new File(privateRoot,"originals");
         directory(originals);
         java.util.function.LongConsumer progress=value->{

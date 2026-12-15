@@ -35,8 +35,20 @@ internal object NexusSceneCutReceipt {
                 }
                 val samples=row.getInt("matched_samples")
                 val step=row.getLong("sample_interval_ms")
+                val checked=row.has("guarded_check")
+                if(checked){
+                    val evidence=row.getJSONObject("guarded_check")
+                    require(method==OWNER_METHOD && !row.getBoolean("owner_muted") &&
+                        evidence.getString("method")==DECODED_METHOD && !evidence.has("guarded_check") &&
+                        row.getInt("source_audio_track")==evidence.getInt("source_audio_track") &&
+                        row.getInt("retained_audio_track")==evidence.getInt("retained_audio_track") &&
+                        decode(JSONArray().put(evidence)).single()==NexusSceneCutPolicy.Cut(removed,witness)){
+                        "The checked audio, frames or retained copy changed."
+                    }
+                }
+                val margins=if(checked)2L*NexusDecodedSceneAgreement.GUARD_MS else 0L
                 require(samples in 8..1000&&step in 1..5000&&
-                    Math.multiplyExact(samples-1L,step)==removed.end-removed.start){"Scene sample coverage changed"}
+                    Math.multiplyExact(samples-1L,step)==Math.addExact(removed.end-removed.start,margins)){"Scene sample coverage changed"}
             }else{
                 val guard=row.getLong("guard_ms")
                 val step=row.getLong("visual_step_ms")

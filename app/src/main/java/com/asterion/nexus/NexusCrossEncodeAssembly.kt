@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InterruptedIOException
 
-/** Automatic Episode Assembly only. A coarse visual candidate is not a
+/** Shared decoded comparison for assembly and explicit timeline review. A coarse visual candidate is not a
  * cut: independently decode its complete guarded audio and dense visual
  * samples, then retain the exact continuous matching source interval.
  * Unique, ambiguous, unsupported and unverified footage stays in output. */
@@ -28,10 +28,11 @@ internal object NexusCrossEncodeAssembly {
         }finally{bitmap.recycle()}
     }
     private fun verify(left:NexusVideoExport.Source,right:NexusVideoExport.Source,
-        target:NexusSceneReview.Span,witness:NexusSceneReview.Span):JSONObject?{
+        target:NexusSceneReview.Span,witness:NexusSceneReview.Span,
+        leftTrack:Int=left.audioTracks.firstOrNull()?.index?:-1,
+        rightTrack:Int=right.audioTracks.firstOrNull()?.index?:-1):JSONObject?{
         checkpoint()
-        val leftTrack=left.audioTracks.firstOrNull()?.index?:return null
-        val rightTrack=right.audioTracks.firstOrNull()?.index?:return null
+        if(left.audioTracks.none{it.index==leftTrack} || right.audioTracks.none{it.index==rightTrack})return null
         val audioA=NexusEpisodePcm.read(left.file,leftTrack,target.start,target.end){Thread.currentThread().isInterrupted}
         val audioB=NexusEpisodePcm.read(right.file,rightTrack,witness.start,witness.end){Thread.currentThread().isInterrupted}
         val sound=NexusDecodedSceneAgreement.audio(audioA,audioB)?:return null
@@ -66,6 +67,38 @@ internal object NexusCrossEncodeAssembly {
                 .put("retained_candidate_start_ms",witness.start).put("retained_candidate_end_ms",witness.end)
         }finally{try{l.release()}finally{r.release()}}
     }
+    data class Checked(val cut:NexusSceneCutPolicy.Cut,val proof:JSONObject)
+    /** The owner may compare the two actual selected dubs rather than the
+     * automatic default pair. Report only the checked interior. Never apply
+     * it here, and never bless a failed comparison as a visual shortcut. */
+    fun inspect(context:Context,left:NexusVideoExport.Source,right:NexusVideoExport.Source,
+                target:NexusSceneReview.Span,witness:NexusSceneReview.Span,
+                leftTrack:Int,rightTrack:Int):Checked?{
+        val guard=NexusDecodedSceneAgreement.GUARD_MS
+        require(left.item.sha256!=right.item.sha256 && target.start>=0 && witness.start>=0 &&
+            target.end<=left.duration && witness.end<=right.duration &&
+            target.end-target.start==witness.end-witness.start &&
+            target.end-target.start in (2L*guard+12_000L)..180_000L)
+        fun checkOriginal(source:NexusVideoExport.Source){
+            checkpoint()
+            val item=NexusVideoInputs.selected(context,source.item.sha256,source.item.locationId)
+            check(item.locationId==source.item.locationId && item.length==source.item.length &&
+                NexusOriginalStore.matches(source.file,item.length,item.sha256)){
+                "Original changed during repeat inspection."
+            }
+            checkpoint()
+        }
+        checkOriginal(left);checkOriginal(right)
+        val result=verify(left,right,target,witness,leftTrack,rightTrack)?:return null
+        checkOriginal(left);checkOriginal(right)
+        fun range(source:NexusVideoExport.Source,span:NexusSceneReview.Span)=NexusSceneCutPolicy.Range(
+            source.item.sha256,span.start+guard,span.end-guard)
+        val cut=NexusSceneCutPolicy.Cut(range(left,target),range(right,witness))
+        val proof=NexusSceneCutReceipt.bind(result,cut,NexusSceneCutReceipt.DECODED_METHOD)
+        check(NexusSceneCutReceipt.decode(JSONArray().put(proof)).single()==cut)
+        return Checked(cut,proof)
+    }
+
     fun plan(context:Context,sources:List<NexusVideoExport.Source>,progress:NexusEpisodeAssembly.ProgressListener,
         exact:NexusCombinedEpisodeTimeline.Exact):Plan?{
         checkpoint()

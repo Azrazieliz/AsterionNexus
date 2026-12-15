@@ -677,6 +677,36 @@ the script, private result locator or learned features. Literal storage stays
 in Writing. Replacing a section or reselecting a different document revision
 requires an explicit new plan; unrelated protected cuts remain byte-exact.
 
+#### Private E08 continuity diagnostics (not a Control grant)
+
+In Results → Review the saved cuts, an owner of a named local take can
+explicitly approve checking it with the current general Identification
+edition and its exact approved project Character references, including a
+pinned read-only taxonomy when present. A Control brief does **not** confer
+this permission. A Control-bound plan, a mixed-project roster, unavailable
+edition or incompatible input is not silently observed with another setup.
+This is not a sealed reviewer, training signal or approval to activate a model.
+
+Every final APNG frame is rewrapped as its complete lossless PNG with the
+same pixels and observed through the existing E08 production route. E04
+does not regenerate pictures. The diagnostic distinguishes across-cut
+changes from within-cut changes. Positive-logit masks and query features
+are uncalibrated. For consecutive frames, maximize the sum of mask IoU
+times positive feature cosine under a one-to-one assignment, divide by the
+larger number of nonempty masks and leave zero-benefit edges unlinked.
+Two empty frames contribute no association score. A separate adjacent
+three-frame measure uses the normalized absolute second difference of
+premultiplied RGBA and resets at every cut. The owner may inspect the
+original pictures around a change and open that exact shot in Director.
+No such value identifies a character or establishes an animation defect.
+
+Only one prior frame descriptor stays in the E08 session. The signed
+private cursor preserves observation and source hashes, not latent tensors,
+labels, original artwork or the temporary PNG. After an interruption the
+reader rechecks the APNG and the last observed frame before extending the
+same run. No complete report until whole-take checks finish. Nothing new
+is included in an editable asset package or Control receipt.
+
 #### Protected in-shot repairs
 
 A staged /2 `revise-shot` request may additionally include a `repair` inside
@@ -724,3 +754,16 @@ alternatives and exact tempo/bar layout in an empty local draft. It does not
 restore the prior private seed or implicitly select Knowledge; a new rendering
 is not presumed to match unaffected audio. A targeted Sound edit with a
 byte-preservation guarantee is not advertised by this route.
+
+For E07 a replacement may instead specify
+`feedback.writingEdit: {"section":2,"policy":"replace-one-keep-other-passages/1"}`.
+Nexus opens the exact prior project's retained document and its original
+general edition. It starts from the effective literal passages, including
+earlier corrections, not a regenerated first draft. The owner may refine
+the requested wording; the signed section ordinal is fixed and carrying
+changes into other sections is not offered on this route. The output is a new
+draft. Before granting access, Nexus verifies the exact prior delivery,
+unchanged producer and Knowledge, and compares all unselected UTF-8 ranges
+by bytes and per-section digests. The same split-by-section revision is
+available to the local owner from an exact retained Writing result. It does
+not transfer the previous draft's editorial acceptance or establish quality.

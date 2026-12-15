@@ -185,7 +185,13 @@ internal object NexusAnimationTakes {
         val stage=File.createTempFile("take-",null,dir)
         try{
             stage.outputStream().use{it.write(bytes);it.fd.sync()}
-            android.system.Os.link(stage.path,file.path)
+            try{
+                android.system.Os.link(stage.path,file.path)
+            }catch(e:android.system.ErrnoException){
+                if(e.errno!=android.system.OsConstants.EEXIST)throw e
+                require(file.canonicalFile==file&&file.isFile&&file.length()==bytes.size.toLong()&&
+                    file.readBytes().contentEquals(bytes)){"A different immutable record already occupies this address"}
+            }
             val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
             try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
         }finally{stage.delete()}

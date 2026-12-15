@@ -128,10 +128,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun closeLinkDraft(){linkDraft.address="";directDialog=false}
     internal fun reviewLink(selected:String){
         if(directDialog)return
+        retryFocus=null
         linkDraft.address=selected
         directDialog=true
     }
     private fun reviewSharedLink(source:Intent){
+        retryFocus=null
         linkDraft.address=NexusSharedLink.take(source)
         directDialog=true
         if(linkDraft.address.isBlank())android.widget.Toast.makeText(this,
@@ -155,6 +157,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
     private fun restore(target:NexusNavigationFrame){
+        retryFocus=null
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
         val checked=NexusNavigationFrame.checkedFocus(target.section,target.focus)
         websiteFocus=checked?.takeIf{AcquisitionModule.forRoute(target.section)!=null}
@@ -222,11 +225,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         private set
     internal fun showDownloadView(view:String){
         if(activeSection!="Transfers")return
+        retryFocus=null
         downloadFocus=NexusNavigationFrame.checkedFocus("Transfers",view)?:"Board"
         persistNavigation()
     }
     private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
         closeLinkDraft()
+        retryFocus=null
         downloadFocus=NexusNavigationFrame.downloadTarget(id,history,source)
         downloadOpenVersion++
         persistNavigation()
@@ -235,8 +240,15 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         navigate("Transfers")
         selectDownload(id)
     }
-    internal fun followDirectRetry(id:String){
-        if(activeSection=="Transfers")selectDownload(id)
+    // A retry may finish after a different selection, new notification or
+    // shared-link draft. Keep its durable result, never steal the new view.
+    private var retryFocus:Any?=null
+    internal fun claimDirectRetry():Any?{
+        if(activeSection!="Transfers"||directDialog)return null
+        return Any().also{retryFocus=it}
+    }
+    internal fun followDirectRetry(id:String,claim:Any){
+        if(retryFocus===claim&&activeSection=="Transfers"&&!directDialog)selectDownload(id)
     }
     internal var websiteFocus by mutableStateOf<String?>(null)
         private set
@@ -500,7 +512,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onPause(){registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
+    override fun onPause(){retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)

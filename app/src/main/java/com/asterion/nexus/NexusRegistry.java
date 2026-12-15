@@ -468,6 +468,32 @@ public final class NexusRegistry {
         });
     }
 
+    /** Called only after ChapterQueue seals its exact native CBZ manifest.
+     * Neither this handoff nor its recovery authorizes a cloud transfer. */
+    Item adoptComic(String request,String scope,String name,long length,String sha,
+                    java.util.function.BooleanSupplier stopped) throws IOException{
+        if(scope==null||!scope.matches("[0-9a-f-]{36}")||sha==null||!sha.matches("[0-9a-f]{64}")||
+                name==null||!name.endsWith("-"+sha.substring(0,12)+".cbz")||
+                !name.equals(label(name,""))||name.contains("/")||name.contains("\\")||name.contains(".."))
+            throw new IOException("Invalid comic edition identity");
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Comic acquisition paused");
+            String kind="downloader/comic-selection";
+            Item current=findSourceIdentity(kind,scope,request);
+            if(current!=null&&(!current.sha256.equals(sha)||current.length!=length||!current.displayName.equals(name)))
+                throw new IOException("The selected archive changed before registration");
+            File base=app.getNoBackupFilesDir();
+            File staged=NexusOriginalStore.comicCandidate(base,request);
+            File published=new File(new File(privateRoot,"originals"),sha);
+            if(current==null&&java.nio.file.Files.notExists(staged.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)&&
+                    java.nio.file.Files.notExists(published.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))return null;
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptComic(privateRoot,base,request,length,sha,stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Comic acquisition paused");
+            return registerVerified(bytes,name,"application/vnd.comicbook+zip",kind,scope,
+                NexusOriginalStore.sourceKey(request),true,null,null,null);
+        });
+    }
+
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
                          Item translationSource,String revision) throws IOException {
@@ -482,7 +508,11 @@ public final class NexusRegistry {
                 original.put("mime",type);original.put("verified_at",now);
                 long inserted=db.insertWithOnConflict("originals",null,original,SQLiteDatabase.CONFLICT_IGNORE);
                 if(!bytes.file.isFile())throw new IOException("Original staging was released during intake");
-                if(staging && bytes.created && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
+                // An interrupted private move may have installed the bytes
+                // immediately before process death, with no row yet. Never
+                // convert a pre-existing independently retained local copy.
+                boolean recoveredNewComic=inserted!=-1 && kind.equals("downloader/comic-selection");
+                if(staging && (bytes.created||recoveredNewComic) && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
                     db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
                 }else if(!staging){
                     db.delete("publication_staging","sha256=?",new String[]{bytes.sha256});

@@ -293,7 +293,6 @@ class MainActivity : Activity() {
         stopButton = Button(this).apply {
             text = "Stop"
             UiKit.styleDangerButton(this@MainActivity, this)
-            setOnClickListener { requestStop() }
         }
         transport.addView(
             stopButton,
@@ -697,7 +696,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateSyncControls() {
-        val (s,address) = SyncControl.notice()
+        val (s,address)=SyncControl.noticeFor(SessionStore.verifiedAccount(this),includeCloud=true)
 
         runStatus.text = when {
             s.stopping -> "Stopping safely…"
@@ -725,7 +724,10 @@ class MainActivity : Activity() {
                     .onFailure{Toast.makeText(this,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
             }
         }
-        stopButton.isEnabled = s.running && !s.stopping
+        stopButton.isEnabled = address!=null
+        stopButton.setOnClickListener{
+            if(address!=null)PixivStopSheet.show(this,address,s.mode==SyncMode.CLOUD)
+        }
         checkNowButton.isEnabled = !s.running
         backfillButton.isEnabled = !s.running
     }
@@ -1382,15 +1384,6 @@ class MainActivity : Activity() {
                 Toast.makeText(this,message,Toast.LENGTH_LONG).show()
             }
         }
-    }
-
-    private fun requestStop() {
-        if (!SyncControl.snapshot().running) return
-        startService(
-            Intent(this, SyncForegroundService::class.java)
-                .setAction(SyncForegroundService.ACTION_STOP)
-        )
-        updateSyncControls()
     }
 
     private fun modeName(mode: SyncMode?): String =

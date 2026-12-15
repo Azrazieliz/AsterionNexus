@@ -46,7 +46,7 @@ class FollowingActivity : Activity() {
         override fun run() {
             val changed=updateAccount()
             if(changed&&displayedCookie!=null)loadFeed()
-            val snapshot = SyncControl.snapshot()
+            val (snapshot,address)=SyncControl.noticeFor(SessionStore.verifiedAccount(this@FollowingActivity))
             status.text = when {
                 displayedCookie==null -> "Connect your Pixiv account first."
                 snapshot.stopping -> "Stopping…"
@@ -57,7 +57,10 @@ class FollowingActivity : Activity() {
                 else -> "Latest Following works • ${lastItems.size} shown"
             }
             syncButton.isEnabled = displayedCookie!=null && !snapshot.running && !loading
-            stopButton.isEnabled = snapshot.running && !snapshot.stopping
+            stopButton.isEnabled = address!=null
+            stopButton.setOnClickListener{
+                if(address!=null)PixivStopSheet.show(this@FollowingActivity,address,false)
+            }
 
             if (lastRunning && !snapshot.running && lastItems.isNotEmpty()) {
                 render(lastItems)
@@ -189,12 +192,6 @@ class FollowingActivity : Activity() {
             text = "Stop"
             UiKit.styleDangerButton(this@FollowingActivity, this)
             isEnabled = false
-            setOnClickListener {
-                startService(
-                    Intent(this@FollowingActivity, SyncForegroundService::class.java)
-                        .setAction(SyncForegroundService.ACTION_STOP)
-                )
-            }
         }
         syncActions.addView(
             stopButton,

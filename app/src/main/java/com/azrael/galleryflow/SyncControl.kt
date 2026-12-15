@@ -20,6 +20,12 @@ object SyncControl {
         snapshot() to ticket?.takeIf{active&&!stopRequested}
     }
 
+    internal fun stopVisible(address:String):Boolean = synchronized(lock){
+        if(!active||stopRequested||ticket!=address)return@synchronized false
+        stop()
+        true
+    }
+
     internal fun applyNotice(address:String,wantPause:Boolean):Boolean = synchronized(lock){
         if(!active||stopRequested||ticket!=address||paused==wantPause)return@synchronized false
         if(wantPause)pause() else resume()

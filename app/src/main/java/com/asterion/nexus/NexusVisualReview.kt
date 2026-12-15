@@ -8,6 +8,8 @@ import org.json.JSONObject
 /** The requested frame and the BEFORE edit controls are public. No dimensions,
  * labels or model options are inferred by consulting the AFTER raster. */
 internal object NexusVisualReview {
+    const val EMISSION="lossless-rgba-png/1"
+    const val CHECK="reopen-progressive-rgba-png"
     const val create="progressive-creation"
     const val edit="protected-edit"
     const val guide="Family ⇥ request ⇥ expected instruction ⇥ width height ⇥ AFTER filename. For edits, insert BEFORE filename ⇥ region name ⇥ left top right bottom before AFTER. Use original pixels; right and bottom are exclusive."
@@ -54,10 +56,15 @@ internal object NexusVisualReview {
     fun allowance(c:Context,base:NexusPrivateReviewSource.Binding,pin:NexusPrivateReviewSource.Binding,
                   rows:JSONArray,signal:CancellationSignal,memory:Long):Allowance{
         val grids=listOf(base,pin).map{NexusCanvasCapacity.inspect(c,it,signal)}
-        var units=1L;var total=0L;var largest=0L
+        var units=1L;var total=0L;var largest=0L;var reopen=0L
+        val emission=rows.getJSONObject(0).has("canvasEmission")
         for(i in 0 until rows.length()){
             signal.throwIfCanceled()
-            val spec=rows.getJSONObject(i).getJSONObject("canvas")
+            val row=rows.getJSONObject(i)
+            val spec=row.getJSONObject("canvas")
+            require(row.has("canvasEmission")==emission&&(!emission||row.getString("canvasEmission")==EMISSION)){
+                "All cases must use the same output check."
+            }
             for(grid in grids){
                 val plan=check(spec,grid)
                 require(maxOf(plan.band,grid.w.toLong()*grid.h*1024)+(1L shl 20)<memory/5){
@@ -68,16 +75,25 @@ internal object NexusVisualReview {
             }
             val bytes=NexusCanvasCapacity.pixels(spec.getInt("width"),spec.getInt("height"))*4
             total=Math.addExact(total,if(spec.has("rect"))bytes*2 else bytes)
+            if(emission){
+                require((4L shl 20)<memory/5){"More free review memory is needed to reopen the final PNG."}
+                val png=NexusCanvasCapacity.encoded(spec.getInt("width"),spec.getInt("height"))
+                reopen=maxOf(reopen,Math.addExact(bytes,png))
+            }
         }
         // Freeze verifies the originals; each arm reopens its pair, reads
         // both sides of each bilinear sample and observes every output row.
-        return Allowance(units,Math.addExact(total,Math.multiplyExact(128L,largest)))
+        return Allowance(units,Math.addExact(reopen,Math.addExact(total,Math.multiplyExact(128L,largest))))
     }
     fun scratch(rows:JSONArray):Long{
         var required=0L
         for(i in 0 until rows.length()){
             val frame=rows.getJSONObject(i).optJSONObject("canvas")?:continue
-            required=maxOf(required,8L*NexusCanvasCapacity.pixels(frame.getInt("width"),frame.getInt("height")))
+            val w=frame.getInt("width");val h=frame.getInt("height")
+            val raster=4L*NexusCanvasCapacity.pixels(w,h)
+            // Native reuses the idle refinement file, not a third copy.
+            val spare=if(rows.getJSONObject(i).has("canvasEmission"))NexusCanvasCapacity.encoded(w,h) else raster
+            required=maxOf(required,Math.addExact(raster,maxOf(raster,spare)))
         }
         return required
     }

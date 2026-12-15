@@ -645,6 +645,7 @@ class NexusVideoEditActivity:ComponentActivity(){
     private fun showRepeatReview(sources:List<NexusVideoExport.Source>,groups:List<NexusSceneReview.Group>){
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18,12,18,12)}
         val selected=mutableListOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
+        val guarded=mutableMapOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>,NexusCrossEncodeAssembly.Checked>()
         val protected=NexusSceneReview.protected(groups)
         val reviewedRows=rows.map{it.copy()}
         val muted=mute.isChecked
@@ -662,9 +663,13 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
         fun range(span:NexusSceneReview.Span)=NexusSceneCutPolicy.Range(sources[span.index].item.sha256,span.start,span.end)
         fun cut(group:NexusSceneReview.Group,span:NexusSceneReview.Span):NexusSceneCutPolicy.Cut?{
+            guarded[group to span]?.let{return it.cut}
             val witness=group.spans.singleOrNull{it.index==group.retainedIndex}?:return null
             return if(witness.index==span.index)null else NexusSceneCutPolicy.Cut(range(span),range(witness))
         }
+        panel.addView(TextView(this).apply{
+            text="A picture match alone does not confirm dialogue or story. Check both copies. Where available, compare the selected tracks to narrow the cut and keep four seconds on either side."
+        })
         groups.forEach{group->
             panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"+
                 if(group.shotEvidence.isNotEmpty())" · "+group.shotEvidence.size+" neural shot boundaries in retained copy" else ""})
@@ -682,6 +687,53 @@ class NexusVideoEditActivity:ComponentActivity(){
                 entry.addView(check,LinearLayout.LayoutParams(0,-2,1f))
                 entry.addView(Button(this).apply{text="Preview";setOnClickListener{preview(Row(source,span.start.toString(),span.end.toString(),tracks.getValue(source.item.sha256)),true)}})
                 panel.addView(entry)
+                if(!retained && candidate!=null && !muted &&
+                    span.end-span.start>=2*NexusDecodedSceneAgreement.GUARD_MS+12_000L &&
+                    tracks.getValue(candidate.removed.sha)>=0 && tracks.getValue(candidate.witness.sha)>=0){
+                    val witness=group.spans.single{it.index==group.retainedIndex}
+                    val original=sources[witness.index]
+                    val compare=Button(this).apply{text="Compare selected audio and frames";isAllCaps=false}
+                    panel.addView(compare)
+                    compare.setOnClickListener{
+                        if(sceneTask!=null || isFinishing || isDestroyed)return@setOnClickListener
+                        check.isChecked=false;check.isEnabled=false
+                        val dialog=android.app.AlertDialog.Builder(this)
+                            .setTitle("Checking both copies")
+                            .setMessage("Comparing selected tracks and frames. No footage is removed.")
+                            .setNegativeButton("Stop",null).show()
+                        val task=worker.submit{
+                            val result=runCatching{NexusCrossEncodeAssembly.inspect(applicationContext,source,original,
+                                span,witness,tracks.getValue(candidate.removed.sha),tracks.getValue(candidate.witness.sha))}
+                            runOnUiThread{
+                                if(isDestroyed || isFinishing || !dialog.isShowing)return@runOnUiThread
+                                sceneTask=null
+                                dialog.setOnDismissListener(null);dialog.dismiss()
+                                val match=result.getOrNull()
+                                if(match==null || reviewedRows!=rows || muted!=mute.isChecked){
+                                    check.text=source.item.displayName+" · kept. "+
+                                        if(result.isFailure)"Audio or frame check unavailable." else "No reliable matching pair."
+                                    compare.text="Check both copies again"
+                                }else{
+                                    guarded[group to span]=match
+                                    val part=match.cut.removed
+                                    check.text=source.item.displayName+" · remove "+part.start+"–"+part.end+
+                                        " ms? Preview includes both retained margins."
+                                    check.isEnabled=true
+                                    compare.text=match.proof.getInt("matched_visual_frames").toString()+
+                                        " sampled frames and selected audio matched · inspect story before cutting"
+                                    compare.isEnabled=false
+                                }
+                            }
+                        }
+                        sceneTask=task
+                        dialog.setOnDismissListener{
+                            task.cancel(true)
+                            if(sceneTask===task)sceneTask=null
+                            check.text=source.item.displayName+" · comparison stopped, scene kept."
+                            compare.text="Check both copies again"
+                        }
+                    }
+                }
             }
         }
         android.app.AlertDialog.Builder(this).setTitle("Review repeated scenes")
@@ -691,15 +743,15 @@ class NexusVideoEditActivity:ComponentActivity(){
                 if(reviewedRows!=rows || muted!=mute.isChecked){
                     status.text="Timeline or track selection changed. No cuts applied.";return@setPositiveButton
                 }
-                val removals=selected.groupBy{sources[it.second.index].item.sha256}
+                val newCuts=selected.mapNotNull{(group,span)->cut(group,span)}
+                val removals=newCuts.groupBy{it.removed.sha}
                 val next=runCatching{rows.flatMap{row->
                     val start=row.start.toLong();val end=row.end.toLong()
                     require(start>=0&&end>start&&end<=row.source.duration)
-                    val cuts=removals[row.source.item.sha256].orEmpty().map{it.second.start to it.second.end}
+                    val cuts=removals[row.source.item.sha256].orEmpty().map{it.removed.start to it.removed.end}
                     NexusSceneReview.subtract(start,end,cuts).map{Row(row.source,it.first.toString(),it.second.toString(),row.audioTrack)}
                 }}.getOrElse{status.text="Correct clip boundaries before applying cuts";return@setPositiveButton}
                 if(next.isEmpty()||next.size>300){status.text="Review would produce an invalid timeline; no change";return@setPositiveButton}
-                val newCuts=selected.mapNotNull{(group,span)->cut(group,span)}
                 if(newCuts.size!=selected.size||newCuts.any{!NexusSceneCutPolicy.canRemove(before,it,prior)}||
                     !NexusSceneCutPolicy.valid(next.map{NexusSceneCutPolicy.Range(it.source.item.sha256,it.start.toLong(),it.end.toLong())},prior+newCuts)){
                     status.text="A matching retained scene would be lost or an earlier cut invalidated; no change";return@setPositiveButton
@@ -715,6 +767,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                         .put("witness_shot_boundaries",org.json.JSONArray().apply{group.shotEvidence.forEach{put(org.json.JSONObject().put("time_ms",it.timeMs).put("confidence",it.confidence))}})
                         .put("source_ordinal",span.index).put("retained_ordinal",group.retainedIndex)
                         .put("owner_muted",muted)
+                        .apply{guarded[group to span]?.let{put("guarded_check",it.proof)}}
                         .put("source_audio_track",tracks.getValue(newCuts[index].removed.sha))
                         .put("retained_audio_track",tracks.getValue(newCuts[index].witness.sha))
                         .put("candidate",group.label),newCuts[index],NexusSceneCutReceipt.OWNER_METHOD))

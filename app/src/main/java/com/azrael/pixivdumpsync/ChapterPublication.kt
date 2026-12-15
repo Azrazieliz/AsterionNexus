@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusComicIntake
 import com.asterion.nexus.NexusLibraryProvider
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusPublicationFolders
@@ -50,12 +51,13 @@ internal object ChapterPublication {
 
     /** Caller holds the queue writer. Only a fresh explicit choice or
      * manual retry can establish a previously missing upload binding. */
-    fun select(app:Context,db:SQLiteDatabase,id:Long,address:String,fresh:Boolean,explicit:Boolean):Boolean{
+    fun select(app:Context,db:SQLiteDatabase,id:Long,address:String,fresh:Boolean,explicit:Boolean,
+               reuseUnfinished:Boolean=false):Boolean{
         val prior=read(db,id)
         val source=NexusOriginalStore.sourceKey(address)
         check(prior==null||prior.source==source)
         val selected=if(explicit&&prior?.scope.isNullOrEmpty())NexusCloudPublication.acquisitionDestination(app,CATEGORY) else null
-        if(prior!=null&&(!fresh||prior.verified==0L&&prior.sha.isNotBlank())){
+        if(prior!=null&&(!fresh||prior.verified==0L&&(reuseUnfinished||prior.sha.isNotBlank()))){
             if(selected!=null)db.execSQL("""UPDATE comic_editions SET upload_scope=?,destination=?
                 WHERE request=? AND upload_scope IS NULL AND folder_id=0 AND sha IS NULL""",
                 arrayOf(selected.first,selected.second,prior.key))
@@ -144,18 +146,17 @@ internal object ChapterPublication {
         }finally{sql.endTransaction()}
     }
 
-    fun retained(app:Context,e:Edition,file:File,stop:()->Boolean):NexusRegistry.Item?{
+    fun retained(app:Context,db:ChapterQueue,task:ChapterTask,e:Edition,legacy:File?,stop:()->Boolean):NexusRegistry.Item?{
         if(!digest.matches(e.sha)||!digest.matches(e.signature)||e.bytes<=0||e.folder<=0||e.name.isBlank())return null
         val registry=NexusRegistry(app)
         fun checkActive(){if(stop())throw CancellationException("Comic acquisition paused")}
         checkActive()
-        val existing=registry.findSourceIdentity(KIND,e.scope,e.key)
-        if(existing!=null){
-            check(existing.sha256==e.sha&&existing.length==e.bytes&&existing.displayName==e.name){
-                "Comic intake differs from the retained selection"
-            }
-            if(registry.verifyOriginal(existing))return existing
-        }
+        // The queue pins the digest before any move. This also reopens
+        // content-addressed bytes from a kill between move and registration.
+        NexusComicIntake.adopt(app,db,task,e,stop)?.let{return it}
+        // Compatibility only for pre-private-stage, already-sealed candidates.
+        // They may be read and copied with both digests checked; never moved.
+        val file=legacy?:return null
         if(!file.isFile||file.length()!=e.bytes||ChapterPageBinding.sha256(file,stop)!=e.sha)return null
         val original=object:FilterInputStream(file.inputStream()){
             override fun read():Int{checkActive();return super.read()}
@@ -267,6 +268,13 @@ internal object ChapterPublication {
             if(it.moveToFirst())it.getString(0) else null
         }?:return
         check(NexusOriginalStore.sourceKey(selected)==e.source)
+        // If the previous process died just after committing a deduplicated
+        // location, retire only the same private candidate, and only while
+        // its separately registered original can still be verified.
+        runCatching{
+            val duplicate=NexusComicIntake.candidate(app,e)
+            if(duplicate.isFile&&duplicate.length()==e.bytes&&registry.verifyOriginal(item))duplicate.delete()
+        }
         val proof=NduCloudQueue(app).use{queue->
             queue.enqueueScoped(CATEGORY,e.name,uri,e.scope,e.path,e.folder)
             registry.confirmComicObligation(item,e.key)

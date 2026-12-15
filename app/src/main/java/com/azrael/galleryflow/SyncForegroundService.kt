@@ -34,6 +34,7 @@ class SyncForegroundService : Service() {
         const val ACTION_PAUSE = "com.azrael.galleryflow.PAUSE"
         const val ACTION_RESUME = "com.azrael.galleryflow.RESUME"
         const val ACTION_STOP = "com.azrael.galleryflow.STOP"
+        internal const val ACTION_STOP_PASS = "com.azrael.galleryflow.STOP_PASS"
         const val ACTION_RECOVER = "com.azrael.galleryflow.RECOVER_SELECTED"
         const val EXTRA_MODE = "sync_mode"
         const val EXTRA_SITE_ID = "target_site_id"
@@ -66,10 +67,19 @@ class SyncForegroundService : Service() {
         // A service command is never a start request. Validate the displayed
         // transition before foreground promotion or any queue mutation.
         if(intent!=null&&(intent.data?.scheme=="nexus-sync-command"||
-            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME||intent.action==ACTION_STOP_PASS)){
             val address=intent.dataString
-            if(address!=null&&(intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
-                SyncControl.applyNotice(address,intent.action==ACTION_PAUSE)
+            if(address!=null)when(intent.action){
+                ACTION_PAUSE,ACTION_RESUME->SyncControl.applyNotice(address,intent.action==ACTION_PAUSE)
+                ACTION_STOP_PASS,ACTION_STOP->{
+                    if(!SyncControl.stopVisible(address)){
+                        android.widget.Toast.makeText(this,"The gallery run changed. Review it before stopping.",
+                            android.widget.Toast.LENGTH_LONG).show()
+                    }else if(intent.action==ACTION_STOP){
+                        cancelAllRequests(startId)
+                        return START_NOT_STICKY
+                    }
+                }
             }
             com.azrael.pixivdumpsync.DownloadStateSignals.changed(this)
             if(currentRun==null)stopSelfResult(startId)
@@ -89,12 +99,9 @@ class SyncForegroundService : Service() {
         }
         when(intent?.action){
             ACTION_STOP->{
-                synchronized(pending){workerGeneration++;pending.clear()}
-                GalleryRequestLedger.clear(this)
+                // Explicit module-wide cancellation from Downloads.
                 SyncControl.stop()
-                currentRun?.cancel(true)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelfResult(startId)
+                cancelAllRequests(startId)
                 return START_NOT_STICKY
             }
         }
@@ -225,6 +232,18 @@ class SyncForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun cancelAllRequests(startId:Int){
+        synchronized(pending){workerGeneration++;pending.clear()}
+        runCatching{GalleryRequestLedger.clear(this)}.onFailure{
+            android.widget.Toast.makeText(this,"The pass stopped. Some retained gallery jobs may still be waiting.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
+        currentRun?.cancel(true)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelfResult(startId)
+    }
 
     private fun notifyNow() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())

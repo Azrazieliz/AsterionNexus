@@ -19,7 +19,7 @@ object TorrentSearchUi {
         card.addView(ui.text(a,"Search by title, then choose the actual files.",12f,ui.secondary),ui.lp(a,5))
         TorrentSafetyGate.assess(a).takeUnless{it.allowed}?.let{guard->
             card.addView(ui.text(a,
-                "Transfers paused · "+guard.reason,
+                "Downloads paused · "+guard.reason,
                 12f,ui.danger),ui.lp(a,7))
             // Index search and cached metadata remain available; this only
             // prevents unsafe native peer/JNI work until conditions improve.

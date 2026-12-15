@@ -286,6 +286,7 @@ internal object NexusSealedCases {
                 "E01", "E02" -> if(canvas){
                     val plan=NexusVisualReview.controls(f)
                     row.put("canvas",plan).put("target",NexusVisualReview.condition(plan))
+                        .put("canvasEmission",NexusVisualReview.EMISSION)
                 }
                 "E03" -> {
                     input.put("argument", requiredText(f[2], MIB.toInt()))

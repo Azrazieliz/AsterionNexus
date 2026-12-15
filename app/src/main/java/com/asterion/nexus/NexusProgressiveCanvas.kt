@@ -377,7 +377,7 @@ internal object NexusProgressiveCanvas {
         png(Layer(source,width,height),file,signal,limit)
     }
 
-    private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE):String{
+    private fun png(layer:Layer,file:File,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,raw:MessageDigest?=null):String{
         val hash=MessageDigest.getInstance("SHA-256")
         file.outputStream().use{disk->
             val out=DataOutputStream(DigestOutputStream(disk,hash).buffered(131072))
@@ -400,7 +400,8 @@ internal object NexusProgressiveCanvas {
             DeflaterOutputStream(BufferedOutputStream(stream,65536)).use{z->
                 DataInputStream(layer.file.inputStream().buffered()).use{input->
                     val row=ByteArray(layer.w*4)
-                    repeat(layer.h){signal.throwIfCanceled();input.readFully(row);z.write(0);z.write(row)}
+                    repeat(layer.h){signal.throwIfCanceled();input.readFully(row);raw?.update(row);z.write(0);z.write(row)}
+                    require(input.read()==-1){"Trailing raster data"}
                 }
             }
             chunk("IEND",ByteArray(0))
@@ -651,7 +652,9 @@ internal object NexusProgressiveCanvas {
                                 "The observed output changed protected source pixels"
                             }
                             val target=output
-                            val sha=png(layer,target,signal,approved?.output?:(256L shl 20))
+                            val raw=MessageDigest.getInstance("SHA-256")
+                            val sha=png(layer,target,signal,approved?.output?:NexusCanvasCapacity.encoded(width,height),raw)
+                            record.put("progressivePng",NexusCanvasPngProof.read(target,width,height,p.hex(raw.digest()),sha,signal))
                             val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                             BitmapFactory.decodeFile(target.path,bounds)
                             require(bounds.outWidth==width&&bounds.outHeight==height)

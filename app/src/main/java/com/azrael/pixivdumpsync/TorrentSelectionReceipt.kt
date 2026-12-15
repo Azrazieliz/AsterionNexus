@@ -33,8 +33,8 @@ internal data class TorrentSelectionReceipt(
     fun matches(job:String?,receipt:String?)=job==id && receipt==token()
     fun requireAdmission(job:String,receipt:String?,stamp:String,occupied:Boolean){
         check(matches(job,receipt)){"This file choice has changed. Review it again."}
-        check(cancellation==stamp){"Cancellation changed. Check Transfers before retrying."}
-        check(!occupied){"A prior selection is still active. Check Transfers before changing its files."}
+        check(cancellation==stamp){"Cancellation changed. Check Downloads before retrying."}
+        check(!occupied){"A prior selection is still active. Check Downloads before changing its files."}
     }
     companion object {
         private val JOB=Regex("[0-9a-f]{24}")

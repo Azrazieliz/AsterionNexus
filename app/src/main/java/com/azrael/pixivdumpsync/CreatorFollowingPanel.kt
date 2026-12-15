@@ -594,10 +594,10 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                                 SearchResultsDb(app).use{it.markQueued(watch.name,hit.url)}
                                 if(AppPower.enabled(app)){
                                     runCatching{VideoEngine.launch(app,false)}
-                                        .fold({"Selected video queued."},{"Queued. Check Transfers to resume."})
+                                        .fold({"Selected video queued."},{"Queued. Check Downloads to resume."})
                                 }else "Queued. Downloads are paused."
                             }
-                            videos.hasVideo(hit.url)->"Already in Transfers."
+                            videos.hasVideo(hit.url)->"Already in Downloads."
                             else->"Could not queue this video."
                         }
                     }

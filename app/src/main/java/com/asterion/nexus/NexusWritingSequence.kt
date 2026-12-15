@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /** Reopen exact literals, never re-generate protected work during a selected
@@ -15,7 +16,16 @@ internal object NexusWritingSequence {
     const val SCHEMA="nexus.writing-sequence/1"
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
-    data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null){
+    data class Parent(val id:String,val file:String,val bytes:Long,val sha:String){
+        init{require(p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+[.]txt"))&&bytes>0&&p.sha.matches(sha))}
+        fun json()=JSONObject().put("id",id).put("file",file).put("bytes",bytes).put("sha256",sha)
+        companion object{
+            fun read(row:JSONObject)=Parent(row.getString("id"),row.getString("file"),row.getLong("bytes"),row.getString("sha256"))
+            fun from(s:NexusIntegratedResults.Saved)=Parent(s.id,s.file,s.bytes,s.sha)
+        }
+    }
+    data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null,
+                    val parent:Parent?=null){
         fun body():JSONObject{
             require(brief.isNotBlank()&&directions.isNotEmpty()&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
             require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
@@ -26,7 +36,7 @@ internal object NexusWritingSequence {
             }
             return JSONObject().put("brief",brief).put("directions",JSONArray(directions))
                 .put("section",section).put("correction",correction)
-                .apply{if(through!=null)put("carryThrough",through)}
+                .apply{if(through!=null)put("carryThrough",through);if(parent!=null)put("parentResult",parent.json())}
         }
     }
     private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
@@ -75,7 +85,8 @@ internal object NexusWritingSequence {
         val values=latest.getJSONArray("directions")
         return Plan(latest.getString("brief"),List(values.length()){values.getString(it)},
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction"),
-            if(latest.has("carryThrough"))latest.getInt("carryThrough")else null).also{it.body()}
+            if(latest.has("carryThrough"))latest.getInt("carryThrough")else null,
+            latest.optJSONObject("parentResult")?.let{Parent.read(it)}).also{it.body()}
     }
     /** Downstream readers must consume the effective literal, not treat
      * an optional continuity revision as merely annotations on old text. */
@@ -101,10 +112,88 @@ internal object NexusWritingSequence {
         return output
     }
 
+    private data class Span(val file:File,val offset:Long,val bytes:Long){
+        fun open(fileReader:(RandomAccessFile)->Unit){
+            RandomAccessFile(file,"r").use{reader->
+                require(offset>=0L&&bytes>0L&&offset<=reader.length()-bytes)
+                reader.seek(offset)
+                fileReader(reader)
+            }
+        }
+    }
+    private data class Prior(val rows:List<JSONObject>,val spans:Map<Pair<String,Long>,Span>)
+
+    private fun openParent(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,ref:Parent,plan:Plan,
+                           closure:JSONArray,signal:CancellationSignal):Prior{
+        require(project.isNotBlank()&&plan.section!=null)
+        val requested=NexusIntegratedResults.Saved(ref.id,"E07","","text/plain",ref.file,ref.bytes,ref.sha,0L)
+        val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,requested))
+        require(Parent.from(saved)==ref&&saved.producer==pin.sha&&saved.revision==pin.revision&&
+            saved.namespace==pin.namespace&&saved.project==project)
+        val path=File(file.parentFile,"receipt.json")
+        require(path.isFile&&path.canonicalFile==path&&path.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        val root=JSONObject(path.readText())
+        val native=root.getJSONObject("nativeResult")
+        require(root.getString("id")==saved.id&&!native.has("measuredProduction")&&p.canonical(native.getJSONArray("knowledge"))==p.canonical(closure)){
+            "Use the original general edition and its exact approved Knowledge."
+        }
+        val index=NexusAnimationWriting.index(native,saved).getJSONArray("sections")
+        val before=this.plan(c,pin,project,native.getString("plan"))
+        require(before.brief==plan.brief&&before.directions==plan.directions&&index.length()==plan.directions.size+1){
+            "Keep the earlier brief and ordered sections when revising an exact retained document."
+        }
+        NexusIntegratedResults.verify(file,saved,signal)
+        val spans=LinkedHashMap<Pair<String,Long>,Span>()
+        for(i in 0 until index.length()){
+            val part=E04Writing.Passage.read(index.getJSONObject(i))
+            spans[part.sha to part.bytes]=Span(file,part.offset,part.bytes)
+        }
+        return Prior(effectiveSections(native),spans)
+    }
+
+    internal fun verifyProtected(before:NexusControlAssets.Selected,after:NexusCreativeMedia.Asset,
+                                target:Int,signal:CancellationSignal){
+        val root=File(after.file.parentFile,"receipt.json")
+        require(root.isFile&&root.canonicalFile==root&&root.length() in 1..minOf(8L shl 20,Runtime.getRuntime().maxMemory()/48))
+        val result=JSONObject(root.readText()).getJSONObject("nativeResult")
+        require(result.getString("parentResult")==before.saved.sha&&result.getInt("revisedSection")==target&&
+            !result.has("propagatedSections")&&!result.has("measuredProduction"))
+        val first=before.output.detail;val second=after.detail
+        require(p.same(first.getJSONObject("producer"),second.getJSONObject("producer"))&&
+            p.canonical(first.getJSONArray("knowledge"))==p.canonical(second.getJSONArray("knowledge")))
+        val old=first.getJSONObject("writing").getJSONArray("sections")
+        val updated=second.getJSONObject("writing").getJSONArray("sections")
+        require(old.length()==updated.length()&&target in 1..old.length())
+        val x=ByteArray(32768);val y=ByteArray(x.size)
+        RandomAccessFile(before.output.file,"r").use{a->RandomAccessFile(after.file,"r").use{b->
+            for(i in 0 until old.length()){
+                signal.throwIfCanceled()
+                val left=E04Writing.Passage.read(old.getJSONObject(i))
+                val right=E04Writing.Passage.read(updated.getJSONObject(i))
+                require(left.section==i+1&&right.section==i+1)
+                if(i+1==target){require(left.sha!=right.sha);continue}
+                require(left.bytes==right.bytes&&left.sha==right.sha&&left.offset<=a.length()-left.bytes&&
+                    right.offset<=b.length()-right.bytes&&left.complete==right.complete)
+                var remaining=left.bytes
+                val digest=MessageDigest.getInstance("SHA-256")
+                a.seek(left.offset);b.seek(right.offset)
+                while(remaining>0){
+                    signal.throwIfCanceled()
+                    val n=minOf(x.size.toLong(),remaining).toInt()
+                    a.readFully(x,0,n);b.readFully(y,0,n)
+                    require(java.util.Arrays.equals(x,0,n,y,0,n)){"A passage outside the requested scope changed."}
+                    digest.update(x,0,n);remaining-=n
+                }
+                require(p.hex(digest.digest())==left.sha)
+            }
+        }}
+    }
+
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,project:String,plan:Plan,signal:CancellationSignal,
             permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
+            require(plan.parent==null){"Independent reviewed production uses its separately reserved evidence."}
             require(plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
                 "Use at least three chronological sections and revise a non-closing passage."
             }
@@ -136,28 +225,45 @@ internal object NexusWritingSequence {
             .put("revision",pin.revision).put("knowledge",closure)
         val id=p.digest(owner)
         require(p.utf8(owner.toString()).size.toLong()<=minOf(max,8L shl 20)){"Split the section plan before saving"}
+        val previous=plan.parent?.let{openParent(c,pin,project,it,plan,closure,signal)}
         remember(base,id,owner)
         val receipt=JSONObject().put("schema",SCHEMA).put("plan",id).put("project",project)
             .put("executable",pin.sha).put("revision",pin.revision).put("maximumTextBytes",max).put("knowledge",closure)
             .put("qualityAccepted",false).put("canonicalWrite",false)
         route?.mark(receipt)
+        plan.parent?.let{receipt.put("parentResult",it.sha)}
         val original=JSONArray()
         val vm=Runtime.getRuntime()
         fun admit(bytes:Long){
             val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
             require(bytes in 1..minOf(max,free/12)){"A section exceeds current working memory or the signed output grant"}
         }
-        fun sectionFile(row:JSONObject):File {
+        fun sectionSpan(row:JSONObject):Span {
             val sha=row.getString("literalSha256")
             require(p.sha.matches(sha))
-            return File(base,"$sha.txt").also{file->
-                require(file.isFile&&file.canonicalFile==file&&file.length()==row.getLong("bytes")&&file.length()>0)
-            }
+            val extent=row.getLong("bytes")
+            previous?.spans?.get(sha to extent)?.let{return it}
+            val file=File(base,"$sha.txt")
+            require(file.isFile&&file.canonicalFile==file&&file.length()==extent&&extent>0)
+            return Span(file,0L,extent)
         }
         fun literal(row:JSONObject):String{
-            val file=sectionFile(row)
-            admit(file.length())
-            return file.readText(Charsets.UTF_8).also{require(p.digest(it)==row.getString("literalSha256")){"A protected section changed"}}
+            val span=sectionSpan(row)
+            admit(span.bytes)
+            val bytes=ByteArray(Math.toIntExact(span.bytes))
+            span.open{reader->
+                var offset=0
+                while(offset<bytes.size){
+                    signal.throwIfCanceled()
+                    val n=minOf(65536,bytes.size-offset)
+                    reader.readFully(bytes,offset,n);offset+=n
+                }
+            }
+            val text=String(bytes,Charsets.UTF_8)
+            require(p.utf8(text).contentEquals(bytes)&&p.digest(text)==row.getString("literalSha256")){
+                "A protected section changed"
+            }
+            return text
         }
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun render(mode:String,index:Int,direction:String?,opening:String?,previous:String?,draft:String?,change:String?=null):JSONObject{
@@ -205,7 +311,8 @@ internal object NexusWritingSequence {
                 NexusPhoneReview.save(grant,observed)
                 return observed
             }
-            for(i in 0..plan.directions.size){
+            if(previous!=null)previous.rows.forEach{original.put(it)}
+            else for(i in 0..plan.directions.size){
                 progress("Writing section "+(i+1)+" of "+(plan.directions.size+1))
                 val row=if(i==0)render("open",0,null,null,null,null)
                 else render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),literal(original.getJSONObject(i-1)),null)
@@ -274,7 +381,7 @@ internal object NexusWritingSequence {
                     val expected=section.getLong("bytes")
                     val sectionHash=MessageDigest.getInstance("SHA-256")
                     var copied=0L
-                    sectionFile(section).inputStream().use{input->
+                    sectionSpan(section).open{input->
                         while(copied<expected){
                             signal.throwIfCanceled()
                             val n=input.read(buffer,0,minOf(expected-copied,buffer.size.toLong()).toInt())
@@ -282,7 +389,7 @@ internal object NexusWritingSequence {
                             copied+=n
                             sectionHash.update(buffer,0,n);emit(buffer,n)
                         }
-                        require(input.read()==-1&&p.hex(sectionHash.digest())==section.getString("literalSha256")){
+                        require(p.hex(sectionHash.digest())==section.getString("literalSha256")){
                             "A protected section changed while assembling this document"
                         }
                     }

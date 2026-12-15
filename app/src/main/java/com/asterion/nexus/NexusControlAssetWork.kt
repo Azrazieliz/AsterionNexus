@@ -117,6 +117,7 @@ internal object NexusControlAssetWork {
     useDirection:((String)->Unit)?=null,useSize:((Int,Int)->Unit)?=null,
     usePrevious:((NexusControlAssets.Selected)->Unit)?=null,
     useScore:((NexusControlAssetWork.Score)->Unit)?=null,
+    reviseWriting:((NexusControlAssets.Selected,Int?,String?)->Unit)?=null,
     allowScopedVoice:Boolean=false,
     voiceBusyChanged:(Boolean)->Unit={}
 ){
@@ -211,6 +212,13 @@ internal object NexusControlAssetWork {
                                     }
                                 }
                             }
+                        }
+                    }
+                    val section=f.optJSONObject("writingEdit")?.getInt("section")
+                    if(section!=null)Text("Only section $section may change. The other exact passages are checked before delivery.")
+                    if(pin.profile=="E07"&&prior.saved.producer==pin.sha&&prior.output.detail.has("writing")&&reviseWriting!=null){
+                        OutlinedButton(enabled=enabled,onClick={reviseWriting(prior,section,if(section==null)null else f.getString("correction"))}){
+                            Text(if(section==null)"Revise the exact previous document" else "Open requested section for revision")
                         }
                     }
                     if(actionInfo.isNotEmpty())Text(actionInfo)

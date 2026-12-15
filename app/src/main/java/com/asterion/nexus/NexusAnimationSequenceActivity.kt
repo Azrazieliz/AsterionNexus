@@ -90,7 +90,10 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         ready=withContext(Dispatchers.IO){store.published(store.base(account,pin),requested)}
                         target=if(ready)null else plan.reviseOnly
                         take=plan;original=requested
-                        selected=plan.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
+                        // A private diagnostic can restore a cut selection,
+                        // not authorize edits, release protection or run it.
+                        val review=if(ready&&permit==null)intent.getStringExtra("reviewShot")else null
+                        selected=plan.shots.indexOfFirst{it.id==(target?:review)}.coerceAtLeast(0)
                     }
                 }
                 if(cursor==null)knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}

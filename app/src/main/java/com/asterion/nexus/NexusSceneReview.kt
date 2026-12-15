@@ -42,6 +42,7 @@ internal object NexusSceneReview {
                     val continuous=i<first.lastIndex&&j<other.lastIndex&&first[i+1].time-first[i].time==STEP&&other[j+1].time-other[j].time==STEP
                     dp[i][j]=1+if(continuous)dp[i+1][j+1]else 0
                     if(dp[i][j]>best[i].first)best[i]=dp[i][j] to j
+                    else if(dp[i][j]==best[i].first)best[i]=dp[i][j] to -1
                 }
             }
         }
@@ -61,8 +62,11 @@ internal object NexusSceneReview {
             checkStop(stop)
             val count=alignments.minOf{it[i].first}
             if(count<8||count<=(best?.samples?:0)||i+count>first.size)continue
-            val varied=(i+1 until i+count).count{distance(first[it-1],first[it])>10}
-            if(varied<max(3,count/4))continue
+            fun varied(episode:List<Frame>,offset:Int):Boolean {
+                if(offset<0 || offset+count>episode.size)return false
+                return (offset+1 until offset+count).count{distance(episode[it-1],episode[it])>10}>=max(3,count/4)
+            }
+            if(!varied(first,i) || alignments.indices.any{!varied(episodes[it+1],alignments[it][i].second)})continue
             // Exclude the unsampled boundary at each end. Owner sees and explicitly approves every cut.
             val spans=mutableListOf(Span(0,first[i].time,first[i+count-1].time))
             alignments.forEachIndexed{k,alignment->
@@ -103,30 +107,84 @@ internal object NexusSceneReview {
         }
         return out
     }
-    /** Adjacent episode matches cover re-encoded recaps and previews.
-     * These are suggestions, not semantic proof. Ambiguous end/start matches
-     * are retained and can be inspected without losing a witness. */
-    fun adjacent(early:List<List<Frame>>,late:List<List<Frame>>,stop:()->Boolean={false}):List<Group>{
-        require(early.size==late.size)
+    /** A recap and a preview can both occur at the same episode join.
+     * Find maximal matches on each temporal diagonal, not just the longest
+     * visual match across the whole pair. Both copies must vary and every
+     * sampled step must exist. The outer boundary must actually have been
+     * observed to infer a direction. Audio still needs independent proof. */
+    fun adjacent(early:List<List<Frame>>,late:List<List<Frame>>,stop:()->Boolean={false}):List<Group> =
+        adjacentAt(early,late,late.map{it.lastOrNull()?.time},stop)
+
+    fun adjacentAt(early:List<List<Frame>>,late:List<List<Frame>>,lastRequested:List<Long?>,
+                   stop:()->Boolean={false}):List<Group>{
+        require(early.size==late.size && lastRequested.size==late.size)
         val out=mutableListOf<Group>()
         for(i in 0 until early.lastIndex){
-            val a=late[i];val b=early[i+1]
+            val a=late[i]
+            val b=early[i+1]
             checkStop(stop)
-            val match=aligned(listOf(a,b),true,2,stop)?:continue
-            val left=match.spans[0].copy(index=i)
-            val right=match.spans[1].copy(index=i+1)
-            val leftInterior=left.end+STEP*2<(a.lastOrNull()?.time?:0L)
-            val rightInterior=right.start>=(b.firstOrNull()?.time?:0L)+STEP*2
-            val recap=leftInterior&&!rightInterior
-            val preview=rightInterior&&!leftInterior
-            if(recap||preview){
-                val retained=if(recap)i else i+1
-                out.add(Group(recap,listOf(left,right),match.samples,retained,
-                    if(recap)"Possible recap from preceding episode" else "Possible preview of next episode"))
-            }else{
-                // No evidence as to which copy is narrative: no proposed cut.
-                out.add(Group(true,listOf(left,right),match.samples,-1,"Ambiguous adjacent repeated scene"))
+            if(a.size<8 || b.size<8)continue
+            val candidates=mutableListOf<Group>()
+            fun record(x:Int,y:Int,n:Int){
+                if(n<8)return
+                val minimum=max(3,n/4)
+                fun varies(episode:List<Frame>,offset:Int)=
+                    (offset+1 until offset+n).count{distance(episode[it-1],episode[it])>10}>=minimum
+                if(!varies(a,x)||!varies(b,y))return
+                val left=Span(i,a[x].time,a[x+n-1].time)
+                val right=Span(i+1,b[y].time,b[y+n-1].time)
+                val tail=lastRequested[i]
+                val recap=right.start<2*STEP && b.first().time==0L && a.last().time-left.end>2*STEP
+                val preview=tail!=null && a.last().time==tail && tail-left.end<=2*STEP &&
+                    right.start-b.first().time>=2*STEP
+                val group=when{
+                    recap&&!preview->Group(true,listOf(left,right),n,i,"Possible recap from preceding episode")
+                    preview&&!recap->Group(false,listOf(left,right),n,i+1,"Possible preview of next episode")
+                    else->Group(true,listOf(left,right),n,-1,"Repeated scene · unclear which copy is essential")
+                }
+                candidates+=group
             }
+            for(offset in (1-b.size) until a.size){
+                checkStop(stop)
+                var x=max(0,offset)
+                var y=max(0,-offset)
+                var n=0
+                while(x<a.size && y<b.size){
+                    val same=matches(a[x],b[y])
+                    if(n>0 && (!same || a[x].time-a[x-1].time!=STEP || b[y].time-b[y-1].time!=STEP)){
+                        record(x-n,y-n,n)
+                        n=0
+                    }
+                    if(same)n++
+                    x++;y++
+                }
+                record(x-n,y-n,n)
+            }
+            // Keep disjoint occurrences in both directions. A shorter
+            // periodic subalignment inside the same two windows is not a
+            // second witness. Conflicting alignments of the same material
+            // retain all copies rather than choosing a convenient episode.
+            val groups=mutableListOf<Group>()
+            for(group in candidates.sortedByDescending{it.samples}){
+                checkStop(stop)
+                if(groups.any{old->old.samples>group.samples &&
+                    group.spans.all{span->old.spans.any{it.index==span.index &&
+                        it.start<=span.start && it.end>=span.end}}})continue
+                val collisions=groups.filter{other->
+                    group.spans.any{span->other.spans.any{overlaps(it,span)}}
+                }
+                if(collisions.isEmpty())groups+=group else {
+                    groups.removeAll(collisions.toSet())
+                    // Merge protective windows, never a proposed cut. This
+                    // keeps repetitive material bounded to two preview rows.
+                    val all=collisions.flatMap{it.spans}+group.spans
+                    val windows=all.groupBy{it.index}.map{(episode,spans)->
+                        Span(episode,spans.minOf{it.start},spans.maxOf{it.end})
+                    }
+                    groups+=Group(true,windows,0,-1,"Overlapping matches · both episodes protected")
+                }
+            }
+            out+=groups
         }
         return out
     }
@@ -187,7 +245,11 @@ internal object NexusSceneReview {
             check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original changed during scene review"}
         }
         checkStop(stop)
-        val groups=variants(early,true,stop)+variants(late,false,stop)+adjacent(early,late,stop)
+        val tail=sources.map{source->
+            val window=min(180000L,source.duration/4)
+            if(window<=0L)null else source.duration-window+((window-1)/STEP)*STEP
+        }
+        val groups=variants(early,true,stop)+variants(late,false,stop)+adjacentAt(early,late,tail,stop)
         if(groups.isEmpty()||!includeShotEvidence)return groups
         // Model evidence is attached to a retained witness, not extrapolated to
         // other episodes. Decode at most six temporal windows per review.

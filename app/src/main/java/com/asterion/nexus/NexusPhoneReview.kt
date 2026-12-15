@@ -1099,7 +1099,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         else if(whole&&profile=="E06")NexusVoiceReview.guide
         else NexusSealedCases.guide(profile))
     Text(when(profile){
-        "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. The signed PNG and the entire progressive raster are measured. No scene markup, repair or artistic acceptance."
+        "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. New reviews measure the signed grid and full progressive raster, then reopen each full-size PNG and verify every decoded channel. No scene markup, repair or artistic acceptance."
             else "Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->if(whole)NexusGeometryReview.directions else "Measures mesh proportions, with topology, winding and skinning guards."
         "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Optional Between drawings cases share the two drawing prompts, not their interiors. Not identity, contacts or inferred depth."

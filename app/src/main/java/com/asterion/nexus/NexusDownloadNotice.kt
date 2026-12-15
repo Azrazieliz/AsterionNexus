@@ -30,8 +30,16 @@ internal object NexusDownloadNotice {
     private fun pending(context:Context,intent:Intent)=PendingIntent.getActivity(context,0,intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+    private fun sourceIntent(context:Context,group:NexusNoticeSource)=
+        board(context).setData(Uri.parse(group.address))
+
     fun source(context:Context,group:NexusNoticeSource):PendingIntent =
-        pending(context,board(context).setData(Uri.parse(group.address)))
+        pending(context,sourceIntent(context,group))
+
+    /** Explicit in-app navigation, not a notification trampolining a second Activity. */
+    fun show(context:Context,group:NexusNoticeSource){
+        context.startActivity(sourceIntent(context,group))
+    }
 
     fun open(context:Context,id:UUID?=null,history:Boolean=false):PendingIntent{
         val intent=board(context)

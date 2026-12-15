@@ -207,7 +207,7 @@ class MainActivity : Activity() {
     private fun pageActions(anchor:View){
         val menu=android.widget.PopupMenu(this,anchor,Gravity.END)
         for((route,label) in listOf(Page.LIBRARY to (if(siteFilter!=null)"Current website" else "Saved websites"),
-            Page.DISCOVER to "Add a website",Page.TRANSFERS to "Sync and transfers",Page.SETTINGS to "Settings")){
+            Page.DISCOVER to "Add a website",Page.TRANSFERS to "Gallery sync",Page.SETTINGS to "Settings")){
             if(page!=route)menu.menu.add(label).setOnMenuItemClickListener{go(route);true}
         }
         if(siteFilter!=null)menu.menu.add("All websites").setOnMenuItemClickListener{directory();true}
@@ -325,7 +325,7 @@ class MainActivity : Activity() {
         val entities=directory.rows
         heading("Saved websites",if(entities.isEmpty())"" else
             "${entities.size} here · ${entities.count{it.selected}} selected for bulk sync on this page")
-        panel.addView(buttonPair("Add a website","Transfers",{go(Page.DISCOVER)},{go(Page.TRANSFERS)}),ui.lp(this,0,10))
+        panel.addView(buttonPair("Add a website","Gallery sync",{go(Page.DISCOVER)},{go(Page.TRANSFERS)}),ui.lp(this,0,10))
         fun page(cursor:EntityRecord?,previous:Boolean=false){
             sourceKey=cursor?.let{GalleryDb.DirectoryKey(it.displayName,it.source.wireName,it.entityId,previous)}
             pageOffset=0;directoryOffset=0;renderCurrent()
@@ -457,7 +457,7 @@ class MainActivity : Activity() {
         },ui.lp(this,6))
         card.addView(ui.text(this,
             if(Prefs.autoSync(this))"Only selected sites take part in bulk checks. Sync now and Backfill above apply to this site only."
-            else "Automatic gallery checks are off in Transfers. You can still sync this website manually.",
+            else "Automatic checks are off in Gallery sync. You can still sync this website manually.",
             13f,ui.secondary),ui.lp(this,6))
         if (!entity.lastError.isNullOrBlank())
             card.addView(ui.text(this@MainActivity, "Last issue: " + entity.lastError, 12f, ui.danger),
@@ -637,7 +637,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderTransfers() {
-        heading("Transfers", "Download new galleries and monitor scheduled checks.")
+        heading("Gallery sync", "Download new galleries and monitor scheduled checks.")
         val hero = ui.card(this@MainActivity, 21)
         status = ui.text(this@MainActivity,
             SyncControl.snapshot().message,
@@ -657,11 +657,28 @@ class MainActivity : Activity() {
                     .onFailure{Toast.makeText(this@MainActivity,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
             }.also{pause=it;it.visibility=View.GONE},
             ui.action(this@MainActivity, "Stop gallery sync") {
-                if(!SyncControl.snapshot().running)return@action
-                startService(Intent(this, SyncForegroundService::class.java)
-                    .setAction(SyncForegroundService.ACTION_STOP))
+                val address=visibleToggle?.first?:return@action
+                fun submit(action:String){
+                    if(SyncControl.notice().second!=address){
+                        Toast.makeText(this@MainActivity,"The gallery run changed. Check again.",Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    runCatching{startService(Intent(this@MainActivity,SyncForegroundService::class.java)
+                        .setAction(action).setData(android.net.Uri.parse(address)))}
+                        .onFailure{Toast.makeText(this@MainActivity,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
+                }
+                AlertDialog.Builder(this@MainActivity).setTitle("Stop gallery sync?")
+                    .setMessage("Stop this pass and keep its request for recovery. Other requests and scheduled checks may continue. Cancel all also clears waiting gallery scan requests across all websites. Saved originals are kept.")
+                    .setNegativeButton("Keep running",null)
+                    .setPositiveButton("Stop pass"){_,_->submit(SyncForegroundService.ACTION_STOP_PASS)}
+                    .setNeutralButton("Cancel all"){_,_->submit(SyncForegroundService.ACTION_STOP)}
+                    .show()
             }.also{stop=it;it.visibility=View.GONE}), ui.lp(this@MainActivity, 10))
         panel.addView(hero)
+        panel.addView(ui.action(this,"Downloads · Gallery records",false){
+            runCatching{com.asterion.nexus.NexusDownloadNotice.show(this,com.asterion.nexus.NexusNoticeSource.GALLERY)}
+                .onFailure{Toast.makeText(this,"Open Downloads from the main workspace.",Toast.LENGTH_LONG).show()}
+        },ui.lp(this,8))
         panel.addView(message("Sync or backfill?",
             "Sync checks newly available content. Backfill retrieves older albums or posts where the site supports it."),
             ui.lp(this@MainActivity, 13))
@@ -827,7 +844,7 @@ class MainActivity : Activity() {
                     else->runCatching{
                         val exact=if(target==null)null else GalleryRequestScope.saved(checkNotNull(eligible.getOrThrow()))
                         GalleryRequestLedger.launch(this,mode,exact)
-                    }.onSuccess{Toast.makeText(this,"Request sent · follow progress in Transfers",Toast.LENGTH_SHORT).show()}
+                    }.onSuccess{Toast.makeText(this,"Request sent · follow progress in Downloads",Toast.LENGTH_SHORT).show()}
                      .onFailure{Toast.makeText(this,"Gallery sync could not start. Check Downloads.",Toast.LENGTH_LONG).show()}
                 }
             }

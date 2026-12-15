@@ -7,6 +7,7 @@ import android.os.CancellationSignal
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
 

@@ -121,7 +121,7 @@ object TorrentTransfers {
     internal fun cancellationStamp(c:Context,id:String):String {
         val file=cancellationFile(c,id)
         if(!file.exists())return "none"
-        check(file.isFile && file.length() in 1L..64L){"Cancellation must be reviewed in Transfers"}
+        check(file.isFile && file.length() in 1L..64L){"Cancellation must be reviewed in Downloads"}
         return file.readText()
     }
 
@@ -922,7 +922,7 @@ class TorrentTransferService : Service() {
                     update(id,"QUEUED · ${choice.chosen.size} selected files awaiting verification")
                     val running=startJob(id,choice.folder,choice.indices)
                     check(running || (id in deferredJobs && prefs.getBoolean("job_deferred_$id",false))){
-                        "No worker admission confirmed. Check Transfers."
+                        "No worker admission confirmed. Check Downloads."
                     }
                     reply?.send(1,android.os.Bundle().apply{
                         putString("job",id);putString("choice",choice.token())

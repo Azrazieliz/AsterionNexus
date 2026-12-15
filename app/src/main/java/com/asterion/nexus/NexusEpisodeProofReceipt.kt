@@ -53,6 +53,16 @@ internal object NexusEpisodeProofReceipt {
                         reviewed.put(JSONObject(row.toString()).put("method",METHOD))
                     } else exactRows.put(row)
                 }
+                NexusSceneCutReceipt.OWNER_METHOD->{
+                    require(ownerEdit){"A reviewed scene cannot authorize automatic export."}
+                    if(row.has("guarded_check")){
+                        val proof=row.getJSONObject("guarded_check")
+                        require(proof.getLong("source_candidate_end_ms")<=durations.getValue(row.getString("source_sha")) &&
+                            proof.getLong("retained_candidate_end_ms")<=durations.getValue(row.getString("retained_source_sha"))){
+                            "Reviewed comparison extends beyond the original."
+                        }
+                    }
+                }
                 NexusSceneCutReceipt.DECODED_METHOD->decoded.put(row)
             }
         }
