@@ -182,7 +182,7 @@ object NexusCloudPublication {
     private fun recoverLocation(context:Context,registry:NexusRegistry,queue:NduCloudQueue,
                                 accounts:List<NduSettings.UploadAccount>,item:NexusRegistry.Item,
                                 gallery:Boolean,stop:()->Boolean){
-        if(!registry.localPresent(item))return
+        if(item.sourceKind=="nexus-translation"||registry.privateTranslation(item.sha256)||!registry.localPresent(item))return
         val route=registry.galleryRouteForLocation(item.locationId)
         if((route!=null)!=gallery)return
         val scope=route?.accountScope?:targetUploadScope(context,item)?:return
@@ -535,23 +535,12 @@ object NexusCloudPublication {
         // reservations. Generic automatic routing must never adopt them.
         if(item.sourceKind in setOf("nexus-extraction-folder","device-direct","torrent-local",
                 "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND))return null
-        if(item.sourceKind!="nexus-translation"){
-            recordedUploadScope(item)?.let{return it}
-            // A browsing reconnect or later upload selection is not a
-            // retroactive grant over any unassigned legacy acquisition.
-            // Already recorded NDU obligations remain independently bound.
-            if(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")return null
-            return uploadScope(context)
-        }
-        val registry=NexusRegistry(context)
-        if(!registry.hasTranslationSource(item.sha256))return null
-        val sourceAccounts=registry.translationSourceAccounts(item.sha256)
-        if(sourceAccounts.size>1)return null // Do not guess which source account owns the edition.
-        if(sourceAccounts.size==1){
-            val account=NduSettings.uploadAccount(context,sourceAccounts.single())?:return null
-            return account.scope.takeIf{NduSettings.stillAuthorized(context,account)}
-        }
-        // Device-only sources follow the owner's already selected publication account.
+        if(item.sourceKind=="nexus-translation")return null
+        recordedUploadScope(item)?.let{return it}
+        // A browsing reconnect or later upload selection is not a
+        // retroactive grant over any unassigned legacy acquisition.
+        // Already recorded NDU obligations remain independently bound.
+        if(item.sourceKind.startsWith("downloader/")||item.sourceKind=="downloader-direct")return null
         return uploadScope(context)
     }
 
@@ -563,6 +552,7 @@ object NexusCloudPublication {
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
+        if(item.sourceKind=="nexus-translation"||registry.privateTranslation(item.sha256))return@withArtworkIntakeLock false
         if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock false
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
@@ -616,6 +606,14 @@ object NexusCloudPublication {
             }
         }.getOrDefault("TeraBox publication status unavailable")
     }
+    /** Legacy automatic publication rows are digest-addressed. A malformed
+     * Library URI or unavailable provenance cannot authorize sending bytes. */
+    internal fun automaticOriginalAllowed(context:Context,uri:Uri):Boolean{
+        if(uri.authority!=context.packageName+".library")return true
+        val sha=uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?:return false
+        return runCatching{!NexusRegistry(context).privateTranslation(sha)}.getOrDefault(false)
+    }
+
     /** Stage in a content-identified remote folder and use the accepted
      * Rounder fail-on-conflict move. A collision never overwrites an original.
      */
@@ -639,6 +637,7 @@ object NexusCloudPublication {
     internal fun publishScopedRecorded(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
                 destinationFolderId:Long?,bind:()->Long?,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
+        check(automaticOriginalAllowed(context,uri)){"Translation drafts are private; no automatic upload was authorized"}
         fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
             val id=bind()

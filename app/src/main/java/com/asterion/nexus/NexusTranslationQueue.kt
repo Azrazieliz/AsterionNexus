@@ -1005,10 +1005,9 @@ class NexusTranslationQueue(context:Context){
                 // even if Android stops delivery. A newer owner token wins.
                 if(!update(job,"draft_verified",seal.review(comic!=null),model=revision,output=edition.sha256,
                     pair=Locations(source.locationId,edition.locationId)))return hasPending()
-                // Publish the independent, visibly labelled draft through the
-                // established verified cloud ledger. This is not a quality
-                // acceptance claim and never overwrites the original edition.
-                NexusCloudPublication.enqueueIfConnected(app,edition)
+                // A verified draft is still private. Some review containers
+                // include originals and editable evidence, not an edition
+                // approved for an external destination.
                 work.deleteRecursively()
             }else if(update(job,"queued"))slice.retain(current,cursorState(job.sha))
         }catch(e:NexusProseWording.Waiting){

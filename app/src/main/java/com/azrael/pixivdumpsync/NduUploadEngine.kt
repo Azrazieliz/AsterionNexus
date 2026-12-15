@@ -64,6 +64,10 @@ object NduUploadEngine {
                         try {
                             report("Uploading "+job.category+" / "+job.name)
                             val uri=Uri.parse(job.uri)
+                            if(!com.asterion.nexus.NexusCloudPublication.automaticOriginalAllowed(context,uri)){
+                                queue.deferSource(job)
+                                continue
+                            }
                             val boundAccount=if(context.packageName.startsWith("com.asterion.nexus"))
                                 NduSettings.uploadAccounts(context).firstOrNull{it.scope==job.accountScope} else null
                             if(context.packageName.startsWith("com.asterion.nexus"))
@@ -163,7 +167,11 @@ object NduUploadEngine {
                     var job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
                     val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
+                    val automaticOriginalAllowed by lazy{
+                        com.asterion.nexus.NexusCloudPublication.automaticOriginalAllowed(context,Uri.parse(job.uri))
+                    }
                     fun sourceAllowed():Boolean{
+                        if(!automaticOriginalAllowed)return false
                         if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
                         attachmentOwner?.let{if(!videos.allowed(it))return false}
                         return when(job.category){
@@ -263,7 +271,7 @@ object NduUploadEngine {
                     // decision. A large or interrupted readback cannot starve
                     // later originals; this one is reconsidered on the next pass.
                     sweep=queue.advance(sweep,location.fsId)
-                    if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
+                    if(registry.privateTranslation(location.sha256)||registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
                     fun allReceiptsVerified():Boolean =
                         location.account==account.browserScope&&NduSettings.browserForReceipt(context,account.scope)==location.account&&

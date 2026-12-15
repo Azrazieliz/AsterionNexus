@@ -464,7 +464,7 @@ public final class NexusRegistry {
             NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptDraft(privateRoot,staged,length,digest,stopped);
             if(stopped.getAsBoolean())throw new InterruptedIOException("Translation paused before registration");
             return registerVerified(bytes,title,mime,"nexus-translation","device",
-                NexusOriginalStore.sourceKey(source.sha256+":"+revision+":draft-v2"),true,null,source,revision);
+                NexusOriginalStore.sourceKey(source.sha256+":"+revision+":draft-v2"),false,null,source,revision);
         });
     }
 
@@ -1264,9 +1264,20 @@ public final class NexusRegistry {
                 new Object[]{output,source,kind,NexusOriginalStore.sourceKey(operation),System.currentTimeMillis()});
         }finally{helper.close();}
     }
-    /** A derived draft may be published only after it has a recorded source.
-     * Account scope follows that source rather than whichever account was
-     * selected in the UI when background translation happened to finish. */
+    /** A local translation draft is private, even if an equal-byte alias
+     * is selected by a legacy digest-only publication row. This is a read
+     * guard, not a deletion or a migration of prior provider receipts. */
+    public boolean privateTranslation(String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 WHERE EXISTS(SELECT 1 FROM locations WHERE sha256=? AND source_kind='nexus-translation') "+
+            "OR EXISTS(SELECT 1 FROM content_relations WHERE output_sha=? AND kind='translated_from')",
+            new String[]{sha,sha})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
+    /** Exact retained derivative provenance, separate from publication consent. */
     public boolean hasTranslationSource(String sha){
         requireRatingIdentity(sha);
         Database helper=new Database(app);
