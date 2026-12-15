@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAnimationPublicationTest{
+    @Test fun missingOrReplacedCaptureNeverAllowsOverwritingAnExistingPlan(){
+        val root=java.nio.file.Files.createTempDirectory("director").toFile().canonicalFile
+        try{
+            val base=java.io.File(root,pin.sha).also{assertTrue(it.mkdir())}
+            val marker=java.io.File(java.io.File(base,"published").also{assertTrue(it.mkdir())},key)
+            assertFalse(NexusAnimationTakes.published(base,key))
+            marker.writeText(java.util.UUID.nameUUIDFromBytes(p.utf8("E04/"+base.name+"/"+key)).toString())
+            assertTrue(NexusAnimationTakes.published(base,key))
+            marker.writeText(java.util.UUID.nameUUIDFromBytes(p.utf8("E04/"+base.name+"/other")).toString())
+            assertTrue(runCatching{NexusAnimationTakes.published(base,key)}.isFailure)
+            assertTrue(NexusAnimationTakes.State.UNAVAILABLE.locked)
+            assertTrue(NexusAnimationTakes.State.RETAINED.locked)
+            assertFalse(NexusAnimationTakes.State.FINISHING.locked)
+        }finally{root.deleteRecursively()}
+    }
     private val pin=NexusPrivateReviewSource.Binding("integrated","1".repeat(64),
         "ec16ff62-da2b-491f-b58d-e8b947969a02","E04","2".repeat(64),"1".repeat(64),201)
     private val p=NexusCorpusProtocol

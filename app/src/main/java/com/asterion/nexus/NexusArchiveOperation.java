@@ -56,26 +56,16 @@ public final class NexusArchiveOperation {
                     NexusArchiveSession session=NexusArchiveSession.open(input.getFile(),cancelled::get)){
                     selection=input.getSelection();plan=session.plan;
                 }
-                StringBuilder summary=new StringBuilder()
-                    .append(plan.files.size()).append(" files · ").append(plan.directories.size()).append(" folders · ")
-                    .append(android.text.format.Formatter.formatFileSize(app,plan.bytes)).append(" expanded\n\n");
-                for(int i=0;i<Math.min(plan.files.size(),30);i++)
-                    summary.append(plan.files.get(i).originalPath).append('\n');
-                if(plan.files.size()>30)summary.append("… ").append(plan.files.size()-30).append(" more\n");
-                summary.append("\nExtract to a connected folder to preserve paths and empty members. The original archive is retained.");
                 boolean flatAllowed=selection.getRegistered()!=null&&!plan.files.isEmpty()&&
                     plan.files.stream().allMatch(member->member.length>0);
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
                     loading.dismiss();
-                    AlertDialog.Builder choice=new AlertDialog.Builder(activity).setTitle("Extract archive")
-                        .setMessage(summary.toString()).setNegativeButton("Cancel",null)
-                        .setPositiveButton("Extract to folder",(dialog,which)->NexusArchiveFolderExtraction.choose(activity,selection));
-                    if(flatAllowed)choice.setNeutralButton("Add files to Library",(dialog,which)->
-                        new AlertDialog.Builder(activity).setTitle("Add individual files?")
-                            .setMessage("Individual nonempty files are registered and queued for TeraBox. This does not create the archive's folder layout. Use Extract to folder to preserve it.")
-                            .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w)->begin(activity,selection.getRegistered())).show());
-                    choice.show();
+                    Runnable flat=flatAllowed?()->new AlertDialog.Builder(activity).setTitle("Add individual files?")
+                        .setMessage("Individual nonempty files are registered and queued for TeraBox. This does not create the archive's folder layout. Use Extract to folder to preserve it.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w)->begin(activity,selection.getRegistered())).show():null;
+                    NexusArchiveInspection.show(activity,plan,WORK,
+                        ()->NexusArchiveFolderExtraction.choose(activity,selection),flat);
                 });
             }catch(Exception e){
                 activity.runOnUiThread(()->{

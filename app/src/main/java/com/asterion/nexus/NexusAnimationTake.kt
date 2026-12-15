@@ -279,8 +279,26 @@ internal object NexusAnimationTakes {
         require(p.sha.matches(key))
         val marker=File(base,"published/"+key)
         if(!marker.exists())return false
-        require(marker.canonicalFile==marker&&marker.length()==36L)
-        return marker.readText()==UUID.nameUUIDFromBytes(p.utf8("E04/"+base.name+"/"+key)).toString()
+        require(marker.canonicalFile==marker&&marker.isFile&&marker.length()==36L&&
+            marker.readText()==UUID.nameUUIDFromBytes(p.utf8("E04/"+base.name+"/"+key)).toString()){
+            "The Animation publication locator changed. Keep this plan and save a new revision."
+        }
+        return true
+    }
+
+    /** A locator alone is not playable media. Join only the selected
+     * receipt here; playback and export still verify the actual pixels.
+     * A missing capture must not look like permission to render over it. */
+    enum class State { PLAN, FINISHING, RETAINED, UNAVAILABLE;
+        val locked get()=this==RETAINED||this==UNAVAILABLE
+    }
+    fun state(c:Context,pin:NexusPrivateReviewSource.Binding,base:File,key:String):State{
+        val completed=try{published(base,key)}catch(_:Exception){return State.UNAVAILABLE}
+        if(!completed)return if(NexusAnimationPublication.pending(base,key))State.FINISHING else State.PLAN
+        return try{
+            NexusIntegratedResults.sequence(c,pin,key)
+            State.RETAINED
+        }catch(_:Exception){State.UNAVAILABLE}
     }
     /** Page by (mtime, content identity), independent of directory iteration
      * order. Keep only the best visible page plus one overflow row. A failed
