@@ -46,7 +46,19 @@ if [[ "$profile" == phone ]]; then
     # dependency graph and packaged ELF closure. No SDK/library installation.
     abis=(arm64-v8a)
 else
-    : "${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}"
+    if [[ -z "${QNN_SDK_ROOT:-}" ]]; then
+        : "${QNN_SDK_ARCHIVE:?Set QNN_SDK_ROOT or provide the exact licensed QAIRT ZIP in QNN_SDK_ARCHIVE}"
+        test -f "$QNN_SDK_ARCHIVE" || { echo 'The selected local QAIRT archive does not exist' >&2; exit 2; }
+        # Use the same digest- and member-checked upstream extraction as
+        # the phone host. Never extract the SDK into a source repository.
+        qairt_stage=$(mktemp -d "${TMPDIR:-/tmp}/nexus-qairt.XXXXXXXX")
+        trap 'rm -rf -- "$qairt_stage"' EXIT
+        "$python_bin" "$source_dir/native/android/package_qairt.py" extract "$QNN_SDK_ARCHIVE" "$qairt_stage/sdk"
+        export QNN_SDK_ROOT="$qairt_stage/sdk"
+        case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) export QNN_SDK_ROOT="$(cygpath -m "$QNN_SDK_ROOT")" ;;
+        esac
+    fi
     test -d "$QNN_SDK_ROOT/include/QNN"
     export ANDROID_NDK_HOME=${NEXUS_ANDROID_NDK_HOME:-${ANDROID_NDK_HOME:-"$sdk/ndk/26.3.11579264"}}
     test -d "$ANDROID_NDK_HOME/toolchains/llvm" || {

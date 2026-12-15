@@ -103,6 +103,7 @@ internal object NexusAnimationSequence {
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,take:E04Take,signal:CancellationSignal,
             consent:String?=null,permit:String?=null,draft:NexusAnimationDraft.Selection?=null,
+            onSaved:(String)->Unit={},
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
         draft?.check(take)
@@ -116,8 +117,11 @@ internal object NexusAnimationSequence {
         }
         val base=store.base(c,pin)
         val key=store.save(base,take)
+        onSaved(key)
         if(draft!=null)require(!store.published(base,key)){"This exact sequence is complete. Play its saved shot instead."}
-        val available=NexusVisualKnowledge.list(c,"E04")
+        // A plain cut has no dependency on the optional Knowledge shelf.
+        // An explicitly selected revision is still mandatory, never skipped.
+        val available=if(take.knowledge.isEmpty())emptyList()else NexusVisualKnowledge.list(c,"E04",signal)
         val selected=take.knowledge.map{sha->available.singleOrNull{it.getString("sha256")==sha}
             ?:error("A selected Knowledge revision is no longer available")}
         val knowledge=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,"E04",selected,signal)

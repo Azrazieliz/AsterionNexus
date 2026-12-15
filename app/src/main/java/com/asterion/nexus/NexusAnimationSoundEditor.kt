@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -113,18 +114,23 @@ import java.io.File
     TextButton(enabled=idle&&linked.isEmpty(),onClick={onEdit(take.copy(cues=take.cues.filterNot{it.id==cue.id}))}){Text("Remove cue")}
 }
 
+private enum class AnimationDocument(val type:String,val suffix:String){
+    PICTURES("image/apng","apng"),MOVIE("video/quicktime","mov"),EDIT("application/json","json")
+}
+
 /** Only an explicit owner-selected, empty destination gets a copy. No Control
  * grant is involved. The editable JSON references exact sources, never the
  * source recordings, generated text, raw file paths or Keystore material. */
 @Composable internal fun AnimationExport(pin:NexusPrivateReviewSource.Binding,plan:String,movie:Boolean,enabled:Boolean){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
-    var request by remember{mutableStateOf<Pair<String,Boolean>?>(null)}
+    var request by rememberSaveable(pin.sha,plan){mutableStateOf<String?>(null)}
     var job by remember{mutableStateOf<CancellationSignal?>(null)}
     var message by remember{mutableStateOf("")}
     DisposableEffect(Unit){onDispose{job?.cancel()}}
     val destination=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){response->
-        val selected=request;request=null
+        val selected=AnimationDocument.values().singleOrNull{request==pin.sha+":"+plan+":"+it.name}
+        request=null
         val uri=response.data?.data
         if(response.resultCode==Activity.RESULT_OK&&uri!=null&&selected!=null){
             val signal=CancellationSignal()
@@ -135,19 +141,23 @@ import java.io.File
                         val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                         require(NexusNativeOutputGrant.admitted(response.data?.flags?:0,flags,
                             NexusNativeOutputGrant.identity(app,uri),emptyList())){"Choose a new readable and writable document"}
-                        val saved=NexusIntegratedResults.sequence(app,pin,selected.first)
+                        val saved=NexusIntegratedResults.sequence(app,pin,plan)
                         val base=NexusAnimationTakes.base(app,pin)
                         NexusIntegratedResults.verify(saved.file,saved.saved,signal)
                         fun copy(file:File,sha:String)=NexusNativeOutputGrant.export(app,file,file.length(),sha,uri,signal){step->
                             scope.launch{if(job===signal)message=step}
                         }
-                        if(selected.second){
+                        if(selected==AnimationDocument.PICTURES){
+                            saved.codec.readback(saved.file,saved.digest){signal.throwIfCanceled()}
+                            copy(saved.file,saved.saved.sha)
+                        }else if(selected==AnimationDocument.MOVIE){
+                            require(movie&&saved.take.cues.isNotEmpty())
                             val file=NexusAnimationMovie.verified(base,saved,signal)
                             copy(file,saved.record.getJSONObject("movie").getString("sha256"))
                         }else{
                             val p=NexusCorpusProtocol
                             val edit=JSONObject().put("schema","nexus.e04-shot-list/1").put("take",saved.take.json())
-                                .put("plan",selected.first).put("producerNamespace",pin.namespace).put("production",saved.record)
+                                .put("plan",plan).put("producerNamespace",pin.namespace).put("production",saved.record)
                                 .put("apngSha256",saved.saved.sha).put("trainingAuthorized",false)
                             val temp=File.createTempFile("shot-list-",null,app.cacheDir)
                             try{
@@ -157,25 +167,25 @@ import java.io.File
                             }finally{temp.delete()}
                         }
                     }
-                    message="Exported and checked the saved bytes"
+                    message="Exported and checked the "+selected.suffix.uppercase()+" copy."
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){message=if(signal.isCanceled)"Stopped. The destination may be incomplete." else e.message?:"Export unavailable"}
                 finally{job=null}
             }
         }
     }
-    fun export(withSound:Boolean){
-        request=plan to withSound
-        val suffix=if(withSound)"mov" else "json"
+    fun export(document:AnimationDocument){
+        request=pin.sha+":"+plan+":"+document.name
         try{
             destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(if(withSound)"video/quicktime" else "application/json")
-                .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+"."+suffix))
+                .setType(document.type)
+                .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+"."+document.suffix))
         }catch(_:Exception){request=null;message="No document destination available."}
     }
     val idle=enabled&&job==null&&request==null
-    if(movie)OutlinedButton(enabled=idle,onClick={export(true)}){Text("Export timed movie · MOV")}
-    TextButton(enabled=idle,onClick={export(false)}){Text("Export editable shot list · JSON")}
+    if(movie)OutlinedButton(enabled=idle,onClick={export(AnimationDocument.MOVIE)}){Text("Export timed movie · MOV")}
+    OutlinedButton(enabled=idle,onClick={export(AnimationDocument.PICTURES)}){Text("Export silent animation · APNG")}
+    TextButton(enabled=idle,onClick={export(AnimationDocument.EDIT)}){Text("Export editable shot list · JSON")}
     Text("The list includes directions, timing, project and source identifiers. Keep the referenced originals in Nexus.")
     if(message.isNotBlank())Text(message)
     if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop export")}

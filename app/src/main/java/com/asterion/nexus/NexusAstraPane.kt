@@ -136,7 +136,12 @@ internal object NexusAstraProfiles {
         try{
             // The empty landing page owns reconciliation and edition
             // preparation. Do not start a second preparation in the pane.
-            val selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.current(activity.applicationContext,mode.profile,signal)}
+            val selected=withContext(Dispatchers.IO){
+                val app=activity.applicationContext
+                NexusIntegratedExecutables.current(app,mode.profile,signal)?.let{head->
+                    NexusIntegratedExecutables.generalUse(app,head,signal)
+                }
+            }
             if(selected!=null)useIntelligence(selected)
             else{selectedUri="";selectedRevision=null}
         }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}

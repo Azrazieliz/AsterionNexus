@@ -2104,6 +2104,34 @@ object StandaloneRuntime {
         } finally { autonomousImageGate.unlock() }
     }
 
+    /** Owner retries just this failed observation. Admission follows the
+     * existing serialized image gate; never dispatch filing or start a batch. */
+    internal fun retryAnalysisNotice(id:Long,image:Int,type:String,updated:Long,revision:String):String{
+        ensureInitialized()
+        require(type in ReviewProcessing.analysis&&image>0&&id>0&&updated>0&&revision.isNotBlank())
+        autonomousImageGate.lockInterruptibly()
+        try {
+            val review=checkNotNull(resolutionStore.getReviewItem(id))
+            val payload=review["payload"] as? Map<*,*>
+            check(review["status"]=="pending"&&review["review_type"]==type&&
+                (review["image_id"] as? Number)?.toInt()==image&&
+                (review["updated_at_ms"] as? Number)?.toLong()==updated&&payload?.get("processing_revision")==revision)
+            val source=checkNotNull(nexusRatingSource(image))
+            check(ReviewProcessing.revision(image,source)==revision&&!nexusArtworkCatalogStore().hasSourceConflict(image))
+            val result=runAutonomousImageWorkflowLocked(mapOf("image_id" to image,
+                "retain_original_location" to true,"independent_request" to true),source)
+            val current=resolutionStore.getReviewItem(id)
+            if(!source.matchesRevision(nexusRatingSource(image))||result["status"]=="source_identity_conflict")
+                return "The selected source changed. Reopen its details."
+            if(result["status"]=="interrupted")return "Analysis stopped. The original was not moved."
+            if(current?.get("status")!="auto_resolved")
+                return "The failed stage has not been verified. Check Processing for details."
+            return if(result["ok"]==true&&result["automation_state"]!="retry_required")
+                "The failed stage recovered. Check Decisions for any remaining choices. No file was moved."
+            else "The selected stage recovered. Another step still needs attention."
+        }finally{autonomousImageGate.unlock()}
+    }
+
     private fun runAutonomousImageWorkflowLocked(payload: Map<String, Any>,
                                                   pinned:NexusRatingSource?=null): Map<String, Any> {
         ensureInitialized()
@@ -2130,6 +2158,8 @@ object StandaloneRuntime {
         val startedAt = SystemClock.elapsedRealtime()
         val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
         if(pinned!=null && (source?.uri!=pinned.uri || !runCurrent()))return interruptedAutomationResult()
+        val admission=nexusRatingSource(imageId)
+        if(admission==null||source?.uri!=admission.uri)return automationFingerprintSourceChanged()
         stage("Opening source and validating fingerprint for image #$imageId")
         // Every SAF/content image must be opened once and passed as a verified
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
@@ -2151,11 +2181,17 @@ object StandaloneRuntime {
             val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
             val message = "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
-            commitAutomationResult(generation) { resolutionStore.markAutomationState(
-                imageId = imageId, state = "retry_required",
-                pipelineComplete = false, organizationComplete = false,
-                needsReview = true, lastError = message,
-            ) } ?: return interruptedAutomationResult()
+            commitAutomationResult(generation) {
+                if(!admission.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
+                resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
+                    ReviewProcessing.revision(imageId,admission),emptySet(),
+                    mapOf("source_open" to ReviewProcessing.stage(errorCode)),"Original unavailable for analysis."))
+                resolutionStore.markAutomationState(
+                    imageId = imageId, state = "retry_required",
+                    pipelineComplete = false, organizationComplete = false,
+                    needsReview = true, lastError = message,
+                )
+            } ?: return interruptedAutomationResult()
             return mapOf(
                 "ok" to false, "status" to "retry_required", "message" to message,
                 "automation_state" to "retry_required", "automation_skipped" to 1,
@@ -2169,7 +2205,7 @@ object StandaloneRuntime {
         } else emptyMap()
 
         try {
-        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation)?.let { terminalResult ->
+        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation,pinned?.sha256)?.let { terminalResult ->
             if(stagedRemote!=null&&runCurrent()&&terminalResult["automation_state"]=="review_pending"){
                 retainStagedReviewPreview(source?.uri.orEmpty(),stagedRemote)
             }
@@ -2195,8 +2231,18 @@ object StandaloneRuntime {
             runCatching { ImageVisualEvidence.verifiedNonblank(readable) }.getOrDefault(false)
         } ?: false
 
+        val input=nexusRatingSource(imageId)?:return automationFingerprintSourceChanged()
+        fun blocked(stageName:String,reason:String){
+            if(!runCurrent()||!input.matchesRevision(nexusRatingSource(imageId)))return
+            commitAutomationResult(generation){
+                resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("runtime_failure",
+                    ReviewProcessing.revision(imageId,input),emptySet(),mapOf(stageName to "unavailable"),reason))
+                resolutionStore.markAutomationState(imageId,"retry_required",false,false,true,reason)
+            }
+        }
         val readiness = automationReadiness()
         if (readiness["ready"] != true) {
+            blocked("readiness","Required local models are not ready. Check Models before retrying.")
             return mapOf(
                 "ok" to false,
                 "status" to "incompatible",
@@ -2224,6 +2270,7 @@ object StandaloneRuntime {
         // candidates before comparing the scored image evidence.
         val installedTaxonomy = fusionTaxonomy.allTags()
         if (installedTaxonomy.isEmpty()) {
+            blocked("taxonomy","Fusion taxonomy is unavailable. Restore its local data before retrying.")
             cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to false, "status" to "missing_fusion_taxonomy",
@@ -2234,6 +2281,7 @@ object StandaloneRuntime {
         // Fixed-head specialist labels are the only model evidence admitted
         // to the native Fusion taxonomy. No generative fallback exists.
         val nativeTagger = resolvedNativeTaggerModel() ?: run {
+            blocked("native_visual_tagger","The visual classifier is unavailable. Check Models before retrying.")
             cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to false, "status" to "incompatible",
@@ -2562,8 +2610,25 @@ object StandaloneRuntime {
 
         if (!runCurrent()) return interruptedAutomationResult()
         stage("Image #$imageId: validating and committing Fusion observations")
+        val stageFailuresByName=blockingStageFailures.associate { failure ->
+            ReviewProcessing.stage(failure["stage_type"]) to ReviewProcessing.stage(failure["status"])
+        }
+        val observedStages=buildSet {
+            add("readiness");add("taxonomy")
+            for(record in earlyStageRecords){
+                val name=record["stage_type"]?.toString()?:continue
+                if(record["status"]=="succeeded"&&name in earlyStages)add(name)
+            }
+            if(classifierResponse["ok"]==true)add("native_visual_tagger")
+            if(subjectFailure.isEmpty()&&subjectAnalysis["subject_detection_status"] in setOf("detected","no_person_detected"))
+                add("anime_person_detection")
+            if(FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(fusionClassifier))add("nsfw_classification")
+        }-stageFailuresByName.keys
+        val attempt=ReviewProcessing.Attempt("runtime_failure",ReviewProcessing.revision(imageId,input),
+            observedStages,stageFailuresByName,"Required analysis stages did not finish. Original retained.")
         val workflow = commitAutomationResult(generation) {
-            aiWorkflowCoordinator.applyImageWorkflow(imageId, combinedResponse).also { refreshArtworkPreference(imageId) }
+            if(!input.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
+            aiWorkflowCoordinator.applyImageWorkflow(imageId,combinedResponse,attempt).also { refreshArtworkPreference(imageId) }
         } ?: return interruptedAutomationResult()
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -2673,9 +2738,9 @@ object StandaloneRuntime {
             } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
                 !needsReview && !pipelineFailed) {
                 // An old false "native_visual_tagger" failure must not keep a
-                // now-tagged image stuck in Review forever. Only machine-made
-                // classifier and unresolved-name items are retired. Genuine
-                // safety, promotion, manual and failed-relocation reviews remain.
+                // now-tagged image stuck in Review forever. Technical notices
+                // require separate stage evidence. Only the unresolved name
+                // can be retired by the pending-reference state here.
                 resolutionStore.resolveRecoveredVisualReviews(imageId)
             }
         } ?: return interruptedAutomationResult()
@@ -2744,6 +2809,7 @@ object StandaloneRuntime {
         stagedRemote: File? = null,
         stagedSha256: String? = null,
         generation: Long? = null,
+        expectedSha:String?=null,
     ): Map<String, Any>? {
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
             ?: return mapOf(
@@ -2769,6 +2835,8 @@ object StandaloneRuntime {
             )
         }
         if (Thread.currentThread().isInterrupted) return interruptedAutomationResult()
+        if(expectedSha!=null&&inspection.fingerprint!=null&&inspection.fingerprint.sha256!=expectedSha)
+            return automationFingerprintSourceChanged()
         // The source may have been relocated or replaced during a long
         // fingerprint read. Do not apply evidence to a different catalogue row.
         val current = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
@@ -2802,6 +2870,9 @@ object StandaloneRuntime {
             }
             val failureCode = inspection.failureCode.ifBlank { "stream_or_decode_unavailable" }
             val message = "Image source unavailable (provider=$sourceProvider, code=$failureCode); original retained for retry."
+            resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("source_unavailable",
+                ReviewProcessing.revision(imageId,selected),emptySet(),
+                mapOf("source_open" to ReviewProcessing.stage(failureCode)),"Original unavailable for analysis."))
             resolutionStore.markAutomationState(
                 imageId = imageId, state = "retry_required",
                 pipelineComplete = false, organizationComplete = false,
@@ -2817,19 +2888,17 @@ object StandaloneRuntime {
 
         val fingerprint = inspection.fingerprint
         if (inspection.status == "invalid_image" || fingerprint == null) {
-            resolutionStore.queueReview(
-                imageId = imageId, reviewType = "unreadable_image",
-                reason = "Image decoding failed; original retained for review.",
-                payload = mapOf("inspection_status" to inspection.status,
-                    "decode_failure_code" to inspection.failureCode.ifBlank { "native_decoder_rejected_source" }),
-            )
+            resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt("unreadable_image",
+                ReviewProcessing.revision(imageId,selected),emptySet(),
+                mapOf("decode" to ReviewProcessing.stage(inspection.failureCode.ifBlank{"native_decoder_rejected_source"})),
+                "Image decoding failed; original retained for review."))
             resolutionStore.markAutomationState(
                 imageId = imageId, state = "review_pending",
                 pipelineComplete = false, organizationComplete = false,
                 needsReview = true, lastError = "Image decoding failed.",
             )
             return mapOf(
-                "ok" to true, "status" to "corrupt_review_pending",
+                "ok" to false, "status" to "corrupt_review_pending",
                 "message" to "Original image preserved; decoding issue sent to Review.",
                 "workflow" to mapOf("queued_for_review" to true),
                 "organization" to mapOf("ok" to true, "status" to "unchanged"),
@@ -2840,6 +2909,13 @@ object StandaloneRuntime {
 
         if (!nexusRecordImageGeometry(imageId, selected, fingerprint.width, fingerprint.height))
             return automationFingerprintSourceChanged()
+        if(selected.sha256==null||selected.sha256==fingerprint.sha256){
+            val revision=ReviewProcessing.revision(imageId,selected)
+            if(revision!=null)for(type in listOf("source_unavailable","unreadable_image")){
+                resolutionStore.recordProcessing(imageId,ReviewProcessing.Attempt(type,revision,
+                    setOf("source_open","decode"),emptyMap(),"Original decoded."))
+            }
+        }
         val exact = resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
         val visual = if (exact == null) {
             resolutionStore

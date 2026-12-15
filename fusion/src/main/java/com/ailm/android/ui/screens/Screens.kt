@@ -643,7 +643,7 @@ fun ScreenScaffold(
             queueLoading = state.reviewQueueLoading,
             queueError = state.reviewQueueError,
             onRefreshQueue = appViewModel::refreshReviewQueue,
-            busy = state.reviewActionBusy,
+            operationBusy = state.reviewActionBusy,
             familyOptions = state.reviewCanonicalOptions,
             pickerFamilies = state.canonicalTagPickerFamilies,
             onLoadPickerFamilies = appViewModel::loadCanonicalTagPickerFamilies,
@@ -3432,7 +3432,7 @@ private fun ReviewQueueScreen(
     queueLoading: Boolean,
     queueError: String?,
     onRefreshQueue: () -> Unit,
-    busy: Boolean,
+    operationBusy: Boolean,
     familyOptions: List<Map<String, String>>,
     pickerFamilies: List<Map<String, Any>>,
     onLoadPickerFamilies: () -> Unit,
@@ -3458,6 +3458,10 @@ private fun ReviewQueueScreen(
     var pageError by remember { mutableStateOf("") }
     var pageRetry by remember { mutableStateOf(0) }
     var filter by rememberSaveable { mutableStateOf("all") }
+    val retryScope=rememberCoroutineScope()
+    var retryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var retryStatus by remember { mutableStateOf("") }
+    val busy=operationBusy||retryJob!=null
     val queryPage=pageStarts.isNotEmpty()||filter!="all"
     LaunchedEffect(pageStarts, items, pageRetry,filter,busy,queueLoading) {
         if(!queryPage){pageLoading=false;pageError=""}
@@ -3516,6 +3520,12 @@ private fun ReviewQueueScreen(
             TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
             DuplicateHistory(busy){pageRetry++;onRefreshQueue()}
         }
+        if(retryJob!=null){
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text("Retrying selected analysis…",modifier=Modifier.weight(1f))
+                TextButton(onClick={retryJob?.cancel()}){Text("Stop retry")}
+            }
+        }else if(retryStatus.isNotBlank())Text(retryStatus,style=MaterialTheme.typography.bodyMedium)
         if (pageStarts.isNotEmpty()) TextButton(onClick = {
             olderItems = emptyList()
             currentIndex = 0
@@ -3617,6 +3627,48 @@ private fun ReviewQueueScreen(
                     val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
                     val sourceAvailable = currentImageId > 0 && item["uri"]?.toString().orEmpty().isNotBlank()
                     val canCorrect = !busy && sourceAvailable
+                    if(reviewType in ReviewProcessing.analysis){
+                        val payload=remember(item["payload_json"]){
+                            runCatching{org.json.JSONObject(item["payload_json"]?.toString().orEmpty())}
+                                .getOrDefault(org.json.JSONObject())
+                        }
+                        val required=ReviewProcessing.stages(payload)
+                        val revision=payload.optString("processing_revision")
+                        val changed=(item["updated_at_ms"] as? Number)?.toLong()?:0L
+                        val notice=id.toLongOrNull()?:0L
+                        required.forEach{(name,code)->
+                            Text(ReviewProcessing.title(name)+" · "+code.replace('_',' '),
+                                style=MaterialTheme.typography.bodyMedium)
+                        }
+                        if(required.isEmpty()||revision.isBlank()||changed<=0||notice<=0){
+                            Text("This notice has no exact retry evidence. Reopen the original to start a new analysis.",
+                                style=MaterialTheme.typography.bodySmall)
+                        }else if(sourceAvailable){
+                            Text("Retries this original only. It will not be moved or renamed.",
+                                style=MaterialTheme.typography.bodySmall)
+                            Button(enabled=canCorrect,onClick={
+                                if(retryJob==null)retryJob=retryScope.launch{
+                                    retryStatus=""
+                                    try{
+                                        retryStatus=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                                            StandaloneRuntime.retryAnalysisNotice(notice,currentImageId,reviewType,changed,revision)
+                                        }
+                                    }catch(cancelled:kotlinx.coroutines.CancellationException){
+                                        retryStatus="Analysis stopped. Review saved progress before retrying."
+                                        throw cancelled
+                                    }catch(_:Exception){
+                                        retryStatus="Retry unavailable. Check the original and the current processing notice."
+                                    }finally{
+                                        retryJob=null
+                                        pageRetry++
+                                        onRefreshQueue()
+                                    }
+                                }
+                            }){Text("Retry analysis")}
+                        }
+                        if(reviewType=="runtime_failure")TextButton(enabled=!busy,
+                            onClick={onNavigate(AppDestination.PluginManager)}){Text("Check models")}
+                    }
                     ReviewSourcePreview(item = item, onOpenOriginal = {
                         openImageError = ""
                         if(sourceAvailable)onOpenImageById(currentImageId)

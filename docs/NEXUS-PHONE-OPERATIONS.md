@@ -352,3 +352,16 @@ changed provider bytes under the same name, exchanged BEFORE/AFTER, retries
 across rotation and process death before/after signature, and equality of
 the guided and existing sheet path for the same independent inputs. Source
 tests are authored only; no execution or personal material was used.
+
+### Stage the pinned Qualcomm SDK privately on a build PC
+
+The desktop runtime build accepts an already licensed, local SDK root in
+`QNN_SDK_ROOT`. Alternatively, with that variable unset, point
+`QNN_SDK_ARCHIVE` at Qualcomm’s exact QAIRT 2.50.40.260831 ZIP already on
+the build PC. The build helper uses the native distribution’s pinned
+SHA-256 and allowlisted archive members, stages them in a private temporary
+directory, and deletes that stage when it exits. The ZIP does not go into
+Git, a public artifact or a chat attachment. The local packaging license
+acknowledgement, matching installed Android tools, exact two-repository
+pin, and runtime AAR admission remain required. This does not change
+Android signing, installation or any phone verification requirement.

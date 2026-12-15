@@ -18,6 +18,56 @@ internal object ReviewProcessing {
         else -> throw IllegalArgumentException("Invalid Review filter")
     }
 
+    /** SHA-256 binds the exact authorized locator and observed revision.
+     * No locator or account is added to a notice. A filename, byte count or
+     * historical review id alone cannot enable a retry. */
+    fun revision(image:Int,pin:StandaloneRuntime.NexusRatingSource?):String? {
+        if(pin==null||image<=0||pin.uri.isBlank()||(pin.bytes?:0L)<=0L)return null
+        val remote=pin.account!=null||pin.path!=null||pin.remoteId!=null||pin.checksum!=null
+        if(remote){
+            if(pin.account.isNullOrBlank()||pin.path?.startsWith("/")!=true||(pin.remoteId?:0L)<=0L||
+                pin.checksum?.matches(Regex("[a-f0-9]{32}"))!=true)return null
+        }else if(pin.sha256?.matches(Regex("[a-f0-9]{64}"))!=true)return null
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        for(value in listOf("analysis-notice-v1",image,pin.uri,pin.bytes,pin.modified,pin.sha256,
+                pin.account,pin.path,pin.remoteId,pin.checksum)){
+            val text=value?.toString()
+            digest.update(("${text?.length?:-1}:"+text.orEmpty()).toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+
+    private val stageCode=Regex("[a-z0-9_]{1,72}")
+    fun stage(value:Any?)=value?.toString()?.takeIf{stageCode.matches(it)}?:"unknown_required_stage"
+    data class Attempt(val type:String,val revision:String?,val observed:Set<String>,
+                       val failures:Map<String,String>,val reason:String){
+        init{require(type in analysis)}
+        // A missing model, early exit or different fast path has not
+        // succeeded just because its stage disappeared from the new errors.
+        fun unresolved(previous:Map<String,String>)=
+            (previous.filterKeys{it !in observed}+failures).toSortedMap()
+    }
+    fun stages(payload:org.json.JSONObject):Map<String,String>{
+        val failed=payload.optJSONArray("required_stages")?:return emptyMap()
+        return buildMap {
+            for(i in 0 until failed.length()){
+                val row=failed.optJSONObject(i)?:return emptyMap()
+                put(stage(row.opt("stage_type")),stage(row.opt("status")))
+            }
+        }
+    }
+
+    fun title(stage:String)=when(stage){
+        "source_open"->"Read original"
+        "decode"->"Decode image"
+        "native_visual_tagger"->"Visual classification"
+        "anime_person_detection"->"Subject detection"
+        "nsfw_classification"->"Content rating"
+        "readiness"->"Required local models"
+        "taxonomy"->"Fusion taxonomy"
+        else->stage.replace('_',' ').replaceFirstChar{it.uppercase()}
+    }
+
     fun guidance(type:String) = when(type){
         "source_unavailable" -> "Restore access to the original, then retry analysis. No recognition decision is needed."
         "unreadable_image" -> "The decoder could not read this image. Check the original and format before trying again."

@@ -38,11 +38,13 @@ internal class AiWorkflowCoordinator(
             )
         }
 
-    fun applyImageWorkflow(imageId: Int, response: Map<String, Any>): Map<String, Any> {
+    fun applyImageWorkflow(imageId: Int, response: Map<String, Any>,
+                           analysis:ReviewProcessing.Attempt?=null): Map<String, Any> {
         val db = database.writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            val result = persistImageWorkflow(imageId, response)
+            if(analysis!=null)fusion.recordProcessing(imageId,analysis)
+            val result = persistImageWorkflow(imageId, response,analysis!=null)
             db.setTransactionSuccessful()
             return result
         } finally {
@@ -50,7 +52,8 @@ internal class AiWorkflowCoordinator(
         }
     }
 
-    private fun persistImageWorkflow(imageId: Int, response: Map<String, Any>): Map<String, Any> {
+    private fun persistImageWorkflow(imageId: Int, response: Map<String, Any>,
+                                     recordedProcessing:Boolean): Map<String, Any> {
         if (!response["ok"].asBoolean()) {
             val detection = collectStages(response)["character_recognition"]?.resultMap()
             val failedSubjects = detection?.get("failed_subject_audits") as? List<*>
@@ -61,7 +64,7 @@ internal class AiWorkflowCoordinator(
                 writeProfile(imageId, prior)
             }
             val message = response["message"]?.toString().orEmpty().ifBlank { "AI pipeline failed." }
-            fusion.queueReview(
+            if(!recordedProcessing)fusion.queueReview(
                 imageId = imageId,
                 reviewType = "runtime_failure",
                 reason = message,

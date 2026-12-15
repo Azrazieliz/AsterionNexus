@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReviewProcessingTest {
+    @Test fun retryCannotSilentlySwitchSourcesOrTrustWeakRows(){
+        val local=StandaloneRuntime.NexusRatingSource("content://gallery/5",37L,200L,"a".repeat(64),
+            null,null,null,null)
+        val pin=checkNotNull(ReviewProcessing.revision(5,local))
+        assertNull(ReviewProcessing.revision(5,local.copy(sha256=null)))
+        assertNotEquals(pin,ReviewProcessing.revision(6,local))
+        assertNotEquals(pin,ReviewProcessing.revision(5,local.copy(modified=201L)))
+        assertNotEquals(pin,ReviewProcessing.revision(5,local.copy(uri="content://gallery/6")))
+        val remote=local.copy(account="account",path="/image.png",remoteId=11L,checksum="f".repeat(32))
+        val bound=checkNotNull(ReviewProcessing.revision(5,remote))
+        assertNotEquals(bound,ReviewProcessing.revision(5,remote.copy(remoteId=12L)))
+        assertNull(ReviewProcessing.revision(5,remote.copy(checksum=null)))
+    }
+
+    @Test fun recoveringOneStageNeverClosesAnotherFailure(){
+        val first=mapOf("native_visual_tagger" to "failed","anime_person_detection" to "deadline")
+        val partial=ReviewProcessing.Attempt("runtime_failure","bound",setOf("native_visual_tagger"),emptyMap(),"")
+        assertEquals(mapOf("anime_person_detection" to "deadline"),partial.unresolved(first))
+        assertEquals(first,partial.copy(observed=setOf("ocr")).unresolved(first))
+        assertTrue(partial.copy(observed=first.keys).unresolved(first).isEmpty())
+        assertEquals(mapOf("anime_person_detection" to "failed"),
+            partial.copy(observed=first.keys,failures=mapOf("anime_person_detection" to "failed")).unresolved(first))
+    }
+
     @Test fun noBatchFileActionsOrCanonicalChanges(){
         for(type in listOf("junk_candidate","character_resolution","duplicate_candidate","visual_variant",
                 "visual_abstention","visual_tag_role","visual_observation_review","unknown_future_type")){

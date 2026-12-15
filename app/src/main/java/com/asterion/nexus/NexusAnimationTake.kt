@@ -1,9 +1,15 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 
 /** An edit of Animation, not a new File type or a second animation model.
@@ -185,23 +191,63 @@ internal object NexusAnimationTakes {
         require(pin.kind=="integrated"&&pin.profile=="E04"&&p.sha.matches(pin.sha))
         return directory(directory(c.noBackupFilesDir.canonicalFile,"nexus-animation"),pin.sha)
     }
+    /** A repeated plate can be a whole learned window. Compare against
+     * the authoritative bytes without allocating a second window. */
+    internal fun requireSame(file:File,bytes:ByteArray){
+        val conflict="A different immutable record already occupies this address"
+        require(file.canonicalFile==file&&file.isFile&&file.length()==bytes.size.toLong()){conflict}
+        file.inputStream().use{input->
+            val scratch=ByteArray(minOf(bytes.size,65536))
+            var start=0
+            while(start<bytes.size){
+                val count=input.read(scratch,0,minOf(scratch.size,bytes.size-start))
+                require(count>0){conflict}
+                for(i in 0 until count)require(scratch[i]==bytes[start+i]){conflict}
+                start+=count
+            }
+            require(input.read()==-1){conflict}
+        }
+    }
+
+    /** Every E04 writer of private plans, plates and movies shares this
+     * commit point. Prefer a no-clobber link. On filesystems denying hard
+     * links, move a synced stage on the same volume without replacement.
+     * Never copy into a visible destination or accept a different inode. */
+    @Synchronized internal fun publishStage(stage:File,file:File,existing:()->Unit){
+        val dir=checkNotNull(file.parentFile)
+        require(stage.canonicalFile==stage&&stage.isFile&&stage!=file&&file.canonicalFile==file)
+        val source=Os.stat(stage.path)
+        require(source.st_nlink.toLong()==1L&&source.st_dev==Os.stat(dir.path).st_dev)
+        val installed=if(Files.exists(file.toPath(),NOFOLLOW_LINKS))false else try{
+            Os.link(stage.path,file.path)
+            true
+        }catch(e:ErrnoException){
+            when(e.errno){
+                OsConstants.EEXIST->false
+                OsConstants.EPERM,OsConstants.EOPNOTSUPP,OsConstants.ENOSYS->try{
+                    Files.move(stage.toPath(),file.toPath())
+                    true
+                }catch(_:FileAlreadyExistsException){false}
+                else->throw e
+            }
+        }
+        require(file.canonicalFile==file&&file.isFile)
+        if(installed){
+            val saved=Os.stat(file.path)
+            require(saved.st_dev==source.st_dev&&saved.st_ino==source.st_ino&&saved.st_size==source.st_size)
+        }else existing()
+        val fd=Os.open(dir.path,OsConstants.O_RDONLY,0)
+        try{Os.fsync(fd)}finally{Os.close(fd)}
+    }
     fun write(file:File,bytes:ByteArray){
         require(file.canonicalFile==file)
-        if(file.exists()){require(file.length()==bytes.size.toLong()&&file.readBytes().contentEquals(bytes));return}
+        if(file.exists()){requireSame(file,bytes);return}
         val dir=checkNotNull(file.parentFile)
         require(NexusPhoneBudget.spendable(dir)>=bytes.size){"Private storage reserve reached"}
         val stage=File.createTempFile("take-",null,dir)
         try{
             stage.outputStream().use{it.write(bytes);it.fd.sync()}
-            try{
-                android.system.Os.link(stage.path,file.path)
-            }catch(e:android.system.ErrnoException){
-                if(e.errno!=android.system.OsConstants.EEXIST)throw e
-                require(file.canonicalFile==file&&file.isFile&&file.length()==bytes.size.toLong()&&
-                    file.readBytes().contentEquals(bytes)){"A different immutable record already occupies this address"}
-            }
-            val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
-            try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+            publishStage(stage,file){requireSame(file,bytes)}
         }finally{stage.delete()}
     }
     fun save(base:File,take:E04Take):String {

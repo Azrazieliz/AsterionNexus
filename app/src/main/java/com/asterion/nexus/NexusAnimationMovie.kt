@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import android.system.Os
-import android.system.OsConstants
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -187,16 +186,14 @@ internal object NexusAnimationMovie{
                 signal.throwIfCanceled()
                 // The signed intent only becomes recoverable when its
                 // exact file exists and rehashes. A lost reply after the
-                // atomic link need not mix or encode the tracks again.
+                // adoption need not mix or encode the tracks again.
                 NexusPhoneReview.save(journal,JSONObject().put("schema","nexus.timed-movie-recovery/1")
                     .put("basis",basis).put("movie",movie))
                 signal.throwIfCanceled()
-                if(output.exists()){
+                store.publishStage(staging,output){
                     require(output.isFile&&output.length()==total)
                     RandomAccessFile(output,"r").use{require(hash(it,0,total,::scan)==digest)}
-                }else Os.link(staging.path,output.path)
-                val fd=Os.open(checkNotNull(output.parent),OsConstants.O_RDONLY,0)
-                try{Os.fsync(fd)}finally{Os.close(fd)}
+                }
                 return movie
             }
         }finally{stage.close()}

@@ -32,7 +32,11 @@ private class SoundRecordings : ActivityResultContracts.OpenMultipleDocuments() 
 /** All work is explicit, foreground-only and limited to selected local
  * documents. Nothing starts on picker return or when restoring the page. */
 @Composable
-internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) {
+internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) =
+    NexusSoundIntakeUi(protect, onAcquired, integrated = false)
+
+@Composable
+internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, integrated: Boolean) {
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -123,7 +127,8 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
                     signal.throwIfCanceled()
                     step = done
                     if (done == NexusSoundIntake.STEPS) {
-                        status = "Sound reopened. Choose this run and a separate Writing run below. No Executable was issued."
+                        status = if (integrated) "Sound checkpoint verified. The workspace checks whether this edition can be used."
+                        else "Sound reopened. Choose this run and a separate Writing run below. No Executable was issued."
                         onAcquired()
                     } else status = "Saved step $done of 16. Resume here with the same approved studies."
                 }
@@ -131,13 +136,16 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
                 throw e
             } catch (error: Exception) {
                 status = ""
-                failure = when {
-                    signal.isCanceled -> "Stopped. Recheck the same inputs to reopen a saved checkpoint."
-                    error is NexusCreatorSpans.StorageUnavailable -> checkNotNull(error.message)
+                failure = if (signal.isCanceled) "Stopped. Recheck the same inputs to reopen a saved checkpoint."
+                    else NexusAudioReadiness.advice(error) ?: when {
                     checked == null -> "Check the owner fingerprint, signed study dates, recording hashes and WAVE format. No training started."
                     else -> "Sound could not verify the next step. Recheck the same inputs and current permission before resuming."
                 }
                 review = null
+            } catch (_: LinkageError) {
+                review = null
+                status = ""
+                failure = "The native Sound runtime is unavailable. Reopen the same studies once it is installed."
             } finally {
                 intake?.stop()
                 intake = null
@@ -148,19 +156,20 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
 
     val idle = active == null && picker.isEmpty() && !confirm
     val checked = review
-    val available = remember { NexusCreatorTraining.fullAvailable() }
+    val available = remember { NexusCreatorTraining.fullAvailable("E05") }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Sound acquisition", style = type.titleMedium)
             if (!available) {
                 Text("This runtime cannot save a complete Sound run.", style = type.bodyMedium)
             } else if (!expanded) {
-                Text("Learn from six approved local recordings. This does not require a Writing run or earlier editions.",
+                Text(if (integrated) "Learning uses six signed studies. You can learn Sound first; using it also needs an active Writing edition."
+                    else "Learn from six approved local recordings. This does not require a Writing run or earlier editions.",
                     style = type.bodyMedium)
                 OutlinedButton(onClick = { expanded = true }) { Text("Prepare or resume Sound") }
             } else {
                 if (checked == null) {
-                    Text("Use the signed Sound study sheet and its six complete 128 ms recordings. Each must be stereo PCM16 WAVE, 16 kHz, 2,048 frames.",
+                    Text("Use the signed Sound study sheet and its six complete 128 ms recordings. Each must be stereo PCM16 WAVE, 16 kHz, 2,048 frames (8,236 bytes with a 44-byte header). Select the signed originals, not trimmed copies.",
                         style = type.bodyMedium)
                     OutlinedTextField(value = owner, onValueChange = { value ->
                         val clean = value.trim().lowercase()
@@ -223,7 +232,9 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
     }
     if (confirm && checked != null) AlertDialog(
         onDismissRequest = { confirm = false }, title = { Text("Run Sound on this device?") },
-        text = { Text("Nexus will retain the six approved recordings, labels and learned parameters privately. It saves every four steps, up to 16. Keep this page open. This does not sign a first edition or certify quality.") },
+        text = { Text("Nexus will retain the six approved recordings, labels and learned parameters privately. It saves every four steps, up to 16. Keep this page open. " +
+            if (integrated) "Nexus can prepare an edition automatically. This does not certify its quality."
+            else "This does not sign a first edition or certify quality.") },
         confirmButton = { TextButton(onClick = { run(true) }) { Text("Run Sound") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
     )

@@ -416,11 +416,10 @@ class NexusTranslationQueue(context:Context){
             }finally{db.endTransaction()}
         }finally{helper.close()}
     }
-    private fun owns(job:Work):Boolean{
-        val helper=DB(app)
-        try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token)).use{it.moveToFirst()}}
-        finally{helper.close()}
-    }
+    private fun owns(db:SQLiteDatabase,job:Work)=db.rawQuery(
+        "SELECT 1 FROM jobs WHERE sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token)
+    ).use{it.moveToFirst()}
+
     private fun update(job:Work,state:String,error:String?=null,next:Int?=null,total:Int?=null,model:String?=null,output:String?=null):Boolean{
         val helper=DB(app)
         try{val row=ContentValues().apply{
@@ -758,10 +757,68 @@ class NexusTranslationQueue(context:Context){
             return out
         }
     }
+    /** One service invocation may keep the already admitted immutable
+     * translator for consecutive blocks. This is not a cache of outputs,
+     * source handles, permission checks or owner instructions. Every part
+     * claims its own lease and rejoins the current source, cursor and rules. */
+    private class Slice:Closeable{
+        private var engine:NexusMarianEngine?=null
+        private var expected:Work?=null
+        private var location=0L
+        val advanced get()=expected!=null
+        fun acquire(app:Context,job:Work,id:Long,stop:()->Boolean):NexusMarianEngine{
+            val resume=expected
+            expected=null
+            if(resume!=null && resume.copy(token=job.token)==job && id==location)
+                return checkNotNull(engine)
+            close()
+            location=id
+            return NexusMarianEngine.open(app,job.language,stop).also{engine=it}
+        }
+        fun retain(job:Work,row:CursorState?){
+            if(row!=null && row.state=="queued" && row.lease==null && row.language==job.language &&
+                row.model==job.model && row.next>job.next && row.next<=row.total)
+                expected=job.copy(next=row.next)
+        }
+        override fun close(){
+            expected=null
+            val old=engine
+            engine=null
+            old?.close()
+        }
+    }
+
+    private fun underPressure():Boolean {
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            val power=app.getSystemService(android.os.PowerManager::class.java)
+            if(power!=null && power.currentThermalStatus>=android.os.PowerManager.THERMAL_STATUS_SEVERE)return true
+        }
+        val info=android.app.ActivityManager.MemoryInfo()
+        app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(info)
+        return info.lowMemory
+    }
+
     fun next(stop:AtomicBoolean):Boolean{
         if(stop.get())return false
         if(!runLock.tryLock())return true
-        try{return processNext(stop)}finally{runLock.unlock()}
+        try{
+            // Same cooperative scheduling window as private book indexing.
+            // Never interrupt a publication just because this deadline passed.
+            val until=android.os.SystemClock.elapsedRealtime()+180_000L
+            return DB(app).use{helper->
+                Slice().use{slice->
+                    var more:Boolean
+                    do{
+                        if(stop.get() || Thread.currentThread().isInterrupted)return false
+                        // Let Android back off instead of repeatedly opening a
+                        // large model or treating thermal pressure as bad text.
+                        if(underPressure())throw InterruptedIOException("Waiting for phone resources")
+                        more=processNext(stop,helper.readableDatabase,slice)
+                    }while(more && slice.advanced && android.os.SystemClock.elapsedRealtime()<until)
+                    more
+                }
+            }
+        }finally{runLock.unlock()}
     }
     private fun completedParts(job:Work,revision:String):Int=DB(app).use { helper->
         helper.readableDatabase.rawQuery("""SELECT total FROM jobs WHERE sha=? AND run_token=?
@@ -770,21 +827,25 @@ class NexusTranslationQueue(context:Context){
             if(row.moveToFirst())row.getInt(0) else 0
         }
     }
-    private fun processNext(stop:AtomicBoolean):Boolean{
+    private fun processNext(stop:AtomicBoolean,db:SQLiteDatabase,slice:Slice):Boolean{
         if(stop.get()||Thread.currentThread().isInterrupted)return false
         val job=claim()?:return false
-        val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(job)}
+        // Open the database once for ownership reads, not once per beam,
+        // output buffer or OCR tile. No transaction spans model execution.
+        val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
         val item=registry.find(job.sha)
         if(item==null){update(job,"failed","Verified source missing");return hasPending()}
         val engine=try{
             checkStop(shouldStop)
-            NexusMarianEngine.open(app,job.language)
+            slice.acquire(app,job,item.locationId,shouldStop)
         }
         catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
         catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:NexusMarianEngine.StoragePressure){update(job,"failed","Free device space and retry. The saved translation checkpoint is intact.");return hasPending()}
+        catch(e:OutOfMemoryError){update(job,"failed","Not enough memory to open the offline translator. Close other apps and retry.");return hasPending()}
         catch(e:Exception){update(job,"blocked_engine","Pinned offline model unavailable or failed initialization");return hasPending()}
         catch(e:LinkageError){update(job,"blocked_engine","Native tokenizer unavailable");return hasPending()}
-        try{engine.use{
+        try{
             checkStop(shouldStop)
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
@@ -886,8 +947,8 @@ class NexusTranslationQueue(context:Context){
                 // acceptance claim and never overwrites the original edition.
                 NexusCloudPublication.enqueueIfConnected(app,edition)
                 work.deleteRecursively()
-            }else update(job,"queued")
-        }}catch(e:NexusProseWording.Waiting){
+            }else if(update(job,"queued"))slice.retain(current,cursorState(job.sha))
+        }catch(e:NexusProseWording.Waiting){
             // The hold and lease release were one transaction. Never reset
             // a concurrently supplied answer or another worker's new token.
         }catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume")}
@@ -897,7 +958,7 @@ class NexusTranslationQueue(context:Context){
             // Preserve the last completed page/checkpoint instead of losing
             // the entire worker. Do not retry the same allocation in a loop.
             update(job,"failed","Insufficient working memory for this page; original and completed checkpoints retained")
-            return false
+            return hasPending()
         }
         catch(e:Exception){
             if(shouldStop())update(job,"queued","Interrupted safely; will resume")

@@ -13,6 +13,22 @@ class NexusAnimationDraftTest{
     private val later=E04Shot(instruction="Look up",frames=6)
     private val take=E04Take("local",name="Light",shots=listOf(shot,later))
 
+    @Test fun repeatedPlateComparisonRejectsDifferentBytesAtEachChunkBoundary(){
+        val file=File.createTempFile("e04-plate-",".rgba").canonicalFile
+        val data=ByteArray(131073){(it*37).toByte()}
+        try{
+            file.writeBytes(data)
+            NexusAnimationTakes.requireSame(file,data)
+            for(index in listOf(0,65535,65536,131072)){
+                val changed=data.copyOf()
+                changed[index]=(changed[index].toInt() xor 1).toByte()
+                assertTrue(runCatching{NexusAnimationTakes.requireSame(file,changed)}.isFailure)
+            }
+            assertTrue(runCatching{NexusAnimationTakes.requireSame(file,data.copyOf(data.size-1))}.isFailure)
+            assertTrue(runCatching{NexusAnimationTakes.requireSame(file,data.copyOf(data.size+1))}.isFailure)
+        }finally{file.delete()}
+    }
+
     @Test fun draftNeverChangesTheSelectedShotClockOrStartsAProtectedEdit(){
         val selection=NexusAnimationDraft.Selection(1,3)
         selection.check(take)

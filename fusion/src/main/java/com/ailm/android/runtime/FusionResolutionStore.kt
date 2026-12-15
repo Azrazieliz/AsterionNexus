@@ -884,8 +884,16 @@ internal class FusionResolutionStore(
                         return@transaction
                     }
                     val previousReason = row.getString(2).orEmpty()
-                    val previousKey = ReviewEventPolicy.cause(previousReason)
-                    val incomingKey = ReviewEventPolicy.cause(reason)
+                    fun eventKey(text:String,evidence:JSONObject):String{
+                        val cause=ReviewEventPolicy.cause(text)
+                        if(reviewType !in ReviewProcessing.analysis||!evidence.has("processing_revision"))return cause
+                        return cause+"|"+evidence.optString("processing_revision")+"|"+
+                            ReviewProcessing.stages(evidence).toSortedMap().entries.joinToString(","){it.key+":"+it.value}
+                    }
+                    val oldProcessing=if(reviewType in ReviewProcessing.analysis)
+                        runCatching{JSONObject(row.getString(4))}.getOrDefault(JSONObject()) else null
+                    val previousKey=oldProcessing?.let{eventKey(previousReason,it)}?:ReviewEventPolicy.cause(previousReason)
+                    val incomingKey=if(oldProcessing!=null)eventKey(reason,JSONObject(payload))else ReviewEventPolicy.cause(reason)
                     if (ReviewEventPolicy.acknowledged(status, previousKey, incomingKey)) return@transaction
                     if (status != "pending" && status != "auto_resolved") {
                         db.execSQL(
@@ -900,7 +908,9 @@ internal class FusionResolutionStore(
                     ).use { it.moveToFirst() }
                     if (!acknowledged) {
                         if (status == "pending" && previousKey == incomingKey) values.remove("last_updated_ms")
-                        if (previousKey != incomingKey) values.put("correction_json", "{}")
+                        val sameSource=oldProcessing?.optString("processing_revision")?.takeIf{it.isNotBlank()}
+                            ?.let{it==payload["processing_revision"]}==true
+                        if(previousKey!=incomingKey&&!sameSource)values.put("correction_json","{}")
                         db.update("review_items", values, "review_id=?", arrayOf(id.toString()))
                     }
                 }
@@ -925,9 +935,46 @@ internal class FusionResolutionStore(
                 )).toString())
                 put("last_updated_ms", System.currentTimeMillis())
             },
-            "image_id = ? AND status = 'pending' AND review_type IN ('runtime_failure', 'character_resolution')",
+            "image_id = ? AND status = 'pending' AND review_type = 'character_resolution'",
             arrayOf(imageId.toString()),
         )
+    }
+
+    /** Recovery means positively observing all previously failed stages
+     * against the same source. Legacy notices can be dismissed independently;
+     * a successful move or new classifier labels do not retire them. */
+    fun recordProcessing(imageId:Int,attempt:ReviewProcessing.Attempt){
+        if(attempt.failures.isEmpty()&&attempt.revision==null)return
+        val db=database.writableDatabase
+        if(attempt.failures.isEmpty()&&!db.inTransaction()&&!db.rawQuery(
+            "SELECT 1 FROM review_items WHERE image_id=? AND review_type=? AND status='pending' LIMIT 1",
+            arrayOf(imageId.toString(),attempt.type)).use{it.moveToFirst()})return
+        db.transaction{
+            val prior=db.rawQuery("SELECT review_id,payload_json FROM review_items "+
+                "WHERE status='pending' AND image_id=? AND review_type=? ORDER BY review_id DESC LIMIT 1",
+                arrayOf(imageId.toString(),attempt.type)).use{c->
+                    if(c.moveToFirst())c.getLong(0) to runCatching{JSONObject(c.getString(1))}.getOrDefault(JSONObject())
+                    else null
+                }
+            val exact=prior?.takeIf{attempt.revision!=null&&it.second.optString("processing_revision")==attempt.revision}
+            val old=exact?.let{ReviewProcessing.stages(it.second)}.orEmpty()
+            val remaining=attempt.unresolved(old)
+            if(remaining.isEmpty()){
+                if(exact!=null&&old.isNotEmpty()){
+                    db.execSQL("UPDATE review_items SET status='auto_resolved',last_updated_ms=? "+
+                        "WHERE review_id=? AND image_id=? AND status='pending' AND review_type=?",
+                        arrayOf(System.currentTimeMillis(),exact.first,imageId,attempt.type))
+                }
+            }else if(attempt.failures.isNotEmpty()||old!=remaining){
+                queueReview(imageId,attempt.type,attempt.reason,mapOf(
+                    "pipeline_type" to "autonomous_image_workflow",
+                    "processing_revision" to attempt.revision.orEmpty(),
+                    "required_stages" to remaining.map{(name,code)->mapOf("stage_type" to name,"status" to code)},
+                    "failed_stages" to attempt.failures.map{(name,code)->mapOf("stage_type" to name,"status" to code)},
+                    "observed_stages" to attempt.observed.sorted()
+                ))
+            }
+        }
     }
 
     fun resolveVisualAbstention(imageId: Int) {
@@ -954,7 +1001,7 @@ internal class FusionResolutionStore(
                 )
                 put("last_updated_ms", System.currentTimeMillis())
             },
-            "image_id = ? AND status = 'pending' AND review_type IN ('runtime_failure', 'character_resolution', 'organization_failure')",
+            "image_id = ? AND status = 'pending' AND review_type IN ('character_resolution', 'organization_failure', 'organization_unresolved')",
             arrayOf(imageId.toString()),
         )
     }

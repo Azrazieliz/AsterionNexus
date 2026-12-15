@@ -95,11 +95,33 @@ internal class NexusNativeSurface(
     private val dependencyRequest=823
     private val outputRequest=824
 
+    private fun unavailableEntry(reason:String){
+        // Invalid or revoked launches are expected. Keep a recoverable
+        // screen rather than looking like the app vanished on tap.
+        val message=TextView(this).apply{
+            text=reason
+            textSize=16f
+            setTextColor(NocturneDesign.white)
+        }
+        val back=Button(this).apply{text="Back to workspace";isAllCaps=false;setOnClickListener{finish()}}
+        val pad=(resources.displayMetrics.density*20).toInt()
+        setContentView(LinearLayout(this).apply{
+            setBackgroundColor(NocturneDesign.background)
+            setPadding(pad,pad,pad,pad)
+            orientation=LinearLayout.VERTICAL
+            addView(message,LinearLayout.LayoutParams(-1,-2))
+            addView(back,LinearLayout.LayoutParams(-1,-2))
+        })
+    }
+
     fun create(state:Bundle?){
         retainedState=state?:Bundle()
         content=TextView(activity).apply{text="Opening Asterion…"}
         val selected=intent?.data
-        if(selected==null||selected.scheme!="content"){finish();return}
+        if(selected==null||selected.scheme!="content"){
+            unavailableEntry("The selected file is unavailable. Go back and choose it again.")
+            return
+        }
         source=selected
         if(selected.authority==packageName+".native-review"){
             try{
@@ -107,12 +129,18 @@ internal class NexusNativeSurface(
                 if(!integratedExecutable&&!ownedKnowledge)
                     privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
                         ?:throw IOException("Exact public trust is required for private review"))
-            }catch(e:Exception){finish();return}
+            }catch(_:Exception){
+                unavailableEntry("This private revision could not be verified. Go back and reopen it from its workspace.")
+                return
+            }
         }
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
         selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
         selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
-        if(selectedArtwork!=null&&selectedArtworkMime==null){finish();return}
+        if(selectedArtwork!=null&&selectedArtworkMime==null){
+            unavailableEntry("The selected artwork has no supported image format. Go back and choose a verified image.")
+            return
+        }
         val root=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL
             setBackgroundColor(NocturneDesign.background)

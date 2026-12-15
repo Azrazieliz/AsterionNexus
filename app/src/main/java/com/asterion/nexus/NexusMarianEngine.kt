@@ -177,16 +177,30 @@ internal class NexusMarianEngine private constructor(
     override fun close(){try{encoder.close()}finally{try{decoder.close()}finally{
         NexusSentencePiece.close(source);NexusSentencePiece.close(target)
     }}}
+    class StoragePressure:java.io.IOException("Not enough private storage to prepare translation.")
     companion object{
         private val files=listOf("encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json")
         private val revisions=mapOf("ja" to "1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16",
             "ko" to "d9fa1ac6008242100fecb4fff9b0a5917a1be81f")
-        private fun digest(file:File):String{
+        private fun active(stop:()->Boolean){
+            if(Thread.currentThread().isInterrupted || stop())throw InterruptedException("Translation paused")
+        }
+        private fun digest(file:File,stop:()->Boolean):String{
             val md=MessageDigest.getInstance("SHA-256")
-            file.inputStream().use{stream->val b=ByteArray(131072);while(true){val n=stream.read(b);if(n<0)break;md.update(b,0,n)}}
+            file.inputStream().use{stream->
+                val b=ByteArray(131072)
+                while(true){
+                    active(stop)
+                    val n=stream.read(b)
+                    if(n<0)break
+                    check(n>0)
+                    md.update(b,0,n)
+                }
+            }
             return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
         }
-        fun open(context:Context,language:String):NexusMarianEngine{
+        fun open(context:Context,language:String,stop:()->Boolean={false}):NexusMarianEngine{
+            active(stop)
             val revision=revisions[language]?:error("Unsupported source language")
             val base="translation-models/"+language
             val multilingual=language=="zh"
@@ -200,15 +214,32 @@ internal class NexusMarianEngine private constructor(
                 val expected=hashes.getString(name)
                 require(expected.matches(Regex("[a-f0-9]{64}")))
                 val dest=File(directory,name)
-                if(!dest.isFile||digest(dest)!=expected){
+                active(stop)
+                if(!dest.isFile||digest(dest,stop)!=expected){
                     val temp=File.createTempFile("install-",null,directory)
                     try{
-                        context.assets.open(base+"/"+name).use{input->temp.outputStream().use{output->input.copyTo(output,131072)}}
-                        check(digest(temp)==expected){"Translation model digest mismatch"}
+                        context.assets.open(base+"/"+name).use{input->temp.outputStream().use{output->
+                            val bytes=ByteArray(131072)
+                            var room=0L
+                            while(true){
+                                active(stop)
+                                val n=input.read(bytes)
+                                if(n<0)break
+                                check(n>0)
+                                if(n>room)room=minOf(1024L*1024L,NexusPhoneBudget.spendable(directory))
+                                if(n>room)throw StoragePressure()
+                                output.write(bytes,0,n)
+                                room-=n
+                            }
+                            output.fd.sync()
+                        }}
+                        check(digest(temp,stop)==expected){"Translation model digest mismatch"}
+                        active(stop)
                         check(temp.renameTo(dest)){"Model install failed"}
                     }finally{temp.delete()}
                 }
             }
+            active(stop)
             val config=JSONObject(File(directory,"config.json").readText(Charsets.UTF_8))
             val data=JSONObject(File(directory,"vocab.json").readText(Charsets.UTF_8))
             val vocabulary=data.keys().asSequence().associateWith{data.getLong(it)}
@@ -232,8 +263,11 @@ internal class NexusMarianEngine private constructor(
                 OrtSession.SessionOptions().use{options->
                     options.setIntraOpNumThreads(3);options.setInterOpNumThreads(1)
                     val env=OrtEnvironment.getEnvironment()
+                    active(stop)
                     encoder=env.createSession(File(directory,"encoder.onnx").absolutePath,options)
+                    active(stop)
                     decoder=env.createSession(File(directory,"decoder.onnx").absolutePath,options)
+                    active(stop)
                 }
                 check(encoder!!.inputNames==setOf("input_ids","attention_mask"))
                 check(decoder!!.inputNames==setOf("input_ids","encoder_attention_mask","encoder_hidden_states"))

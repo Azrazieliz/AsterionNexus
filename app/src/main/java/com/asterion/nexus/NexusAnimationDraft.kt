@@ -1,7 +1,5 @@
 package com.asterion.nexus
 
-import android.system.Os
-import android.system.OsConstants
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -117,15 +115,12 @@ internal object NexusAnimationDraft{
         val file=File(folder,"$rgba.apng")
         require(file.canonicalFile==file)
         check()
-        if(file.exists()){
-            require(file.isFile)
+        NexusAnimationTakes.publishStage(work,file){
             codec.readback(file,proof,check)
-            work.delete()
-        }else{
-            Os.rename(work.path,file.path)
-            val fd=Os.open(folder.path,OsConstants.O_RDONLY,0)
-            try{Os.fsync(fd)}finally{Os.close(fd)}
         }
+        // A crash before this unlink leaves a retained alias. The next
+        // render checks st_nlink before it can touch the work name.
+        if(work.exists())NexusAudioPublication.releaseWorkAlias(work)
         val row=JSONObject().put("schema",SCHEMA).put("producer",base.name).put("plan",plan)
             .put("shot",shot.id).put("w",codec.w).put("h",codec.h).put("fps",codec.fps)
             .put("frames",codec.count).put("rgba",rgba).put("bytes",file.length())

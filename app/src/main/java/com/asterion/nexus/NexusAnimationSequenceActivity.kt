@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,6 +32,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val account=applicationContext
         val store=NexusAnimationTakes
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val scroll=rememberScrollState()
+        // Only restore an immutable private locator. The timeline, retained
+        // pictures, approvals and in-progress jobs never enter saved state.
+        var restorePlan by rememberSaveable(pin.sha,project){mutableStateOf(intent.getStringExtra("plan").orEmpty())}
+        var restoreShot by rememberSaveable(pin.sha,project){mutableStateOf(intent.getStringExtra("reviewShot").orEmpty())}
         fun fresh()=if(permit==null)E04Take(project)else E04Take(project,seed="0")
         var take by remember{mutableStateOf(fresh())}
         var original by remember{mutableStateOf<String?>(null)}
@@ -42,6 +48,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         var launched by remember{mutableStateOf(false)}
         var history by remember{mutableStateOf(emptyList<NexusAnimationTakes.Saved>())}
         var knowledge by remember{mutableStateOf(emptyList<JSONObject>())}
+        var knowledgePending by remember{mutableStateOf(permit==null)}
+        var knowledgeUnavailable by remember{mutableStateOf(false)}
+        var shelf by remember{mutableIntStateOf(0)}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var status by remember{mutableStateOf("")}
         var version by remember{mutableIntStateOf(0)}
@@ -53,61 +62,77 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         val initialRepair=if(!ready&&target!=null)take.repair else null
         var repair by remember(original,target){mutableStateOf(initialRepair)}
         val shot=take.shots[selected]
+        val takeDigest=remember(take){NexusCorpusProtocol.digest(take.json())}
         val canChange=idle&&(target==null||target==shot.id)
         val global=idle&&target==null
         fun update(next:E04Shot){take=take.copy(shots=take.shots.map{if(it.id==next.id)next else it})}
+        suspend fun load(key:String,focus:String?=null){
+            val (saved,retained)=withContext(Dispatchers.IO){
+                val base=store.base(account,pin)
+                val plan=store.read(base,key)
+                require(plan.project==project){"This plan belongs to another project."}
+                plan to store.published(base,key)
+            }
+            val lock=if(retained)null else saved.reviseOnly
+            // A diagnostic may suggest a cut, never release a protected edit.
+            val index=saved.shots.indexOfFirst{it.id==(lock?:focus)}.coerceAtLeast(0)
+            take=saved;selected=index;target=lock;original=key;ready=retained
+            restorePlan=key;restoreShot=saved.shots[index].id
+            status=if(retained)"Opened a retained sequence. Edits keep the original."
+                else "Opened an unfinished plan. Resume to reuse its completed windows."
+        }
         fun open(key:String){
             busy=true
             scope.launch{
-                try{
-                    val saved=withContext(Dispatchers.IO){store.read(store.base(account,pin),key)}
-                    require(saved.project==project)
-                    ready=withContext(Dispatchers.IO){store.published(store.base(account,pin),key)}
-                    target=if(ready)null else saved.reviseOnly
-                    selected=saved.shots.indexOfFirst{it.id==target}.coerceAtLeast(0)
-                    take=saved;original=key;status="Opened an exact saved revision. Edits keep the original."
-                }catch(e:CancellationException){throw e}
+                try{load(key)}catch(e:CancellationException){throw e}
                 catch(e:Exception){status=e.message?:"The saved plan could not be opened"}
                 finally{busy=false}
             }
         }
         DisposableEffect(Unit){onDispose{job?.cancel()}}
+        LaunchedEffect(shelf,permit){
+            if(permit==null){
+                knowledgePending=true
+                try{
+                    knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
+                    knowledgeUnavailable=false
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){knowledgeUnavailable=true}
+                finally{knowledgePending=false}
+            }
+        }
         LaunchedEffect(version,after){
             busy=true
             try{
                 if(permit!=null)drawingRoute=withContext(Dispatchers.IO){
                     NexusMeasuredProduction.current(account,pin,permit)?.drawnInterval==true
                 }
+                if(!launched){
+                    launched=true
+                    if(restorePlan.isNotBlank())try{load(restorePlan,restoreShot)}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){
+                        status=e.message?:"The previous revision could not be opened. Choose a saved plan."
+                        restorePlan="";restoreShot=""
+                    }
+                }
                 val cursor=after
                 val page=withContext(Dispatchers.IO){store.history(store.base(account,pin),project,cursor){ensureActive()}}
                 history=page.rows;more=page.more;damaged=page.damaged
-                if(!launched){
-                    launched=true
-                    val requested=intent.getStringExtra("plan")
-                    if(requested!=null){
-                        val plan=withContext(Dispatchers.IO){store.read(store.base(account,pin),requested)}
-                        require(plan.project==project)
-                        ready=withContext(Dispatchers.IO){store.published(store.base(account,pin),requested)}
-                        target=if(ready)null else plan.reviseOnly
-                        take=plan;original=requested
-                        // A private diagnostic can restore a cut selection,
-                        // not authorize edits, release protection or run it.
-                        val review=if(ready&&permit==null)intent.getStringExtra("reviewShot")else null
-                        selected=plan.shots.indexOfFirst{it.id==(target?:review)}.coerceAtLeast(0)
-                    }
-                }
-                if(cursor==null)knowledge=withContext(Dispatchers.IO){NexusVisualKnowledge.list(account,"E04")}
             }catch(e:CancellationException){throw e}
             catch(e:Exception){status=e.message?:"Saved animations unavailable"}
             finally{busy=false}
         }
         Surface(Modifier.fillMaxSize()){
-            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(onClick={finish()}){Text("‹  Animation")}
                     Spacer(Modifier.weight(1f))
-                    TextButton(enabled=idle,onClick={selected=0;take=fresh();original=null;ready=false;target=null;status=""}){Text("New sequence")}
+                    TextButton(enabled=idle,onClick={
+                        selected=0;take=fresh();original=null;ready=false;target=null;status=""
+                        restorePlan="";restoreShot=""
+                    }){Text("New sequence")}
                 }
                 Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
                 if(permit==null)NexusAssetBriefPanel(this@NexusAnimationSequenceActivity,pin,idle,
@@ -132,10 +157,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 take.brief?.let{
                     Text("Control brief "+it.take(12)+" · Opening it grants no read access. Local edits become a private alternative; only the exact signed plan can be returned.")
                 }
-                if(ready){
-                    AnimationPlayback(pin,checkNotNull(original),selected,idle&&take.shots.indices.contains(selected)&&
-                        original==NexusCorpusProtocol.digest(take.json()))
-                    if(original==NexusCorpusProtocol.digest(take.json())){
+                if(ready&&original==takeDigest){
+                    key(pin.sha,takeDigest){
+                        AnimationPlayback(pin,takeDigest,selected,idle)
                         AnimationExport(pin,checkNotNull(original),take.cues.isNotEmpty(),idle)
                         if(permit==null&&take.brief==null&&shot.frames>=3)key(pin,original,shot.id){
                             AnimationLoopEditor(pin,checkNotNull(original),shot,selected,take.fps,idle)
@@ -144,7 +168,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                             if(shot.frames>1)AnimationRigExport(pin,checkNotNull(original),shot.id,idle,rig.morph!=null)
                         }
                     }
-                    if(target==null&&original==NexusCorpusProtocol.digest(take.json())){
+                    if(target==null&&permit==null){
                         OutlinedButton(enabled=idle,onClick={target=shot.id}){
                             Text("Revise only shot ${selected+1} · lock all other frames")
                         }
@@ -162,7 +186,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Shot list",style=MaterialTheme.typography.titleMedium)
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
                     take.shots.forEachIndexed{i,row->
-                        FilterChip(selected==i,{selected=i},label={Text("${i+1}    ${row.frames} fr")},enabled=idle)
+                        FilterChip(selected==i,{selected=i;if(original==takeDigest)restoreShot=row.id},
+                            label={Text("${i+1}    ${row.frames} fr")},enabled=idle)
                     }
                     TextButton(enabled=global&&(!drawingRoute||shot.keyIn==null),onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
                 }
@@ -231,6 +256,11 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 if(take.reference!=null)TextButton(enabled=global,onClick={take=take.copy(reference=null)}){Text("Use opening frame")}
                 Text("Appearance recall  ${(take.recall*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
                 Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=global)
+                if(knowledgePending)Text("Checking optional Knowledge…")
+                else if(knowledgeUnavailable){
+                    Text("Couldn’t open optional Knowledge. A sequence without selected Knowledge can still render.")
+                    TextButton(enabled=idle,onClick={shelf++}){Text("Reload Knowledge")}
+                }
                 if(knowledge.isNotEmpty())Text("Optional Knowledge · custom combination, not independently qualified")
                 val studies=remember(knowledge){knowledge.filter{it.getString("profile")=="K06"}.mapTo(hashSetOf()){it.getString("sha256")}}
                 val chosenStudies=remember(take.knowledge,knowledge){
@@ -268,7 +298,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         }
                     }
                 }
-                if(take.knowledge.any{sha->knowledge.none{it.getString("sha256")==sha}}){
+                if(!knowledgePending&&take.knowledge.any{sha->knowledge.none{it.getString("sha256")==sha}}){
                     Text("A pinned Knowledge revision is unavailable. Restore it or explicitly clear the selection.")
                     TextButton(enabled=global,onClick={take=take.copy(knowledge=emptyList(),shotMotion=false)}){Text("Clear Knowledge")}
                 }
@@ -279,24 +309,39 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Camera and timing checks do not qualify staging, identity, contact, artistic coherence, cue accuracy or lip sync. This draft is not training evidence.")
                 val prior=original
                 val saved=ready
-                val edit=if(prior!=null&&(NexusCorpusProtocol.digest(take.json())!=prior||
+                val edit=if(prior!=null&&(takeDigest!=prior||
                     repair!=initialRepair||!saved&&take.reviseOnly!=target)){
                     take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,
                         repair=if(target==null)null else repair)
                 }else take
                 val bracket=remember(edit,pin,drawingRoute){drawingRoute&&NexusDirectorReview.bracket(pin,edit)}
                 val gate=remember(edit,pin,bracket){if(bracket)null else NexusDirectorReview.gate(pin,edit)}
+                val plan=remember(edit){if(edit===take)takeDigest else NexusCorpusProtocol.digest(edit.json())}
+                val retained=ready&&original==plan
                 var consent by remember(gate){mutableStateOf<String?>(null)}
-                if(permit!=null&&gate!=null)Text(if(drawingRoute&&shot.keyIn!=null&&shot.keyOut==null)
+                if(!retained&&permit!=null&&gate!=null)Text(if(drawingRoute&&shot.keyIn!=null&&shot.keyOut==null)
                     "Select the closing drawing, or remove the opening drawing to return to moving cameras."
                     else "For this custom take use the general Director.")
-                if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
+                if(!retained&&permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
                     Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, drawing guidance, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
                 }
-                val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}&&
-                    (permit==null||bracket||edit.seed=="0"&&edit.shots.all{it.from!=it.to&&'/' !in it.instruction})
-                val plan=remember(edit){NexusCorpusProtocol.digest(edit.json())}
+                val issue=remember(edit,permit,bracket){
+                    val missing=edit.shots.indexOfFirst{it.instruction.isBlank()||it.frames<1}
+                    val still=edit.shots.indexOfFirst{it.from==it.to}
+                    when{
+                        edit.name.isBlank()->"Enter a sequence name."
+                        missing>=0->"Add a direction and a positive frame count to shot "+(missing+1)+"."
+                        edit.fps !in 1..65535->"Enter a frame rate from 1 to 65535."
+                        permit!=null&&!bracket&&still>=0->"Open Camera path on shot "+(still+1)+" and change the ending position for this reviewed route."
+                        permit!=null&&!bracket&&(edit.seed!="0"||edit.shots.any{'/' in it.instruction})->
+                            "Use a reviewed sequence at seed 0 without slashes in the directions, or open the general Director."
+                        else->try{edit.check();null}
+                            catch(_:ArithmeticException){"This timeline is too long. Reduce its frame count."}
+                            catch(e:Exception){e.message?:"Check the timeline and references."}
+                    }
+                }
+                val complete=issue==null
                 val mayDraft=permit==null&&edit.reviseOnly==null&&target==null&&(!ready||plan!=original)
                 var retainedPrefix by remember(plan,selected,version){mutableStateOf<NexusAnimationDraft.Saved?>(null)}
                 var previewLength by remember(shot.id,shot.frames,take.fps){
@@ -310,7 +355,8 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }catch(e:CancellationException){throw e}
                     catch(_:Exception){status="This cut has a damaged picture draft. The source was preserved. Save an edited revision before rendering."}
                 }
-                TextButton(enabled=idle&&complete,onClick={
+                if(!retained&&issue!=null)Text(issue,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(!retained)TextButton(enabled=idle&&complete,onClick={
                     busy=true
                     scope.launch{
                         try{
@@ -320,6 +366,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                                 key to store.published(base,key)
                             }
                             original=key;ready=retained;take=edit
+                            restorePlan=key;restoreShot=shot.id
                             status=if(retained)"This exact take is already retained." else "Saved the editable plan. No generation or learning started."
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=e.message?:"The draft could not be retained"}
@@ -335,17 +382,22 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                         try{
                             var gaps=""
                             val key=withContext(Dispatchers.IO){
-                                NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview){step->
+                                NexusAnimationSequence.run(account,pin,edit,signal,decision,permit,preview,
+                                    onSaved={stored->scope.launch{
+                                        if(job===signal){restorePlan=stored;restoreShot=shot.id}
+                                    }}){step->
                                     if(step.contains("outside the scene"))gaps=" $step"
                                     scope.launch{if(job===signal)status=step}
                                 }
                             }
                             take=edit;target=null;ready=preview==null;original=key
+                            restorePlan=key;restoreShot=shot.id
                             status=if(preview!=null)"Picture draft retained privately. No audio, final result or delivery was made."
                                 else if(edit.cues.isEmpty())"Sequence retained. Frame bytes and timing checked.$gaps"
                                 else "Timed movie retained. Picture and PCM bytes checked. Review the intended synchronization.$gaps"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Reopen the plan to reuse completed windows." else e.message?:"Incomplete Animation take"}
+                        catch(_:OutOfMemoryError){status="Not enough free memory. Close other apps and resume the saved plan."}
                         catch(_:LinkageError){status="This Animation workspace requires the matching native runtime."}
                         finally{job=null;after=null;version++}
                     }
@@ -371,7 +423,13 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     }
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
+                if(idle&&restorePlan.isNotBlank()&&restorePlan!=original&&restorePlan==plan)
+                    OutlinedButton(onClick={open(restorePlan)}){Text("Reopen saved progress")}
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
+                else if(retained&&target!=null)Text("Change the selected shot before saving a protected revision.")
+                else if(retained)Button(enabled=idle,onClick={scope.launch{scroll.animateScrollTo(0)}}){
+                    Text("Play or export this take")
+                }
                 else Button(enabled=idle&&gate==consent&&complete,onClick={render(null)}){
                     Text(if(retainedPrefix!=null)"Finish full sequence against draft" else "Generate or resume")
                 }
