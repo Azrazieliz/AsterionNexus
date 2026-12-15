@@ -5,6 +5,14 @@ import org.junit.Test
 import java.util.concurrent.CancellationException
 
 class NexusSurveyCapacityTest {
+    @Test fun nativeCanonicalProjectionKeepsTheReaderShareAndIsNotAFixedMegapixelLimit(){
+        assertEquals(4_096L,NexusSurveyCapacity.canonicalPixels(8_191L))
+        assertEquals(23_000_000L,NexusSurveyCapacity.canonicalPixels(46_000_000L))
+        assertEquals(1L shl 62,NexusSurveyCapacity.canonicalPixels(Long.MAX_VALUE))
+        assertTrue(runCatching{NexusSurveyCapacity.canonicalPixels(8_190)}.isFailure)
+        assertTrue(runCatching{NexusSurveyCapacity.canonicalPixels(-1)}.isFailure)
+    }
+
     @Test fun wholeStudyIncludesEarlierEvidenceAndRespectsIndependentLimits(){
         val free=1L shl 30
         fun room(type:String="K03",heap:Long=free,mem:Long=free,work:Long=free,reads:Long=free,

@@ -355,6 +355,8 @@ internal object NexusVisualKnowledge {
     private fun canonical(c:Context,row:JSONObject,signal:CancellationSignal):JSONObject{
         val pin=files.binding(row)
         require(pin.profile=="K01")
+        val envelope=NexusSurveyCapacity.canonicalPixels(files.admission(c,pin).resources.getLong("work"))
+        NexusPhoneBudget.ready(c,signal)
         return read(c,pin,signal){native->
             fun query(op:String)=JSONObject().put("method","nativeQuery").put("operation",op)
                 .put("namespace",pin.namespace).put("revision",pin.revision)
@@ -373,26 +375,49 @@ internal object NexusVisualKnowledge {
             val illustration=get(content.getJSONArray("character.canonical").getString(0))
             val resource=illustration.getString("resource")
             val descriptor=get(resource)
-            val codec=when(descriptor.getString("mime")){
+            val mime=descriptor.getString("mime")
+            val codec=when(mime){
                 "image/png"->"png"
                 "image/jpeg"->"jpeg"
                 "image/webp"->"webp"
-                else->error("A retained PNG, JPEG or WebP canonical illustration is required")
+                "image/tiff"->"tiff"
+                "image/x-ms-bmp","image/bmp"->"bmp"
+                else->error("The canonical illustration requires a supported native still-image reader")
             }
+            val digest=descriptor.getString("sha256")
+            val size=NexusNativeTaskOptions.positiveInteger(descriptor,"size")
+            require(p.sha.matches(digest))
+            // Use the original resource, not a thumbnail or an Android
+            // decode. The signed, clipped reader owns colour and orientation.
+            NexusPhoneBudget.ready(c,signal)
             val projection=JSONObject(native.request(query("conditionImage").put("id",resource).put("codec",codec)
                 .put("conditioningChannels",4).put("conditioningExtent",JSONArray().put(32).put(32))
-                .put("maximumSourceBytes",128*1024*1024).put("maximumPixels",16777216).toString()))
-            val digest=descriptor.getString("sha256")
-            require(projection.getString("sourceSha256")==digest)
+                .put("maximumSourceBytes",size).put("maximumPixels",envelope).toString()))
+            signal.throwIfCanceled()
+            val evidence=projection.getJSONObject("native")
+            val width=NexusNativeTaskOptions.positiveInteger(evidence,"width")
+            val height=NexusNativeTaskOptions.positiveInteger(evidence,"height")
+            val applied=evidence.getJSONObject("conditioning")
+            require(projection.getString("sourceSha256")==digest&&evidence.getString("mime")==mime&&
+                width<=envelope/height&&evidence.getBoolean("originalResourcePreserved")&&
+                evidence.getBoolean("presentationOrientationApplied")&&!applied.getBoolean("canonicalRepresentationReplaced")&&
+                !applied.getBoolean("fullOriginalDecodedCanvasRetained")&&!applied.getBoolean("fullOriginalCompressedProjectionRetained")&&
+                applied.getString("filter")=="lanczos3"&&applied.isNull("globalOutputGrid")&&
+                applied.getJSONArray("sourceWindow").toString()=="[0,0,$width,$height]"){
+                "The canonical projection must cover the complete signed illustration"
+            }
             val pixels=projection.getJSONObject("pixels")
             require(pixels.getJSONArray("shape").toString()=="[1,4,32,32]")
             val values=pixels.getJSONArray("values")
+            require(values.length()==4096)
             val bytes=ByteArray(4096){k->
                 val x=values.getDouble((k%4)*1024+k/4)
-                require(x.isFinite())
-                Math.round((x.coerceIn(-1.0,1.0)+1.0)*127.5).toByte()
+                require(x.isFinite()&&x in -1.0..1.0)
+                Math.round((x+1.0)*127.5).toByte()
             }
             JSONObject().put("sha256",digest).put("canonicalResourceSha256",digest)
+                .put("canonicalSource",JSONObject().put("width",width).put("height",height).put("bytes",size)
+                    .put("mime",mime).put("sampler",applied.getString("implementation")))
                 .put("rgba",p.hex(bytes)).put("resource",resource)
         }
     }

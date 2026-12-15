@@ -29,16 +29,27 @@ internal class NexusImprovementWorker(c:Context,params:WorkerParameters):Worker(
             if(NexusImprovementCampaign.ownsBackground(c,profile,id)){
                 NexusPhoneBudget.ready(c,signal)
                 NexusImprovementCampaign.resume(c,profile,id,signal,background=true)
+                signal.throwIfCanceled()
+                NexusImprovementCampaign.backgroundStatus(c,profile,id,null)
             }
             signal.throwIfCanceled()
             if(!NexusImprovementCampaign.ownsBackground(c,profile,id))stop(c,id)
             Result.success()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled)Result.failure()
-            // Leave the exact signed state for the next charging interval.
-            // Do not busy-retry permanent input, lineage or authority failures.
-            else Result.success()
-        }catch(_:LinkageError){Result.success()}
+            stopped(c,profile,id,e)
+        }catch(e:LinkageError){
+            stopped(c,profile,id,e)
+        }
+    }
+    private fun stopped(c:Context,profile:String,id:String,failure:Throwable):Result{
+        if(isStopped||signal.isCanceled)return Result.failure()
+        val reason=NexusImprovementCampaign.backgroundStop(failure)?:return Result.success()
+        // If an owner transaction wins the lease, leave it alone. Never let
+        // a stale failed worker overwrite its signed phase or clear a pause.
+        runCatching{
+            if(!NexusImprovementCampaign.backgroundStatus(c,profile,id,reason))stop(c,id)
+        }
+        return Result.success()
     }
     companion object{
         private fun key(id:String):String{

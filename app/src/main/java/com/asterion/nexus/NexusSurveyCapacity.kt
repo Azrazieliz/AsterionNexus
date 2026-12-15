@@ -52,6 +52,17 @@ internal object NexusSurveyCapacity {
         if(type=="K02")require(count%2==0L){"Complete each before and after pair"}
     }
 
+    /** An envelope, not a promise that the raster fits. Native conditioning
+     * splits the *remaining* allowance into physical-read and numeric work;
+     * at least one numerical unit is required per decoded source pixel. The
+     * real codec, colour, filter and read costs are independently metered.
+     * Neither the whole encoded original nor a width × height image is
+     * allocated in the Android heap. */
+    internal fun canonicalPixels(work:Long):Long{
+        require(work>0)
+        return (work-work/2L).also{require(it>=32L*32L*4L){"Insufficient image projection work"}}
+    }
+
     fun beforeParse(raw:String,signal:CancellationSignal){
         signal.throwIfCanceled()
         require(raw.length.toLong()<=minOf(WIRE,freeHeap()/16L)){LIMIT}

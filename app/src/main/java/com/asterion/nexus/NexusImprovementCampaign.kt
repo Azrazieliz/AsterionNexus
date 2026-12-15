@@ -111,9 +111,57 @@ internal object NexusImprovementCampaign {
         }
     }
 
-    data class Status(val id:String,val active:Boolean,val phase:String,val message:String,val background:Boolean)
-    private fun snapshot(s:JSONObject?)=s?.let{
-        Status(it.getString("id"),current(it)!=null,it.getString("phase"),it.getString("message"),it.optBoolean("background"))
+    internal enum class BackgroundStop(val explanation:String,val suspendBackground:Boolean){
+        MEMORY("Waiting for more free memory. The same checkpoint will be retried while charging.",false),
+        HEAT("Waiting for the phone to cool. The last signed checkpoint was kept.",false),
+        POWER("Waiting for charging power. The last signed checkpoint was kept.",false),
+        UNAVAILABLE("The native runtime could not open. Background continuation is paused; your signed work was retained.",true),
+        REVIEW("Background continuation paused at a signed boundary. Open the campaign and continue from signed records to see what it needs.",true)
+    }
+    internal fun backgroundStop(cause:Throwable):BackgroundStop?{
+        var cursor:Throwable?=cause
+        repeat(12){
+            val item=cursor?:return BackgroundStop.REVIEW
+            when(item){
+                is android.os.OperationCanceledException,is java.util.concurrent.CancellationException,is Busy->return null
+                is NexusResidentBudget.MemoryPressure->return BackgroundStop.MEMORY
+                is NexusPhoneBudget.NotReady->return when(item.reason){
+                    NexusPhoneBudget.Readiness.MEMORY->BackgroundStop.MEMORY
+                    NexusPhoneBudget.Readiness.HEAT->BackgroundStop.HEAT
+                    NexusPhoneBudget.Readiness.POWER->BackgroundStop.POWER
+                }
+                is LinkageError->return BackgroundStop.UNAVAILABLE
+            }
+            if(item is IllegalStateException&&item.message in setOf(
+                    "This intelligence is already learning",
+                    "Another learning or preparation job is using the phone. Resume when it finishes."))return null
+            cursor=item.cause
+        }
+        return BackgroundStop.REVIEW
+    }
+    /** Presentation only. Do not let a failed verifier, expired job or
+     * retired worker locator alter the frozen authority of another run. */
+    fun backgroundStatus(c:Context,profile:String,id:String,reason:BackgroundStop?):Boolean=
+        transaction(c,profile){f,row->
+            val s=current(row)?:return@transaction false
+            if(s.getString("id")!=id||!s.optBoolean("background"))return@transaction false
+            val previous=s.optString("backgroundStop")
+            val next=reason?.name.orEmpty()
+            val keep=reason?.suspendBackground!=true
+            if(previous!=next||!keep){
+                if(reason==null)s.remove("backgroundStop")else s.put("backgroundStop",next)
+                if(!keep)s.put("background",false)
+                save(f,s,s.getString("phase"),s.getString("message"))
+            }
+            keep
+        }
+
+    data class Status(val id:String,val active:Boolean,val phase:String,val message:String,val background:Boolean,val backgroundNote:String?)
+    private fun snapshot(s:JSONObject?)=s?.let{row->
+        val active=current(row)!=null
+        val reason=BackgroundStop.entries.firstOrNull{it.name==row.optString("backgroundStop")}
+        Status(row.getString("id"),active,row.getString("phase"),row.getString("message"),row.optBoolean("background"),
+            if(active)reason?.explanation else null)
     }
     fun status(c:Context,profile:String):Status?{
         val guard=guards.getValue(profile)
@@ -189,6 +237,7 @@ internal object NexusImprovementCampaign {
                 require(s.getString("id")==id)
                 if(allowed)live(s)
                 signal.throwIfCanceled()
+                s.remove("backgroundStop")
                 save(file,s.put("background",allowed),s.getString("phase"),s.getString("message"))
             }
         }
@@ -570,7 +619,10 @@ internal fun NexusImprovementCampaignUi(profile:String){
         Text("Improvement campaign"+(if(current?.active==true)" · "+current.phase else ""))
     }
     if(!expanded&&current?.active!=true)return
-    if(current!=null)Text(current.message)
+    if(current!=null){
+        Text(current.message)
+        current.backgroundNote?.let{Text(it)}
+    }
     if(operation!=null)TextButton(onClick={operation?.cancel()}){Text("Stop at boundary")}
     else if(current?.active==true){
         if(current.phase !in setOf("ready","claimed"))OutlinedButton(onClick={run{campaign.resume(c,profile,current.id,it)}}){

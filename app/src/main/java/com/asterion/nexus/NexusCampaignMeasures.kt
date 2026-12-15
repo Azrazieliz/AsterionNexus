@@ -53,7 +53,7 @@ internal class NexusCampaignMeasures(
         val certificate=verified.getString("certificateDigest")
         // Owner changes how work is scheduled, not the frozen workload or
         // measurement authority. Pausing/reenabling must not retire valid arms.
-        val immutable=p.copy(campaign).apply{remove("phase");remove("message");remove("background")}
+        val immutable=p.copy(campaign).apply{remove("phase");remove("message");remove("background");remove("backgroundStop")}
         require(profile in store.profiles&&campaign.getLong("maximumMeasureBytes")==MAX&&
             immutable.getString("trial")==candidate&&immutable.getString("certificate")==certificate&&
             verified.getString("activation")=="whole_revision"&&verified.getString("baselineSha256")==baseline&&

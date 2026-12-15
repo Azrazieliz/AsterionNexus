@@ -111,18 +111,23 @@ internal object NexusPhoneBudget {
             require(peak<=spendable(dir)){"Need up to ${peak/MIB} MiB in addition to retained editions and the recovery reserve"}
         }
     }
+    enum class Readiness(val explanation:String){
+        MEMORY("Memory pressure. Resume from the last signed checkpoint."),
+        HEAT("Phone too warm for another learning slice. Resume after it cools."),
+        POWER("Connect power to continue learning.")
+    }
+    class NotReady(val reason:Readiness):IllegalStateException(reason.explanation)
     fun ready(c:Context,signal:CancellationSignal) {
         signal.throwIfCanceled()
         val info=ActivityManager.MemoryInfo()
         requireNotNull(c.getSystemService(ActivityManager::class.java)).getMemoryInfo(info)
-        check(!info.lowMemory && info.availMem-info.threshold>=128*MIB){"Memory pressure. Resume from the last signed checkpoint."}
+        if(info.lowMemory||info.availMem-info.threshold<128*MIB)throw NotReady(Readiness.MEMORY)
         val power=requireNotNull(c.getSystemService(PowerManager::class.java))
-        if(Build.VERSION.SDK_INT>=29)check(power.currentThermalStatus<PowerManager.THERMAL_STATUS_SEVERE){
-            "Phone too warm for another learning slice. Resume after it cools."
-        }
+        if(Build.VERSION.SDK_INT>=29&&power.currentThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE)
+            throw NotReady(Readiness.HEAT)
         val battery=requireNotNull(c.getSystemService(BatteryManager::class.java))
         val level=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        check(battery.isCharging || level !in 0..10){"Connect power to continue learning."}
+        if(!battery.isCharging&&level in 0..10)throw NotReady(Readiness.POWER)
         signal.throwIfCanceled()
     }
     fun estimate(request:JSONObject):String {
