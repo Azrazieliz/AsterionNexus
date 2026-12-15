@@ -20,7 +20,8 @@ internal data class NexusFolderMetadataFilter(val name:String="",val minimum:Lon
         require(minimum==null||maximum==null||minimum<=maximum)
     }
     val active get()=name.isNotEmpty()||minimum!=null||maximum!=null
-    fun accepts(name:String,size:Long,folder:Boolean)=name.contains(this.name,ignoreCase=true)&&
+    private val foldedName=NexusDeviceSpan.fold(name)
+    fun accepts(name:String,size:Long,folder:Boolean)=(foldedName.isEmpty()||NexusDeviceSpan.fold(name).contains(foldedName))&&
         (folder||((minimum==null||size>=minimum)&&(maximum==null||size>=0&&size<=maximum)))
 }
 

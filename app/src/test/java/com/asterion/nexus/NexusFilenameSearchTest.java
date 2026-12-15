@@ -11,4 +11,11 @@ public class NexusFilenameSearchTest {
         assertEquals(0,FgFilenameSearch.rank("漫画.png","漫画.PNG"));
         assertEquals(-1,FgFilenameSearch.rank("file.png","%"));
     }
+    @Test public void unicodeLiteralAndSeparatorSemanticsAgree() {
+        assertEquals(0,FgFilenameSearch.rank("Ｅ\u0301pisode ０７","épisode 07"));
+        assertEquals(3,FgFilenameSearch.rank("ÉPISODE_０７% #1","épisode 07"));
+        assertEquals(-1,FgFilenameSearch.rank("ÉPISODE_０７% #1","07_"));
+        assertEquals(" α_σ% ",FgFilenameSearch.fold(" Α_ς% "));
+        assertEquals("σ",FgFilenameSearch.fold("Σ"));
+    }
 }

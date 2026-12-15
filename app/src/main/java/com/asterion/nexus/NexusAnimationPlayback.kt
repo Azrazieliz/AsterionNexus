@@ -31,6 +31,14 @@ import kotlinx.coroutines.*
     val signal=remember(plan,playback,enabled){CancellationSignal()}
     val liveSignal by rememberUpdatedState(signal)
     DisposableEffect(signal){onDispose{signal.cancel()}}
+    var soundRequired by remember(plan,draft,repeatCut){mutableStateOf(false)}
+    var activeMix by remember(plan,playback,enabled){mutableStateOf(false)}
+    val audio=rememberNexusPlaybackAudio{
+        if(running&&activeMix){
+            liveSignal.cancel();running=false;playback++
+            message="Sound playback stopped. Replay the take to check the timed mix."
+        }
+    }
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,plan){
         val observer=LifecycleEventObserver{_,event->
@@ -71,17 +79,22 @@ import kotlinx.coroutines.*
             val movie=if(saved==null||saved.take.cues.isEmpty())null else withContext(Dispatchers.IO){
                 NexusAnimationMovie.verified(NexusAnimationTakes.base(app,pin),saved,signal)
             }
+            soundRequired=movie!=null
+            if(movie!=null){
+                check(audio.canPlay()){"Unmute Nexus before previewing this take with sound."}
+                activeMix=true
+            }
             val rate=saved?.take?.mixRate?:48000
             val begin=if(movie==null)0L else E04Cue.tick(start,clock.fps,rate)
             val stop=if(movie==null)0L else E04Cue.tick(end,clock.fps,rate)
             var shown=0L
             withContext(Dispatchers.Default){
-                val audio=movie?.let{
+                val mixClock=movie?.let{
                     require(stop>begin){"Choose a longer section for sound playback"}
                     val offset=checkNotNull(saved).record.getJSONObject("movie").getLong("audioOffset")
                     NexusAnimationMixClock(it,offset+begin*4,rate,stop-begin)
                 }
-                audio.use{mix->
+                mixClock.use{mix->
                   coroutineScope{
                     var origin=0L
                     for(pass in 0 until passes)clock.open(file,proof).use{reader->
@@ -92,7 +105,13 @@ import kotlinx.coroutines.*
                         if(n<start||n>=end)return@repeat
                         if(n==start&&pass==0){
                             origin=SystemClock.elapsedRealtime()
-                            if(mix!=null){mix.play();launch{mix.stream()}}
+                            if(mix!=null){
+                                check(!com.openlocal.office.core.FgApplicationAudio.muted(app)){
+                                    "Unmute Nexus before previewing this take with sound."
+                                }
+                                ensureActive();signal.throwIfCanceled()
+                                mix.play();launch{mix.stream()}
+                            }
                         }
                         val due=origin+(pass.toLong()*clock.count+n-start)*1000L/clock.fps
                         val now=SystemClock.elapsedRealtime()
@@ -122,6 +141,7 @@ import kotlinx.coroutines.*
                 }
             }
             signal.throwIfCanceled()
+            if(movie!=null)check(audio.canPlay()){"Playback was interrupted. Play again to check the timed mix."}
             if(saved!=null&&target!=null&&shown>0)onVerifiedShot?.invoke(NexusAnimationEditorial.View(
                 target,end-start,Math.toIntExact(shown),saved.saved.sha,movie!=null))
             message=buildString{
@@ -182,13 +202,14 @@ import kotlinx.coroutines.*
             signal.cancel()
         }
     }
+    if(soundRequired)NexusAudioRecovery(audio)
     Row{
         if(running)TextButton(onClick={signal.cancel();running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
         else if(repeatCut!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play two loops")}
         else if(draft!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play picture draft")}
         else {
-            TextButton(enabled=enabled,onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}
-            TextButton(enabled=enabled,onClick={onlyShot=shot;running=true;playback++}){Text("Play saved shot")}
+            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={onlyShot=null;running=true;playback++}){Text("Play saved take")}
+            TextButton(enabled=enabled&&(!soundRequired||audio.audible),onClick={onlyShot=shot;running=true;playback++}){Text("Play saved shot")}
         }
     }
     picture?.let{Image(it.asImageBitmap(),"Saved Animation frame",Modifier.fillMaxWidth().aspectRatio(it.width.toFloat()/it.height))}

@@ -54,6 +54,10 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         this.listener=listener;
         setWriteAheadLoggingEnabled(true);
     }
+    @Override public void onConfigure(SQLiteDatabase db){
+        super.onConfigure(db);
+        if(android.os.Build.VERSION.SDK_INT>=30)db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
+    }
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE roots (root TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, error TEXT)");
         db.execSQL("CREATE TABLE files (root TEXT NOT NULL, generation INTEGER NOT NULL, doc TEXT NOT NULL, name TEXT NOT NULL, lookup TEXT NOT NULL, mime TEXT, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent_path TEXT NOT NULL, PRIMARY KEY(root,generation,doc))");
@@ -263,9 +267,6 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         if(n.matches(".*\\.(docx?|xlsx?|csv|txt|md|rtf|odt|ods|sdocx|pptx?)$"))return "document";
         return "file";
     }
-    private static String escapeLike(String s){
-        return s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
-    }
     public void search(Uri tree,String phrase,String filter,int offset,int request){
         search(tree,phrase,filter,offset,request,"Relevance","",null,null);
     }
@@ -291,17 +292,19 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                 JSONArray rows=new JSONArray();
                 boolean more=false;
                 if(gen!=0 && phrase!=null && !phrase.trim().isEmpty()){
-                    String sql="SELECT doc,name,mime,kind,folder,size,modified,parent_path FROM files WHERE root=? AND generation=? AND lookup LIKE ? ESCAPE '\\'";
+                    FgFilenameSearch.Field column=android.os.Build.VERSION.SDK_INT>=30?
+                        FgFilenameSearch.Field.DOCUMENT:FgFilenameSearch.Field.LEGACY_DOCUMENT;
+                    String sql="SELECT doc,name,mime,kind,folder,size,modified,parent_path FROM files WHERE root=? AND generation=?";
                     ArrayList<String> args=new ArrayList<>();
                     args.add(root);args.add(Integer.toString(gen));
-                    args.add("%"+escapeLike(phrase.trim().toLowerCase(Locale.ROOT))+"%");
+                    sql+=" AND "+column.match(phrase,args);
                     if(filter!=null&&!filter.equals("all")&&!filter.isEmpty()){
                         sql+=" AND kind=?";args.add(filter);
                     }
-                    if(!literalName.isEmpty()){sql+=" AND instr(lower(name),lower(?))>0";args.add(literalName);}
+                    if(!literalName.isEmpty())sql+=" AND "+column.literal(literalName,args);
                     if(minimum!=null){sql+=" AND (folder=1 OR size>=CAST(? AS INTEGER))";args.add(minimum.toString());}
                     if(maximum!=null){sql+=" AND (folder=1 OR (size>=0 AND size<=CAST(? AS INTEGER)))";args.add(maximum.toString());}
-                    sql+=" ORDER BY "+(order.equals("Relevance")?"lookup,doc":FgDirectoryOrder.orderBy(order).replace("path","doc"))+" LIMIT ? OFFSET ?";
+                    sql+=" ORDER BY "+(order.equals("Relevance")?column.relevance(phrase,args)+"lookup,doc":FgDirectoryOrder.orderBy(order).replace("path","doc"))+" LIMIT ? OFFSET ?";
                     args.add(Integer.toString(PAGE+1));
                     args.add(Integer.toString(Math.max(0,offset)));
                     try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){

@@ -53,6 +53,28 @@ object NduCloudScheduler {
     private val wakes=SavingWakeOrder()
     internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&AppPower.enabled(ctx)&&
         (NduSettings.enabled(ctx)||NduSettings.oneOffEpoch(ctx)>0L)
+    /** Android may discard even a persisted job after a force stop. This
+     * does not enable automation, enqueue, retry or change row state. The
+     * regular worker rechecks authority and all evidence after the wake. */
+    internal fun restorePhoneWake(ctx:Context){
+        if(!allowed(ctx))return
+        val policy=NduSettings.policyEpoch(ctx)
+        val mode=NduSettings.oneOffEpoch(ctx)
+        val scopes=NduSettings.phoneWakeScopes(ctx)
+        if(scopes.isEmpty())return
+        val due=NduCloudQueue(ctx).use{queue->
+            // Positive epoch restricts this projection to approved direct
+            // uploads even when ordinary automatic saving is also enabled.
+            val at=scopes.keys.mapNotNull{queue.waitingScoped(it,true,policy).dueAt}.minOrNull()
+            if(at!=null&&at<=System.currentTimeMillis())at
+            else if(com.asterion.nexus.NexusPhoneUpload.interruptedIntake(ctx,queue,scopes,policy))0L
+            else at
+        }?:return
+        if(NduSettings.policyEpoch(ctx)!=policy||!NduSettings.allowsPass(ctx,mode)||
+            NduSettings.phoneWakeScopes(ctx)!=scopes)return
+        val now=System.currentTimeMillis()
+        requestAfter(ctx,due.coerceAtLeast(now)-now)
+    }
     fun requestImmediate(ctx:Context):Boolean=requestAfter(ctx,1_000L)
     @Synchronized fun requestAfter(ctx:Context,delayMs:Long):Boolean{
         if(!allowed(ctx))return false

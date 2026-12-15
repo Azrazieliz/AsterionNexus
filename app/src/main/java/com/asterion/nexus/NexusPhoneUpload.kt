@@ -181,6 +181,30 @@ internal object NexusPhoneUpload {
         return Request(folder,originals.toList())
     }
 
+    /** Detect a crash between verified private admission and the outbox
+     * commit. Inspect one bounded page only; the worker, not app launch,
+     * owns the persistent cursor and full source/receipt verification. */
+    internal fun interruptedIntake(c:Context,queue:NduCloudQueue,scopes:Map<String,String>,epoch:Long):Boolean{
+        if(!AppPower.enabled(c)||NduSettings.policyEpoch(c)!=epoch)return false
+        val registry=NexusRegistry(c)
+        for(item in registry.pendingGalleryPublications(0L,Long.MAX_VALUE,32,true)){
+            val browser=scopes[item.accountKey]?:continue
+            if(item.sourceKind!=KIND||!registry.localPresent(item))continue
+            val valid=runCatching{
+                val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
+                val folder=registry.phoneUploadFolder(route,browser)
+                val uri=NexusLibraryProvider.uriFor(c,item.sha256)
+                route.category==CATEGORY&&route.accountScope==item.accountKey&&
+                    route.originKey==NexusOriginalStore.sourceKey(source(browser,item.accountKey,route.destination,
+                        folder,item.displayName,item.length,item.sha256))&&
+                    queue.approvedIntake(item.accountKey,uri,item.displayName,route.destination,folder,epoch)&&
+                    queue.phonePublication(uri.toString(),item.accountKey,item.displayName,folder)==null
+            }.getOrDefault(false)
+            if(valid)return true
+        }
+        return false
+    }
+
     /** Reused by process-death recovery. Do not rely on the current default
      * account, a folder name or another upload sharing the same SHA. */
     fun handoff(c:Context,registry:NexusRegistry,queue:NduCloudQueue,account:NduSettings.UploadAccount,

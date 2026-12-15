@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -17,6 +18,7 @@ import java.io.*;
 import java.util.*;
 import com.openlocal.office.core.*;
 public class FederatedSqlHarness {
+  static class android {static class os {static class Build {static class VERSION {static final int SDK_INT=30;}}}}
   static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String sql){statements.add(sql);}}
   /* MIGRATION */
   /* BOOK_QUERY_HELPERS */
@@ -35,6 +37,11 @@ public class FederatedSqlHarness {
     /* DEVICE */
     return new Query(sql,args);
   }
+  static Query cloud(String text,int offset,String order,String filename,Long minimum,Long maximum){
+    String scope="fixture",category="all";int gen=1,LIMIT=96;boolean affected=false;
+    /* CLOUD */
+    return new Query(sql,params);
+  }
   static Query book(String query,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
     String sanitized=query.trim(),escaped="\""+sanitized.replace("\"","\"\"")+"\"";
     boolean cjk=NexusCjkTerms.contains(sanitized);
@@ -52,6 +59,7 @@ public class FederatedSqlHarness {
       Long minimum=p[4].isEmpty()?null:Long.valueOf(p[4]),maximum=p[5].isEmpty()?null:Long.valueOf(p[5]);
       Query q=p[0].equals("registry")?registry(p[2],Integer.parseInt(p[6]),Integer.parseInt(p[7]),p[1],p[3],minimum,maximum):
         p[0].equals("device")?device(p[2],Integer.parseInt(p[6]),p[1],p[3],minimum,maximum):
+        p[0].equals("cloud")?cloud(p[2],Integer.parseInt(p[6]),p[1],p[3],minimum,maximum):
         book(p[2],Integer.parseInt(p[6]),Integer.parseInt(p[7]),p[1],p[3],minimum,maximum);
       System.out.print(encode(q.sql));for(String arg:q.args)System.out.print("\t"+encode(arg));System.out.println();
     }
@@ -69,9 +77,13 @@ class FederatedSqlTest(unittest.TestCase):
         sqlstart=registry.index('"SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "',end)
         sqlend=registry.index(",\n            arguments.toArray",sqlstart)
         device=(CORE / "FgSearchIndex.java").read_text()
-        devstart=device.index('                    String sql="SELECT doc,name,mime,kind,folder,size,modified,parent_path')
+        devstart=device.index('                    FgFilenameSearch.Field column=')
         endtoken='                    args.add(Integer.toString(Math.max(0,offset)));'
         devend=device.index(endtoken,devstart)+len(endtoken)
+        cloud=(CORE / "FgTeraboxSearchIndex.java").read_text()
+        cloudstart=cloud.index('                    ArrayList<String> params=new ArrayList<>();',cloud.index('boolean affected="affected".equals(category)'))
+        cloudendtoken='                    params.add(Integer.toString(Math.max(0,offset)));'
+        cloudend=cloud.index(cloudendtoken,cloudstart)+len(cloudendtoken)
         book=(APP / "NexusBookIndex.java").read_text()
         bookstart=book.index('        boolean metadata=!order.equals("Relevance")')
         token='        args.add(Integer.toString(limit));args.add(Integer.toString(offset));'
@@ -80,6 +92,7 @@ class FederatedSqlTest(unittest.TestCase):
         migrationend=book.index('        private void addV4(',migrationstart)
         code=HARNESS.replace("/* REGISTRY */",registry[start:end]).replace("/* REGISTRY_SQL */",registry[sqlstart:sqlend])
         code=code.replace("/* DEVICE */",device[devstart:devend]).replace("/* BOOK */",book[bookstart:bookend])
+        code=code.replace("/* CLOUD */",cloud[cloudstart:cloudend])
         code=code.replace("/* MIGRATION */",book[migrationstart:migrationend])
         # Include the exact current reader SQL helpers and boundary schema;
         # do not reimplement or stub the production predicates.
@@ -109,13 +122,20 @@ class FederatedSqlTest(unittest.TestCase):
         self.java.stdin.write("\t".join([kind]+[base64.b64encode(str(x).encode()).decode() for x in values])+"\n");self.java.stdin.flush()
         return [base64.b64decode(v).decode() for v in self.java.stdout.readline().strip().split("\t")]
 
+    @staticmethod
+    def install_fold(db):
+        db.create_function("nexus_fold_name",1,lambda text: unicodedata.normalize("NFKC",text or "").lower().replace("ς","σ"))
+
     def population(self):
         db=sqlite3.connect(":memory:")
+        self.install_fold(db)
         db.executescript("""
           CREATE TABLE originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT);
           CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,created_at INTEGER);
           CREATE TABLE publication_staging(sha256 TEXT);CREATE TABLE local_evictions(sha256 TEXT);
           CREATE TABLE files(root TEXT,generation INTEGER,doc TEXT,name TEXT,lookup TEXT,mime TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent_path TEXT);
+          CREATE TABLE objects(scope TEXT,generation INTEGER,path TEXT,name TEXT,needle TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent TEXT,listing_page INTEGER,preview_missing INTEGER,fs_id INTEGER);
+          CREATE TABLE preview_marks(scope TEXT,path TEXT,marked INTEGER);
           CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER);
           CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER);
           CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61);
@@ -138,7 +158,29 @@ class FederatedSqlTest(unittest.TestCase):
             db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
             db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
             db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
+            db.execute("INSERT INTO objects VALUES('fixture',1,?,?,?,'document',0,?,?,'/',1,0,?)",(f"/{i}",name,name.lower(),size,modified,i+1))
         db.commit();return db
+
+    def test_unicode_literal_and_partitioned_words_match_old_indexes_without_reindex(self):
+        # lookup / needle columns deliberately retain their old values.
+        with self.population() as db:
+            target="Ｅ́pisode_07% #１"
+            db.execute("UPDATE files SET name=? WHERE doc=?",(target,f"{1:019}"))
+            db.execute("UPDATE objects SET name=? WHERE path='/1'",(target,))
+            db.execute("UPDATE locations SET display_name=? WHERE id=2",(target,))
+            db.execute("UPDATE registry.locations SET display_name=? WHERE id=2",(target,))
+            for kind in ("device","registry","cloud","book"):
+                phrase="needle" if kind=="book" else "épisode 07"
+                for order in ("Relevance","Name A–Z","Largest first"):
+                    sql,*args=self.query(kind,order,phrase,"e\u0301pisode_07% #1")
+                    rows=db.execute(sql,args).fetchall()
+                    self.assertEqual(1,len(rows),(kind,order))
+                    self.assertEqual(target,rows[0][2 if kind=="registry" else 1])
+                    sql,*args=self.query(kind,order,phrase,"épisode%07_")
+                    self.assertEqual([],db.execute(sql,args).fetchall())
+                if kind!="book":
+                    sql,*args=self.query(kind,phrase="07_")
+                    self.assertEqual([],db.execute(sql,args).fetchall())
 
     def test_device_and_registered_filters_apply_before_offset_and_limit(self):
         for kind in ["device","registry"]:
@@ -187,6 +229,7 @@ class FederatedSqlTest(unittest.TestCase):
                 self.assertEqual("wal",registry.execute("PRAGMA journal_mode=WAL").fetchone()[0])
                 reader=sqlite3.connect(bookpath.as_uri()+"?mode=ro",uri=True)
                 try:
+                    self.install_fold(reader)
                     reader.execute("ATTACH DATABASE ? AS registry",(registrypath.as_uri()+"?mode=ro",))
                     sql,*args=self.query("book","Largest first","needle","100%_",7,10000000000)
                     rows=reader.execute(sql,args).fetchall();self.assertGreater(len(rows),0)

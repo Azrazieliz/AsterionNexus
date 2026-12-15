@@ -136,7 +136,10 @@ internal fun NexusSoundResultReview(first:NexusIntegratedResults.Saved,second:Ne
         val old=player;player=null;ready=false
         if(old!=null)runCatching{old.release()}
         val focus=audioFocus;audioFocus=null
-        if(focus!=null)manager?.abandonAudioFocusRequest(focus)
+        if(focus!=null)runCatching{manager?.abandonAudioFocusRequest(focus)}
+    }
+    val playbackAudio=rememberNexusPlaybackAudio{
+        if(player!=null||opening!=null){stop();message="Audio playback stopped."}
     }
     DisposableEffect(signal,lifecycle){
         val observer=LifecycleEventObserver{_,event->
@@ -182,6 +185,7 @@ internal fun NexusSoundResultReview(first:NexusIntegratedResults.Saved,second:Ne
          else "Both graphs share an elapsed-time axis. A/B starts at the same position in the shared duration, not at aligned musical beats.",
         style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
     fun play(i:Int){
+        if(!playbackAudio.canPlay())return
         val start=position.takeUnless{it>=common}?:0L
         stop();at=start;message="";half=if(i==0)"A" else "B"
         val ticket=playbackEpoch
@@ -208,7 +212,7 @@ internal fun NexusSoundResultReview(first:NexusIntegratedResults.Saved,second:Ne
                 }
                 fun begin(mp:MediaPlayer){
                     if(player!==mp)return
-                    try{mp.start();ready=true}
+                    try{check(playbackAudio.canPlay());mp.start();ready=true}
                     catch(_:Exception){stop();message="The exact recording could not start."}
                 }
                 created.setOnPreparedListener{mp->
@@ -246,9 +250,10 @@ internal fun NexusSoundResultReview(first:NexusIntegratedResults.Saved,second:Ne
         if(opening!=null||player!=null)stop()
         at=(it*common).roundToLong().coerceIn(0L,common)
     },modifier=Modifier.semantics{contentDescription="Shared playback position"})
+    NexusAudioRecovery(playbackAudio)
     Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        OutlinedButton(onClick={play(0)}){Text(if(second==null)"Play from here" else "Play A")}
-        if(second!=null)OutlinedButton(onClick={play(1)}){Text("Play B")}
+        OutlinedButton(enabled=playbackAudio.audible,onClick={play(0)}){Text(if(second==null)"Play from here" else "Play A")}
+        if(second!=null)OutlinedButton(enabled=playbackAudio.audible,onClick={play(1)}){Text("Play B")}
         if(player!=null||opening!=null)TextButton(onClick={stop()}){Text("Stop "+half)}
     }
     TextButton(enabled=spectrumJob==null&&player==null&&opening==null,onClick={

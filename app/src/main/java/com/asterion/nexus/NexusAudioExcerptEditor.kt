@@ -66,7 +66,7 @@ private fun localLabel(uri:Uri)=uri.lastPathSegment.orEmpty().substringAfterLast
     it.isISOControl()||it in '\u202a'..'\u202e'||it in '\u2066'..'\u2069'
 }.take(120).ifBlank{"Selected document"}
 
-private suspend fun listen(clip:NexusAudioExcerpt.Clip){
+private suspend fun listen(app:android.content.Context,clip:NexusAudioExcerpt.Clip){
     val bytes=clip.wave()
     val rate=clip.range.kind.rate
     val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
@@ -76,6 +76,7 @@ private suspend fun listen(clip:NexusAudioExcerpt.Clip){
         .setBufferSizeInBytes(bytes.size-44).setTransferMode(AudioTrack.MODE_STATIC).build()
     try{
         check(track.write(bytes,44,bytes.size-44)==bytes.size-44)
+        check(!com.openlocal.office.core.FgApplicationAudio.muted(app))
         currentCoroutineContext().ensureActive()
         track.play()
         delay(clip.range.count*1000L/rate+100L)
@@ -194,9 +195,11 @@ private suspend fun listen(clip:NexusAudioExcerpt.Clip){
             draft.clip?.let{clip->
                 Text("Frames ${clip.range.first} to ${clip.range.end-1} inclusive, out of ${clip.originalFrames}.")
                 if(clip.pcmPeak==0)Text("This selection is silent.",color=MaterialTheme.colorScheme.error)
-                TextButton(enabled=idle,onClick={
+                val playbackAudio=rememberNexusPlaybackAudio{listening?.cancel()}
+                NexusAudioRecovery(playbackAudio)
+                TextButton(enabled=idle&&playbackAudio.audible,onClick={
                     listening=scope.launch{
-                        try{withContext(Dispatchers.IO){listen(clip)}}
+                        try{withContext(Dispatchers.IO){listen(app,clip)}}
                         catch(e:CancellationException){throw e}
                         catch(_:Exception){draft.message="This device could not play the excerpt."}
                         finally{listening=null}

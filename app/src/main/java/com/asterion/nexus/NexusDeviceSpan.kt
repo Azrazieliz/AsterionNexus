@@ -19,10 +19,7 @@ internal data class NexusDeviceSpan private constructor(
             val before=(edge-RESIDENT).coerceAtLeast(0L).toInt()
             return NexusDeviceSpan(requested,before,through,matching,complete)
         }
-        // Same case equivalence as Kotlin's Char.equals(ignoreCase=true).
-        // No SQL LIKE metacharacters, locale-dependent expansion or trimming.
-        fun fold(value:String)=buildString(value.length){
-            value.forEach{append(it.uppercaseChar().lowercaseChar())}
-        }
+        // Same literal matching as the indexed device, cloud and Library pages.
+        fun fold(value:String)=com.openlocal.office.core.FgFilenameSearch.fold(value)
     }
 }

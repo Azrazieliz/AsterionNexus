@@ -22,6 +22,7 @@ public final class NexusRegistry {
         Database(Context app){super(app,DB_NAME,null,24);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
+            db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
         }
         @Override public void onOpen(SQLiteDatabase db){
             super.onOpen(db);
@@ -705,31 +706,13 @@ public final class NexusRegistry {
         if(limit<1||limit>200||offset<0||offset>1000000)
             throw new IllegalArgumentException("Invalid library page");
         String needle=FgFilenameSearch.needle(query);
-        String escaped=FgFilenameSearch.escapeLike(needle);
-        String name="LOWER(l.display_name)";
-        String match=name+" LIKE ? ESCAPE '\\'";
+        FgFilenameSearch.Field name=FgFilenameSearch.Field.REGISTERED;
         ArrayList<String> arguments=new ArrayList<>();
-        String search="";
-        String ranking="";
-        ArrayList<String> rankingArguments=new ArrayList<>();
-        if(!needle.isEmpty()){
-            search=" AND ("+match;
-            arguments.add("%"+escaped+"%");
-            List<String> tokens=FgFilenameSearch.tokens(needle);
-            if(tokens.size()>1){
-                search+=" OR ("+String.join(" AND ",Collections.nCopies(tokens.size(),match))+")";
-                for(String token:tokens)arguments.add("%"+FgFilenameSearch.escapeLike(token)+"%");
-            }
-            search+=")";
-            ranking="CASE WHEN "+name+"=? THEN 0 WHEN "+match+" THEN 1 WHEN "+match+" THEN 2 ELSE 3 END,";
-            rankingArguments.add(needle);
-            rankingArguments.add(escaped+"%");
-            rankingArguments.add("%"+escaped+"%");
-        }
-        if(!literalName.isEmpty()){search+=" AND instr(lower(l.display_name),lower(?))>0";arguments.add(literalName);}
+        String search=needle.isEmpty()?"":" AND "+name.match(needle,arguments);
+        if(!literalName.isEmpty())search+=" AND "+name.literal(literalName,arguments);
         if(minimum!=null){search+=" AND o.byte_length>=CAST(? AS INTEGER)";arguments.add(minimum.toString());}
         if(maximum!=null){search+=" AND o.byte_length<=CAST(? AS INTEGER)";arguments.add(maximum.toString());}
-        if(order.equals("Relevance"))arguments.addAll(rankingArguments);
+        String ranking=order.equals("Relevance")?name.relevance(needle,arguments):"";
         arguments.add(Integer.toString(limit));
         arguments.add(Integer.toString(offset));
         String book="(o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR "+
@@ -829,10 +812,9 @@ public final class NexusRegistry {
             throw new IllegalArgumentException("Invalid book selection");
         String kinds="EPUB".equals(format)?"o.mime='application/epub+zip'":
             "o.mime IN ('application/vnd.comicbook+zip','application/x-cbz','application/zip')";
-        String match=" AND instr(lower(l.display_name),lower(?))>0";
         ArrayList<String> args=new ArrayList<>();
         String filter="";
-        if(!query.isBlank()){filter+=match;args.add(query.trim());}
+        if(!query.isBlank())filter+=" AND "+FgFilenameSearch.Field.REGISTERED.literal(query.trim(),args);
         if(requiredSha!=null){requireRatingIdentity(requiredSha);filter+=" AND l.sha256=?";args.add(requiredSha);}
         if(boundary!=0){filter+=newer?" AND l.id>?":" AND l.id<?";args.add(Long.toString(boundary));}
         args.add(cloudAccount);args.add(Integer.toString(limit));

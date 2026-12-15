@@ -28,6 +28,24 @@ object NexusArtworkStorageSimulation {
         check(!registry.phoneOwnedStage(sha,browser,upload))
         val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
         check(registry.phoneUploadFolder(route,browser)==19L)
+        val epoch=com.azrael.pixivdumpsync.NduSettings.policyEpoch(context)
+        val scopes=mapOf(upload to browser)
+        val uri=NexusLibraryProvider.uriFor(context,sha)
+        com.azrael.pixivdumpsync.NduCloudQueue(context).use{queue->
+            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            queue.approvePhoneUpload(upload,uri,"Note.txt","/Drafts",19L,epoch)
+        }
+        com.azrael.pixivdumpsync.NduCloudQueue(context).use{queue->
+            check(NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch+1))
+            check(!NexusPhoneUpload.interruptedIntake(context,queue,mapOf(upload to upload),epoch))
+            queue.enqueueScoped(NexusPhoneUpload.CATEGORY,"Note.txt",uri,upload,"/Drafts",19L)
+            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            val row=checkNotNull(queue.phonePublication(uri.toString(),upload,"Note.txt",19L))
+            check(queue.command(row,com.azrael.pixivdumpsync.NduCloudQueue.PublicationAction.CANCEL))
+            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            check(queue.waitingScoped(upload,true,epoch).count==0)
+        }
         registry.markGalleryRouteQueued(route,item.locationId)
         check(registry.phoneOwnedStage(sha,browser,upload))
         check(!registry.phoneOwnedStage(sha,upload,browser))

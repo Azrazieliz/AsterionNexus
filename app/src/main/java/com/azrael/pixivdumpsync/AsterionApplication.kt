@@ -26,6 +26,24 @@ class AsterionApplication:Application() {
         super.onCreate()
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
+            // A service/provider process start is not a foreground reopen.
+            // Restore a lost Android wake once, only after an Activity resumes.
+            registerActivityLifecycleCallbacks(object:Application.ActivityLifecycleCallbacks{
+                override fun onActivityResumed(activity:android.app.Activity){
+                    if(activity.isFinishing||activity.isDestroyed)return
+                    unregisterActivityLifecycleCallbacks(this)
+                    kotlin.concurrent.thread(name="nexus-upload-wake-recovery",isDaemon=true){
+                        runCatching{NduCloudScheduler.restorePhoneWake(applicationContext)}
+                            .onFailure{Log.w("NduUpload","Foreground upload wake recovery deferred")}
+                    }
+                }
+                override fun onActivityCreated(activity:android.app.Activity,state:android.os.Bundle?)=Unit
+                override fun onActivityStarted(activity:android.app.Activity)=Unit
+                override fun onActivityPaused(activity:android.app.Activity)=Unit
+                override fun onActivityStopped(activity:android.app.Activity)=Unit
+                override fun onActivitySaveInstanceState(activity:android.app.Activity,state:android.os.Bundle)=Unit
+                override fun onActivityDestroyed(activity:android.app.Activity)=Unit
+            })
             val handler=android.os.Handler(android.os.Looper.getMainLooper())
             val wake=Runnable{
                 runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(applicationContext)}

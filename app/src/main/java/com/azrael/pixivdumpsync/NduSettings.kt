@@ -266,6 +266,21 @@ object NduSettings {
     }
     internal fun hasAccount(ctx:Context,browserScope:String):Boolean=
         ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains(browserScope+":cipher")
+    /** Foreground recovery checks saved opaque pairings only. Do not select
+     * an account, access its token or finish a renewal while opening Home. */
+    internal fun phoneWakeScopes(ctx:Context):Map<String,String>{
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        val accounts=com.openlocal.office.core.FgTeraboxClient.accounts(ctx)
+        return accounts.mapNotNull{account->
+            val browser=account.scope
+            val upload=vault.getString(browser+":scope",null)?.takeIf{it.isNotBlank()}?:return@mapNotNull null
+            upload to browser
+        }.groupBy{it.first}.mapNotNull{(scope,bindings)->
+            val browser=bindings.singleOrNull()?.second?:return@mapNotNull null
+            if(!hasAccount(ctx,browser)||!com.openlocal.office.core.FgTeraboxClient.scopeActive(ctx,browser))return@mapNotNull null
+            scope to browser
+        }.toMap()
+    }
     @Synchronized internal fun activateAccount(ctx:Context,browserScope:String):String{
         val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
         resolveRenewal(ctx,browserScope)

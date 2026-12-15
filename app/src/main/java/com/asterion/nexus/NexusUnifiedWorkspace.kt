@@ -1618,6 +1618,27 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         })
                     }
                     val nativeCosplay=provider.area=="COSPLAY"&&!AdaptiveProviderActions.isRegistration(provider.adapter)
+                    if(!pending){
+                        var request by remember(provider.url,refresh){mutableStateOf<Long?>(null)}
+                        LaunchedEffect(provider.url,refresh){
+                            request=withContext(Dispatchers.IO){
+                                runCatching{SourceIndex.catalogueRequest(ctx,provider.url)}.getOrNull()
+                            }
+                        }
+                        request?.let{stamp->
+                            DropdownMenuItem(text={Text("Stop this catalogue refresh")},onClick={
+                                providerOptions=false
+                                scope.launch{
+                                    val stopped=withContext(Dispatchers.IO){
+                                        runCatching{SourceIndex.stopCatalogue(ctx,provider.url,stamp)}.getOrDefault(false)
+                                    }
+                                    refresh++
+                                    message=if(stopped)"Refresh stopped. Saved pages and sync settings are unchanged."
+                                        else "Request changed or ended. Reopen this registration to check."
+                                }
+                            })
+                        }
+                    }
                     DropdownMenuItem(text={Text(if(nativeCosplay)"Backfill" else "Refresh catalogue")},enabled=!pending,onClick={
                         providerOptions=false
                         scope.launch{
@@ -1625,7 +1646,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                                 if(nativeCosplay)ApprovedCosplayActions.backfill(ctx,provider.url)
                                 else if(SourceIndex.scanSourceNow(ctx,provider.url,true))"Catalogue refresh requested"
                                 else "Refresh not queued · check the registration and download status"
-                            }}.onSuccess{message=it}.onFailure{message="Source request failed"}
+                            }}.onSuccess{refresh++;message=it}.onFailure{message="Source request failed"}
                         }
                     })
                     val summary=if(pending)AdaptiveProviderActions.pendingLabel(provider,com.azrael.pixivdumpsync.AppPower.enabled(ctx))

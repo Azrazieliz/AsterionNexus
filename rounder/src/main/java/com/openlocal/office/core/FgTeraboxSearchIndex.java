@@ -62,6 +62,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this.listener=listener;
         setWriteAheadLoggingEnabled(true);
     }
+    @Override public void onConfigure(SQLiteDatabase db){
+        super.onConfigure(db);
+        if(android.os.Build.VERSION.SDK_INT>=30)db.setCustomScalarFunction("nexus_fold_name",FgFilenameSearch::fold);
+    }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, scan_retry_at INTEGER NOT NULL DEFAULT 0, next_probe_at INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
@@ -1026,20 +1030,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     ArrayList<String> params=new ArrayList<>();
                     String sql="SELECT o.path,o.name,o.kind,o.folder,o.size,o.modified,o.parent,o.listing_page,o.preview_missing,COALESCE(mark.marked,0),o.fs_id FROM objects o LEFT JOIN preview_marks mark ON mark.scope=o.scope AND mark.path=o.path WHERE o.scope=? AND o.generation=?";
                     params.add(scope);params.add(Integer.toString(gen));
-                    String needle=FgFilenameSearch.needle(text);
-                    java.util.List<String> tokens=FgFilenameSearch.tokens(text);
-                    sql+=" AND (o.needle LIKE ? ESCAPE '\\'";
-                    params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
-                    if(!tokens.isEmpty()){
-                        sql+=" OR (";
-                        for(int i=0;i<tokens.size();i++){
-                            if(i>0)sql+=" AND ";
-                            sql+="o.needle LIKE ? ESCAPE '\\'";
-                            params.add("%"+FgFilenameSearch.escapeLike(tokens.get(i))+"%");
-                        }
-                        sql+=")";
-                    }
-                    sql+=")";
+                    FgFilenameSearch.Field column=android.os.Build.VERSION.SDK_INT>=30?
+                        FgFilenameSearch.Field.CLOUD:FgFilenameSearch.Field.LEGACY_CLOUD;
+                    sql+=" AND "+column.match(text,params);
                     if(affected){
                         sql+=" AND o.kind='image' AND (o.preview_missing=1 OR COALESCE(mark.marked,0)=1)";
                     }else if("books".equals(category)){
@@ -1055,14 +1048,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }else if(category!=null&&!category.isEmpty()&&!category.equals("all")){
                         sql+=" AND o.kind=?";params.add(category);
                     }
-                    if(!filename.isEmpty()){sql+=" AND instr(lower(o.name),lower(?))>0";params.add(filename);}
+                    if(!filename.isEmpty())sql+=" AND "+column.literal(filename,params);
                     if(minimum!=null){sql+=" AND (o.folder=1 OR o.size>=?)";params.add(Long.toString(minimum));}
                     if(maximum!=null){sql+=" AND (o.folder=1 OR o.size>=0 AND o.size<=?)";params.add(Long.toString(maximum));}
                     if("Relevance".equals(order)){
-                        sql+=" ORDER BY CASE WHEN o.needle=? THEN 0 WHEN o.needle LIKE ? ESCAPE '\\' THEN 1 WHEN o.needle LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,o.needle,o.path";
-                        params.add(needle);
-                        params.add(FgFilenameSearch.escapeLike(needle)+"%");
-                        params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
+                        sql+=" ORDER BY "+column.relevance(text,params)+"o.needle,o.path";
                     }else sql+=" ORDER BY "+FgDirectoryOrder.orderBy(order).replaceAll("\\b(folder|name|path|size|modified)\\b","o.$1");
                     sql+=" LIMIT ? OFFSET ?";
                     params.add(Integer.toString(LIMIT+1));
@@ -1584,7 +1574,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }
             ArrayList<String> args=new ArrayList<>(java.util.Arrays.asList(scope,Integer.toString(baseline.generation),directory));
             String where="scope=? AND generation=? AND parent=?";
-            if(!name.isEmpty()){where+=" AND instr(lower(name),lower(?))>0";args.add(name);}
+            if(!name.isEmpty()){
+                FgFilenameSearch.Field column=android.os.Build.VERSION.SDK_INT>=30?
+                    FgFilenameSearch.Field.DOCUMENT:FgFilenameSearch.Field.LEGACY_DIRECTORY;
+                where+=" AND "+column.literal(name,args);
+            }
             if(minimum!=null){where+=" AND (folder=1 OR size>=?)";args.add(Long.toString(minimum));}
             if(maximum!=null){where+=" AND (folder=1 OR size>=0 AND size<=?)";args.add(Long.toString(maximum));}
             if(after!=null&&!after.isEmpty()){

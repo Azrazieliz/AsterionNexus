@@ -437,6 +437,18 @@ internal object AcquisitionRecoverySimulation {
             for(source in listOf(paused,active))db.add(source,"Neutral","ARTWORK")
             SiteControls.recurring(context,active,true,false)
             SiteControls.recurring(context,paused,false,false)
+            val requests=context.getSharedPreferences("nexus_pending_source_checks_v1",Context.MODE_PRIVATE)
+            check(requests.edit().putLong(active,21L).putLong("stamp:"+active,21L)
+                .putLong("due:"+active,3000L).putLong(paused,20L).commit())
+            check(!SourceIndex.stopCatalogue(context,active,20L))
+            check(SourceIndex.catalogueRequest(context,active)==21L)
+            check(SourceIndex.stopCatalogue(context,active,21L))
+            check(!requests.contains("due:"+active)&&SourceIndex.catalogueRequest(context,active)==null)
+            check(SourceIndex.catalogueRequest(context,paused)==20L&&SiteControls.sync(context,active))
+            check(SourceIndex.stopCatalogue(context,paused,20L))
+            val selected=checkNotNull(db.exactSource(active))
+            db.failure(active,"old worker",selected.copy(historyEpoch=selected.historyEpoch+1))
+            check(db.exactSource(active)?.error==null)
             val sql=db.writableDatabase
             sql.beginTransaction()
             try{

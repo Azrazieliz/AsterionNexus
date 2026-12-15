@@ -925,12 +925,16 @@ class SourceIndexDb(context:Context):
                  AND error LIKE 'No supported public media%'""",
             arrayOf(url))
     }
-    fun failure(url:String,reason:String){
+    fun failure(url:String,reason:String,expected:IndexedSource?=null){
+        if(expected!=null&&expected.url!=url)return
         val v=ContentValues().apply{
-            put("error",reason.take(280))
+            put("error",reason.replace(Regex("""(?i)https?://\S+"""),"[address]").take(280))
             put("last_check",System.currentTimeMillis())
         }
-        writableDatabase.update("sources",v,"url=? AND adapter<>'adaptive_pending'",arrayOf(url))
+        val scope=if(expected==null)"" else " AND adapter=? AND area=? AND history_epoch=? AND enabled=?"
+        val args=if(expected==null)arrayOf(url)else arrayOf(url,expected.adapter,expected.area,
+            expected.historyEpoch.toString(),if(expected.enabled)"1" else "0")
+        if(writableDatabase.update("sources",v,"url=? AND adapter<>'adaptive_pending'"+scope,args)!=1)return
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
     }
@@ -1871,6 +1875,28 @@ object SourceIndex {
     // These are catalogue requests, not grants to acquire additional media.
     private const val REQUESTS="nexus_pending_source_checks_v1"
     private fun requests(context:Context)=context.getSharedPreferences(REQUESTS,Context.MODE_PRIVATE)
+    internal fun catalogueRequest(context:Context,address:String):Long?=
+        requests(context).getLong(address,-1L).takeIf{it>0L}
+    internal fun stopCatalogue(context:Context,address:String,stamp:Long):Boolean{
+        if(stamp<=0L)return false
+        val prefs=requests(context)
+        // Serialize the stop with the last page commit. A completed page
+        // remains, while a later transaction sees a revoked request.
+        return SourceIndexDb(context).use{index->
+            val db=index.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                val site=index.exactSource(address)?:return@use false
+                if(site.adapter==AdaptiveProviderActions.PENDING)return@use false
+                synchronized(prefs){
+                    if(prefs.getLong(address,-1L)!=stamp)return@synchronized false
+                    finishCheck(context,address,stamp)
+                    db.setTransactionSuccessful()
+                    true
+                }
+            }finally{db.endTransaction()}
+        }
+    }
     private fun checkDue(context:Context,address:String,stamp:Long):Long{
         val prefs=requests(context)
         return if(prefs.getLong("stamp:"+address,-1L)==stamp)
@@ -2154,7 +2180,7 @@ object SourceIndex {
                         runCatching{scanOne(context,site,previewOnly=true)}
                             .onFailure{error->
                                 SourceIndexDb(context).use{
-                                    it.failure(site.url,error.message?:"Preview check failed")
+                                    it.failure(site.url,error.message?:"Preview check failed",site)
                                 }
                             }
                     })
@@ -2211,7 +2237,7 @@ object SourceIndex {
                 scanOne(context,source,previewOnly=true)
             }.onFailure{error->
                 SourceIndexDb(context).use{
-                    it.failure(source!!.url,error.message?:"Preview check failed")
+                    it.failure(source!!.url,error.message?:"Preview check failed",source)
                 }
             }.isSuccess
             finished(result)
@@ -2254,7 +2280,7 @@ object SourceIndex {
                 }
                 try{
                     runCatching{scanOne(app,source,manual=false)}.onFailure{error->
-                        SourceIndexDb(app).use{it.failure(address,error.message?:"Source check failed")}
+                        SourceIndexDb(app).use{it.failure(address,error.message?:"Source check failed",source)}
                     }
                 }finally{
                     busy.set(false)
@@ -2265,17 +2291,31 @@ object SourceIndex {
         }
         // A catalogue check is not authorization for the original-transfer backfill.
         val prefs=requests(app)
-        synchronized(prefs){
-            val stamp=maxOf(System.currentTimeMillis(),prefs.getLong(address,0L)+1L)
-            check(prefs.edit().putLong(address,stamp).remove("stamp:"+address)
+        val stamp=synchronized(prefs){
+            val next=maxOf(System.currentTimeMillis(),Math.addExact(prefs.getLong(address,0L),1L),
+                Math.addExact(prefs.getLong("last_manual",0L),1L))
+            check(prefs.edit().putLong("last_manual",next).putLong(address,next).remove("stamp:"+address)
                 .remove("due:"+address).remove("attempts:"+address).remove("adaptation:"+address).commit()){
                 "Source request could not be saved"
             }
+            next
         }
         // Persist and schedule before attempting immediate execution: an
         // existing worker may own busy, and Android may terminate this process.
         scheduleCatchup(app,force=true)
-        thread(name="asterion-source-specific-backfill"){scan(app)}
+        thread(name="asterion-source-specific-backfill"){
+            if(!busy.compareAndSet(false,true))return@thread
+            try{
+                BackfillPerformance.backgroundWorker()
+                runCatalogueRequest(app,address,stamp){false}
+            }catch(_:Exception){
+                // Leave the exact durable request with its scheduled wake.
+                Log.w("AsterionSourceIndex","Selected catalogue check unavailable")
+            }finally{
+                busy.set(false)
+                DownloadStateSignals.catalogChanged(app)
+            }
+        }
         return true
     }
     fun scanNow(context:Context,area:String?=null){
@@ -2294,51 +2334,60 @@ object SourceIndex {
             }?:return@thread
             runCatching{scanOne(context,source,previewOnly=true)}.onFailure{
                 SourceIndexDb(context).use{db->
-                    db.failure(address,it.message?:"Source unavailable")
+                    db.failure(address,it.message?:"Source unavailable",source)
                 }
             }
         }
     }
+    /** Process only this saved catalogue request. A newer refresh, a
+     * stop command or a power stop fences every subsequent page commit. */
+    private fun runCatalogueRequest(context:Context,address:String,stamp:Long,stop:()->Boolean){
+        fun stopped()=stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)||
+            catalogueRequest(context,address)!=stamp
+        if(stopped()||checkDue(context,address,stamp)>System.currentTimeMillis())return
+        val source=SourceIndexDb(context).use{db->db.exactSource(address)}
+        if(source==null||ProviderRetirement.isRetired(address)){
+            finishCheck(context,address,stamp);return
+        }
+        if(PendingAdaptation.stopped(source))return
+        if(source.adapter==AdaptiveProviderActions.ADAPTER&&source.historyComplete&&
+            requests(context).getLong("adaptation:"+address,-1L)==stamp){
+            finishCheck(context,address,stamp);return
+        }
+        try{
+            scanOne(context,source,stop=::stopped,manual=true)
+        }catch(cancelled:InterruptedException){
+            Thread.currentThread().interrupt();return
+        }catch(error:Exception){
+            if(stopped())return
+            val competing=error is AdaptiveProviderActions.AdaptationBusyException
+            if(!competing)SourceIndexDb(context).use{db->
+                if(stopped())return
+                if(source.adapter==AdaptiveProviderActions.PENDING)
+                    db.recordPendingAdaptation(source,error.message?:"Adaptation unavailable; registration retained")
+                else db.failure(address,error.message?:"Source-specific check failed",source)
+            }
+            deferCheck(context,address,stamp,failed=!competing)
+            return
+        }
+        if(stopped())return
+        val current=SourceIndexDb(context).use{db->db.exactSource(address)}
+        if(current==null||current.historyComplete)finishCheck(context,address,stamp)
+        else deferCheck(context,address,stamp,failed=false)
+    }
+
     fun scan(context:Context,area:String?=null,stop:()->Boolean={false}):Boolean {
         if(stop()||!AppPower.enabled(context))return true
         if(!busy.compareAndSet(false,true))return false
         try {
             BackfillPerformance.backgroundWorker()
             if(area==null){
-                NameCrawler.due(context,stop)
                 for((address,stamp) in pendingChecks(context).take(4)){
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
-                    val source=SourceIndexDb(context).use{db->db.exactSource(address)}
-                    if(source==null||ProviderRetirement.isRetired(address)){
-                        finishCheck(context,address,stamp);continue
-                    }
-                    if(PendingAdaptation.stopped(source))continue
-                    // A first-page adaptation may have committed while this request was waiting.
-                    // Finish that initial request without fetching the same root again.
-                    if(source.adapter==AdaptiveProviderActions.ADAPTER&&source.historyComplete&&
-                        requests(context).getLong("adaptation:"+address,-1L)==stamp){
-                        finishCheck(context,address,stamp);continue
-                    }
-                    try{
-                        scanOne(context,source,stop=stop,manual=true)
-                    }catch(cancelled:InterruptedException){
-                        Thread.currentThread().interrupt();return true
-                    }catch(error:Exception){
-                        if(stop()||Thread.currentThread().isInterrupted)return true
-                        val competing=error is AdaptiveProviderActions.AdaptationBusyException
-                        if(!competing)SourceIndexDb(context).use{db->
-                            if(source.adapter==AdaptiveProviderActions.PENDING)
-                                db.recordPendingAdaptation(source,error.message?:"Adaptation unavailable; registration retained")
-                            else db.failure(address,error.message?:"Source-specific check failed")
-                        }
-                        deferCheck(context,address,stamp,failed=!competing)
-                        continue
-                    }
-                    if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
-                    val current=SourceIndexDb(context).use{db->db.exactSource(address)}
-                    if(current==null||current.historyComplete)finishCheck(context,address,stamp)
-                    else deferCheck(context,address,stamp,failed=false)
+                    runCatalogueRequest(context,address,stamp,stop)
                 }
+                if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
+                NameCrawler.due(context,stop)
             }
             val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->
                 source.enabled && source.adapter in catalogAdapters &&
@@ -2354,7 +2403,7 @@ object SourceIndex {
                     if(!stop() && AppPower.enabled(context))
                         runCatching{scanOne(context,source,stop)}.onFailure{
                             if(!stop())SourceIndexDb(context).use{db->
-                                db.failure(source.url,it.message?:"Source unavailable")
+                                db.failure(source.url,it.message?:"Source unavailable",source)
                             }
                         }
                 }
@@ -2545,7 +2594,7 @@ object SourceIndex {
     fun scanSingle(context:Context,address:String,stop:()->Boolean){
         require(!ProviderRetirement.isRetired(address)){"Retired provider"}
         val source=SourceIndexDb(context).use{db->
-            db.sources().firstOrNull{it.url==address}
+            db.exactSource(address)
         }?:error("Site is not registered")
         require(source.adapter in catalogAdapters){"This provider uses a native scanner"}
         try{
@@ -2613,7 +2662,7 @@ object SourceIndex {
             }
         }catch(e:Exception){
             if(!stop())SourceIndexDb(context).use{it.failure(address,
-                e.message?:"Site check failed")}
+                e.message?:"Site check failed",source)}
             throw e
         }
     }

@@ -151,19 +151,34 @@ public final class FgMediaPlayer implements AutoCloseable {
         audioToggle.setTextSize(12);audioToggle.setPadding(0,0,0,0);
         audioToggle.setBackgroundColor(0x00000000);
         audioToggle.setContentDescription("Toggle Nexus application audio");
-        audioToggle.setOnClickListener(v->{
-            try{FgApplicationAudio.setMuted(activity,!FgApplicationAudio.muted(activity));}
-            catch(RuntimeException e){android.widget.Toast.makeText(activity,"Audio preference could not be saved",android.widget.Toast.LENGTH_SHORT).show();}
-        });
         player.setVolume(0f); // Fail quiet if the preference service is unavailable.
-        try{
-            audioSubscription=FgApplicationAudio.observe(activity,muted->{
+        final boolean[] displayedMute={true};
+        final Runnable connectAudio=()->{
+            if(closed||audioSubscription!=null)return;
+            try{
+                audioSubscription=FgApplicationAudio.observe(activity,muted->{
+                    if(closed)return;
+                    displayedMute[0]=muted;
+                    player.setVolume(FgApplicationAudio.volume(muted,false));
+                    audioToggle.setText(muted?"Unmute":"Mute");
+                    audioToggle.setContentDescription(muted?"Unmute Nexus application audio":"Mute Nexus application audio");
+                });
+            }catch(RuntimeException unavailable){
+                audioToggle.setText("Retry");
+                audioToggle.setContentDescription("Retry loading Nexus audio settings");
+            }
+        };
+        audioToggle.setOnClickListener(v->{
+            if(closed)return;
+            if(audioSubscription==null){connectAudio.run();return;}
+            audioToggle.setEnabled(false);
+            FgApplicationAudio.requestMuted(activity,!displayedMute[0],saved->{
                 if(closed)return;
-                player.setVolume(FgApplicationAudio.volume(muted,false));
-                audioToggle.setText(muted?"Unmute":"Mute");
-                audioToggle.setContentDescription(muted?"Unmute Nexus application audio":"Mute Nexus application audio");
+                audioToggle.setEnabled(true);
+                if(!saved)android.widget.Toast.makeText(activity,"Audio preference could not be saved",android.widget.Toast.LENGTH_SHORT).show();
             });
-        }catch(RuntimeException e){audioToggle.setText("Audio");}
+        });
+        connectAudio.run();
 
         if(video){
             // Some Media3 Controller layouts retain the legacy seek buttons

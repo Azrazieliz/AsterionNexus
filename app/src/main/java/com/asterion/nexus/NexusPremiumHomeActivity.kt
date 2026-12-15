@@ -816,11 +816,7 @@ private fun NexusHome(
     val requestChrome:()->Unit=remember{{
         afterMovement=false;chromeVisible=true;interaction++
     }}
-    var applicationMuted by remember{mutableStateOf(runCatching{com.openlocal.office.core.FgApplicationAudio.muted(activity)}.getOrDefault(true))}
-    DisposableEffect(activity){
-        val subscription=runCatching{com.openlocal.office.core.FgApplicationAudio.observe(activity){applicationMuted=it}}.getOrNull()
-        onDispose{runCatching{subscription?.close()}}
-    }
+    val applicationAudio=rememberNexusPlaybackAudio()
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
@@ -1019,12 +1015,8 @@ private fun NexusHome(
                     DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
                         fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                         if(toolGroup.isEmpty())DropdownMenuItem(
-                            text={Text(if(applicationMuted)"Unmute Nexus" else "Mute Nexus")},
-                            onClick={done{
-                                runCatching{com.openlocal.office.core.FgApplicationAudio.setMuted(activity,!applicationMuted)}
-                                    .onSuccess{applicationMuted=!applicationMuted}
-                                    .onFailure{android.widget.Toast.makeText(activity,"Audio preference could not be saved",android.widget.Toast.LENGTH_SHORT).show()}
-                            }})
+                            text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
+                            onClick={done{applicationAudio.act()}})
                         if(toolGroup.isNotEmpty()){
                             DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                         }

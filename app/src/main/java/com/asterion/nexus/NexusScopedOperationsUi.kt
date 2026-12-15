@@ -65,7 +65,7 @@ private object ScopedProduction {
         }
         return Result(value.getString("route")+"\n"+value.getString("summary"),image,samples,rate)
     }
-    suspend fun listen(output:Result){
+    suspend fun listen(c:android.content.Context,output:Result){
         val samples=checkNotNull(output.pcm)
         val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
@@ -74,6 +74,8 @@ private object ScopedProduction {
             .setBufferSizeInBytes(samples.size*2).setTransferMode(AudioTrack.MODE_STATIC).build()
         try{
             check(track.write(samples,0,samples.size)==samples.size)
+            check(!com.openlocal.office.core.FgApplicationAudio.muted(c))
+            currentCoroutineContext().ensureActive()
             track.play()
             delay(samples.size*500L/output.rate+100L)
         }finally{track.release()}
@@ -189,13 +191,17 @@ internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false,proj
         result.bitmap?.let{bitmap->
             Image(bitmap.asImageBitmap(),contentDescription=capability,modifier=Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat()/bitmap.height))
         }
-        if(result.pcm!=null)OutlinedButton(enabled=playing==null,onClick={
-            playing=scope.launch{
-                try{withContext(Dispatchers.IO){ScopedProduction.listen(result)}}
-                catch(e:CancellationException){throw e}
-                catch(e:Exception){message=e.message?:"Playback unavailable"}
-                finally{playing=null}
-            }
-        }){Text("Audition up to one second")}
+        if(result.pcm!=null){
+            val audio=rememberNexusPlaybackAudio{playing?.cancel()}
+            NexusAudioRecovery(audio)
+            OutlinedButton(enabled=playing==null&&audio.audible,onClick={
+                playing=scope.launch{
+                    try{withContext(Dispatchers.IO){ScopedProduction.listen(c,result)}}
+                    catch(e:CancellationException){throw e}
+                    catch(_:Exception){message="Playback unavailable. Check Nexus audio and try again."}
+                    finally{playing=null}
+                }
+            }){Text("Audition up to one second")}
+        }
     }
 }

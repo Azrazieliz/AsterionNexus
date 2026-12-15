@@ -902,12 +902,12 @@ public final class NexusBookIndex {
         ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Arrays.asList(escaped,escaped,escaped));
         // Apply a literal-name constraint before selecting a representative
         // location; an earlier different alias must not hide the matching one.
-        String selectedName=literalName.isEmpty()?"":" AND instr(lower(other.display_name),lower(?))>0";
+        String selectedName=literalName.isEmpty()?"":" AND instr(nexus_fold_name(other.display_name),?)>0";
         String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,"+title+",c.chapter,m.passage,m.boundary,"+(metadata?"l.id":"0")+" "+
             "FROM reader_passages m JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha"+
             (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha"+selectedName+")":"")+
             " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
-        if(!literalName.isEmpty())args.add(literalName);
+        if(!literalName.isEmpty())args.add(com.openlocal.office.core.FgFilenameSearch.fold(literalName));
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
         if(maximum!=null){sql+=" AND o.byte_length<=CAST(? AS INTEGER)";args.add(maximum.toString());}
         sql+=" ORDER BY "+(order.equals("Relevance")?"b.updated DESC,c.sha":
@@ -919,7 +919,10 @@ public final class NexusBookIndex {
             // index writer's WAL mode when attaching registry metadata.
             SQLiteDatabase db=metadata?SQLiteDatabase.openDatabase(indexed.getPath(),null,SQLiteDatabase.OPEN_READONLY):indexed;
             try{
-                if(metadata)db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
+                if(metadata){
+                    db.setCustomScalarFunction("nexus_fold_name",com.openlocal.office.core.FgFilenameSearch::fold);
+                    db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
+                }
                 try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
                     while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2),c.getInt(4)!=0,c.getLong(5)));
                 }

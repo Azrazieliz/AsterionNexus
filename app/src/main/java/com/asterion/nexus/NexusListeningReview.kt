@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.CancellationSignal
 import android.util.AtomicFile
@@ -138,7 +141,15 @@ internal fun NexusVoiceReview(c:Context,f:NexusIntegratedResults.Saved){
     var blank by remember(f){mutableStateOf(false)}
     var status by remember(f){mutableStateOf("Checking retained audio")}
     var busy by remember(f){mutableStateOf(false)}
-    DisposableEffect(f){onDispose{signal.cancel();playing?.release();playing=null}}
+    val manager=remember(c){c.getSystemService(AudioManager::class.java)}
+    var focus by remember(f){mutableStateOf<AudioFocusRequest?>(null)}
+    fun stop(){
+        val player=playing;playing=null
+        runCatching{player?.release()}
+        val request=focus;focus=null
+        if(request!=null)runCatching{manager?.abandonAudioFocusRequest(request)}
+    }
+    DisposableEffect(f){onDispose{signal.cancel();stop()}}
     LaunchedEffect(f){
         try{
             val (opened,prior)=withContext(Dispatchers.IO){
@@ -163,25 +174,46 @@ internal fun NexusVoiceReview(c:Context,f:NexusIntegratedResults.Saved){
         return
     }
     Text("Ask a listener unfamiliar with the script to play the entire recording here. The first submission for these audio bytes is retained as edit counts. The intended text stays hidden and the typed transcript is discarded.")
-    if(playing==null)Button(enabled=!busy,onClick={
-        val player=MediaPlayer()
-        playing=player
+    val audio=rememberNexusPlaybackAudio{
+        if(playing!=null){stop();status="Playback interrupted. Play the entire recording to complete this listen."}
+    }
+    NexusAudioRecovery(audio)
+    if(playing==null)Button(enabled=!busy&&audio.audible,onClick={
         try{
+            check(audio.canPlay())
+            val player=MediaPlayer()
+            playing=player
+            val attributes=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+            val request=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes).setOnAudioFocusChangeListener{change->
+                    if(change<0&&playing===player){stop();status="Interrupted by another app. Replay to complete this listen."}
+                }.build()
+            check(manager?.requestAudioFocus(request)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            focus=request
+            player.setAudioAttributes(attributes)
+            status=""
             current.source.inputStream().use{player.setDataSource(it.fd)}
             player.setOnErrorListener{mp,_,_->
-                if(playing===mp){playing=null;mp.release();status="Playback failed. No observation recorded."}
+                if(playing===mp){stop();status="Playback failed. No observation recorded."}
                 true
             }
             player.setOnPreparedListener{mp->
-                if(playing===mp)try{mp.start()}catch(_:Exception){playing=null;mp.release();status="Cannot start playback."}
+                if(playing===mp)try{check(audio.canPlay());mp.start()}
+                catch(_:Exception){stop();status="Cannot start playback."}
             }
             player.setOnCompletionListener{mp->
-                if(playing===mp){heard=true;playing=null;mp.release();status=""}
+                if(playing===mp){
+                    val complete=audio.canPlay()&&focus===request
+                    stop()
+                    if(complete){heard=true;status=""}
+                    else status="Playback interrupted. Replay to complete this listen."
+                }
             }
             player.prepareAsync()
-        }catch(e:Exception){playing=null;player.release();status=e.message?:"Playback unavailable"}
+        }catch(_:Exception){stop();status="Playback unavailable. Check Nexus audio and try again."}
     }){Text("Play hidden-script recording")}
-    else TextButton(onClick={playing?.release();playing=null}){Text("Stop playback")}
+    else TextButton(onClick={stop()}){Text("Stop playback")}
     if(heard){
         OutlinedTextField(transcription,{transcription=it.take(8192);blank=false},enabled=!busy,minLines=2,
             label={Text("What words did you hear?")})
