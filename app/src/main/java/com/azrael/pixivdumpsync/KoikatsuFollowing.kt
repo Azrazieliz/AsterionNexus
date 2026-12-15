@@ -36,6 +36,12 @@ class KoikatsuFollowDb(context:Context):
             ContentValues().apply{put("name",value)},
             SQLiteDatabase.CONFLICT_IGNORE)>0L
     }
+    internal fun visitDirectory(visit:(KoikatsuFollow)->Unit){
+        readableDatabase.rawQuery("SELECT name,enabled,live,last_check,error,count FROM follows",null).use{c->
+            while(c.moveToNext())visit(KoikatsuFollow(c.getString(0),c.getInt(1)==1,
+                c.getInt(2)==1,c.getLong(3),c.getString(4),c.getInt(5)))
+        }
+    }
     fun follows():List<KoikatsuFollow>{
         val out=ArrayList<KoikatsuFollow>()
         readableDatabase.rawQuery("SELECT name,enabled,live,last_check,error,count "+

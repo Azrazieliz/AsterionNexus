@@ -19,7 +19,7 @@ import java.io.*;
 import java.util.*;
 import com.ailm.android.runtime.FusionCollectionOrder;
 public class CollectionSqlHarness {
-  static class Cursor implements AutoCloseable{public boolean moveToFirst(){return true;}public void close(){}}
+  static class Cursor implements AutoCloseable{public boolean moveToFirst(){return true;}public boolean moveToNext(){return false;}public String getString(int col){return "";}public void close(){}}
   static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor();}}
   /* CORE_REVISION */
   /* REGISTRY_REVISION */
@@ -83,7 +83,7 @@ class CollectionOrderTest(unittest.TestCase):
         tail=registry.index('            String continuation;',population_end)
         tail_end=registry.index('            try(Cursor c=db.rawQuery(',tail)
         code=code.replace("/* REGISTRY_TAIL */",registry[tail:tail_end])
-        query=registry.index('"SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at"',tail_end)
+        query=registry.index('"SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at,i.selected_location"',tail_end)
         query_end=registry.index(',args.toArray',query)
         code=code.replace("/* REGISTRY_QUERY */",registry[query:query_end])
         cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"CollectionSqlHarness.java";harness.write_text(code)
@@ -168,15 +168,15 @@ class CollectionOrderTest(unittest.TestCase):
     def test_registered_collection_membership_and_metadata_are_paged_in_sql(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Newest first","Oldest first","Largest first","Smallest first"]:
             with self.subTest(order=order),self.population() as db:
-                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
+                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER,selected_location INTEGER);")
                 expected=[]
                 for id,name,size,_ in db.execute("SELECT image_id,filename,size_bytes,modified_at_ms FROM images").fetchall():
                     sha=f"{id:064x}";length=abs(size or 1)+1
                     db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,length,"image/png"))
                     db.execute("INSERT INTO locations VALUES(?,?,?,?,?,NULL)",(id,sha,name,"device",""))
                     member=id%5!=0;added=1_800_000_000_000+(id%13)
-                    db.execute("INSERT INTO collection_members VALUES(?,?,?)",("set" if member else "other",sha,added))
-                    if member:expected.append((id,sha,name,"image/png","device","",length,added))
+                    db.execute("INSERT INTO collection_members(collection_id,sha256,added_at) VALUES(?,?,?)",("set" if member else "other",sha,added))
+                    if member:expected.append((id,sha,name,"image/png","device","",length,added,None))
                 # Another proven location of the same original is not another
                 # collection item and must not change its canonical minimum ID.
                 db.execute("INSERT INTO locations SELECT id+10000,sha256,'Other location',source_kind,account_key,origin_key FROM locations WHERE id=9000000001")
@@ -196,11 +196,11 @@ class CollectionOrderTest(unittest.TestCase):
 
     def test_disconnected_stale_and_filtered_aliases_do_not_consume_the_page(self):
         with self.population() as db:
-            db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
+            db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER,selected_location INTEGER);")
             for i in range(1,7):
                 sha=f"{i:064x}"
                 db.execute("INSERT INTO originals VALUES(?,12,'image/png')",(sha,))
-                db.execute("INSERT INTO collection_members VALUES('set',?,?)",(sha,i))
+                db.execute("INSERT INTO collection_members(collection_id,sha256,added_at) VALUES('set',?,?)",(sha,i))
                 account="connected" if i in (1,3,4,6) else "disconnected"
                 origin=hashlib.sha256(f"terabox:{account}:{i}".encode()).hexdigest()
                 db.execute("INSERT INTO locations VALUES(?,?,'outdated','cloud-verified',?,?)",(i,sha,account,origin))
@@ -214,6 +214,22 @@ class CollectionOrderTest(unittest.TestCase):
             db.execute("INSERT INTO local_evictions SELECT sha256 FROM locations WHERE id=5")
             sql,*args=self.query(limit=2,operation="registry-page")
             self.assertEqual([4,6],[r[0] for r in db.execute(sql,args)])
+
+    def test_selected_membership_uses_only_its_exact_location_even_when_an_earlier_alias_matches(self):
+        with self.population() as db:
+            db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER,selected_location INTEGER);")
+            sha="c"*64
+            db.execute("INSERT INTO originals VALUES(?,12,'image/png')",(sha,))
+            db.execute("INSERT INTO locations VALUES(1,?,'earlier','device','','')",(sha,))
+            db.execute("INSERT INTO locations VALUES(2,?,'selected','device','','')",(sha,))
+            db.execute("INSERT INTO collection_members VALUES('set',?,55,2)",(sha,))
+            sql,*args=self.query(operation="registry-page")
+            self.assertEqual([2],[r[0] for r in db.execute(sql,args)])
+            db.execute("UPDATE locations SET display_name='renamed' WHERE id=2")
+            self.assertEqual('renamed',db.execute(sql,args).fetchone()[2])
+            db.execute("DELETE FROM locations WHERE id=2")
+            self.assertIsNone(db.execute(sql,args).fetchone())
+            self.assertEqual((55,2),db.execute("SELECT added_at,selected_location FROM collection_members").fetchone())
 
     def test_registry_collection_frontier_is_additive_and_atomic(self):
         with sqlite3.connect(":memory:") as db:
@@ -231,12 +247,12 @@ class CollectionOrderTest(unittest.TestCase):
     def test_removed_page_tail_rewinds_to_the_last_surviving_membership_without_touching_originals(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Largest first","Smallest first"]:
             with self.subTest(order=order),self.population() as db:
-                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER);")
+                db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT);CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT);CREATE TABLE collection_members(collection_id TEXT,sha256 TEXT,added_at INTEGER,selected_location INTEGER);")
                 for id,name,size,_ in db.execute("SELECT image_id,filename,size_bytes,modified_at_ms FROM images").fetchall():
                     sha=f"{id:064x}"
                     db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,abs(size or 1)+1,"image/png"))
                     db.execute("INSERT INTO locations VALUES(?,?,?,?,?,NULL)",(id,sha,name,"device",""))
-                    db.execute("INSERT INTO collection_members VALUES('set',?,?)",(sha,id%9))
+                    db.execute("INSERT INTO collection_members(collection_id,sha256,added_at) VALUES('set',?,?)",(sha,id%9))
                 sql,*args=self.query(order,limit=17,operation="registry-page");loaded=db.execute(sql,args).fetchall()
                 removed={loaded[0][1],loaded[-1][1]}
                 db.executemany("DELETE FROM collection_members WHERE collection_id='set' AND sha256=?",[(s,) for s in removed])

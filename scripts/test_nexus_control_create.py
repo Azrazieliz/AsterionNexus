@@ -12,6 +12,8 @@ STORE = (APP / "NexusControlArtifactStore.kt").read_text()
 FUSION = ROOT / "fusion/src/main/java/com/ailm/android/runtime"
 SCHEMA = STORE.split('const val SCHEMA = """', 1)[1].split('"""', 1)[0]
 LOOKUP = STORE.split('const val LOOKUP = """', 1)[1].split('"""', 1)[0]
+LEGACY_LOOKUP = LOOKUP
+LOOKUP += STORE.split('const val LOCATION_GUARD = "', 1)[1].split('"', 1)[0]
 INSERTS = re.findall(r'db.execSQL\("(INSERT INTO [^"]+)"', STORE)
 EXPECTED = ("a"*64, "b"*64, "operation-1", "project-1", "K01", "namespace-1", "c"*64, "d"*64)
 TAIL = ("nexus-control-project", EXPECTED[1], "origin-1", "K01.asterion", "4096", "application/x-asterion")
@@ -51,6 +53,18 @@ class ControlCreateTest(unittest.TestCase):
             self.assertEqual(self.db.execute(LOOKUP, changed).fetchall(), [])
         self.db.execute("DELETE FROM collection_members")
         self.assertEqual(self.db.execute(LOOKUP, EXPECTED + TAIL).fetchall(), [])
+
+    def test_old_receipt_cannot_borrow_a_readded_alias_with_identical_bytes(self):
+        self.commit()
+        self.db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)",
+                        (EXPECTED[-1], "device", "", "another-proof", "Same.asterion", 200))
+        self.db.execute("UPDATE collection_members SET selected_location=2")
+        self.assertEqual(self.db.execute(LOOKUP, EXPECTED + TAIL).fetchall(), [])
+        self.db.execute("UPDATE collection_members SET selected_location=1")
+        self.assertEqual(self.db.execute(LOOKUP, EXPECTED + TAIL).fetchall(), [(1,)])
+        self.db.execute("ALTER TABLE collection_members RENAME TO selected_members")
+        self.db.execute("CREATE TABLE collection_members AS SELECT collection_id,sha256,added_at FROM selected_members")
+        self.assertEqual(self.db.execute(LEGACY_LOOKUP, EXPECTED + TAIL).fetchall(), [(1,)])
 
     def test_duplicate_tokens_operations_namespaces_and_bytes_never_rebind(self):
         self.commit()

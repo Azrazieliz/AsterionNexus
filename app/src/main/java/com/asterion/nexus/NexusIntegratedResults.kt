@@ -579,9 +579,12 @@ internal object NexusIntegratedResults {
             val meta=File(directory,"receipt.json")
             require(meta.canonicalFile==meta&&meta.isFile&&meta.length() in 1..METADATA)
             val receipt=JSONObject(meta.readText())
+            val previous=receipt.getJSONObject("nativeResult")
+            val comparable=if(pin.profile=="E04"&&!previous.has("encodedApngSha256"))p.copy(record).apply{remove("encodedApngSha256")}else record
             require(receipt.getString("id")==id&&receipt.getString("namespace")==pin.namespace&&
-                receipt.getString("executableSha256")==pin.sha&&p.same(receipt.getJSONObject("nativeResult"),record))
+                receipt.getString("executableSha256")==pin.sha&&p.same(previous,comparable))
             val item=readFiles(receipt,id).single{it.profile==pin.profile&&it.mime==mime}
+            if(pin.profile=="E04"&&record.has("encodedApngSha256"))require(item.sha==record.getString("encodedApngSha256"))
             if(pin.profile=="E07")require(item.sha==record.getString("literalSha256"))
             verify(resolve(c,uri(c,item)).second,item,signal)
         }else retainStream(c,pin,source,record,suffix,mime,title,signal,id,project=record.getString("project"))
@@ -605,6 +608,8 @@ internal object NexusIntegratedResults {
             val isCanvas=pin.profile in setOf("E01","E02")&&mime=="image/png"&&
                 record.optString("schema")=="nexus.progressive-canvas/6"&&record.has("encodedSha256")
             val isAudio=pin.profile in setOf("E05","E06")&&mime=="audio/wav"&&record.has("audioWork")
+            val isAnimation=pin.profile=="E04"&&mime=="image/apng"&&record.optString("schema")==NexusAnimationTakes.SCHEMA&&
+                record.optString("encodedApngSha256").let{p.sha.matches(it)}
             val adopted=if(isWriting||isCanvas){
                 val base=if(isWriting)
                     File(c.noBackupFilesDir.canonicalFile,"writing-"+p.digest(pin.sha+"/"+record.getString("project")))
@@ -630,12 +635,20 @@ internal object NexusIntegratedResults {
                     require(source.isFile&&!target.exists())
                     false
                 }
-            }else if(isAudio){
-                audioId(pin,record)
-                val work=record.getString("audioWork")
-                val owner=if(pin.profile=="E05")"nexus-arrangement" else "nexus-voice-phrases"
-                val base=File(c.noBackupFilesDir.canonicalFile,"$owner/$work")
-                val name=if(pin.profile=="E05")"stream.wav" else "phrases.wav"
+            }else if(isAudio||isAnimation){
+                val base:File
+                val name:String
+                if(isAudio){
+                    audioId(pin,record)
+                    val work=record.getString("audioWork")
+                    val owner=if(pin.profile=="E05")"nexus-arrangement" else "nexus-voice-phrases"
+                    base=File(c.noBackupFilesDir.canonicalFile,"$owner/$work")
+                    name=if(pin.profile=="E05")"stream.wav" else "phrases.wav"
+                }else{
+                    val plan=record.getString("plan");require(p.sha.matches(plan))
+                    base=File(c.noBackupFilesDir.canonicalFile,"nexus-animation/"+pin.sha+"/work")
+                    name=plan+".apng"
+                }
                 require(base.canonicalFile==base&&source.parentFile==base&&source.canonicalFile==source&&source.isFile&&source.name==name)
                 signal?.throwIfCanceled()
                 room(dir,65536L)
@@ -690,6 +703,7 @@ internal object NexusIntegratedResults {
             if(isWriting)require(sha==record.getString("literalSha256")){"A Writing section changed during retention"}
             if(isCanvas)require(sha==record.getString("encodedSha256")){"The completed PNG changed during retention"}
             if(isAudio)require(sha==record.getString("waveSha256")){"The exact completed WAV changed during retention"}
+            if(isAnimation)require(sha==record.getString("encodedApngSha256")){"The exact completed APNG changed during retention"}
             signal?.throwIfCanceled()
             publishStreamReceipt(c,pin,dir,id,target,record,title,mime,sha,project)
         }finally{if(dir.exists()&&!File(dir,"receipt.json").exists())dir.deleteRecursively()}

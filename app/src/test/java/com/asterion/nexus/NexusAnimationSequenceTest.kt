@@ -28,6 +28,22 @@ class NexusAnimationSequenceTest {
         }finally{file.delete()}
     }
 
+    @Test fun encodedAdmissionObservesExactBytesBeforeEachChunkIsWritten(){
+        val codec=NexusAnimationFrames(3,2,2,24)
+        val image=ByteArray(codec.stride)
+        val file=File.createTempFile("take-budget-", ".apng")
+        try{
+            val amounts=mutableListOf<Long>()
+            codec.write(file,{amounts.add(it)}){it.frame(image);it.frame(image)}
+            assertEquals(file.length(),amounts.last())
+            assertTrue(amounts.zipWithNext().all{(a,b)->a<b})
+            assertThrows(IllegalArgumentException::class.java){
+                codec.write(file,{n->require(n<amounts.last())}){it.frame(image);it.frame(image)}
+            }
+            assertTrue(file.length()<amounts.last())
+        }finally{file.delete()}
+    }
+
     @Test fun exactArtistEditionsRemainBoundAcrossAReopenedPlan(){
         val art=E04Artwork("E01","6ca458df-4233-4441-a5fe-7d4be6d9148f","output-0.png",201L,"a".repeat(64),
             "94279369-dd64-4ac0-a6b8-8cb22c352eb7","b".repeat(64),"c".repeat(64))

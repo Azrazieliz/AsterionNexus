@@ -167,13 +167,13 @@ private class CollectionPages(
             val moreCore=page?.next!=null
             val moreLocal=registered.size>limit
             val slice=collectionPrefix(view.order,core,local,moreCore,moreLocal,limit)
-            val uris=slice.rows.filter{it.registryEntry!=null}.map{it.uri.toString()}
+            val uris=slice.rows.filter{it.registryEntry?.boundMembership==false}.map{it.uri.toString()}
             val hidden=if(manual&&uris.isNotEmpty())checkNotNull(store).manualVisibleUris(collection.id,uris,view)else emptySet()
             var consumedCore=0;var consumedLocal=0
             for(row in slice.rows){
                 if(row.registryEntry!=null){
                     consumedLocal++
-                    if(row.uri.toString() in hidden)continue
+                    if(!row.registryEntry.boundMembership&&row.uri.toString() in hidden)continue
                 }else consumedCore++
                 rows.add(row)
                 if(rows.size==limit)break
@@ -552,14 +552,15 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                                 val (nextCore,nextLocal)=store.withManual(chosen){
                                                     val before=store.viewStamp()
                                                     check(before==expectedCore)
-                                                    val exact=store.memberIdsForUris(chosen.id,uris)
+                                                    val location=current.registryEntry?.takeIf{it.boundMembership}?.locationId?:0L
+                                                    val exact=if(location>0)emptyList() else store.memberIdsForUris(chosen.id,uris)
                                                     check(exact.containsAll(imageIds))
                                                     imageIds.addAll(exact)
                                                     val removed=imageIds.sumOf{store.removeCount(chosen.id,it)}
                                                     val after=store.viewStamp()
                                                     check(removed==imageIds.size&&NexusCollectionEdit.canRebase(expectedCore,before,after,removed))
                                                     val membership=registry.removeCurrentCollectionMember(chosen.id,shas.singleOrNull(),
-                                                        expectedLocal,related.any{it.registryEntry!=null}||removed==0)
+                                                        expectedLocal,related.any{it.registryEntry!=null}||removed==0,location)
                                                     after to membership
                                                 }
                                                 Triple(nextCore,nextLocal,nextCore==store.viewStamp()&&nextLocal==registry.collectionViewStamp())
@@ -823,15 +824,42 @@ private fun CreateCollectionDialog(onClose:()->Unit,onCreated:(FusionSmartCollec
 
 object NexusCollectionActions{
     private val worker=Executors.newSingleThreadExecutor()
-    private data class Member(val core:Int?,val sha:String?)
+    private data class Member(
+        val core:FusionSmartCollections.Entry?=null,val sha:String?=null,val location:Long=0,
+        val remote:NexusCloudOperations.Remote?=null,val device:NexusDeviceRevision.Observation?=null
+    )
     private fun resolve(ctx:android.content.Context,uri:Uri,mime:String):Member{
-        val remote=uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY
-        val sha=if(NexusArchiveOperation.available(ctx,uri))uri.lastPathSegment else if(remote)NexusCloudIdentity.known(ctx,uri) else null
-        val core=if(mime.startsWith("image/")&&(!remote||sha!=null)){
-            StandaloneRuntime.initialize(ctx);StandaloneRuntime.nexusArtworkId(if(remote)"" else uri.toString(),sha)
-        }else null
-        check(core!=null||sha!=null){"Verified item required; verify cloud identity in file details first"}
-        return Member(core,sha)
+        val images=mime.startsWith("image/")
+        val store=StandaloneRuntime.nexusSmartCollections(ctx)
+        if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+            val remote=NexusCloudIdentity.selected(ctx,uri)
+            if(images){
+                val stored=NexusCloudIdentity.boundArtwork(ctx,uri,remote)
+                if(stored!=null){
+                    val core=store.directEntry(stored.uri)
+                    check(core!=null&&core.imageId==stored.imageId){"Artwork identity changed. Open it again."}
+                    return Member(core=core,remote=remote)
+                }
+            }
+            val selected=NexusCloudIdentity.verifiedRegistration(ctx,remote)
+                ?:error("Verify this TeraBox original in File actions before adding it.")
+            return Member(sha=selected.sha256,location=selected.locationId,remote=remote)
+        }
+        val registered=if(NexusArchiveOperation.available(ctx,uri))NexusLibraryProvider.selectedOriginal(ctx,uri)else null
+        if(registered!=null)requireCurrentCollectionItem(ctx,localMedia(ctx,registered))
+        if(images){
+            val core=store.directEntry(uri.toString())?:if(uri.scheme=="file")uri.path?.let(store::directEntry)else null
+            if(core!=null){
+                val observed=NexusDeviceRevision.observe(ctx,uri)
+                val bytes=observed?.size();val modified=observed?.modified()
+                check((bytes==null||core.bytes<0||core.bytes==bytes)&&(modified==null||core.modified<=0||core.modified==modified)){
+                    "The document changed. Refresh its folder before adding."
+                }
+                return Member(core=core,device=observed)
+            }
+        }
+        check(registered!=null){"Open the registered original or add this folder to Library first."}
+        return Member(sha=registered.sha256,location=if(uri.getQueryParameter("location")==null)0L else registered.locationId)
     }
     fun add(activity:Activity,uri:Uri,mime:String){
         val ctx=activity.applicationContext
@@ -845,8 +873,17 @@ object NexusCollectionActions{
                     check(resolve(ctx,uri,mime)==expected){"The original changed. Reopen it before adding."}
                     val store=StandaloneRuntime.nexusSmartCollections(ctx)
                     store.withManual(row){
-                        if(expected.core!=null)store.add(row.id,expected.core)
-                        else NexusRegistry(ctx).addCollectionMember(row.id,checkNotNull(expected.sha))
+                        val core=expected.core
+                        if(core!=null){
+                            check(store.stillVisible(core)){"Artwork or access changed. Open it again."}
+                            expected.remote?.let{remote->
+                                val canonical=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(remote.account,remote.path,remote.bytes)
+                                val current=StandaloneRuntime.nexusStoredCloudArtwork(ctx,uri.toString(),canonical.toString(),remote.account,
+                                    remote.path,remote.fsId,remote.bytes,remote.md5)
+                                check(current!=null&&current.imageId==core.imageId&&current.uri==core.uri){"Cloud binding changed. Open it again."}
+                            }
+                            store.add(row.id,core.imageId)
+                        }else NexusRegistry(ctx).addCollectionMember(row.id,checkNotNull(expected.sha),expected.location)
                     }
                 }
                 activity.runOnUiThread{

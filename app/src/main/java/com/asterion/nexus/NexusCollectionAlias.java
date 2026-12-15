@@ -10,6 +10,9 @@ final class NexusCollectionAlias {
      * paging. A proof for an equal hash on a different account or fsId is
      * not authority for a cloud-only location. A local pin remains local. */
     static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args){
+        return eligible(scopes,metadata,args,false);
+    }
+    static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args,boolean manual){
         String connected=scopes.isEmpty()?"0":"r.account IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
         args.addAll(scopes);args.addAll(metadata.args);
         String local="NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256=other.sha256)";
@@ -21,7 +24,8 @@ final class NexusCollectionAlias {
             "AND ("+device+" OR (other.account_key=r.account AND other.origin_key=nexus_collection_origin('terabox:'||r.account||':'||r.fs_id)))))";
         // Only the library's typed predicate is projected onto a matching alias.
         String filter=metadata.sql.replace("i.filename","other.display_name").replace("i.size_bytes","o.byte_length");
-        return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256 AND "+accessible+" AND ("+filter+"))";
+        String selected=manual?" AND (cm.selected_location IS NULL OR cm.selected_location=other.id)":"";
+        return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256"+selected+" AND "+accessible+" AND ("+filter+"))";
     }
 
     /** Only the exact selected cloud object may contribute its pinned

@@ -142,9 +142,28 @@ internal object NexusAnimationSequence {
             val work=store.directory(base,"work")
             val animation=File(work,if(draft==null)"$key.apng" else "prefix-$key.apng")
             require(animation.canonicalFile==animation)
-            val publicationReserve=if(draft==null)maximum else 0L
-            val worstCase=Math.addExact(maximum,publicationReserve)
-            require(NexusPhoneBudget.spendable(work)+animation.length()>=worstCase){"Not enough room to render while keeping the storage reserve"}
+            // The codec limit is a worst-case compressed envelope, not
+            // its measured size. Reserve real bytes as each chunk is ready.
+            // A previous failure after a link must never truncate that inode.
+            if(animation.isFile&&android.system.Os.stat(animation.path).st_nlink.toLong()>1L)
+                NexusAudioPublication.releaseWorkAlias(animation)
+            NexusAudioPublication.beforeWriting(animation)
+            var accounted=0L
+            var windowBytesAvailable=0L
+            var leaseUntil=0L
+            fun pictureRoom(encoded:Long){
+                signal.throwIfCanceled()
+                require(encoded in accounted..maximum){"The encoded picture exceeds this edition’s output allowance"}
+                val extra=encoded-accounted
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(extra>windowBytesAvailable||now>=leaseUntil){
+                    val physical=(NexusPhoneBudget.spendable(work)-65536L).coerceAtLeast(0L)
+                    require(physical>=extra){"Not enough room for the next verified picture chunk above the phone reserve"}
+                    windowBytesAvailable=minOf(physical,maxOf(extra,4L shl 20))
+                    leaseUntil=now+1000L
+                }
+                windowBytesAvailable-=extra;accounted=encoded
+            }
             record.put("appearanceSource",take.reference?.json())
             val parent=take.reviseOnly?.let{
                 val saved=NexusIntegratedResults.sequence(c,pin,checkNotNull(take.parent))
@@ -172,7 +191,7 @@ internal object NexusAnimationSequence {
             val shotEvidence=JSONArray()
             var unseen=0L
             val proof=parent?.let{it.codec.open(it.file,it.digest)}.use{prior->
-                codec.write(animation){sink->
+                codec.write(animation,::pictureRoom){sink->
                 var done=0;var nextFrame=0
                 for((i,shot) in take.shots.withIndex()){
                     val first=nextFrame
@@ -311,6 +330,20 @@ internal object NexusAnimationSequence {
                     sha(checkNotNull(identity)),unseen){signal.throwIfCanceled()}
                 return@read
             }
+            val encodedHash=MessageDigest.getInstance("SHA-256")
+            val extent=animation.length()
+            animation.inputStream().use{input->
+                val bytes=ByteArray(131072)
+                var read=0L
+                while(read<extent){
+                    signal.throwIfCanceled()
+                    val n=input.read(bytes,0,minOf(bytes.size.toLong(),extent-read).toInt())
+                    require(n>0)
+                    encodedHash.update(bytes,0,n);read+=n
+                }
+                require(input.read()==-1)
+            }
+            record.put("encodedApngSha256",p.hex(encodedHash.digest()))
             if(take.cues.isNotEmpty()){
                 val remaining=minOf(grant,NexusCreatorSpans.STORAGE_LIMIT)-animation.length()
                 record.put("movie",NexusAnimationMovie.render(c,base,take,animation,codec,proof,

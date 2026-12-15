@@ -34,6 +34,14 @@ public final class NexusCollectionMembershipFixture {
             db.execSQL("DROP TRIGGER extra");
             String after=NexusRegistry.removeCurrentCollectionMember(db,"album",sha,current,true);
             check(!after.equals(current)&&DatabaseUtils.queryNumEntries(db,"collection_members")==0);
+            db.execSQL("INSERT INTO collection_members(collection_id,sha256,selected_location) VALUES ('album',?,27)",new Object[]{sha});
+            NexusCollectionRevision.install(db);
+            String bound=NexusCollectionRevision.stamp(db);
+            rejected(()->NexusRegistry.removeCurrentCollectionMember(db,"album",sha,bound,true,13L));
+            check(bound.equals(NexusRegistry.removeCurrentCollectionMember(db,"album",sha,bound,false)));
+            check(DatabaseUtils.queryNumEntries(db,"collection_members")==1);
+            NexusRegistry.removeCurrentCollectionMember(db,"album",sha,bound,true,27L);
+            check(DatabaseUtils.queryNumEntries(db,"collection_members")==0);
         }
     }
 }

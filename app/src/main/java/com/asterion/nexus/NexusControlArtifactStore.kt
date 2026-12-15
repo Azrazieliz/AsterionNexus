@@ -134,6 +134,8 @@ internal object NexusControlArtifactStore {
         AND l.source_kind=? AND l.account_key=? AND l.origin_key=? AND l.display_name=?
         AND o.byte_length=? AND o.mime=? AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256)"""
 
+    private const val LOCATION_GUARD = " AND (m.selected_location IS NULL OR m.selected_location=l.id)"
+
     private fun commit(context: Context, stage: File, directory: File, b: Binding, active: () -> Unit) {
         val q = b.q
         val now = System.currentTimeMillis()
@@ -205,7 +207,8 @@ internal object NexusControlArtifactStore {
             val id = registry.corpusReadDatabase().use { db ->
                 if (!db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control_artifact_receipts'", null)
                         .use { it.moveToFirst() }) throw ControlDenied("NOT_COMMITTED")
-                db.rawQuery(LOOKUP, arrayOf(b.approval, b.owner, request.operationId, b.collection, request.profile,
+                val lookup=if(NexusCollectionRevision.hasSelectedLocation(db))LOOKUP+LOCATION_GUARD else LOOKUP
+                db.rawQuery(lookup, arrayOf(b.approval, b.owner, request.operationId, b.collection, request.profile,
                     request.namespace, request.revision, request.sha256, KIND, b.owner, b.origin, b.label,
                     request.bytes.toString(), MIME)).use { rows ->
                     if (!rows.moveToFirst()) throw ControlDenied("NOT_COMMITTED")

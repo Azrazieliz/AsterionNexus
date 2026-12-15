@@ -32,11 +32,15 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
         fun frame(bytes:ByteArray)=append(bytes)
     }
 
-    fun write(file:File,render:(Writer)->Unit):ByteArray {
+    fun write(file:File,admit:(Long)->Unit={},render:(Writer)->Unit):ByteArray {
         val digest=MessageDigest.getInstance("SHA-256")
+        admit(signature.size.toLong())
         FileOutputStream(file).use{fd->
             val output=DataOutputStream(BufferedOutputStream(fd))
+            var encoded=signature.size.toLong()
             fun chunk(type:String,body:ByteArray){
+                encoded=Math.addExact(encoded,body.size.toLong()+12L)
+                admit(encoded)
                 val tag=type.toByteArray(Charsets.US_ASCII)
                 output.writeInt(body.size);output.write(tag);output.write(body);output.writeInt(checksum(tag,body))
             }

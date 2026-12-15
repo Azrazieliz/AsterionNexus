@@ -381,7 +381,11 @@ internal object NexusCorpusSnapshots {
                 else reg.rawQuery(
                     "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
                         "FROM collection_members m JOIN originals o ON o.sha256=m.sha256 "+
-                        "JOIN locations l ON l.id=(SELECT min(l2.id) FROM locations l2 WHERE l2.sha256=o.sha256 AND l2.source_kind<>'cloud-verified') "+
+                        // A cloud-only selection cannot lend authority to a local
+                        // copy with the same bytes. Legacy read-only databases
+                        // predate selected_location and are never upgraded here.
+                        "JOIN locations l ON l.id=(SELECT min(l2.id) FROM locations l2 WHERE l2.sha256=o.sha256 AND l2.source_kind<>'cloud-verified' "+
+                        (if(NexusCollectionRevision.hasSelectedLocation(reg))"AND (m.selected_location IS NULL OR m.selected_location=l2.id)" else "")+") "+
                         "LEFT JOIN file_ratings f ON f.sha256=o.sha256 WHERE m.collection_id=? "+
                         "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id",
                     arrayOf(scope.root))

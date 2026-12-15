@@ -22,9 +22,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.azrael.pixivdumpsync.*
-import com.azrael.galleryflow.GalleryDb
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -68,7 +68,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var search by rememberSaveable{mutableStateOf("")}
     var selectedProvider by rememberSaveable(area){mutableStateOf(if(area=="ALL")"ALL" else area)}
     var specialist by rememberSaveable(area){mutableStateOf("")}
-    var xAccount by rememberSaveable{mutableStateOf<String?>(null)}
+    var xAccount by rememberSaveable(area){mutableStateOf<String?>(null)}
+    var exactLocalWatch by rememberSaveable(area){mutableStateOf<String?>(null)}
     var xAccounts by remember{mutableStateOf<List<XRetainedFollowingAccount>>(emptyList())}
     var xObservation by remember{mutableStateOf<XRetainedFollowingAccount?>(null)}
     var busy by remember{mutableStateOf(false)}
@@ -78,12 +79,17 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var add by rememberSaveable(area){mutableStateOf(false)}
     var addProvider by rememberSaveable(area){mutableStateOf(if(area in providers)area else "ARTWORK")}
     var query by rememberSaveable(area){mutableStateOf("")}
-    data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
-        val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true,
-        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null,val xMember:XRetainedFollowingMember?=null)
-    var rows by remember{mutableStateOf<List<Subscription>>(emptyList())}
+    val sources=remember(a){NexusFollowingSources(a.applicationContext)}
+    var markerTitle by rememberSaveable(selectedProvider,search,xAccount,exactLocalWatch){mutableStateOf("")}
+    var markerKey by rememberSaveable(selectedProvider,search,xAccount,exactLocalWatch){mutableStateOf("")}
+    var backwards by rememberSaveable(selectedProvider,search,xAccount,exactLocalWatch){mutableStateOf(false)}
+    val edge=if(markerKey.isEmpty())null else NexusFollowingWindow.Key(markerTitle,markerKey)
+    var page by remember(selectedProvider,search,xAccount,exactLocalWatch,edge,backwards){
+        mutableStateOf<NexusFollowingWindow.Page<NexusFollowRow>?>(null)
+    }
+    var unavailable by remember{mutableStateOf("")}
     var selectedKey by rememberSaveable{mutableStateOf<String?>(null)}
-    val selected=rows.firstOrNull{it.key==selectedKey}
+    val selected=page?.rows?.firstOrNull{it.key==selectedKey}
     fun runAction(action:()->Unit){
         if(busy)return
         busy=true
@@ -96,85 +102,64 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             finally{busy=false}
         }
     }
-    fun pixivSync(mode:SyncMode,id:String?=null,expectedOwner:String?=SessionStore.verifiedAccount(a)){
-        check(AppPower.enabled(a)){"Resume downloads first"}
-        check(expectedOwner!=null&&SessionStore.verifiedAccount(a)==expectedOwner){"Reconnect the original Pixiv account first"}
-        val intent=Intent(a,SyncForegroundService::class.java).setAction(SyncForegroundService.ACTION_START)
-            .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,expectedOwner)
-            .putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
-            .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY,id==null)
-        if(id!=null)intent.putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,id)
-        PixivForegroundAdmission.launch(a,intent,expectedOwner)
+    val listState=androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(selectedProvider,search,xAccount,edge,backwards,exactLocalWatch){
+        listState.scrollToItem(0)
     }
-    fun read(provider:String):List<Subscription> = when(provider){
-        "ARTWORK"->AppDb(a).use{db->
-            db.listArtists().map{artist->
-                Subscription("pixiv:"+artist.pixivAccount+":"+artist.userId,artist.label?:("Artist "+artist.userId),
-                    artist.lastError?:artist.archiveStatus,provider,artist.selected&&artist.liveEnabled,
-                    {enabled->AppDb(a,artist.pixivAccount).use{it.setArtistSync(artist.userId,enabled)};if(enabled)Scheduler.ensure(a)},
-                    {pixivSync(SyncMode.BACKFILL,artist.userId,artist.pixivAccount)},artist=artist)
-            }+db.legacyUnassignedArtists().map{artist->
-                Subscription("pixiv:legacy:"+artist.userId,artist.label?:("Artist "+artist.userId),
-                    "Retained legacy subscription · account not established",provider,null,legacyArtist=artist)
-            }
-        }
-        "X"->XPhotoQueue(a).use{queue->
-            val owner=xAccount
-            if(owner==null)queue.allSources().map{source->
-                Subscription("x:"+source.url,"@"+source.handle,source.error?:"Local public X tracking",provider,source.enabled&&source.liveEnabled,
-                    {enabled->XPhotoQueue(a).use{it.setMode(source.url,"live_enabled",enabled)};XPhotoScheduler.ensure(a)},
-                    {check(AppPower.enabled(a)){"Resume downloads first"};XPhotoEngine.startSourceBackfill(a,source.url)},xSource=source)
-            }else queue.retainedFollowingSnapshot(owner)?.members.orEmpty().map{member->
-                val observed=member.localSource?:XSourceRecord("https://x.com/i/user/"+member.userId,member.observedHandle,null,false,
-                    "observed",null,0L,false,false,false,member.userId)
-                Subscription("x:account:"+owner+":"+member.userId,"@"+member.observedHandle,
-                    "Retained account observation · not a live session",provider,null,xSource=observed,xMember=member)
-            }
-        }
-        "COMICS"->ChapterQueue(a).use{it.list()}.map{job->
-            Subscription("comic:"+job.id,job.title,job.error?:job.state,provider,job.syncEnabled,
-                {enabled->ChapterQueue(a).use{it.setSync(job.id,enabled)};if(enabled)ChapterRecovery.ensure(a)},
-                {check(AppPower.enabled(a)){"Resume downloads first"};ChapterQueue(a).use{it.retry(job.id)};ChapterArchives.start(a)})
-        }
-        // A provider site/selected album is not a followed creator.
-        // Preserve those records in the gallery specialist; don't project them
-        // into this directory. Search history is likewise not a follow.
-        "COSPLAY"->GalleryDb(a).use{it.listEntities()}.filter{entity->
-            entity.selected && !CosplayGalleryVisibility.hasGalleryCards(entity.kind) &&
-                !ProviderRetirement.isRetired(entity.canonicalUrl)
-        }.map{entity->
-            Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery account",provider,entity.liveEnabled)
-        }
-        "PERFORMERS"->NameWatchDb(a).use{it.list()}
-            .distinctBy{it.name.trim().lowercase(java.util.Locale.ROOT) to it.source}.map{watch->
-                Subscription("tracked:"+watch.id,watch.name,
-                    if(watch.source.isBlank())"Name matches · unverified" else "Saved profile · verify attribution in its specialist",
-                    provider,null,directoryVisible=false)
-            }
-        "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
-            Subscription("asset:"+follow.name,follow.name,"Character asset account",provider,follow.enabled)
-        }
-        else->emptyList()
-    }
-    LaunchedEffect(refresh,area,specialist,xAccount){
+    LaunchedEffect(refresh,area,specialist,xAccount,selectedProvider,search,edge,backwards,previewsEnabled,exactLocalWatch){
         if(specialist.isNotEmpty())return@LaunchedEffect
         loading=true
+        unavailable=""
+        val account=xAccount
+        val chosen=selectedProvider
+        val term=search
+        val reverse=backwards
+        val target=exactLocalWatch?.takeIf{chosen=="X"&&account==null}
         try{
+            if(term.isNotEmpty())kotlinx.coroutines.delay(180L)
             val result=withContext(Dispatchers.IO){
+                val job=coroutineContext
                 val failures=mutableListOf<String>()
-                val choices=if(area=="ALL")providers.keys.toList() else listOf(area)
-                val entries=choices.flatMap{provider->
-                    runCatching{read(provider)}.getOrElse{failures.add(providers[provider]?:provider);emptyList()}
-                }.distinctBy{it.key}.sortedBy{it.title.lowercase(java.util.Locale.ROOT)}
-                val accounts=if("X" in choices)runCatching{XPhotoQueue(a).use{it.retainedFollowingAccounts()}}.getOrDefault(emptyList())else emptyList()
-                Triple(entries,failures,accounts)
+                val window=NexusFollowingWindow<NexusFollowRow>(term,edge,reverse)
+                val choices=if(chosen=="ALL")providers.keys.filterNot{it=="PERFORMERS"} else listOf(chosen)
+                for(provider in choices){
+                    job.ensureActive()
+                    try{
+                        val candidate=NexusFollowingWindow<NexusFollowRow>(term,edge,reverse)
+                        sources.read(provider,candidate,account,target){job.ensureActive()}
+                        window.merge(candidate)
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){failures.add(providers[provider]?:provider)}
+                }
+                val accounts=if(area=="ALL"||area=="X")try{
+                    XPhotoQueue(a).use{it.retainedFollowingAccounts()}
+                }catch(_:Exception){failures.add("X account observations");emptyList()}else emptyList()
+                val visible=window.page()
+                val hydrated=if(!previewsEnabled||visible.rows.none{it.artist!=null})visible else
+                    AppDb(a).use{db->
+                        visible.copy(rows=visible.rows.map{row->
+                            job.ensureActive()
+                            val artist=row.artist
+                            if(artist==null)row else{
+                                check(SessionStore.verifiedAccount(a)==artist.pixivAccount)
+                                val full=checkNotNull(db.artist(artist.userId))
+                                check(full.pixivAccount==artist.pixivAccount)
+                                row.copy(artist=full)
+                            }
+                        })
+                    }
+                Triple(hydrated,failures,accounts)
             }
-            rows=result.first
+            if(edge!=null&&result.first.rows.isEmpty()&&result.first.total>0){
+                markerKey="";markerTitle="";backwards=false
+                return@LaunchedEffect
+            }
+            page=result.first
             xAccounts=result.third
-            xObservation=result.third.firstOrNull{it.id==xAccount}
-            if(result.second.isNotEmpty())message="Unavailable: "+result.second.joinToString(", ")
+            xObservation=result.third.firstOrNull{it.id==account}
+            if(result.second.isNotEmpty())unavailable="Unavailable: "+result.second.joinToString(", ")
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){message="Following unavailable"}
+        catch(_:Exception){page=null;unavailable="Following changed or is unavailable. Refresh to try again."}
         finally{loading=false}
     }
     fun back(){
@@ -228,12 +213,16 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             add=true
         }
     }
-    val shown=rows.filter{if(selectedProvider=="ALL")it.directoryVisible else it.provider==selectedProvider}
-        .filter{search.isBlank()||it.title.contains(search.trim(),true)}
+    val shown=page?.rows.orEmpty()
+    fun move(row:NexusFollowRow,previous:Boolean){
+        val key=NexusFollowingWindow.Key.of(row.title,row.key)
+        selectedKey=null
+        markerTitle=key.folded;markerKey=key.identity;backwards=previous
+    }
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=4.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back")}
-            OutlinedTextField(search,{search=it},placeholder={Text("Filter following")},singleLine=true,
+            OutlinedTextField(search,{selectedKey=null;exactLocalWatch=null;search=it},placeholder={Text("Filter following")},singleLine=true,
                 modifier=Modifier.weight(1f),shape=RoundedCornerShape(24.dp))
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Following options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
@@ -243,15 +232,15 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     "KOIKATSU"->"Follow character assets"
                     else->"Follow account or series"
                 })},onClick={options=false;follow()})
-                if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedProvider="ALL";xAccount=null})
+                if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedKey=null;exactLocalWatch=null;selectedProvider="ALL";xAccount=null})
                 if(area=="ALL")providers.forEach{(id,label)->
-                    DropdownMenuItem(text={Text(if(id=="X")"Local X tracking" else "Show "+label)},onClick={options=false;selectedProvider=id;xAccount=null})
+                    DropdownMenuItem(text={Text(if(id=="X")"Local X tracking" else "Show "+label)},onClick={options=false;selectedKey=null;exactLocalWatch=null;selectedProvider=id;xAccount=null})
                 }
                 if(area=="X"||area=="ALL"){
-                    if(area=="X")DropdownMenuItem(text={Text("Local X tracking")},onClick={options=false;xAccount=null})
+                    if(area=="X")DropdownMenuItem(text={Text("Local X tracking")},onClick={options=false;selectedKey=null;exactLocalWatch=null;xAccount=null})
                     xAccounts.forEach{account->
                         DropdownMenuItem(text={Text("@"+account.handle+" · retained Following ("+account.observed+")")},onClick={
-                            options=false;selectedProvider="X";selectedKey=null;xAccount=account.id
+                            options=false;exactLocalWatch=null;selectedProvider="X";selectedKey=null;xAccount=account.id
                         })
                     }
                 }
@@ -261,13 +250,26 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             }
         }
         if(loading||busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(selectedProvider=="X")xObservation?.let{observed->
+        if(selectedProvider=="X"&&xAccount!=null)xObservation?.takeIf{it.id==xAccount}?.let{observed->
             Text("@"+observed.handle+" · "+observed.observed+(observed.total?.let{" / "+it}?:"")+" observed · "+
                 (if(observed.inProgress)"Import in progress" else if(observed.complete)"Retained complete import" else "Incomplete retained import"),
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted,modifier=Modifier.padding(vertical=4.dp))
         }
         if(message.isNotEmpty())Text(message,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=4.dp))
-        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp)){
+        if(unavailable.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
+            Text(unavailable,modifier=Modifier.weight(1f),color=NexusVisual.muted)
+            TextButton(onClick={refresh++}){Text("Retry")}
+        }
+        if(exactLocalWatch!=null)TextButton(onClick={selectedKey=null;exactLocalWatch=null}){Text("All local X watches")}
+        page?.takeIf{it.rows.isNotEmpty()&&(it.previous||it.next)}?.let{current->
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(enabled=current.previous&&!loading&&!busy,onClick={move(shown.first(),true)}){Text("Previous")}
+                Text("${current.preceding+1}–${current.preceding+shown.size} of ${current.total}"+
+                    if(unavailable.isBlank())"" else " available",color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                TextButton(enabled=current.next&&!loading&&!busy,onClick={move(shown.last(),false)}){Text("Next")}
+            }
+        }
+        LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(vertical=8.dp)){
             items(shown,key={it.key}){row->
                 Column(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp)){
                     Column(Modifier.fillMaxWidth().clickable{selectedKey=row.key}.padding(vertical=3.dp)){
@@ -293,7 +295,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 }
                 HorizontalDivider(color=NexusVisual.border.copy(alpha=.45f))
             }
-            if(shown.isEmpty()&&!loading)item{
+            if(shown.isEmpty()&&!loading&&unavailable.isBlank())item{
                 Column(Modifier.fillMaxWidth().padding(12.dp)){
                     Text(if(search.isNotBlank())"No matching accounts or series"
                         else if(selectedProvider=="PERFORMERS")"No saved names or profiles"
@@ -336,10 +338,10 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                                     }},modifier=Modifier.fillMaxWidth())
                                 }
                                 HorizontalDivider()
-                                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.LIVE,expectedOwner=connected)}}}){
+                                TextButton(enabled=!busy,onClick={open{runAction{sources.pixivSync(SyncMode.LIVE,expectedOwner=connected)}}}){
                                     Text("Sync new Pixiv works")
                                 }
-                                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.BACKFILL,expectedOwner=connected)}}}){
+                                TextButton(enabled=!busy,onClick={open{runAction{sources.pixivSync(SyncMode.BACKFILL,expectedOwner=connected)}}}){
                                     Text("Backfill Pixiv follows")
                                 }
                                 TextButton(enabled=!busy,onClick={open{runAction{
@@ -389,7 +391,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                             busy=true
                             try{
                                 val local=withContext(Dispatchers.IO){XPhotoQueue(a).use{it.preparePublicWatch(observed)}}
-                                xAccount=null;selectedProvider="X";selectedKey="x:"+local;refresh++
+                                search="";xAccount=null;selectedProvider="X";exactLocalWatch=local
+                                selectedKey="x:"+local;refresh++
                             }catch(cancelled:CancellationException){throw cancelled}
                             catch(e:Exception){message=e.message.orEmpty().take(160)}
                             finally{busy=false}

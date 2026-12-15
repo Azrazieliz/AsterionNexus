@@ -95,7 +95,9 @@ object NexusCloudIdentity{
     /** A verified cloud operation must retain the actual selected account and
      * remote object, even when another catalogue row has the same SHA-256. */
     fun verifiedSelectedItem(context:Context,uri:Uri):NexusRegistry.Item?{
-        val remote=selected(context,uri,requireChecksum=false)
+        return verifiedRegistration(context,selected(context,uri,requireChecksum=false))
+    }
+    internal fun verifiedRegistration(context:Context,remote:NexusCloudOperations.Remote):NexusRegistry.Item?{
         if(remote.md5.isEmpty())return null
         val registry=NexusRegistry(context)
         val item=registry.findSourceIdentity("cloud-verified",remote.account,

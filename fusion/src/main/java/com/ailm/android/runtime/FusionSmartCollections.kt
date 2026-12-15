@@ -322,6 +322,13 @@ class FusionSmartCollections(private val database:LocalDatabase){
         val items=rows.take(limit)
         return Page(items,if(rows.size>limit)items.last().imageId else null)
     }
+    /** A hash-equivalent image at another URI is not the selected source. */
+    fun directEntry(uri:String):Entry?=database.readableDatabase.rawQuery(
+        "SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) "+
+        "FROM images i WHERE i.uri=? AND i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+")",
+        arrayOf(uri)
+    ).use{c->if(c.moveToFirst())Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5))else null}
+
     /** Recheck a retained card at decode/open time; a visible metadata
      * snapshot is not permission to read an original after revocation. */
     fun stillVisible(entry:Entry):Boolean=database.readableDatabase.rawQuery(

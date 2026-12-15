@@ -114,8 +114,11 @@ class NexusCorpusProvider:ContentProvider(){
             val allowed=if(scope.kind=="registry-all")helper.rawQuery(
                 "SELECT 1 FROM locations WHERE id=? AND sha256=? AND source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",
                 arrayOf(g.source.locationId.toString(),sha,sha)).use{it.moveToFirst()}
-            else helper.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=? "+
-                "AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",arrayOf(scope.root,sha,sha)).use{it.moveToFirst()}
+            else helper.rawQuery("SELECT 1 FROM collection_members m JOIN locations l ON l.sha256=m.sha256 "+
+                "WHERE m.collection_id=? AND m.sha256=? AND l.id=? AND l.source_kind<>'cloud-verified' "+
+                (if(NexusCollectionRevision.hasSelectedLocation(helper))"AND (m.selected_location IS NULL OR m.selected_location=l.id) " else "")+
+                "AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",
+                arrayOf(scope.root,sha,g.source.locationId.toString(),sha)).use{it.moveToFirst()}
             P.require(allowed,"REVOKED","Original no longer belongs to the authorized collection")
         }
         return item!!

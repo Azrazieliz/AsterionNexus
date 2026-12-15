@@ -66,6 +66,17 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             put("updated",System.currentTimeMillis())
         },"id=? AND state NOT IN ('working','dismissed')",
             arrayOf(id.toString()))>0
+    internal fun visitSeries(visit:(ChapterTask)->Unit){
+        readableDatabase.rawQuery("""SELECT id,url,title,state,progress,error,sync_enabled
+            FROM tasks WHERE state!='dismissed' AND requested_by!='legacy'""",null).use{c->
+            while(c.moveToNext()){
+                val url=c.getString(1)
+                if(runCatching{NhentaiChapters.isGallery(url)||ChapterScraper.isSingleChapter(url)}.getOrDefault(true))continue
+                visit(ChapterTask(c.getLong(0),url,c.getString(2),c.getString(3),c.getInt(4),
+                    c.getString(5),null,0,syncEnabled=c.getInt(6)==1))
+            }
+        }
+    }
     fun list():List<ChapterTask> = listForDownloads(emptyList(),1000)
 
     fun listForDownloads(states:List<String>,limit:Int):List<ChapterTask>{

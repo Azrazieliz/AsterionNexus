@@ -89,7 +89,7 @@ public final class NexusRegistry {
         private void createCollections(SQLiteDatabase db){
             // Collection definitions remain in Fusion. This extension holds
             // only non-Fusion content membership and SHA-based progress.
-            db.execSQL("CREATE TABLE IF NOT EXISTS collection_members(collection_id TEXT NOT NULL,sha256 TEXT NOT NULL REFERENCES originals(sha256),added_at INTEGER NOT NULL,PRIMARY KEY(collection_id,sha256))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS collection_members(collection_id TEXT NOT NULL,sha256 TEXT NOT NULL REFERENCES originals(sha256),added_at INTEGER NOT NULL,selected_location INTEGER CHECK(selected_location IS NULL OR selected_location>0),PRIMARY KEY(collection_id,sha256))");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_collection_member_sha ON collection_members(sha256,collection_id)");
             db.execSQL("CREATE TABLE IF NOT EXISTS reading_progress(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),position INTEGER NOT NULL,total INTEGER NOT NULL,updated_at INTEGER NOT NULL,CHECK(position>=0 AND total>0 AND position<total))");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_reading_progress_recent ON reading_progress(updated_at DESC)");
@@ -157,11 +157,12 @@ public final class NexusRegistry {
         public final long length;
         // Set by a manual collection page only. Not a media creation/capture date.
         final long membershipAddedAt;
+        final boolean boundMembership;
         Item(long id,String sha,String name,String mime,String source,String account,long length){
-            this(id,sha,name,mime,source,account,length,0L);
+            this(id,sha,name,mime,source,account,length,0L,false);
         }
-        Item(long id,String sha,String name,String mime,String source,String account,long length,long addedAt){
-            membershipAddedAt=addedAt;
+        Item(long id,String sha,String name,String mime,String source,String account,long length,long addedAt,boolean bound){
+            membershipAddedAt=addedAt;boundMembership=bound;
             locationId=id;sha256=sha;displayName=name;this.mime=mime;
             sourceKind=source;accountKey=account;this.length=length;
         }
@@ -1319,19 +1320,35 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    public void addCollectionMember(String collection,String sha){
+    public void addCollectionMember(String collection,String sha){addCollectionMember(collection,sha,0L);}
+    void addCollectionMember(String collection,String sha,long location){
         requireRatingIdentity(sha);
-        if(collection==null||collection.isBlank()||collection.length()>256)throw new IllegalArgumentException("Invalid collection");
+        if(collection==null||collection.isBlank()||collection.length()>256||location<0)throw new IllegalArgumentException("Invalid collection");
         Database helper=new Database(app);
         try{
             ContentValues row=new ContentValues();
             row.put("collection_id",collection);row.put("sha256",sha);row.put("added_at",System.currentTimeMillis());
+            if(location>0)row.put("selected_location",location);
             SQLiteDatabase db=helper.getWritableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            List<String> scopes=connectedHistoryScopes();
             db.beginTransactionNonExclusive();
             try{
                 db.insertWithOnConflict("collection_members",null,row,SQLiteDatabase.CONFLICT_IGNORE);
-                try(Cursor cursor=db.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=?",new String[]{collection,sha})){
+                try(Cursor cursor=db.rawQuery("SELECT selected_location FROM collection_members WHERE collection_id=? AND sha256=?",new String[]{collection,sha})){
                     if(!cursor.moveToFirst())throw new IllegalStateException("Membership not saved.");
+                    if(location>0&&(cursor.isNull(0)||cursor.getLong(0)!=location))
+                        throw new IllegalStateException("This content already belongs to the collection. Its existing source was preserved.");
+                }
+                if(location>0){
+                    CollectionPopulation population=new CollectionPopulation("manual",collection,
+                        new com.ailm.android.runtime.FusionCollectionOrder.View(),false,scopes);
+                    population.args.add(sha);population.args.add(Long.toString(location));
+                    try(Cursor current=db.rawQuery("SELECT 1"+population.from+" AND i.sha256=? AND i.image_id=CAST(? AS INTEGER)",
+                        population.args.toArray(new String[0]))){
+                        if(!current.moveToFirst()||!scopes.equals(connectedHistoryScopes()))
+                            throw new IllegalStateException("Selected location or access changed. Reopen the original.");
+                    }
                 }
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
@@ -1350,7 +1367,7 @@ public final class NexusRegistry {
      * membership, even if it has the same SHA. Check the exact frontier
      * under the same writer reservation as the deletion, including a
      * no-op when this card exists in Fusion only. */
-    String removeCurrentCollectionMember(String collection,String sha,String expected,boolean required){
+    String removeCurrentCollectionMember(String collection,String sha,String expected,boolean required,long location){
         String scope=":"+String.join(",",connectedHistoryScopes());
         if(expected==null||!expected.endsWith(scope))throw new IllegalStateException("Collection access changed.");
         String frontier=expected.substring(0,expected.length()-scope.length());
@@ -1359,7 +1376,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransactionNonExclusive();
             try{
-                String after=removeCurrentCollectionMember(db,collection,sha,frontier,required);
+                String after=removeCurrentCollectionMember(db,collection,sha,frontier,required,location);
                 if(!scope.equals(":"+String.join(",",connectedHistoryScopes())))throw new IllegalStateException("Collection access changed.");
                 db.setTransactionSuccessful();
                 return after+scope;
@@ -1367,6 +1384,10 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
     static String removeCurrentCollectionMember(SQLiteDatabase db,String collection,String sha,String expected,boolean required){
+        return removeCurrentCollectionMember(db,collection,sha,expected,required,0L);
+    }
+    static String removeCurrentCollectionMember(SQLiteDatabase db,String collection,String sha,String expected,boolean required,long location){
+        if(location<0)throw new IllegalArgumentException("Invalid collection location");
         if(sha!=null)requireRatingIdentity(sha);
         if(collection==null||collection.isBlank()||collection.length()>256||required&&sha==null)
             throw new IllegalArgumentException("Invalid collection member");
@@ -1374,7 +1395,8 @@ public final class NexusRegistry {
         try{
             String before=NexusCollectionRevision.stamp(db);
             if(!before.equals(expected))throw new IllegalStateException("Collection changed. Refresh the collection.");
-            int removed=sha==null?0:db.delete("collection_members","collection_id=? AND sha256=?",new String[]{collection,sha});
+            int removed=sha==null?0:db.delete("collection_members","collection_id=? AND sha256=? AND COALESCE(selected_location,0)=CAST(? AS INTEGER)",
+                new String[]{collection,sha,Long.toString(location)});
             String after=NexusCollectionRevision.stamp(db);
             if((required&&removed!=1)||removed>1||!NexusCollectionEdit.INSTANCE.canRebase(expected,before,after,removed))
                 throw new IllegalStateException("Collection membership changed. Refresh the collection.");
@@ -1821,8 +1843,8 @@ public final class NexusRegistry {
             if(videosOnly)filter="("+filter+") AND o.mime LIKE 'video/%'";
             com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
             String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
-                (manual?"cm.added_at":"0")+" AS membership_added_at FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
-                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+NexusCollectionAlias.eligible(scopes,metadata,args);
+                (manual?"cm.added_at":"0")+" AS membership_added_at,"+(manual?"cm.selected_location":"NULL")+" AS selected_location FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+NexusCollectionAlias.eligible(scopes,metadata,args,manual);
             from=" FROM ("+population+") i WHERE 1=1";
         }
     }
@@ -1840,7 +1862,7 @@ public final class NexusRegistry {
             CollectionPopulation plan=new CollectionPopulation(kind,value,view,false,scopes);
             String predicate="";
             if(only!=null){
-                predicate=" AND i.sha256 IN ("+String.join(",",Collections.nCopies(only.size(),"?"))+")";
+                predicate=" AND i.selected_location IS NULL AND i.sha256 IN ("+String.join(",",Collections.nCopies(only.size(),"?"))+")";
                 plan.args.addAll(only);
             }
             String before=NexusCollectionRevision.stamp(db);
@@ -1890,9 +1912,9 @@ public final class NexusRegistry {
             }
             String order=membershipOrder?"i.membership_added_at ASC,i.sha256 ASC":com.ailm.android.runtime.FusionCollectionOrder.orderBy(view);
             args.add(Integer.toString(limit));
-            try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at"+from+
+            try(Cursor c=db.rawQuery("SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at,i.selected_location"+from+
                 " AND ("+continuation+") ORDER BY "+order+" LIMIT ?",args.toArray(new String[0]))){
-                while(c.moveToNext())rows.add(item(c,c.getLong(7)));
+                while(c.moveToNext())rows.add(item(c,c.getLong(7),!c.isNull(8)));
             }
             if(!before.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
                 throw new IllegalStateException("Collection changed during query; refresh the view");
@@ -1993,10 +2015,10 @@ public final class NexusRegistry {
             return "application/vnd.comicbook+zip";
         return mime;
     }
-    private static Item item(Cursor c){return item(c,0L);}
-    private static Item item(Cursor c,long membershipAddedAt){
+    private static Item item(Cursor c){return item(c,0L,false);}
+    private static Item item(Cursor c,long membershipAddedAt,boolean bound){
         return new Item(c.getLong(0),c.getString(1),c.getString(2),canonicalComicMime(c.getString(2),c.getString(3)),
-                c.getString(4),c.getString(5),c.getLong(6),membershipAddedAt);
+                c.getString(4),c.getString(5),c.getLong(6),membershipAddedAt,bound);
     }
     private static void requireRatingIdentity(String sha){
         if(sha==null||!sha.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Verified content identity required");

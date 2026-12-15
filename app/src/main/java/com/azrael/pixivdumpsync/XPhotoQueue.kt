@@ -329,29 +329,44 @@ class XPhotoQueue internal constructor(private val context:Context,private val c
         }finally{db.endTransaction()}
     }
     internal fun retainedFollowingSnapshot(account:String):XRetainedFollowingSnapshot?{
-        val db=readableDatabase;db.beginTransactionNonExclusive()
-        try{
-            val selected=retainedSelection(db,account)?:return null
-            val table=if(selected.receipt==null)"following_seen" else "following_receipt_members"
-            val key=if(selected.receipt==null)"account" else "receipt_id"
-            // Numeric identity, never mutable handle, selects the existing
-            // local watch. A removed watch is distinct from a saved follow.
-            val sql="""SELECT m.user_id,m.handle,s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,
-                s.live_enabled,s.backfill_enabled,s.history_complete
-                FROM $table m LEFT JOIN sources s ON s.url=(
-                    SELECT b.source FROM x_source_identity b JOIN sources a ON a.url=b.source
-                    WHERE b.user_id=m.user_id ORDER BY b.bound_at,b.source LIMIT 1)
-                WHERE m.$key=? ORDER BY lower(m.handle),m.user_id"""
-            val members=db.rawQuery(sql,arrayOf(selected.receipt?:account)).use{r->
-                buildList{while(r.moveToNext()){
+        val members=mutableListOf<XRetainedFollowingMember>()
+        val selected=visitRetainedFollowing(account){members+=it}?:return null
+        return XRetainedFollowingSnapshot(selected,
+            members.sortedWith(compareBy({it.observedHandle.lowercase(java.util.Locale.ROOT)},{it.userId})))
+    }
+
+    /** No long-lived writer lock during directory reads. A page committed
+     * during enumeration changes the revision; the caller discards that
+     * provider window rather than mixing observations across imports. */
+    internal fun visitRetainedFollowing(account:String,visit:(XRetainedFollowingMember)->Unit):XRetainedFollowingAccount?{
+        val db=readableDatabase
+        val selected=retainedSelection(db,account)?:return null
+        val table=if(selected.receipt==null)"following_seen" else "following_receipt_members"
+        val key=if(selected.receipt==null)"account" else "receipt_id"
+        val sql="""SELECT m.user_id,m.handle,s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,
+            s.live_enabled,s.backfill_enabled,s.history_complete
+            FROM $table m LEFT JOIN sources s ON s.url=(
+                SELECT b.source FROM x_source_identity b JOIN sources a ON a.url=b.source
+                WHERE b.user_id=m.user_id ORDER BY b.bound_at,b.source LIMIT 1)
+            WHERE m.$key=? AND m.user_id>? ORDER BY m.user_id LIMIT 96"""
+        var after=""
+        var count=0
+        while(true){
+            var read=0
+            db.rawQuery(sql,arrayOf(selected.receipt?:account,after)).use{r->
+                while(r.moveToNext()){
+                    read++;count++;after=r.getString(0)
                     val local=if(r.isNull(2))null else XSourceRecord(r.getString(2),r.getString(3).orEmpty(),r.getString(4),
-                        r.getString(5)!="disabled",r.getString(5),r.getString(6),r.getLong(7),r.getInt(8)==1,r.getInt(9)==1,r.getInt(10)==1,r.getString(0))
-                    add(XRetainedFollowingMember(account,r.getString(0),r.getString(1),local,selected.revision))
-                }}
+                        r.getString(5)!="disabled",r.getString(5),r.getString(6),r.getLong(7),r.getInt(8)==1,r.getInt(9)==1,r.getInt(10)==1,after)
+                    visit(XRetainedFollowingMember(account,after,r.getString(1),local,selected.revision))
+                }
             }
-            check(members.size==selected.account.observed){"Retained Following receipt extent differs from member rows"}
-            db.setTransactionSuccessful();return XRetainedFollowingSnapshot(selected.account,members)
-        }finally{db.endTransaction()}
+            if(read<96)break
+        }
+        check(count==selected.account.observed&&retainedSelection(db,account)==selected){
+            "Following observation changed. Refresh to see the new page."
+        }
+        return selected.account
     }
     /** Explicitly prepare a local, paused PUBLIC watch from a retained
      * numeric identity; never reuse an account's following as authorization. */

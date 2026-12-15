@@ -602,11 +602,25 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             "archive_status,known_total,last_sync_at,last_error,owner FROM pixiv_account_artists WHERE owner=? AND ("+
             selection+") ORDER BY COALESCE(label,user_id) COLLATE NOCASE,user_id"+(limit?.let{" LIMIT "+it}?:""),
             arrayOf(artistOwner)+args)
-    private fun readArtists(sql:String,args:Array<String>):List<ArtistRecord>{
+    /** Directory search visits only identity metadata. Retained previews,
+     * avatars and live cursors are not loaded outside the visible window. */
+    internal fun visitArtistDirectory(visit:(ArtistRecord)->Unit){
+        if(artistOwner.isNotBlank()){
+            requireCurrentOwner()
+            readArtists("""SELECT user_id,label,NULL,NULL,selected,live_enabled,NULL,archive_status,
+                known_total,last_sync_at,last_error,owner FROM pixiv_account_artists
+                WHERE owner=? AND enabled=1""",arrayOf(artistOwner),visit)
+            requireCurrentOwner()
+        }
+        readArtists("""SELECT user_id,label,NULL,NULL,0,0,NULL,archive_status,known_total,last_sync_at,last_error,''
+            FROM artists a WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id)
+            AND NOT EXISTS(SELECT 1 FROM removed_sources m WHERE m.creator=a.user_id)""",emptyArray(),visit)
+    }
+    private fun readArtists(sql:String,args:Array<String>,visit:((ArtistRecord)->Unit)?=null):List<ArtistRecord>{
         val out=mutableListOf<ArtistRecord>()
         readableDatabase.rawQuery(sql,args).use{c->
             while (c.moveToNext()) {
-                out += ArtistRecord(
+                val row=ArtistRecord(
                     userId = c.getString(0),
                     label = c.getString(1),
                     avatarUrl = c.getString(2),
@@ -620,6 +634,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
                     lastError = c.getString(10),
                     pixivAccount = c.getString(11)
                 )
+                if(visit==null)out+=row else visit(row)
             }
         }
         return out

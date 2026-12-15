@@ -111,6 +111,12 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
         PerformerQueueGrant.reconcile(app,id)
         return id
     }
+    internal fun visitDirectory(visit:(NameWatch)->Unit){
+        readableDatabase.rawQuery("""SELECT $fields FROM name_watches
+            WHERE id IN (SELECT MIN(id) FROM name_watches GROUP BY nexus_watch_key(name),source)""",null).use{c->
+            while(c.moveToNext())visit(c.watch())
+        }
+    }
     fun list():List<NameWatch>{
         val out=ArrayList<NameWatch>()
         readableDatabase.rawQuery("""SELECT $fields
