@@ -52,8 +52,29 @@ private val writingFields = listOf(
 )
 private fun blankExample() = List(writingFields.size) { "" }
 
+/** Survives configuration changes and the system document picker in this
+ * activity only. No SavedStateHandle, consent, runtime or handle is retained.
+ * The ordinary inspection must be renewed after any activity recreation. */
+internal class NexusWritingDraft : androidx.lifecycle.ViewModel() {
+    val open = mutableStateOf(false)
+    val documents = mutableStateOf(List<Uri?>(Role.entries.size) { null })
+    val editor = mutableStateOf<Editor?>(null)
+    val authored = mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap())
+    val limits = mutableStateOf("")
+    val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
+    val picking = mutableStateOf<Role?>(null)
+    class Editor {
+        val examples = mutableStateOf(listOf(blankExample()))
+        val page = mutableIntStateOf(0)
+        val reviewed = mutableStateOf<List<String>?>(null)
+        val saved = mutableStateOf<List<NexusWrittenOriginal>>(emptyList())
+        val picking = mutableStateOf<Role?>(null)
+    }
+}
+
 @Composable
 internal fun NexusWritingComposer(
+    draft: NexusWritingDraft.Editor,
     protected: List<Uri>,
     exit: (List<NexusWrittenOriginal>) -> Unit
 ) {
@@ -61,11 +82,11 @@ internal fun NexusWritingComposer(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
-    var examples by remember { mutableStateOf(listOf(blankExample())) }
-    var page by remember { mutableIntStateOf(0) }
-    var reviewed by remember { mutableStateOf<List<String>?>(null) }
-    var saved by remember { mutableStateOf<List<NexusWrittenOriginal>>(emptyList()) }
-    var picking by remember { mutableStateOf<Role?>(null) }
+    var examples by draft.examples
+    var page by draft.page
+    var reviewed by draft.reviewed
+    var saved by draft.saved
+    var picking by draft.picking
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember { mutableStateOf("") }
     var confirmExit by remember { mutableStateOf(false) }

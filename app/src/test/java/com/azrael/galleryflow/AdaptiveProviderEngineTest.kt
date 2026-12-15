@@ -13,6 +13,30 @@ class AdaptiveProviderEngineTest {
     private val evidence = Publisher()
     private val engine = AdaptiveProviderEngine(evidence) { AdaptiveProviderUrl.sameProvider(root, it) }
 
+    @Test fun onePublisherCannotSubstituteASiblingOrReorderSignedSelections(){
+        val chosen=first+"?asset=1&asset=2"
+        assertTrue(AdaptiveProviderUrl.sameSelection(first,first+"/"))
+        assertTrue(AdaptiveProviderUrl.sameSelection(chosen,chosen))
+        for(other in listOf(second,chosen+"#autoplay",first+"?asset=2&asset=1",first+"?asset=1",
+            first.replace("https:","http:"),first.replace("gallery.","other.")))
+            assertFalse(AdaptiveProviderUrl.sameSelection(chosen,other))
+        val wrong=object:AdaptiveEvidence by evidence{
+            override fun page(address:String)=Jsoup.parse("<main><img data-full='/not-selected.jpg'></main>",second)
+        }
+        assertThrows(AdapterException::class.java){
+            AdaptiveProviderEngine(wrong){true}.album(root,chosen,emptyList())
+        }
+        assertTrue(evidence.probed.isEmpty())
+        val changedDuringRender=object:AdaptiveEvidence by evidence{
+            override fun page(address:String)=Jsoup.parse("<main></main>",address)
+            override fun rendered(address:String)=wrong.page(address)
+        }
+        assertThrows(AdapterException::class.java){
+            AdaptiveProviderEngine(changedDuringRender){true}.album(root,chosen,emptyList())
+        }
+        assertTrue(evidence.probed.isEmpty())
+    }
+
     @Test fun learnsRepairsAndReusesPreviousVerifiedProcedure() {
         evidence.layout("grid", "shots", "/originals")
         val initial = engine.catalog(root, emptyList())

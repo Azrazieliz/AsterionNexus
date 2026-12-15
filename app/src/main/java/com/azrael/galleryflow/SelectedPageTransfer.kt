@@ -104,7 +104,7 @@ internal object SelectedPageTransfer {
                     if(fragment!=null)throw FragmentUnavailable()
                     return doc
                 }
-                if(!AdaptiveProviderEngine.sameCursor(seed,doc.location()))throw SelectionChanged()
+                if(!AdaptiveProviderUrl.sameSelection(seed,doc.location()))throw SelectionChanged()
                 return isolate(doc,fragment)
             }
             override fun page(address:String)=scope(address,source.page(address))

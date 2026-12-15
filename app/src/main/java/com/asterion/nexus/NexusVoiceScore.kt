@@ -78,6 +78,62 @@ internal object NexusVoiceScore {
     }
     private fun valueCheck(index:Int,check:()->Unit){if(index%256==0)check()}
 
+    /** Explicit owner choices only. Convert the entered note ends, not each
+     * independent length, so fractional frames never drift across a phrase. */
+    data class Pick(val phone:NexusVoiceInventory.Phone,val hz:Double?,val milliseconds:Int?)
+    fun line(inventory:NexusVoiceInventory.Snapshot,words:String,picks:List<Pick>,reviewed:Boolean):String{
+        val text=words.trim()
+        require(text.isNotEmpty()&&text.none{it=='|'||it=='\n'||it=='\r'}&&
+            NexusCorpusProtocol.utf8(text).size<=inventory.textBytes){
+            "Give one phrase of up to ${inventory.textBytes} UTF-8 bytes, without |."
+        }
+        require(picks.size in 1..inventory.capacity){"Choose 1–${inventory.capacity} phones for this phrase."}
+        val language=picks.first().phone.language
+        require(language.isNotBlank()&&language.trim()==language&&language.none{it=='|'||it.isISOControl()}){
+            "This inventory language cannot be used for an explicit correction."
+        }
+        val sung=picks.first().hz!=null
+        val ids=ArrayList<Int>()
+        val notes=ArrayList<String>()
+        var frame=0L
+        var milliFrames=0L
+        require(inventory.rate in 1..384000&&inventory.samples>0)
+        for(pick in picks){
+            require(pick.phone.language==language&&pick.phone.id>0&&pick.phone in inventory.phones){
+                "Use one language and this edition’s phones for each phrase."
+            }
+            ids.add(pick.phone.id)
+            require((pick.hz!=null)==sung&&(pick.milliseconds!=null)==sung){"Give pitch and duration for every sung phone."}
+            if(sung){
+                val hz=requireNotNull(pick.hz)
+                val ms=requireNotNull(pick.milliseconds)
+                require(hz.isFinite()&&hz>=1&&hz<=inventory.rate/2.0&&ms>0){
+                    "Choose 1–${inventory.rate/2.0} Hz and a positive duration in milliseconds."
+                }
+                milliFrames+=ms.toLong()*inventory.rate
+                val end=(milliFrames+500)/1000
+                require(end>frame&&end<=inventory.samples){"The sung phrase must fit ${inventory.samples} frames at ${inventory.rate} Hz."}
+                notes.add("$hz/${end-frame}")
+                frame=end
+            }
+        }
+        if(reviewed&&sung)require(frame>=128){"Include at least 128 frames in a reviewed sung phrase."}
+        val line="$language | $text | "+ids.joinToString(" ")+(if(sung)" | "+notes.joinToString(" ")else "")
+        require(NexusCorpusProtocol.utf8(line).size<=131072){"This phrase exceeds the editable script allowance."}
+        return line
+    }
+
+    fun insert(script:String,line:String,reviewed:Boolean):String{
+        require(!reviewed||script.isBlank()){"The reviewed route allows only one phrase. Your current phrase was kept."}
+        require(line.isNotBlank()&&line.none{it=='\n'||it=='\r'})
+        val next=if(script.isBlank())line else script+(if(script.endsWith('\n')||script.endsWith('\r'))"" else "\n")+line
+        require(next.length<=131072&&NexusCorpusProtocol.utf8(next).size<=131072&&
+            next.lineSequence().filter{it.isNotBlank()}.take(1025).count()<=1024){
+            "The complete script cannot hold another phrase. Your draft was kept."
+        }
+        return next
+    }
+
     data class Preview(val text:String,val issue:String?=null)
     fun preview(script:String,inventory:NexusVoiceInventory.Snapshot,pause:Int,limit:Long,
                 measured:Boolean,listening:Boolean,check:()->Unit={}):Preview{

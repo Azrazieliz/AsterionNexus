@@ -31,12 +31,12 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val profile = intent.getStringExtra(PROFILE)?.takeIf { it in NexusIntegratedExecutables.profiles }
             ?: run { finish(); return }
+        val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
         setContent {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 val project = intent.getStringExtra("project")
-                var writing by remember { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
                 if(intent.getBooleanExtra(PRODUCTION,false)){
@@ -49,9 +49,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,intent.getStringExtra("project")))}){Text("Open Results")}
                         }
                     }
-                } else if (writing) {
-                    NexusFirstWritingPage(protect, integrated = true) { result ->
-                        writing = false
+                } else if (writing != null && writing.open.value) {
+                    NexusFirstWritingPage(protect, retained = writing) { result ->
+                        writing.open.value = false
                         if (result != null) completed()
                     }
                 } else Surface(Modifier.fillMaxSize()) {
@@ -75,7 +75,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
                             "E05" -> NexusSoundIntakeUi(protect, ::completed, integrated = true)
                             "E06" -> NexusVoiceIntakeUi(protect, ::completed, integrated = true)
-                            "E07" -> Button(onClick = { writing = true }) { Text("Writing originals and resume") }
+                            "E07" -> Button(onClick = { requireNotNull(writing).open.value = true }) { Text("Writing originals and resume") }
                             "E08" -> NexusRecognitionIntakeUi(protect, ::completed)
                             "E09" -> NexusCreatorIntakeUi(protect, ::completed)
                         }

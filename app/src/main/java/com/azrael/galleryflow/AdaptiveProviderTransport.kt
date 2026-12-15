@@ -50,6 +50,19 @@ internal object AdaptiveProviderUrl {
             (registered != null && registered == b.topPrivateDomain())
     }
 
+    /** A provider origin is not an item. Only tolerate the canonical www
+     * alias and one trailing slash. Query order (including repeated keys)
+     * remains part of a selected item; a client-side navigation is not a
+     * substitute for the requested resource. */
+    fun sameSelection(requested:String,actual:String?):Boolean{
+        val left=parse(requested)?:return false
+        val right=parse(actual?:return false)?:return false
+        return requested.substringAfter('#',"")==actual.substringAfter('#',"")&&
+            left.host.removePrefix("www.")==right.host.removePrefix("www.")&&
+            left.encodedPath.removeSuffix("/")==right.encodedPath.removeSuffix("/")&&
+            left.encodedQuery==right.encodedQuery
+    }
+
     fun isPublicAddress(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
             address.isSiteLocalAddress || address.isMulticastAddress) return false

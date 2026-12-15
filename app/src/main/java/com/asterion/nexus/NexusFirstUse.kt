@@ -20,6 +20,18 @@ import kotlinx.coroutines.withContext
 /** The starting point for the nine existing workspaces. Nothing in this
  * description can authorize learning, claim competence or choose an edition. */
 internal object NexusFirstUse {
+    /** These existing forms verify and own their own private sessions.
+     * E09 needs its derivative chooser, not an implicit fixed profile. */
+    fun directTarget(profile:String):Class<out Activity>?=when(profile){
+        "E01","E02"->NexusCanvasActivity::class.java
+        "E03"->NexusMeasuredGeometryActivity::class.java
+        "E04"->NexusAnimationSequenceActivity::class.java
+        "E05","E06"->NexusArrangementActivity::class.java
+        "E07"->NexusWritingSequenceActivity::class.java
+        "E08"->NexusIdentificationEvidenceActivity::class.java
+        else->null
+    }
+
     data class Guide(val inputs: String, val output: String)
     fun guide(profile: String): Guide = when (profile) {
         "E01" -> Guide("Matching RGBA drawings, region annotations and signed approval.", "Draw or revise an image")
@@ -74,6 +86,7 @@ internal fun NexusFirstUsePanel(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val guide = NexusFirstUse.guide(profile)
+    val directTarget=NexusFirstUse.directTarget(profile)
     var epoch by remember(profile) { mutableIntStateOf(0) }
     var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
     var unavailable by remember(profile) { mutableStateOf(false) }
@@ -104,9 +117,9 @@ internal fun NexusFirstUsePanel(
         catch (_: Exception) { saved = null; unavailable = true }
         catch (_: LinkageError) { saved = null; unavailable = true }
     }
-    fun verify(director: Boolean) {
+    fun verify(direct: Boolean) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-        if (director && profile != "E04") return
+        val selectedForm=if(direct)directTarget?:return else null
         val signal = CancellationSignal()
         active = signal
         problem = ""
@@ -116,7 +129,7 @@ internal fun NexusFirstUsePanel(
                     // Reconcile inspects the active edition and resolves
                     // generalUse, never the isolated measured producer.
                     NexusIntegratedExecutables.reconcile(app, profile, signal)?.also { chosen ->
-                        if (director) NexusMeasuredProduction.current(app, chosen.binding, null)
+                        if (selectedForm!=null) NexusMeasuredProduction.current(app, chosen.binding, null)
                     }
                 }
                 signal.throwIfCanceled()
@@ -128,8 +141,8 @@ internal fun NexusFirstUsePanel(
                     }
                 } else {
                     check(!revision.candidate && revision.binding.kind == "integrated" && revision.binding.profile == profile)
-                    if (director) {
-                        activity.startActivity(Intent(activity, NexusAnimationSequenceActivity::class.java)
+                    if (selectedForm!=null) {
+                        activity.startActivity(Intent(activity,selectedForm)
                             .setData(NexusPrivateReviewSource.uri(activity, revision.binding))
                             .putExtra("project", project))
                     } else open(revision)
@@ -164,12 +177,12 @@ internal fun NexusFirstUsePanel(
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
     } else if (observed?.edition == true || (observed?.pending == true && !observed.needsWriting)) {
-        Button(onClick = { verify(profile == "E04") }, enabled = free, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { verify(directTarget!=null) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
             Text(if (observed.edition) "Verify and open · " + guide.output else "Prepare and open · " + guide.output)
         }
-        if (profile == "E04") OutlinedButton(onClick = { verify(false) }, enabled = free,
+        if (directTarget!=null) OutlinedButton(onClick = { verify(false) }, enabled = free,
             modifier = Modifier.fillMaxWidth()) {
-            Text("Open Animation workspace · tools and reviewed routes")
+            Text("Open workspace · more tools and reviewed routes")
         }
     } else if (!inLearning) {
         TextButton(onClick = { verify(false) }, enabled = free) { Text("Check existing editions") }

@@ -67,7 +67,8 @@ object BrowserPageFetch {
 
     internal fun html(
         context: Context, url: String, playerReferer: String?,
-        observedJson: MutableSet<String>?
+        observedJson: MutableSet<String>?,
+        exactAdaptivePage:Boolean=observedJson!=null
     ): String {
         com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
         val attestedFrame=playerReferer?.let{
@@ -93,6 +94,7 @@ object BrowserPageFetch {
             val response=context.contentResolver.call(
                 Uri.parse("content://"+context.packageName+".session-cookies"),
                 "read_site_html",url,android.os.Bundle().apply{
+                    putBoolean("exact_adaptive_page",exactAdaptivePage)
                     playerReferer?.takeIf{
                         publicEligible(it) ||
                             com.azrael.galleryflow.SiteSession.bound(context,it)
@@ -119,6 +121,7 @@ object BrowserPageFetch {
             com.azrael.galleryflow.SelectedAlbumScope.is4khdBridge(url)
         val selectedWatch=com.asterion.videoflow.VideoSiteProfiles.selectedIdentity(url)
         fun stillSelected(address:String?)=when{
+            exactAdaptivePage&&!com.azrael.galleryflow.AdaptiveProviderUrl.sameSelection(url,address)->false
             selected4khd -> address!=null &&
                 com.azrael.galleryflow.SelectedAlbumScope.same4khdSelection(url,address)
             selectedWatch!=null -> address!=null &&

@@ -85,7 +85,7 @@ internal class AdaptiveProviderEngine(
             throw AdapterException("Provider redirected away from the requested continuation")
         val eligible=saved.filter(::allowed)
         val attempted = findCatalog(page,eligible,progress)
-            ?: evidence.rendered(page.location())?.let { findCatalog(it,eligible,progress) }
+            ?: renderedPage(page.location())?.let { findCatalog(it,eligible,progress) }
         return attempted ?: throw AdapterException(
             "No catalog or selected media route could be verified. " +
                 "The provider may require a connected session or an explicitly marked original.")
@@ -98,6 +98,8 @@ internal class AdaptiveProviderEngine(
         allowRepair:Boolean=true
     ): AdaptiveAlbum {
         val page = evidence.page(address)
+        if(!sameProvider(page.location())||!AdaptiveProviderUrl.sameSelection(address,page.location()))
+            throw AdapterException("Provider redirected away from the selected item")
         var incomplete: CandidateCountMismatch? = null
         fun verifyAlbum(document: Document): AdaptiveAlbum? = try {
             findAlbum(root,document,saved.filter(::allowed),allowRepair)
@@ -105,7 +107,7 @@ internal class AdaptiveProviderEngine(
             incomplete = failure
             null
         }
-        val attempted = verifyAlbum(page) ?: evidence.rendered(page.location())?.let(::verifyAlbum)
+        val attempted = verifyAlbum(page) ?: renderedPage(page.location())?.let(::verifyAlbum)
         if (attempted == null) incomplete?.let { throw AdapterException(it.message.orEmpty()) }
         return attempted ?: throw AdapterException(
             "No verified originals for this selection. The last working provider recipe was retained.")
@@ -127,11 +129,13 @@ internal class AdaptiveProviderEngine(
         fun detail(card: AdaptiveCard): Sequence<Document> = sequence {
             if (card.url !in detailPages) {
                 if (detailPages.size >= MAX_CATALOG_SAMPLES) return@sequence
-                detailPages[card.url] = availablePage(card.url)
+                detailPages[card.url] = availablePage(card.url)?.takeIf{
+                    sameProvider(it.location())&&AdaptiveProviderUrl.sameSelection(card.url,it.location())
+                }
             }
             val initial = detailPages[card.url] ?: return@sequence
             yield(initial)
-            if (card.url !in renderedDetails) renderedDetails[card.url] = evidence.rendered(initial.location())
+            if (card.url !in renderedDetails) renderedDetails[card.url] = renderedPage(initial.location())
             renderedDetails[card.url]?.let { yield(it) }
         }
         fun sample(cards:List<AdaptiveCard>):List<AdaptiveCard>{
@@ -246,7 +250,7 @@ internal class AdaptiveProviderEngine(
             return try{
                 val listing=availablePage(root)?:return false
                 val entries=cards(listing,listingSelector).ifEmpty{
-                    evidence.rendered(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
+                    renderedPage(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
                 }
                 val other=entries.firstOrNull{it.url!=page.location()}?.let{detailPage(it.url)}?:return false
                 findVerified(other,candidate,completeSelection=true)!=null
@@ -305,7 +309,7 @@ internal class AdaptiveProviderEngine(
                 // Static HTML may expose stale signed originals. Retry the
                 // exact continuation after rendering, without retaining any
                 // partially verified static candidates or changing albums.
-                val rendered=evidence.rendered(page.location())?:return null
+                val rendered=renderedPage(page.location())?:return null
                 if(rendered.location()!=page.location())return null
                 val result=verifiedPage(rendered)?:return null
                 page=rendered
@@ -332,6 +336,11 @@ internal class AdaptiveProviderEngine(
         return AdaptiveAlbum(title(first), confirmed, originals.values.toList(), pages.toList())
     }
 
+    private fun renderedPage(address:String):Document?=
+        evidence.rendered(address)?.takeIf{
+            sameProvider(it.location())&&AdaptiveProviderUrl.sameSelection(address,it.location())
+        }
+
     private fun availablePage(url: String): Document? = try {
         evidence.page(url)
     } catch (e: HttpStatusException) {
@@ -341,13 +350,14 @@ internal class AdaptiveProviderEngine(
 
     private fun detailPage(url: String, recipe: AdaptiveRecipe? = null): Document? {
         val page = availablePage(url) ?: return null
+        if(!sameProvider(page.location())||!AdaptiveProviderUrl.sameSelection(url,page.location()))return null
         // A cover or another unrelated candidate does not prove that the
         // learned album continuation exists in the static response.
         val hasOriginals = if (recipe == null)
             candidateRules(page).any { originals(page, it).isNotEmpty() }
         else originals(page, recipe).isNotEmpty()
         if (hasOriginals) return page
-        return evidence.rendered(page.location()) ?: page
+        return renderedPage(page.location()) ?: page
     }
 
     private fun selectedFileArea(format:AdaptiveFileFormat):String=

@@ -206,7 +206,10 @@ class MediaStoreFiles @JvmOverloads constructor(
                     return DownloadOutcome(accepted,emptyList())
                 }
                 val priorArchive=read(archiveReceipt)
+                val archiveBinding=GalleryTransferJournal.identity(media)
                 if(priorArchive!=null&&priorArchive.optString("selection")==media.stableId&&
+                    (priorArchive.optString("binding")==archiveBinding||
+                        !priorArchive.has("binding")&&media.illustratedPages.none{it.observedTag!=null})&&
                     priorArchive.optInt("pages")==media.illustratedPages.size&&archive.isFile&&archive.length()>0&&
                     priorArchive.optLong("bytes",-1)==archive.length()){
                     val hash=sha(archive)
@@ -297,7 +300,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                     checkActive()
                     if(!part.renameTo(archive))throw java.io.IOException("Cannot retain complete illustrated archive")
                     write(archiveReceipt,org.json.JSONObject().put("selection",media.stableId)
-                        .put("pages",pages.size).put("bytes",archive.length()).put("sha256",hash))
+                        .put("binding",archiveBinding).put("pages",pages.size).put("bytes",archive.length()).put("sha256",hash))
                     cleanupPages()
                     return publish(hash)
                 }finally{part.delete()}

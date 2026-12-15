@@ -287,7 +287,11 @@ class NexusExecutableResultsActivity:ComponentActivity(){
                                 }
                             }) { Text("Review signed comparison") }
                         }
-                        if(row.getBoolean("selected"))Text(if(machine)"Selected reference · not an authority grant"
+                        if (row.optBoolean("selectionUnavailable")) {
+                            Text("The current selection could not be verified. You can inspect this exact revision, but cannot switch to it.",
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(enabled = !busy && pending == null, onClick = { retry++ }) { Text("Recheck selection") }
+                        } else if(row.getBoolean("selected"))Text(if(machine)"Selected reference · not an authority grant"
                             else "Selected · quality pending review")
                         else{
                             val successor=row.optString("previousSha").isNotEmpty()&&row.optString("previousSha")==row.getString("activeSha")

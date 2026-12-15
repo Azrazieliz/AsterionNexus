@@ -36,4 +36,20 @@ class NexusVoiceScoreTest {
         check(NexusVoiceScore.preview(tooLong,inventory,5000,1,false,false).issue!=null)
         check(NexusVoiceScore.preview(tooLong,inventory,5000,2,false,false).issue==null)
     }
+
+    @Test fun explicitPhoneEditorRoundsCumulativeSampleEndsAndPreservesExistingText(){
+        val clock=inventory.copy(rate=11025)
+        val a=NexusVoiceScore.Pick(clock.phones[0],220.0,33)
+        val i=NexusVoiceScore.Pick(clock.phones[1],330.0,33)
+        val line=NexusVoiceScore.line(clock,"あい",listOf(a,i),true)
+        check(line=="ja | あい | 1 2 | 220.0/364 330.0/364")
+        val edited=NexusVoiceScore.insert("first\n",line,false)
+        check(edited=="first\n"+line)
+        check(runCatching{NexusVoiceScore.insert("first",line,true)}.isFailure)
+        check(runCatching{NexusVoiceScore.line(clock,"oops|extra",listOf(a),false)}.isFailure)
+        check(runCatching{NexusVoiceScore.line(clock,"あ",listOf(a,i.copy(phone=clock.phones.last())),false)}.isFailure)
+        check(runCatching{NexusVoiceScore.line(clock,"あ",listOf(a.copy(milliseconds=500)),false)}.isFailure)
+        val third=NexusVoiceScore.line(clock,"あいあ",listOf(a,i,a),true)
+        check(third.endsWith("220.0/363"))
+    }
 }

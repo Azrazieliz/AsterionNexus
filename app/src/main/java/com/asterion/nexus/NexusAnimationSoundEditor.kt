@@ -45,7 +45,7 @@ import java.io.File
             val before=take
             scope.launch{
                 try{
-                    val media=withContext(Dispatchers.IO){E04Sound.approve(app,sound,signal)}
+                    val media=withContext(Dispatchers.IO){E04Sound.approve(app,sound,signal,before.project.takeIf{it.isNotBlank()})}
                     if(available&&current==before){
                         val added=E04Cue(media,startFrame.toInt())
                         edit(before.copy(cues=before.cues+added))
@@ -101,9 +101,25 @@ import java.io.File
         if(valid!=null)Text("Mix · ${valid.first} to ${valid.until} samples at $rate Hz · stereo")
         else Text("Set an in-range frame, trim and fades within this cue.",color=MaterialTheme.colorScheme.error)
         if(cue.frame>=0&&cue.frame<total&&cue.start in 0 until sound.samples){
-            val room=E04Cue.tick(total.toInt(),take.fps,rate)-E04Cue.tick(cue.frame,take.fps,rate)
-            val limit=minOf(sound.samples.toLong(),cue.start+room*sound.rate/rate).toInt()
-            if(limit>cue.start)TextButton(enabled=idle,onClick={update(cue.copy(end=limit))}){Text("Use up to sample $limit")}
+            val limit=cue.fittingEnd(total.toInt(),take.fps,rate)
+            if(limit>cue.start&&limit!=cue.end){
+                val fadesFit=cue.fadeIn.toLong()+cue.fadeOut<=limit-cue.start
+                TextButton(enabled=idle&&fadesFit,onClick={update(cue.copy(end=limit))}){
+                    Text(if(limit<cue.end)"Trim cue to fit · end at sample $limit" else "Use up to sample $limit")
+                }
+                if(!fadesFit)Text("Reduce the fades before shortening this cue.")
+            }
+            if(cue.end>limit&&cue.end<=sound.samples){
+                val needed=cue.neededFrames(take.fps,rate)
+                val last=take.shots.last()
+                if(needed in (total+1)..Int.MAX_VALUE.toLong()&&E04Cue.tick(needed.toInt(),take.fps,rate)<=0xffff_ffffL){
+                    val length=(last.frames+needed-total).toInt()
+                    Text("To keep the selected audio, extend the last shot. This retimes its movement, not the recording.")
+                    OutlinedButton(enabled=idle,onClick={
+                        onEdit(take.copy(shots=take.shots.dropLast(1)+last.copy(frames=length)))
+                    }){Text("Extend shot "+take.shots.size+" to $length frames")}
+                }
+            }
         }
     }
     val linked=take.shots.mapIndexedNotNull{n,shot->(n+1).takeIf{
@@ -178,6 +194,7 @@ private enum class AnimationDocument(val type:String,val suffix:String){
         request=pin.sha+":"+plan+":"+document.name
         try{
             destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 .setType(document.type)
                 .putExtra(Intent.EXTRA_TITLE,"animation-"+plan.take(10)+"."+document.suffix))
         }catch(_:Exception){request=null;message="No document destination available."}

@@ -134,7 +134,14 @@ internal class GalleryTransferJournal private constructor(
             .put(media.referer).put(media.kind.name).put(media.mimeHint)
             .put(media.provider).put(media.archivePassword).put(media.archiveVideosOnly)
             .put(media.expectedArchivePhotos).put(media.expectedOriginalWidth).put(media.expectedOriginalHeight)
-            .put(media.expectedOriginalBytes).put(media.publicationArea).toString())
+            .put(media.expectedOriginalBytes).put(media.publicationArea).apply{
+                // Preserve stable item/hold keys. A fresh selection may not
+                // adopt unfinished or verified-but-unpublished bytes from
+                // a different publisher revision at the same address.
+                media.observedTag?.let{put(it)}
+                if(media.illustratedPages.any{it.observedTag!=null})
+                    put(JSONArray(media.illustratedPages.map{identity(it)}))
+            }.toString())
         fun open(context:Context,media:MediaRef):GalleryTransferJournal{
             val root=File(context.noBackupFilesDir,"nexus-gallery-transfer-v1")
             val key=hash(JSONArray().put(media.source.wireName).put(media.galleryStableId).put(media.stableId).toString())

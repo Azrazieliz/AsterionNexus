@@ -38,6 +38,7 @@ internal object NexusKnowledgeFiles {
         try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
     }
     fun metadata(c:Context,pin:NexusPrivateReviewSource.Binding):JSONObject{
+        NexusPrivateReviewSource.validate(pin)
         require(pin.kind=="knowledge"&&pin.profile.matches(Regex("K0[1-7]"))&&pin.key==pin.sha)
         val row=read(File(folder(c,pin.namespace),pin.sha+".json"))
         require(row.getString("schema")=="nexus.operational-knowledge/1"&&binding(row)==pin)
@@ -46,21 +47,40 @@ internal object NexusKnowledgeFiles {
     }
     fun binding(row:JSONObject)=NexusPrivateReviewSource.Binding("knowledge",row.getString("sha256"),
         row.getString("namespace"),row.getString("profile"),row.getString("revision"),row.getString("sha256"),row.getLong("bytes"))
+    private fun extent(c:Context,pin:NexusPrivateReviewSource.Binding):File =
+        File(folder(c,pin.namespace),pin.sha+".asterion").also{require(it.canonicalFile==it&&it.isFile&&it.length()==pin.bytes)}
     fun file(c:Context,pin:NexusPrivateReviewSource.Binding):File{
         metadata(c,pin)
-        return File(folder(c,pin.namespace),pin.sha+".asterion").also{require(it.canonicalFile==it&&it.isFile&&it.length()==pin.bytes)}
+        return extent(c,pin)
     }
     fun admission(c:Context,pin:NexusPrivateReviewSource.Binding)=
         NexusNativeTaskOptions.parse(metadata(c,pin).getJSONObject("opening").toString())
-    fun entries(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
-        runCatching{read(File(dir,"head.json"))}.getOrNull()
+    /** A head is a locator, not a second source of producer, project,
+     * dependency or admission metadata. Read the immutable row every time. */
+    private fun selected(c:Context,dir:File):JSONObject? {
+        val head=File(dir,"head.json")
+        val backup=File(head.path+".bak")
+        require(head.canonicalFile==head&&backup.canonicalFile==backup)
+        if(!head.exists()&&!backup.exists())return null
+        val pin=binding(read(head))
+        require(p.digest(pin.namespace)==dir.name)
+        return metadata(c,pin)
     }
+
+    fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
+        root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
+            signal.throwIfCanceled()
+            try { selected(c,dir)?.also { extent(c,binding(it)) } }
+            catch(cancel:android.os.OperationCanceledException){throw cancel}
+            catch(stop:java.io.InterruptedIOException){throw stop}
+            catch(_:Exception){unavailable();null}
+        }
     /** Each retained file owns its immutable row. Only the selection pointer
      * is mutable. Unselected successors survive cancellation and restart. */
     fun history(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{
         it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)
     }.flatMap{dir->
-        val active=runCatching{binding(read(File(dir,"head.json")))}.getOrNull()
+        val active=runCatching{selected(c,dir)?.let(::binding)}.getOrNull()
         dir.listFiles().orEmpty().filter{it.extension=="json"&&p.sha.matches(it.nameWithoutExtension)&&it.canonicalFile==it}.mapNotNull{entry->
             runCatching{
                 val pin=binding(read(entry))
@@ -77,15 +97,21 @@ internal object NexusKnowledgeFiles {
         val row=resolve(c,ref.id,ref.sha)
         require(NexusResultIndex.knowledge(row)==ref)
         val pin=binding(row)
-        file(c,pin)
-        val head=File(folder(c,ref.id),"head.json")
-        val active=if(head.exists()||File(head.path+".bak").exists()){
-            binding(read(head)).also{
-                require(it.namespace==pin.namespace&&it.profile==pin.profile)
-                metadata(c,it)
-            }
-        }else null
+        extent(c,pin)
         row.remove("opening") // UI holds no runtime admission data.
+        row.remove("selectionUnavailable")
+        // A broken selection cannot hide an intact historical receipt.
+        // Never translate failure to an empty head or grant a restore.
+        val active=try {
+            selected(c,folder(c,ref.id))?.let(::binding)?.also {
+                require(it.namespace==pin.namespace&&it.profile==pin.profile)
+            }
+        } catch(stop:java.io.InterruptedIOException) { throw stop }
+        catch(cancel:android.os.OperationCanceledException) { throw cancel }
+        catch(_:Exception) {
+            row.remove("activeSha")
+            return row.put("selectionUnavailable",true).put("selected",false)
+        }
         return row.put("selected",active==pin).put("activeSha",active?.sha?:"")
     }
 
@@ -110,13 +136,14 @@ internal object NexusKnowledgeFiles {
         }
     }
     fun select(c:Context,requested:JSONObject,expected:String,signal:CancellationSignal){
+        require(!requested.optBoolean("selectionUnavailable")){"Refresh the selected revision before switching."}
         require(!requested.optBoolean("workingK07")){"A working K07 cannot be switched as retained Knowledge"}
         val pin=binding(requested)
         val dir=folder(c,pin.namespace)
         RandomAccessFile(File(dir,"write.lock"),"rw").use{handle->
             (handle.channel.tryLock()?:error("Knowledge is being revised")).use{
                 val head=File(dir,"head.json")
-                val active=if(head.exists()||File(head.path+".bak").exists())binding(read(head))else null
+                val active=selected(c,dir)?.let(::binding)
                 require((active?.sha?:"")==expected){"The selected revision changed. Refresh before switching."}
                 val row=metadata(c,pin)
                 require(active==null||active.profile==pin.profile)
@@ -139,7 +166,9 @@ internal object NexusKnowledgeFiles {
     fun opening(c:Context,row:JSONObject):Intent{
         val pin=binding(row)
         require(pin.profile!="K07"){"K07 is a machine-only reference"}
-        metadata(c,pin)
+        val exact=metadata(c,pin)
+        require(exact.opt("project")==row.opt("project")&&exact.opt("manifestChunk")==row.opt("manifestChunk"))
+        extent(c,pin)
         return Intent(c,NexusNativeAsterionActivity::class.java).setData(NexusPrivateReviewSource.uri(c,pin))
             .putExtra("title",NexusInitialBaselines.profiles.getValue(pin.profile)+" Knowledge")
     }
@@ -245,7 +274,7 @@ internal object NexusKnowledgeFiles {
         val directory=folder(c,namespace)
         RandomAccessFile(File(directory,"write.lock"),"rw").use{handle->(handle.channel.tryLock()?:error("Knowledge revision already in progress")).use{
             val head=File(directory,"head.json")
-            val old=if(head.exists()||File(head.path+".bak").exists())read(head)else null
+            val old=selected(c,directory)
             val expected=candidate.optString("expectedRevision").takeIf{it.isNotBlank()&&it!="null"}
             require((old==null&&expected==null)||(old!=null&&expected==old.getString("revision"))) {
                 "Knowledge changed; reconstruct against its exact current revision"

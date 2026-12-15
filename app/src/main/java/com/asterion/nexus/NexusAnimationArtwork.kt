@@ -34,10 +34,12 @@ internal data class E04Artwork(
     companion object{
         fun read(row:JSONObject)=E04Artwork(row.getString("profile"),row.getString("result"),row.getString("file"),
             row.getLong("bytes"),row.getString("sha256"),row.getString("namespace"),row.getString("producer"),row.getString("revision"))
-        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null):Pair<E04Artwork,File>{
+        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null,
+                            approving:Boolean=false):Pair<E04Artwork,File>{
             require(selection.mime=="image/png"&&selection.profile in setOf("E01","E02"))
             val files=NexusIntegratedResults
             val (saved,file)=files.resolve(c,files.uri(c,selection))
+            if(approving)require(saved==selection){"That artwork receipt changed. Refresh and choose it again."}
             if(project!=null)require(saved.project==project){"A staged source must belong to this project"}
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
             val receipt=File(file.parentFile,"receipt.json")
@@ -49,7 +51,8 @@ internal data class E04Artwork(
             files.verify(file,saved,signal)
             return pin to file
         }
-        fun approve(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal)=resolve(c,saved,signal).first
+        fun approve(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null)=
+            resolve(c,saved,signal,project,approving=true).first
     }
 
     /** Inference input only. Decode at a safe scale, fit rather than stretch,
@@ -120,8 +123,8 @@ internal data class E04Artwork(
     var open by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
-    val signal=remember{CancellationSignal()}
-    DisposableEffect(Unit){onDispose{signal.cancel()}}
+    val signal=remember(project){CancellationSignal()}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
     TextButton(onClick={open=!open;error=""},enabled=enabled&&!busy){Text(if(open)"Close artwork" else "Choose retained artwork")}
     if(open){
         Text("Only choose artwork you may use for this animation. This won't train a model or share the source.")
@@ -129,7 +132,8 @@ internal data class E04Artwork(
                 busy=true
                 scope.launch{
                     try{
-                        val art=withContext(Dispatchers.IO){E04Artwork.approve(app,item,signal)}
+                        val art=withContext(Dispatchers.IO){E04Artwork.approve(app,item,signal,project)}
+                        signal.throwIfCanceled()
                         if(ready){accept(art);open=false}
                     }catch(e:CancellationException){throw e}
                     catch(_:Exception){error="That artwork is no longer available at the selected revision."}

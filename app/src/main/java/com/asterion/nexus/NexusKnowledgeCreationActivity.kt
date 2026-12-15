@@ -7,6 +7,8 @@ import android.os.CancellationSignal
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -55,6 +57,34 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
         }
         val type=requested.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}?:run{finish();return}
         setContent{NexusSkin{
+            val project = intent.getStringExtra("project")
+            val reviewed = intent.hasExtra(NexusMeasuredProduction.EXTRA)
+            // Navigation hint only. The actual study still reopens and
+            // authorizes its producer before it may touch any original.
+            var ready by remember(type) { mutableStateOf<Boolean?>(if (reviewed) true else null) }
+            LaunchedEffect(type) {
+                if (!reviewed) {
+                    ready = try {
+                        withContext(Dispatchers.IO) { NexusIntegratedExecutables.firstUse(applicationContext, "E09").edition }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                    catch (_: Exception) { false }
+                    catch (_: LinkageError) { false }
+                }
+            }
+            if (ready != true) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = { finish() }) { Text("‹  Workspace") }
+                        Text("Create " + NexusAstraExecutables.knowledge.getValue(type), style = MaterialTheme.typography.headlineSmall)
+                        if (ready == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+                            Text("Set up File Creator before choosing study originals.")
+                            NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { ready = true }
+                        }
+                    }
+                }
+                return@NexusSkin
+            }
             var visual by remember{mutableStateOf(type in setOf("K01","K02","K03","K04","K05","K06"))}
             if(visual){
                 NexusVisualStudyScreen(this@NexusKnowledgeCreationActivity,type){visual=false}
@@ -83,7 +113,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                     Text("Create "+NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
                     if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())else{
                         Text(message)
-                        Button(onClick={startActivity(NexusExecutableLearningActivity.intent(this@NexusKnowledgeCreationActivity,"E09"))}){
+                        Button(onClick={startActivity(NexusExecutableLearningActivity.intent(this@NexusKnowledgeCreationActivity,"E09").putExtra("project",project))}){
                             Text("File Creator learning")
                         }
                     }

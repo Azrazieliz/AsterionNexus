@@ -39,19 +39,21 @@ private data class WritingReview(val selection: NexusCreatorWriting.Selection, v
  * A fresh inspection of the same four originals deterministically finds the
  * same enrolled job without a persisted UI copy of text or permissions. */
 @Composable
-internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean = false,
+internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritingDraft? = null,
                                    exit: (NexusGenesisJobs.Candidate?) -> Unit) {
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
     val type = MaterialTheme.typography
-    var documents by remember { mutableStateOf(List<Uri?>(Role.entries.size) { null }) }
-    var composing by remember { mutableStateOf(false) }
-    var authored by remember { mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap()) }
-    var limits by remember { mutableStateOf("") }
-    var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
-    var picking by remember { mutableStateOf<Role?>(null) }
+    val integrated = retained != null
+    val draft = retained ?: remember { NexusWritingDraft() }
+    var documents by draft.documents
+    var composing by draft.editor
+    var authored by draft.authored
+    var limits by draft.limits
+    var storageMiB by draft.storageMiB
+    var picking by draft.picking
     var consent by remember { mutableStateOf<WritingConsent?>(null) }
     var checked by remember { mutableStateOf<WritingReview?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -87,15 +89,16 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
         }
     }
 
-    if (composing) {
-        NexusWritingComposer(documents.filterNotNull()) { saved ->
+    val editor = composing
+    if (editor != null) {
+        NexusWritingComposer(editor, documents.filterNotNull()) { saved ->
             if (saved.size == Role.entries.size) {
                 documents = saved.map { it.uri }
                 authored = Role.entries.associateWith { saved[it.ordinal] }
                 saved.forEach { protect(it.uri) }
                 error = ""
             }
-            composing = false
+            composing = null
         }
         return
     }
@@ -220,7 +223,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, integrated: Boolean =
                 }
                 if (viewed == null) {
                     if (integrated) item {
-                        OutlinedButton(enabled = idle && consent == null, onClick = { composing = true }) {
+                        OutlinedButton(enabled = idle && consent == null, onClick = { composing = NexusWritingDraft.Editor() }) {
                             Text("Write examples here")
                         }
                         Text("Create four local originals, or choose existing files below. Saving documents is separate from permission to learn.",

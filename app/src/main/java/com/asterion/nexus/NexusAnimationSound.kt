@@ -33,10 +33,12 @@ internal data class E04Sound(
         fun read(row:JSONObject)=E04Sound(row.getString("profile"),row.getString("result"),row.getString("file"),
             row.getString("sha256"),row.getLong("bytes"),row.getString("namespace"),row.getString("revision"),
             row.getString("producer"),row.getInt("rate"),row.getInt("channels"),row.getInt("samples"))
-        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null):Pair<E04Sound,File>{
+        private fun resolve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null,
+                            approving:Boolean=false):Pair<E04Sound,File>{
             require(selection.mime=="audio/wav"&&selection.profile in setOf("E05","E06"))
             val files=NexusIntegratedResults
             val (saved,file)=files.resolve(c,files.uri(c,selection))
+            if(approving)require(saved==selection){"That sound receipt changed. Refresh and choose it again."}
             require(saved.bytes==selection.bytes&&saved.sha==selection.sha&&saved.mime==selection.mime)
             if(project!=null)require(saved.project==project){"Use a cue from this project"}
             val receipt=File(file.parentFile,"receipt.json")
@@ -56,7 +58,8 @@ internal data class E04Sound(
             files.verify(file,saved,signal)
             return sound to file
         }
-        fun approve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal)=resolve(c,selection,signal).first
+        fun approve(c:Context,selection:NexusIntegratedResults.Saved,signal:CancellationSignal,project:String?=null)=
+            resolve(c,selection,signal,project,approving=true).first
     }
     fun source(c:Context,signal:CancellationSignal,project:String?=null):File{
         val (pin,source)=resolve(c,NexusIntegratedResults.Saved(result,profile,"","audio/wav",file,bytes,sha,0L),signal,project)
@@ -70,6 +73,18 @@ internal data class E04Cue(
     val role:String=if(sound.profile=="E06")"dialogue" else "score",
     val id:String=UUID.randomUUID().toString(),val fadeIn:Int=0,val fadeOut:Int=0
 ){
+    /** Invert the same ceiling clock as place(), including the phase of
+     * the cue start. No trimming or duration adjustment is implicit. */
+    fun neededFrames(fps:Int,rate:Int):Long{
+        require(frame>=0&&start>=0&&end>start&&end<=sound.samples&&fps in 1..65535&&rate in sound.rate..65535)
+        val stop=tick(frame,fps,rate)+tick(end-start,sound.rate,rate)
+        return Math.multiplyExact(stop-1L,fps.toLong())/rate+1L
+    }
+    fun fittingEnd(frames:Int,fps:Int,rate:Int):Int{
+        require(frame in 0 until frames&&start in 0 until sound.samples&&fps in 1..65535&&rate in sound.rate..65535)
+        val room=tick(frames,fps,rate)-tick(frame,fps,rate)
+        return minOf(sound.samples.toLong(),start+Math.multiplyExact(room,sound.rate.toLong())/rate).toInt()
+    }
     fun json()=JSONObject().put("id",id).put("sound",sound.json()).put("role",role)
         .put("frame",frame).put("start",start).put("end",end).put("gain",gain)
         .apply{

@@ -55,15 +55,23 @@ internal object NexusVoiceInventory{
     }
 }
 
-@Composable internal fun NexusVoiceInventoryPanel(inventory:NexusVoiceInventory.Snapshot?){
+@Composable internal fun NexusVoiceInventoryPanel(inventory:NexusVoiceInventory.Snapshot?,editable:Boolean,
+                                                   reviewed:Boolean,insert:(String)->Unit){
     if(inventory==null)return
     var show by remember(inventory){mutableStateOf(false)}
     var query by remember(inventory){mutableStateOf("")}
     var number by remember(inventory){mutableIntStateOf(0)}
+    var composing by remember(inventory){mutableStateOf(false)}
+    var words by remember(inventory){mutableStateOf("")}
+    var singing by remember(inventory){mutableStateOf(false)}
+    var pitch by remember(inventory){mutableStateOf("")}
+    var length by remember(inventory){mutableStateOf("")}
+    var chosen by remember(inventory){mutableStateOf(emptyList<NexusVoiceScore.Pick>())}
+    var problem by remember(inventory){mutableStateOf("")}
     var page by remember(inventory,query,number){mutableStateOf<NexusVoiceInventory.Page?>(null)}
     Text("Up to ${inventory.capacity} phones and ${inventory.samples} frames per phrase at ${inventory.rate} Hz.")
     TextButton(onClick={show=!show}){
-        Text(if(show)"Hide acquired phone inventory" else "View acquired phone inventory · "+inventory.phones.size)
+        Text(if(show)"Hide pronunciation editor" else "Build a spoken or sung phrase · ${inventory.phones.size} phones")
     }
     if(!show)return
     LaunchedEffect(inventory,query,number){
@@ -73,12 +81,56 @@ internal object NexusVoiceInventory{
         }
     }
     Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        TextButton(enabled=editable,onClick={composing=!composing}){
+            Text(if(composing)"Browse only" else "Choose sounds for a new phrase")
+        }
+        if(composing){
+            Text("Enter the words and tap each sound in order. This adds an editable line, not a recording.")
+            OutlinedTextField(words,{words=it;problem=""},singleLine=true,enabled=editable,modifier=Modifier.fillMaxWidth(),
+                label={Text("Words for this phrase")})
+            Row{
+                Checkbox(singing,{singing=it;problem=""},enabled=editable&&chosen.isEmpty())
+                Text("Sing · set the next pitch and length before tapping a sound")
+            }
+            if(singing)Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                OutlinedTextField(pitch,{pitch=it;problem=""},Modifier.weight(1f),singleLine=true,enabled=editable,label={Text("Pitch in Hz")})
+                OutlinedTextField(length,{length=it;problem=""},Modifier.weight(1f),singleLine=true,enabled=editable,label={Text("Length in ms")})
+            }
+            if(chosen.isNotEmpty()){
+                Text(chosen.first().phone.language+" · "+chosen.joinToString("  "){
+                    it.phone.symbol+if(it.hz==null)"" else " (${it.hz} Hz, ${it.milliseconds} ms)"
+                })
+                Row{
+                    TextButton(enabled=editable,onClick={chosen=chosen.dropLast(1);problem=""}){Text("Undo sound")}
+                    TextButton(enabled=editable,onClick={chosen=emptyList();problem=""}){Text("Start over")}
+                }
+                Button(enabled=editable,onClick={
+                    try{
+                        insert(NexusVoiceScore.line(inventory,words,chosen,reviewed))
+                        chosen=emptyList();words="";pitch="";length="";problem="";show=false
+                    }catch(e:IllegalArgumentException){problem=e.message?:"Check the selected sounds."}
+                }){Text("Insert into draft")}
+            }
+            if(problem.isNotBlank())Text(problem,color=MaterialTheme.colorScheme.error)
+        }
         OutlinedTextField(query,{query=it.take(128);number=0},singleLine=true,modifier=Modifier.fillMaxWidth(),
             label={Text("Language, phone symbol or exact ID")})
         page?.let{selected->
             if(selected.rows.isEmpty())Text("No acquired phones match.")
-            else for(phone in selected.rows)Text("${phone.language.ifBlank{"Default"}} · ID ${phone.id} · ${phone.symbol}",
-                style=MaterialTheme.typography.bodyMedium)
+            else for(phone in selected.rows){
+                val label="${phone.language.ifBlank{"Default"}} · ${phone.symbol} · ID ${phone.id}"
+                if(!composing)Text(label,style=MaterialTheme.typography.bodyMedium)
+                else TextButton(enabled=editable&&chosen.size<inventory.capacity&&
+                    (chosen.isEmpty()||chosen.first().phone.language==phone.language),onClick={
+                    try{
+                        val hz=if(singing)requireNotNull(pitch.trim().toDoubleOrNull()){"Enter the next pitch in Hz."}else null
+                        val ms=if(singing)requireNotNull(length.trim().toIntOrNull()){"Enter a whole number of milliseconds."}else null
+                        val updated=chosen+NexusVoiceScore.Pick(phone,hz,ms)
+                        NexusVoiceScore.line(inventory,words,updated,false)
+                        chosen=updated;problem=""
+                    }catch(e:IllegalArgumentException){problem=e.message?:"Check the words and next sound."}
+                }){Text("Add · $label")}
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 TextButton(enabled=number>0,onClick={number--}){Text("Previous")}
                 TextButton(enabled=(number.toLong()+1)*NexusVoiceInventory.PAGE<selected.total,onClick={number++}){Text("Next")}

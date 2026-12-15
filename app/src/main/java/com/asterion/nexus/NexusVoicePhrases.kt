@@ -313,7 +313,11 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
             Text(inspectNotice)
             TextButton(enabled=idle&&!inspecting,onClick={refreshed++}){Text("Check the inventory again")}
         }
-        NexusVoiceInventoryPanel(inventory)
+        NexusVoiceInventoryPanel(inventory,idle,measured){line->
+            script=NexusVoiceScore.insert(script,line,measured)
+            suggested=null
+            status="Phrase inserted. Review the draft before rendering."
+        }
         if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")

@@ -43,9 +43,24 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
     val enabled=active==null
     DisposableEffect(Unit){onDispose{active?.cancel()}}
-    LaunchedEffect(result){
-        available=if(restricted)emptyList()else withContext(Dispatchers.IO){studies.list(c)}
-        prior=prior?.let{old->available.find{it.getString("sha256")==old.getString("sha256")}?:old}
+    var catalogIssue by remember { mutableStateOf("") }
+    var reload by remember { mutableIntStateOf(0) }
+    LaunchedEffect(result, reload){
+        if (restricted) return@LaunchedEffect
+        try {
+            val (items, omitted) = withContext(Dispatchers.IO) {
+                var incomplete = false
+                val saved = studies.list(c, unavailable = { incomplete = true })
+                saved to incomplete
+            }
+            available = items
+            prior = prior?.let { old -> items.find { it.getString("sha256") == old.getString("sha256") } ?: old }
+            catalogIssue = if (omitted) "Some retained revisions are unavailable. Check Results before continuing." else ""
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) {
+            available = emptyList()
+            catalogIssue = "The selected Knowledge list could not be opened."
+        }
     }
     val geometry=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
         val requested=shapes+more
@@ -89,6 +104,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
             else TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
+            if (catalogIssue.isNotEmpty()) {
+                Text(catalogIssue, color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = enabled, onClick = { reload++ }) { Text("Retry saved revisions") }
+            }
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
                     result=null
@@ -218,7 +237,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             if(enabled){
-                Button(enabled=!openingAreas&&(type!="K02"||uris.size%2==0)&&(!restricted||type=="K03"&&uris.size>=3)&&(type!="K01"||prior!=null)&&brief.isNotBlank()&&(uris.isNotEmpty()||(prior?.optBoolean("visual")==true&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty())))&&(type!="K05"||(artist.isNotBlank()&&uris.size%2==0&&(prior!=null||uris.size>=6)))&&(type!="K06"||(fps.toIntOrNull()?:0) in 1..240),onClick={
+                val inputProblem = NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size,
+                    shapes.size, reuse.size, artist, fps.toIntOrNull() ?: 0)
+                if (inputProblem != null) Text(inputProblem, style = MaterialTheme.typography.bodySmall)
+                Button(enabled = !openingAreas && inputProblem == null && (!restricted || type == "K03" && prior == null), onClick = {
                     val signal=CancellationSignal()
                     active=signal
                     message=""

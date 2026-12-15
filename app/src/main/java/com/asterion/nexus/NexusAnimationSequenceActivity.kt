@@ -124,7 +124,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
             finally{busy=false}
         }
         Surface(Modifier.fillMaxSize()){
-            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(18.dp),
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(onClick={finish()}){Text("‹  Animation")}
@@ -252,7 +252,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Continuity",style=MaterialTheme.typography.titleMedium)
                 Text("Choose a shared appearance reference, or let the opening frame anchor later cuts. During each shot the last two frames guide motion. Camera edits keep the original learned frames.")
                 Text("Shared appearance · "+(take.reference?.label()?:"Opening frame"))
-                AnimationArtPicker(global){take=take.copy(reference=it)}
+                AnimationArtPicker(global,project.takeIf{it.isNotBlank()}){take=take.copy(reference=it)}
                 if(take.reference!=null)TextButton(enabled=global,onClick={take=take.copy(reference=null)}){Text("Use opening frame")}
                 Text("Appearance recall  ${(take.recall*100).toInt()}%",style=MaterialTheme.typography.labelLarge)
                 Slider(take.recall.toFloat(),{take=take.copy(recall=it.toDouble())},enabled=global)

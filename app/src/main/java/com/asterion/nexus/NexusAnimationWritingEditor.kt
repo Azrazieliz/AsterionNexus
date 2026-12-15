@@ -70,12 +70,16 @@ import org.json.JSONObject
             try{
                 val pin=withContext(Dispatchers.IO){
                     val store=NexusIntegratedExecutables
-                    val selectedEdition=store.editions(app,"E07").first()
-                    store.retainedBinding(app,"E07",selectedEdition.sha)
+                    val head=checkNotNull(store.current(app,"E07",signal))
+                    val general=store.generalUse(app,head,signal)
+                    require(!general.candidate&&general.binding.profile=="E07"&&general.binding.kind=="integrated")
+                    general.binding
                 }
+                signal.throwIfCanceled()
                 if(available)host.startActivity(Intent(host,NexusWritingSequenceActivity::class.java)
                     .setData(NexusPrivateReviewSource.uri(app,pin)).putExtra("project",take.project))
             }catch(e:CancellationException){throw e}
+            catch(_:LinkageError){message="Writing needs the matching native runtime."}
             catch(_:Exception){message="Open Writing in Astra and acquire an edition first."}
             finally{busy=false}
         }

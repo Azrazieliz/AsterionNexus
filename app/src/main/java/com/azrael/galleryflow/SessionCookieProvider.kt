@@ -86,7 +86,8 @@ class SessionCookieProvider:ContentProvider() {
             // exception and retries the same 45-second operation blindly.
             val browser=runCatching{
                 com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                    ctx,url,playerReferer=referer)
+                    ctx,url,playerReferer=referer,observedJson=null,
+                    exactAdaptivePage=extras?.getBoolean("exact_adaptive_page",false)==true)
             }
             if(browser.isFailure)return Bundle().apply{
                 putString("error",browser.exceptionOrNull()?.message

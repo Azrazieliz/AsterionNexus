@@ -13,6 +13,20 @@ class NexusAnimationSoundTest {
     @get:Rule val folder=TemporaryFolder()
     private val source=E04Sound("E05",UUID.randomUUID().toString(),"output-0.wav","a".repeat(64),56L,
         UUID.randomUUID().toString(),"b".repeat(64),"c".repeat(64),24000,1,4)
+    @Test fun explicitTrimAndExtensionUseTheSameNonIntegralClockAsTheMix(){
+        val original=source.copy(samples=82631,bytes=44L+3L*82631)
+        val cue=E04Cue(original,frame=37,start=1033)
+        for(fps in listOf(23,24,29,60,119)){
+            val needed=Math.toIntExact(cue.neededFrames(fps,48000))
+            val limit=cue.fittingEnd(needed-1,fps,48000)
+            assertTrue(limit in (cue.start+1) until cue.end)
+            cue.copy(end=limit).place(needed-1,fps,48000)
+            assertThrows(IllegalArgumentException::class.java){cue.copy(end=limit+1).place(needed-1,fps,48000)}
+            cue.place(needed,fps,48000)
+            assertEquals(cue.end,cue.fittingEnd(needed,fps,48000))
+            assertEquals(original.samples,cue.end)
+        }
+    }
     private fun mix(cue:E04Cue):ByteBuffer{
         val wav=folder.newFile()
         wav.writeBytes(NexusArrangement.header(4,24000,1)+byteArrayOf(0,0,0, 0,0,64, 0,0,0, 0,0,-64))

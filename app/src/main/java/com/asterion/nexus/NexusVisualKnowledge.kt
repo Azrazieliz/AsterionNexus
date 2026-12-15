@@ -36,8 +36,8 @@ internal object NexusVisualKnowledge {
             else->false
         }
     }
-    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal()):List<JSONObject>{
-        val available=files.entries(c).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
+    fun list(c:Context,consumer:String="E09",signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject>{
+        val available=files.entries(c,signal,unavailable).filter{row->row.optString("profile")!="K07"&&accepts(row,consumer)}
         return if(consumer=="E08")available+NexusK07Transfer.catalogs(c,signal) else available
     }
     fun label(row:JSONObject)=row.getString("profile")+" · "+row.optString("title",row.getString("namespace")).take(80)+" · "+row.getString("revision").take(10)
@@ -652,7 +652,9 @@ internal object NexusVisualKnowledge {
     fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,progress:(String)->Unit):JSONObject{
         require(motion==null||type=="K06"&&prior==null&&reviewed==null){"Choose regions only when starting an independent Motion study"}
-        require(type in roles&&brief.isNotBlank()&&brief.length<=4096&&(uris.isNotEmpty()||(prior!=null&&(documents.isNotEmpty()||shapes.isNotEmpty()||reuse.isNotEmpty()))))
+        NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size, shapes.size, reuse.size, artist, fps)
+            ?.let { throw IllegalArgumentException(it) }
+        require(type in roles)
         val creator=if(reviewed!=null){
             require(type=="K03"&&prior==null&&reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty()&&
                 uris.size>=3&&artist.isBlank()&&fps==0){"This reviewed route only supports a new composition from original images."}
