@@ -22,12 +22,20 @@ class NexusCutLayoutTest {
         for(bad in listOf(segment(null,1),segment(1,null),segment(3,3),segment(4,2),
                 segment(-2,5),segment(3,10001))){
             val cuts=NexusCutLayout.place(listOf(segment(0,20),bad,segment(3,5)))
+            assertNull(NexusCutLayout.preview(bad))
             assertNull(cuts[1].sampleUs)
             assertNull(cuts[1].fraction)
             assertNull(cuts[2].offset)
             assertNull(cuts[2].until)
             assertNotNull(cuts[2].sampleUs)
         }
+    }
+
+    @Test fun markPreviewPreservesMillisecondsAndRefusesClockOverflow(){
+        val ceiling=Int.MAX_VALUE.toLong()
+        assertEquals(NexusCutLayout.Marks(5401,5402),NexusCutLayout.preview(segment(5401,5402)))
+        assertEquals(Int.MAX_VALUE,NexusCutLayout.preview(segment(0,ceiling,ceiling))?.end)
+        assertNull(NexusCutLayout.preview(segment(0,ceiling,ceiling+1)))
     }
 
     @Test fun focusTracksMoveDuplicateDeleteAndDraftRestore(){

@@ -43,7 +43,7 @@ object NexusOrganizationActions{
                 .setItems(options.toTypedArray()){_,i->
                     when(i){
                         sources.size->cycle(a,scope,label)
-                        sources.size+1->NexusCloudActions.history(a)
+                        sources.size+1->NexusCloudActions.history(a,scope)
                         sources.size+2->AlertDialog.Builder(a).setTitle("Last organization cycle").setMessage(NexusAutomaticOrganization.lastStatus(a,scope)).setPositiveButton("Close",null).show()
                         sources.size+3->artwork(a,scope,label)
                         else->edit(a,scope,label,sources[i])
@@ -115,7 +115,7 @@ object NexusOrganizationActions{
                 progress.dismiss()
                 AlertDialog.Builder(a).setTitle("Organization cycle")
                     .setMessage(result.getOrNull()?.message?:("Cycle incomplete: "+result.exceptionOrNull()?.javaClass?.simpleName))
-                    .setPositiveButton("Close",null).setNeutralButton("Move history"){_,_->NexusCloudActions.history(a)}.show()
+                    .setPositiveButton("Close",null).setNeutralButton("Move history"){_,_->NexusCloudActions.history(a,scope)}.show()
             }
         }
     }

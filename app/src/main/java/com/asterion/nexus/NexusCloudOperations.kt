@@ -61,9 +61,21 @@ object NexusCloudOperations {
     private fun root(context:Context):File=File(context.filesDir,"nexus-cloud-moves").apply{
         check(isDirectory||mkdirs()||isDirectory){"Cloud journal unavailable"}
     }
+    private val receiptIO=Any()
+    private val receiptId=Regex("[0-9a-f-]{36}")
+    private val pending=setOf("PREPARED","REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")
+    private const val RECEIPT_LIMIT=32768
     private fun journal(context:Context,id:String):AtomicFile{
-        require(id.matches(Regex("[0-9a-f-]{36}")))
+        require(receiptId.matches(id))
         return AtomicFile(File(root(context),id+".json"))
+    }
+    private fun read(file:AtomicFile):ByteArray=file.openRead().use{input->
+        val length=input.channel.size()
+        require(length in 1L..RECEIPT_LIMIT.toLong()){"Invalid move journal"}
+        ByteArray(length.toInt()).also{
+            DataInputStream(input).readFully(it)
+            check(input.read()==-1){"Move journal changed"}
+        }
     }
     private fun persist(context:Context,move:Move):Move{
         val value=JSONObject().put("version",1).put("id",move.id).put("account",move.original.account)
@@ -72,42 +84,103 @@ object NexusCloudOperations {
             .put("updated",move.updated).put("error",move.error.take(100)).put("kind",move.kind).put("deleteAccepted",move.deleteAccepted)
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
-        val file=journal(context,move.id);val out=file.startWrite()
-        try{out.write(value.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
-        catch(e:Exception){file.failWrite(out);throw e}
+        val bytes=value.toString().toByteArray(Charsets.UTF_8)
+        // Keep the existing v1 reader envelope. Reserve transition/error space
+        // before any remote request; an unreadable journal cannot authorize it.
+        val headroom=if(move.state in setOf("PREPARED","REQUESTED"))768 else 0
+        check(bytes.size<=RECEIPT_LIMIT-headroom){"Path too long to save a recoverable cloud operation"}
+        synchronized(receiptIO){
+            val file=journal(context,move.id);val out=file.startWrite()
+            try{out.write(bytes);file.finishWrite(out)}
+            catch(e:Exception){file.failWrite(out);throw e}
+            check(bytes.contentEquals(read(file))){"Cloud operation receipt not confirmed"}
+        }
         return move
     }
-    private fun load(context:Context,id:String):Move{
-        val f=journal(context,id)
-        val bytes=f.readFully();require(bytes.size<=32768){"Invalid move journal"}
+    internal fun decodeReceipt(bytes:ByteArray,id:String):Move{
+        require(bytes.size in 1..RECEIPT_LIMIT&&receiptId.matches(id))
         val j=JSONObject(String(bytes,Charsets.UTF_8))
         check(j.getInt("version")==1&&j.getString("id")==id)
-        return Move(id,Remote(j.getString("account"),j.getLong("fs_id"),path(j.getString("source")),
+        val entry=Move(id,Remote(j.getString("account"),NexusOrganizationListing.objectId(j),path(j.getString("source")),
             j.getLong("bytes"),j.getString("md5")),path(j.getString("target")),j.getString("state"),
             j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
                     a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"))
+        check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
+        check(when(entry.kind){
+            "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
+                entry.state in setOf("REQUESTED","UNKNOWN","DELETED","ABSENT_UNCONFIRMED")
+            "MOVE"->entry.target!=entry.original.path&&!entry.deleteAccepted&&
+                (entry.state in pending||entry.state in setOf("MOVED","ROLLED_BACK","CANCELLED"))
+            else->false
+        }){"Invalid cloud operation state"}
+        return entry
     }
-    fun history(context:Context,limit:Int=60):List<Move>{
-        require(limit in 1..200)
-        return root(context).listFiles().orEmpty().filter{it.name.matches(Regex("[0-9a-f-]{36}\\.json"))}
-            .sortedByDescending{it.lastModified()}.take(limit)
-            .mapNotNull{runCatching{load(context,it.nameWithoutExtension)}.getOrNull()}
-    }
-    /** Full retained journal coverage for operation admission, independent
-     * of the visible history limit. No synchronized monitor acquisition
-     * here: callers already hold their ordered account/folder leases. */
-    internal fun pendingConflicts(context:Context,account:String,paths:List<String>,except:String?=null):Boolean{
-        val files=root(context).listFiles()?:error("Cloud move history unavailable")
-        return files.map{it.name.removeSuffix(".bak")}.filter{it.matches(Regex("[0-9a-f-]{36}\\.json"))}
-            .distinct().any{name->
-                val id=name.removeSuffix(".json")
-                if(id==except)return@any false
-                val move=load(context,id)
-                move.original.account==account&&move.state in setOf("PREPARED","REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")&&
-                    listOf(move.original.path,move.target).any{p->paths.any{q->NexusCloudTreeOrganization.overlaps(p,q)}}
+    private fun load(context:Context,id:String):Move=
+        decodeReceipt(synchronized(receiptIO){read(journal(context,id))},id)
+
+    /** Never acquire the operation monitor while another path holds ordered
+     * folder leases. Only the individual AtomicFile read needs the I/O guard.
+     * Admission fails closed on any damaged receipt; history reports it. */
+    private fun find(context:Context,stop:()->Boolean={false},damaged:(()->Unit)?=null,accept:(Move)->Boolean):Move?{
+        java.nio.file.Files.newDirectoryStream(root(context).toPath()).use{stream->
+            for(path in stream){
+                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("History check stopped")
+                val name=path.fileName.toString()
+                val id=when{
+                    name.endsWith(".json")->name.removeSuffix(".json")
+                    name.endsWith(".json.bak")&&!File(path.toString().removeSuffix(".bak")).exists()->
+                        name.removeSuffix(".json.bak")
+                    else->continue
+                }
+                if(!receiptId.matches(id))continue
+                val move=try{load(context,id)}catch(e:Exception){
+                    if(damaged==null)throw e
+                    damaged();continue
+                }
+                if(accept(move))return move
             }
+        }
+        return null
     }
+    internal data class HistoryPage(val rows:List<Move>,val previous:Boolean,val next:Boolean,
+                                    val unavailable:Int,val labels:Map<String,String>)
+    private fun marker(move:Move)=JSONObject().put("id",move.id).put("created",move.updated)
+    internal fun checked(context:Context,move:Move):Move{
+        FgTeraboxClient.forScope(context,move.original.account).requireScope(move.original.account)
+        check(load(context,move.id)==move){"Operation changed. Refresh cloud history."}
+        return move
+    }
+    internal fun history(context:Context,scope:String?,text:String,needsReview:Boolean,anchor:Move?,
+                         newer:Boolean,stop:()->Boolean):HistoryPage{
+        require(!newer||anchor!=null)
+        val labels=FgTeraboxClient.accounts(context).filter{scope==null||it.scope==scope}.associate{it.scope to it.label}
+        check(labels.isNotEmpty()){"Reconnect TeraBox to read its operation history"}
+        val query=com.openlocal.office.core.FgFilenameSearch.needle(text)
+        val window=NexusCloudTreeOrganization.HistoryWindow(anchor?.let(::marker),newer)
+        var damaged=0
+        find(context,stop,{damaged++}){move->
+            if(move.original.account in labels&&(!needsReview||move.state in pending||move.state=="ABSENT_UNCONFIRMED")&&
+                (query.isEmpty()||com.openlocal.office.core.FgFilenameSearch.fold(move.original.path).contains(query)||
+                    com.openlocal.office.core.FgFilenameSearch.fold(move.target).contains(query))){
+                window.offer(marker(move))
+            }
+            false
+        }
+        val page=window.page()
+        val rows=page.rows.map{key->
+            val row=load(context,key.getString("id"))
+            check(row.updated==key.getLong("created")&&row.original.account in labels){"History changed. Try again."}
+            row
+        }
+        for(account in rows.map{it.original.account}.distinct())FgTeraboxClient.forScope(context,account).requireScope(account)
+        return HistoryPage(rows,page.previous,page.next,damaged,labels)
+    }
+    internal fun pendingConflicts(context:Context,account:String,paths:List<String>,except:String?=null):Boolean=
+        find(context){move->
+            move.id!=except&&move.original.account==account&&move.state in pending&&
+                listOf(move.original.path,move.target).any{p->paths.any{q->NexusCloudTreeOrganization.overlaps(p,q)}}
+        }!=null
     private fun state(context:Context,move:Move,value:String,error:String=""):Move =
         persist(context,move.copy(state=value,updated=System.currentTimeMillis(),error=error))
     private fun note(context:Context,client:FgTeraboxClient,move:Move,from:String,to:String){
@@ -124,7 +197,7 @@ object NexusCloudOperations {
             NduCloudQueue(context).use{it.relocateVerified(account.scope,remote.fsId,from,to,remote.bytes)}
         }
         FgTeraboxSearchIndex(context,client,remote.account,null).use{index->
-            index.noteFileDeparture(remote.account,from,remote.fsId)
+            index.noteFileDeparture(remote.account,from,remote.fsId,remote.bytes,remote.md5)
             index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,fresh.optLong("server_mtime",-1),null)
         }
         move.artwork?.let{a->
@@ -142,28 +215,25 @@ object NexusCloudOperations {
      * a Review interrupted after reconciliation but before feedback. */
     @Synchronized internal fun artworkReceipt(context:Context,remote:Remote,imageId:Int,sha:String,sourceRoot:String):String? {
         if(remote.md5.isEmpty())return null
-        val files=root(context).listFiles()?:throw IOException("Move history unavailable")
-        val verified=files.asSequence().map{it.name.removeSuffix(".bak")}.distinct()
-            .filter{it.matches(Regex("[0-9a-f-]{36}\\.json"))}.map{load(context,it.removeSuffix(".json"))}
-            .firstOrNull{entry->
-                entry.kind=="MOVE"&&entry.state=="MOVED"&&entry.target==remote.path&&
-                    entry.original.same(remote)&&entry.original.md5==remote.md5&&
-                    entry.artwork?.imageId==imageId&&entry.artwork.sha==sha&&
-                    NexusArtworkOrganization.inside(entry.original.path,sourceRoot)
-            }?:return null
+        val verified=find(context){entry->
+            entry.kind=="MOVE"&&entry.state=="MOVED"&&entry.target==remote.path&&
+                entry.original.same(remote)&&entry.original.md5==remote.md5&&
+                entry.artwork?.imageId==imageId&&entry.artwork.sha==sha&&
+                NexusArtworkOrganization.inside(entry.original.path,sourceRoot)
+        }?:return null
         if(pendingConflicts(context,remote.account,listOf(remote.path)))return null
         return verified.id.takeIf{inspect(context,remote.account,remote.path)==remote}
     }
     /** An automatic cycle never repeats a prior operation, including an
      * unresolved request or owner rollback. Read every journal, not just the UI page. */
-    @Synchronized fun priorMoves(context:Context,account:String):Set<Long>{
+    internal fun priorMoves(context:Context,account:String,candidates:Set<Long>,stop:()->Boolean={false}):Set<Long>{
+        if(candidates.isEmpty())return emptySet()
         val ids=HashSet<Long>()
-        for(file in root(context).listFiles()?:throw IOException("Move history unavailable")){
-            if(!file.name.matches(Regex("[0-9a-f-]{36}\\.json")))continue
-            val entry=load(context,file.nameWithoutExtension)
+        find(context,stop){entry->
             // CANCELLED is written only before a remote request is admitted.
-            // Preserve its journal, but allow a later authorised Resume.
-            if(entry.original.account==account&&entry.state!="CANCELLED")ids.add(entry.original.fsId)
+            if(entry.original.account==account&&entry.state!="CANCELLED"&&entry.original.fsId in candidates)
+                ids.add(entry.original.fsId)
+            ids.size==candidates.size
         }
         return ids
     }
@@ -186,7 +256,7 @@ object NexusCloudOperations {
         check(expected.same(current)){"Selected source changed"}
         if(automatic){
             check(expected.md5.isNotEmpty()&&current.md5==expected.md5){"Automatic routing requires matching remote checksum"}
-            check(current.fsId !in priorMoves(context,current.account)){"Prior move requires explicit owner review"}
+            check(current.fsId !in priorMoves(context,current.account,setOf(current.fsId))){"Prior move requires explicit owner review"}
         }
         artwork?.let{
             require(it.imageId>0&&it.sha.matches(Regex("[a-f0-9]{64}")))
@@ -279,16 +349,25 @@ object NexusCloudOperations {
             client.requireScope(selected.account)
             if(!entry.deleteAccepted)return state(context,entry,"ABSENT_UNCONFIRMED","Original absent; provider deletion was not acknowledged")
             FgTeraboxSearchIndex(context,client,selected.account,null).use{
-                it.noteFileDeparture(selected.account,selected.path,selected.fsId)
+                it.noteFileDeparture(selected.account,selected.path,selected.fsId,selected.bytes,selected.md5)
             }
             return state(context,entry,"DELETED")
         }catch(e:Exception){return state(context,entry,"UNKNOWN","Fresh cloud deletion readback unavailable")}
     }
     @Synchronized fun reconcile(context:Context,id:String):Move{
-        val entry=load(context,id)
-        return NexusPublicationLock.withFolderLocks(context.filesDir,entry.original.account,
-            listOf(parent(entry.original.path),parent(entry.target)),{Thread.currentThread().isInterrupted}){
+        val initial=load(context,id)
+        return NexusPublicationLock.withFolderLocks(context.filesDir,initial.original.account,
+            listOf(parent(initial.original.path),parent(initial.target)),{Thread.currentThread().isInterrupted}){
+            val entry=load(context,id)
+            check(initial.original==entry.original&&initial.target==entry.target&&initial.kind==entry.kind){"Cloud selection changed"}
             when(entry.state){
+                // REQUESTED is durably written before dispatch. Interrupted
+                // PREPARED journals therefore need no provider request at all.
+                "PREPARED"->{
+                    val cancelled=state(context,entry,"CANCELLED","Interrupted before the remote request")
+                    NexusRegistry(context).job("nexus-cloud-move:"+id,"CANCELLED",0,cancelled.error)
+                    cancelled
+                }
                 "REQUESTED","UNKNOWN"->if(entry.kind=="DELETE")reconcileDeletion(context,entry) else reconcileInternal(context,entry,false)
                 "UNDO_REQUESTED","UNDO_UNKNOWN"->reconcileInternal(context,entry,true)
                 else->entry

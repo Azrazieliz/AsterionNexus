@@ -136,32 +136,86 @@ object NexusCloudActions {
                 }.show()
         }
     }
-    private fun showMove(a:Activity,receipt:NexusCloudOperations.Move){
+    private fun showMove(a:Activity,receipt:NexusCloudOperations.Move,back:(()->Unit)?=null){
         val d=AlertDialog.Builder(a).setTitle(when(receipt.state){
             "DELETED"->"Deletion verified"
             "ABSENT_UNCONFIRMED"->"Original absent; deletion unconfirmed"
             "MOVED"->"Move verified"
             "ROLLED_BACK"->"Rollback verified"
+            "CANCELLED"->"Move cancelled before dispatch"
+            "PREPARED"->"Move interrupted before dispatch"
             else->if(receipt.kind=="DELETE")"Deletion outcome unresolved" else "Move outcome unresolved"
         }).setMessage(receipt.original.path+(if(receipt.kind=="DELETE")"" else "\n→ "+receipt.target)+"\n\n"+receipt.state+
-            if(receipt.error.isEmpty())"" else "\n"+receipt.error).setPositiveButton("Close",null)
+            if(receipt.error.isEmpty())"" else "\n"+receipt.error).setPositiveButton(if(back==null)"Close" else "Back"){_,_->back?.invoke()}
         if(receipt.state=="MOVED")d.setNeutralButton("Undo"){_,_->
             AlertDialog.Builder(a).setTitle("Restore original location?")
                 .setMessage("The exact moved file will be returned without overwriting an existing file.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Undo"){_,_->
-                    run(a,"Verify rollback",{NexusCloudOperations.undo(a.applicationContext,receipt.id)}){showMove(a,it)}
+                    run(a,"Verify rollback",{NexusCloudOperations.undo(a.applicationContext,receipt.id)}){showMove(a,it,back)}
                 }.show()
-        }else if(receipt.state in setOf("UNKNOWN","REQUESTED","UNDO_UNKNOWN","UNDO_REQUESTED")){
-            d.setNeutralButton("Recheck"){_,_->run(a,"Reconcile remote identity",{NexusCloudOperations.reconcile(a.applicationContext,receipt.id)}){showMove(a,it)}}
+        }else if(receipt.state in setOf("PREPARED","UNKNOWN","REQUESTED","UNDO_UNKNOWN","UNDO_REQUESTED")){
+            d.setNeutralButton(if(receipt.state=="PREPARED")"Clear interruption" else "Recheck"){_,_->
+                run(a,"Reconcile operation",{NexusCloudOperations.reconcile(a.applicationContext,receipt.id)}){showMove(a,it,back)}
+            }
         }
         d.show()
     }
-    fun history(a:Activity){
-        run(a,"Read move history",{NexusCloudOperations.history(a.applicationContext)}){rows->
-            if(rows.isEmpty()){AlertDialog.Builder(a).setTitle("Cloud move history").setMessage("No recorded moves.").setPositiveButton("Close",null).show();return@run}
-            AlertDialog.Builder(a).setTitle("Cloud move history")
-                .setItems(rows.map{it.original.path.substringAfterLast('/')+" · "+it.state}.toTypedArray()){_,which->showMove(a,rows[which])}
-                .setPositiveButton("Close",null).show()
+    fun history(a:Activity,scope:String?=null)=historyPage(a,scope,"",false,null,false)
+    private fun historyPage(a:Activity,scope:String?,query:String,needsReview:Boolean,
+                            anchor:NexusCloudOperations.Move?,newer:Boolean){
+        if(!active(a))return
+        val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+        val progress=AlertDialog.Builder(a).setTitle("Cloud activity").setMessage("Checking saved operations")
+            .setOnCancelListener{stop.set(true)}.setNegativeButton("Stop"){_,_->stop.set(true)}.show()
+        worker.execute{
+            val result=runCatching{NexusCloudOperations.history(a.applicationContext,scope,query,needsReview,anchor,newer){stop.get()}}
+            a.runOnUiThread{
+                if(!active(a)||stop.get())return@runOnUiThread
+                progress.dismiss()
+                val page=result.getOrElse{error(a,it.message.orEmpty().ifBlank{"History unavailable"});return@runOnUiThread}
+                val options=page.rows.map{row->
+                    val label=page.labels[row.original.account].orEmpty()
+                    val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
+                        .format(java.util.Date(row.updated))
+                    val action=if(row.kind=="DELETE")"Delete" else "Move"
+                    row.original.path+"\n"+action+" · "+row.state.lowercase().replace('_',' ')+" · "+time+
+                        (if(page.labels.size>1)" · "+label else "")
+                }.toMutableList()
+                if(page.previous&&page.rows.isNotEmpty())options.add("Newer operations")
+                if(page.next&&page.rows.isNotEmpty())options.add("Older operations")
+                if(anchor!=null)options.add("Return to newest")
+                val title=if(needsReview)"Cloud activity · Needs attention" else "Cloud activity"
+                val dialog=AlertDialog.Builder(a).setTitle(title+
+                    (if(query.isEmpty())"" else "\nContains “"+query+"”")+
+                    (if(page.unavailable==0)"" else "\n"+page.unavailable+" receipts unreadable"))
+                    .setPositiveButton("Close",null)
+                    .setNegativeButton(if(needsReview)"Show all" else "Needs attention"){_,_->
+                        historyPage(a,scope,query,!needsReview,null,false)
+                    }
+                    .setNeutralButton("Filter"){_,_->
+                        val input=EditText(a).apply{hint="Source or destination contains";setText(query);setSingleLine()}
+                        AlertDialog.Builder(a).setTitle("Find an operation").setView(input)
+                            .setPositiveButton("Find"){_,_->historyPage(a,scope,input.text.toString().trim().take(256),needsReview,null,false)}
+                            .setNegativeButton("Cancel"){_,_->historyPage(a,scope,query,needsReview,anchor,newer)}
+                            .setNeutralButton("Clear"){_,_->historyPage(a,scope,"",needsReview,null,false)}.show()
+                    }
+                if(page.rows.isEmpty()){
+                    dialog.setMessage(if(anchor!=null)"Operations changed. Return to the newest results."
+                        else if(needsReview||query.isNotEmpty())"No matching operations." else "No saved moves or deletions.")
+                    if(anchor!=null)dialog.setNeutralButton("Newest"){_,_->historyPage(a,scope,query,needsReview,null,false)}
+                }else dialog.setItems(options.toTypedArray()){_,index->
+                    if(index<page.rows.size){
+                        run(a,"Open saved operation",{NexusCloudOperations.checked(a.applicationContext,page.rows[index])}){receipt->
+                            showMove(a,receipt){historyPage(a,scope,query,needsReview,anchor,newer)}
+                        }
+                    }else when(options[index]){
+                        "Newer operations"->historyPage(a,scope,query,needsReview,page.rows.first(),true)
+                        "Older operations"->historyPage(a,scope,query,needsReview,page.rows.last(),false)
+                        else->historyPage(a,scope,query,needsReview,null,false)
+                    }
+                }
+                dialog.show()
+            }
         }
     }
     fun pins(a:Activity,offset:Int=0){

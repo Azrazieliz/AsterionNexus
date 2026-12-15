@@ -98,6 +98,8 @@ class NexusVideoEditActivity:ComponentActivity(){
     private var reviewLog=org.json.JSONArray()
     private var sceneTask:java.util.concurrent.Future<*>?=null
     private var reviewingScenes=false
+    private var clipPreview:android.app.AlertDialog?=null
+    private var pauseClip:(()->Unit)?=null
     private lateinit var repeatsButton:Button
     private fun saveDraft(synchronous:Boolean=false):Boolean{
         if(!ready||draftKey.isEmpty()||draftProblem!=null)return false
@@ -575,7 +577,17 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
     }
     private fun preview(row:Row,reviewOnly:Boolean=false){
+        if(clipPreview!=null || isFinishing || isDestroyed)return
         val source=row.source
+        val initial=NexusCutLayout.preview(NexusCutLayout.Span(
+            row.start.toLongOrNull(),row.end.toLongOrNull(),source.duration))
+        if(initial==null){
+            Toast.makeText(this,if(source.duration>Int.MAX_VALUE)
+                "This movie exceeds the player clock. Use numerical marks."
+                else "Check the marks first: start before end, both inside this video.",Toast.LENGTH_LONG).show()
+            return
+        }
+        var marks:NexusCutLayout.Marks=initial
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val video=VideoView(this)
         panel.addView(video,LinearLayout.LayoutParams(-1,(240*resources.displayMetrics.density).toInt()))
@@ -584,46 +596,98 @@ class NexusVideoEditActivity:ComponentActivity(){
         val selectedTrack=if(mute.isChecked)-1 else row.audioTrack
         val listening=TextView(this).apply{text=if(selectedTrack<0)"Silent preview" else "Checking selected audio…"}
         panel.addView(listening)
-        val seek=SeekBar(this).apply{max=1000;isEnabled=false}
+        val seek=SeekBar(this).apply{max=source.duration.toInt();isEnabled=false}
         panel.addView(seek)
         val controls=LinearLayout(this)
-        var start=row.start.toLongOrNull()?.coerceIn(0,source.duration-1)?:0L
-        var end=row.end.toLongOrNull()?.coerceIn(start+1,source.duration)?:source.duration
         var prepared=false
+        var failed=false
         var dragging=false
         val handler=android.os.Handler(mainLooper)
-        fun display(){position.text="Position: ${video.currentPosition} ms · clip: $start–$end ms"}
+        val dialog=android.app.AlertDialog.Builder(this).setTitle(source.item.displayName).setView(panel)
+            .setPositiveButton(if(reviewOnly)"Close" else "Apply marks"){_,_->
+                if(!reviewOnly && marks!=initial && rows.getOrNull(focused)===row && !running){
+                    row.start=marks.start.toString()
+                    row.end=marks.end.toString()
+                    renderRows()
+                    if(!saveDraft(true))status.text="Marks changed here, but the timeline could not be saved."
+                }
+            }.apply{if(!reviewOnly)setNegativeButton("Cancel",null)}.create()
+        var audioSubscription:AutoCloseable?=null
+        var heard:(()->Boolean)?=null
+        fun detachAudio(){heard=null;runCatching{audioSubscription?.close()};audioSubscription=null}
+        fun stopPreview(){
+            failed=true
+            prepared=false
+            seek.isEnabled=false
+            detachAudio()
+            handler.removeCallbacksAndMessages(null)
+            runCatching{video.stopPlayback()}
+            position.text="Preview unavailable. Use numerical marks."
+        }
+        fun display(){
+            fun stamp(ms:Int)=NexusCutLayout.clock(ms.toLong())
+            position.text=stamp(video.currentPosition)+" · Clip "+stamp(marks.start)+" – "+stamp(marks.end)
+        }
         val ticker=object:Runnable{
             override fun run(){
-                if(prepared){
-                    if(video.isPlaying&&video.currentPosition.toLong()>=end){video.pause();video.seekTo(start.toInt())}
-                    if(!dragging)seek.progress=(video.currentPosition.toLong()*1000/source.duration).toInt().coerceIn(0,1000)
-                    display()
+                if(!prepared || !dialog.isShowing || isDestroyed)return
+                try{
+                    if(video.isPlaying){
+                        if(heard?.invoke()==false)detachAudio()
+                        if(video.currentPosition>=marks.end){video.pause();video.seekTo(marks.start)}
+                    }
+                    if(!dragging)seek.progress=video.currentPosition
+                    display();handler.postDelayed(this,150)
+                }catch(_:RuntimeException){
+                    stopPreview()
                 }
-                handler.postDelayed(this,150)
             }
         }
-        fun button(label:String,action:()->Unit){controls.addView(Button(this).apply{text=label;setOnClickListener{if(prepared)action()}},LinearLayout.LayoutParams(0,-2,1f))}
-        button("Play / pause"){if(video.isPlaying)video.pause()else{if(video.currentPosition.toLong() !in start until end)video.seekTo(start.toInt());video.start()}}
+        fun button(label:String,action:()->Unit){controls.addView(Button(this).apply{
+            text=label;isAllCaps=false
+            setOnClickListener{if(prepared)try{action()}catch(_:RuntimeException){stopPreview()}}
+        },LinearLayout.LayoutParams(0,-2,1f))}
+        button("Play / pause"){
+            if(video.isPlaying)video.pause()else{
+                if(heard?.invoke()==false)detachAudio()
+                if(video.currentPosition !in marks.start until marks.end)video.seekTo(marks.start)
+                video.start()
+            }
+        }
         if(!reviewOnly){
-            button("Mark in"){start=video.currentPosition.toLong().coerceIn(0,end-1);display()}
-            button("Mark out"){end=video.currentPosition.toLong().coerceIn(start+1,source.duration);display()}
+            fun setMark(first:Boolean){
+                val value=video.currentPosition.toLong()
+                val proposed=NexusCutLayout.preview(NexusCutLayout.Span(
+                    if(first)value else marks.start.toLong(),if(first)marks.end.toLong() else value,source.duration))
+                if(proposed==null){
+                    Toast.makeText(this,if(first)"Mark in before the end." else "Mark out after the start.",Toast.LENGTH_SHORT).show()
+                    return
+                }
+                marks=proposed
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled=marks!=initial
+                display()
+            }
+            button("Mark in"){setMark(true)}
+            button("Mark out"){setMark(false)}
         }
         panel.addView(controls)
         seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-            override fun onStartTrackingTouch(bar:SeekBar){dragging=true;video.pause()}
+            override fun onStartTrackingTouch(bar:SeekBar){dragging=true;runCatching{video.pause()}.onFailure{stopPreview()}}
             override fun onStopTrackingTouch(bar:SeekBar){dragging=false}
-            override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){if(fromUser&&prepared)video.seekTo((source.duration*value/1000).toInt())}
+            override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
+                if(fromUser&&prepared)runCatching{video.seekTo(value)}.onFailure{stopPreview()}
+            }
         })
-        val dialog=android.app.AlertDialog.Builder(this).setTitle(source.item.displayName).setView(panel)
-            .setPositiveButton(if(reviewOnly)"Close" else "Apply marks"){_,_->if(!reviewOnly){row.start=start.toString();row.end=end.toString();renderRows();saveDraft()}}
-            .setNegativeButton("Cancel",null).create()
-        var audioSubscription:AutoCloseable?=null
-        fun detachAudio(){runCatching{audioSubscription?.close()};audioSubscription=null}
-        dialog.setOnDismissListener{detachAudio();handler.removeCallbacks(ticker);video.stopPlayback()}
+        dialog.setOnDismissListener{
+            if(clipPreview===dialog){clipPreview=null;pauseClip=null}
+            video.setOnPreparedListener(null);video.setOnErrorListener(null)
+            stopPreview()
+        }
         video.setOnPreparedListener{media->
             detachAudio()
-            media.setVolume(0f,0f)
+            if(failed || !dialog.isShowing || isDestroyed || runCatching{media.setVolume(0f,0f)}.isFailure){
+                stopPreview();return@setOnPreparedListener
+            }
             val kind=android.media.MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
             if(selectedTrack>=0 && dialog.isShowing){
                 audioSubscription=runCatching{
@@ -633,30 +697,48 @@ class NexusVideoEditActivity:ComponentActivity(){
                     val playerTrack=checkNotNull(NexusEpisodeLanguage.previewIndex(source.audioTracks,selectedTrack,available))
                     if(media.getSelectedTrack(kind)!=playerTrack)media.selectTrack(playerTrack)
                     check(media.getSelectedTrack(kind)==playerTrack)
-                    listening.text="Preview · selected track "+selectedTrack+
+                    val label="Selected track "+selectedTrack+
                         (if(available.size>1)" by declared language" else "")
+                    fun matches():Boolean{
+                        if(media.getSelectedTrack(kind)==playerTrack)return true
+                        media.setVolume(0f,0f)
+                        listening.text="Audio selection changed · silent preview"
+                        return false
+                    }
+                    heard=::matches
                     com.openlocal.office.core.FgApplicationAudio.observe(this){muted->
-                        if(dialog.isShowing)runCatching{
-                            val current=media.getSelectedTrack(kind)==playerTrack
-                            val level=if(current)com.openlocal.office.core.FgApplicationAudio.volume(muted,false) else 0f
-                            media.setVolume(level,level)
-                            if(!current)listening.text="Audio selection changed · silent preview"
-                        }
+                        if(dialog.isShowing && !isDestroyed)runCatching{
+                            if(matches()){
+                                val level=com.openlocal.office.core.FgApplicationAudio.volume(muted,false)
+                                media.setVolume(level,level)
+                                listening.text=if(muted)"Nexus muted · $label" else label
+                            }
+                        }.onFailure{stopPreview()}
                     }
                 }.getOrElse{
-                    media.setVolume(0f,0f)
+                    heard=null
+                    if(runCatching{media.setVolume(0f,0f)}.isFailure){stopPreview();return@setOnPreparedListener}
                     listening.text="Silent preview · cannot identify track "+selectedTrack+" in the player. Export choice unchanged."
                     null
                 }
             }
-            prepared=true;seek.isEnabled=true;video.seekTo(start.toInt());display()
+            // Policy observers deliver their first value synchronously.
+            // A failed mute must not be undone by this ready callback.
+            if(failed){detachAudio();return@setOnPreparedListener}
+            runCatching{
+                video.seekTo(marks.start);display()
+                prepared=true;seek.isEnabled=true
+                handler.removeCallbacks(ticker);handler.post(ticker)
+            }.onFailure{stopPreview()}
         }
-        video.setOnErrorListener{_,_,_->detachAudio();prepared=false;seek.isEnabled=false;position.text="Preview decoder unavailable; numerical trim remains available";true}
+        video.setOnErrorListener{_,_,_->stopPreview();true}
+        clipPreview=dialog
+        pauseClip={runCatching{video.pause()}.onFailure{stopPreview()}}
         dialog.show()
-        video.setVideoURI(android.net.Uri.fromFile(source.file))
-        handler.post(ticker)
+        if(!reviewOnly)dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).isEnabled=false
+        runCatching{video.setVideoURI(android.net.Uri.fromFile(source.file))}.onFailure{stopPreview()}
     }
-    override fun onPause(){saveDraft(true);super.onPause()}
+    override fun onPause(){pauseClip?.invoke();saveDraft(true);super.onPause()}
     private fun reviewRepeats(){
         if(running||!ready)return
         sync()
@@ -1016,5 +1098,5 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
         output.show()
     }
-    override fun onDestroy(){cancel.set(true);initialTask?.cancel(true);sceneTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
+    override fun onDestroy(){clipPreview?.dismiss();cancel.set(true);initialTask?.cancel(true);sceneTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
 }

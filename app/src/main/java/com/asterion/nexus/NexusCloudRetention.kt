@@ -219,35 +219,57 @@ object NexusCloudRetention{
      * finish publication and release its own staging file while they work. */
     @JvmStatic fun processingFile(context:Context,item:NexusRegistry.Item,stop:BooleanSupplier):ProcessingFile{
         val registry=NexusRegistry(context)
-        if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
-            check(registry.verifyOriginal(item)){"Local original failed integrity verification"}
-            return ProcessingFile(registry.original(item),false)
+        fun active(){
+            if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
         }
-        if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
+        active()
+        if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
+            val file=registry.original(item)
+            check(NexusOriginalStore.matches(file,item.length,item.sha256){active()}){
+                "Local original failed integrity verification"
+            }
+            active()
+            return ProcessingFile(file,false)
+        }
         val cache=context.cacheDir
-        require(item.length>0&&item.length<=cache.usableSpace-64L*1024*1024){"Insufficient temporary storage for the selected original"}
+        fun reserve(remaining:Long){
+            if(remaining>NexusPhoneBudget.spendable(cache))
+                throw IOException("Free space to prepare this original without using the phone's storage reserve")
+        }
+        require(item.length>0){"Invalid original length"}
+        reserve(item.length)
         val temp=File.createTempFile("nexus-processing-",".part",cache)
+        var admitted=false
         try {
             val original=NexusLibraryProvider.uriForItem(context,item)
             context.contentResolver.openInputStream(original)?.use{input->
                 temp.outputStream().use{output->
                     val buffer=ByteArray(256*1024)
                     var received=0L
+                    var nextStorageCheck=0L
                     while(true){
-                        if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
+                        active()
+                        if(received>=nextStorageCheck){
+                            reserve(item.length-received)
+                            nextStorageCheck=received+minOf(8L*1024*1024,item.length-received)
+                        }
                         val count=input.read(buffer)
                         if(count<0)break
                         if(count==0)throw IOException("Incomplete zero-length original read")
                         if(count>item.length-received)throw IOException("Original size changed")
+                        active()
                         output.write(buffer,0,count)
                         received+=count
                     }
                     check(received==item.length){"Could not read the complete original"}
                 }
             }?:throw IOException("Verified original stream unavailable")
-            check(NexusOriginalStore.matches(temp,item.length,item.sha256)){"Temporary original hash mismatch"}
+            active()
+            check(NexusOriginalStore.matches(temp,item.length,item.sha256){active()}){"Temporary original hash mismatch"}
+            active()
+            admitted=true
             return ProcessingFile(temp,true)
-        }catch(error:Exception){temp.delete();throw error}
+        }finally{if(!admitted)temp.delete()}
     }
 
     internal fun archiveLocation(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? {

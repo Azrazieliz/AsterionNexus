@@ -93,7 +93,7 @@ object NexusArtworkOrganization{
             val cloud=FgTeraboxClient.forScope(c,selected.scope)
             val remote=NexusCloudOperations.inspect(c,selected.scope,selected.path)
             check(remote.bytes==r.bytes&&remote.md5.isNotEmpty()){"Remote identity or checksum unavailable"}
-            if(inSource)check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope)){"Prior move requires review"}
+            if(inSource)check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope,setOf(remote.fsId),::stop)){"Prior move requires review"}
             if(inSource){
                 val (sha,md5)=shaAndMd5(cloud,remote,::stop)
                 check(sha==r.sha&&md5==remote.md5){"Cloud bytes no longer match Core analysis"}

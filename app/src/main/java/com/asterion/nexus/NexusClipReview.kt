@@ -30,6 +30,16 @@ import kotlinx.coroutines.sync.withPermit
  * clamped to create plausible looking output offsets or preview frames. */
 internal object NexusCutLayout {
     data class Span(val start:Long?,val end:Long?,val duration:Long)
+    /** Android's interactive video positions are signed milliseconds.
+     * An incomplete field or invalid mark must never turn into a cut at
+     * zero, the last frame or the neighbouring boundary. */
+    data class Marks(val start:Int,val end:Int)
+    fun preview(span:Span):Marks? {
+        val start=span.start?:return null
+        val end=span.end?:return null
+        if(span.duration !in 1L..Int.MAX_VALUE.toLong() || start<0 || start>=end || end>span.duration)return null
+        return Marks(start.toInt(),end.toInt())
+    }
     data class Cut(val offset:Long?,val until:Long?,val sampleUs:Long?,val fraction:Pair<Float,Float>?)
     fun place(spans:List<Span>):List<Cut>{
         var cursor:Long?=0L

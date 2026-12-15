@@ -128,7 +128,6 @@ object NexusAutomaticOrganization {
             check(edit.commit()){"Organization pass not saved"}
         }
         val registry=NexusRegistry(c)
-        val blocked=NexusCloudOperations.priorMoves(c,account).toMutableSet()
         scoped(c,account){client,sources->
             val start=settings.getInt(account+":source_cursor",0).coerceIn(0,sourceIds.lastIndex)
             for(step in sourceIds.indices){
@@ -179,6 +178,8 @@ object NexusAutomaticOrganization {
                     }
                     check(client.directoryObservationEpoch(account,folder)==epoch){"Source folder changed during companion checks"}
                     var admittedEpoch=epoch
+                    val blocked=if(frame.filesDone)emptySet() else
+                        NexusCloudOperations.priorMoves(c,account,entries.filterNot{it.folder}.mapTo(HashSet()){it.id}){!canProceed()}
                     if(!frame.filesDone)for(entry in entries){
                         if(!canProceed()||moved>=12){completed=false;break}
                         if(entry.folder)continue
@@ -243,7 +244,6 @@ object NexusAutomaticOrganization {
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}
-                            blocked.add(current.fsId)
                             if(receipt.state=="MOVED"){
                                 registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
                                 admittedEpoch=client.directoryObservationEpoch(account,folder)

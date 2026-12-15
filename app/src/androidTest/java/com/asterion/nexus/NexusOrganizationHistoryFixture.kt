@@ -29,5 +29,19 @@ object NexusOrganizationHistoryFixture {
         check(first.next && !first.previous && last.previous && !last.next)
         check((first.rows+second.rows+last.rows).map{it.getString("id").toInt()}==(71 downTo 1).toList())
         check(page(last.rows.first(),true).rows.map{it.getString("id")}==second.rows.map{it.getString("id")})
+
+        // The single-file mover uses this same bounded window. A fresh
+        // PREPARED journal means no request was written; malformed receipts
+        // must never become eligible for clear/rollback.
+        val id="b".repeat(36)
+        val old=JSONObject().put("version",1).put("id",id).put("account","a".repeat(36))
+            .put("fs_id","9007199254740993").put("source","/in/Épisode.mp4").put("target","/out/Épisode.mp4")
+            .put("bytes",32).put("md5","").put("updated",11).put("state","PREPARED")
+        fun read(row:JSONObject)=NexusCloudOperations.decodeReceipt(row.toString().toByteArray(),id)
+        check(read(old).original.fsId==9007199254740993L&&read(old).kind=="MOVE")
+        for((field,value) in listOf("state" to "MISSING","id" to "other","kind" to "DELETE",
+            "fs_id" to "1.5","source" to "/out/Épisode.mp4","md5" to "bad"))
+            check(runCatching{read(JSONObject(old.toString()).put(field,value))}.isFailure)
+        check(runCatching{NexusCloudOperations.decodeReceipt(ByteArray(32769),id)}.isFailure)
     }
 }
