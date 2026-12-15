@@ -18,6 +18,13 @@ public final class NexusOriginalStoreSmoke {
             new ByteArrayInputStream(bytes),root,bytes.length,first.sha256);
         if(!first.file.equals(again.file))throw new AssertionError("Duplicate original not deduplicated");
         try {
+            NexusOriginalStore.evictVerified(root,bytes.length,first.sha256,()->false);
+            throw new AssertionError("Revoked release was accepted");
+        } catch(InterruptedIOException stopped) {
+            if(!NexusOriginalStore.matches(first.file,bytes.length,first.sha256))
+                throw new AssertionError("Cancelled duplicate release lost the original");
+        }
+        try {
             NexusOriginalStore.ingest(new ByteArrayInputStream(bytes),root,bytes.length+1,null);
             throw new AssertionError("Truncated original accepted");
         } catch(IOException expected) {}

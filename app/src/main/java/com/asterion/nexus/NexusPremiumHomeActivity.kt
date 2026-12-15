@@ -128,6 +128,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun closeLinkDraft(){linkDraft.address="";directDialog=false}
     internal fun reviewLink(selected:String){
         if(directDialog)return
+        homeHandoff.cancel()
         retryFocus=null
         linkDraft.address=selected
         directDialog=true
@@ -156,7 +157,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(routeHistory.lastOrNull()!=current)routeHistory.add(current)
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
+    private val homeHandoff=NexusHomeHandoff()
     private fun restore(target:NexusNavigationFrame){
+        homeHandoff.cancel()
         retryFocus=null
         val refresh=category!=target.category || query!=target.query || activeSection!=target.section
         val checked=NexusNavigationFrame.checkedFocus(target.section,target.focus)
@@ -411,14 +414,16 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onMore={loadPage(reset=false)},
                     onImport={openDocument.launch(arrayOf("*/*"))},
                     onOpenFile={openExistingDocument.launch(arrayOf("*/*"))},
-                    onAcquire={directDialog=true},
+                    onAcquire={homeHandoff.cancel();directDialog=true},
                     onOpen={item->openRegistered(item)},
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
                     onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,onLocalHomeReady={coldLaunch=false},
                     onOpenAt=::openRegistered,
                     onLibraryRefresh={loadPage(reset=true,preserveWindow=true)},
+                    homeHandoff=homeHandoff,
                     onWorkspaceOpen={uri,mime,title,chapter->
+                        homeHandoff.cancel()
                         runCatching{
                             if(chapter>=0){
                                 startActivity(Intent(this,NexusReaderActivity::class.java)
@@ -473,6 +478,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
+        homeHandoff.cancel()
         coldLaunch=false
         if(intent.action==Intent.ACTION_SEND){
             // Do not overwrite an in-flight submission or reuse its saved receipt.
@@ -512,7 +518,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onPause(){retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
+    override fun onPause(){homeHandoff.cancel();retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false;previewEnabled=false;super.onPause()}
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
@@ -703,6 +709,7 @@ private fun NexusHome(
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onLocalHomeReady:()->Unit,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
+    homeHandoff:NexusHomeHandoff,
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
 ){
     val activity=LocalContext.current as Activity
@@ -1126,7 +1133,7 @@ private fun NexusHome(
                             AcquisitionModule.Models.route->openSpecialist(route)
                             else->onRoute(route)
                         }
-                    },onRead=onWorkspaceOpen,onOpenFolder={target->
+                    },homeHandoff=homeHandoff,onRead=onWorkspaceOpen,onOpenFolder={target->
                         requestedFolderState=listOf(target.scope,target.path)
                         libraryContext="Folders"
                         // A recent folder retains its actual connected account.

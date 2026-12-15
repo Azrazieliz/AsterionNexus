@@ -130,7 +130,7 @@ final class NexusPlaybackHistory {
         if(binding==null)return;
         NexusRegistry registry=new NexusRegistry(context);
         switch(binding.kind()){
-            case "local"->registry.notePlaybackProgress(binding.identity(),offset,duration);
+            case "local"->registry.notePlaybackProgress(binding.identity(),offset,duration,item.uri());
             case "cloud"->registry.noteCloudProgress(item.uri(),item.mime(),item.name(),binding.identity(),true,offset,duration);
             case "device"->registry.noteDeviceProgress(item.uri(),item.mime(),item.name(),binding.identity(),true,offset,duration);
             default->throw new IllegalArgumentException("Invalid playback source");

@@ -1076,7 +1076,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         progressWriter.execute(()->{
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
-                if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n);
+                if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n,source);
                 else if(cloud!=null)registry.noteCloudProgress(source,mime,title,cloud,false,p,n);
                 else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n);
             }catch(RuntimeException ignored){}

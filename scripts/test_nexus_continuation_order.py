@@ -18,7 +18,7 @@ import java.io.*;
 import java.util.*;
 import com.ailm.android.runtime.FusionCollectionOrder;
 public class HistorySqlHarness {
-  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
+  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified","selected_location","local_pin"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
   static class SQLiteDatabase{boolean warm;List<String> statements=new ArrayList<>();SQLiteDatabase(boolean w){warm=w;}void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor(warm);}}
   /* MIGRATION */
   static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
@@ -88,7 +88,9 @@ class ContinuationOrderTest(unittest.TestCase):
             source=i%3
             if source==0:
                 db.execute("INSERT INTO originals VALUES(?,?,?)",(sha,max(size,1),mime));db.execute("INSERT INTO locations VALUES(?,?,?,'device','','')",(i+1,sha,name))
-                db.execute("INSERT INTO "+("playback_progress" if kind=="watch" else "reading_progress")+" VALUES(?,?,?,?)",(sha,position,total,updated))
+                table="playback_progress" if kind=="watch" else "reading_progress"
+                columns="sha256,position_ms,duration_ms,updated_at" if kind=="watch" else "sha256,position,total,updated_at"
+                db.execute(f"INSERT INTO {table}({columns}) VALUES(?,?,?,?)",(sha,position,total,updated))
                 self.rows.append(("local",sha,name,mime,sha,position,total,updated,max(size,1),0,"local:"+sha))
             elif source==1:
                 uri="content://device/"+str(i);row=(uri,kind,name,mime,"device-revision:"+sha,position,total,updated)
@@ -135,7 +137,7 @@ class ContinuationOrderTest(unittest.TestCase):
         with self.population() as db:
             sha="a"*64
             db.execute("INSERT INTO originals VALUES(?,12,'text/plain')",(sha,))
-            db.execute("INSERT INTO reading_progress VALUES(?,4,10,99999)",(sha,))
+            db.execute("INSERT INTO reading_progress(sha256,position,total,updated_at) VALUES(?,4,10,99999)",(sha,))
             for location,scope,pinned in [(601,"gone",0),(602,"offline",1),(603,"a",0)]:
                 origin=hashlib.sha256(f"terabox:{scope}:{location}".encode()).hexdigest()
                 db.execute("INSERT INTO locations VALUES(?,?,?,'cloud-verified',?,?)",(location,sha,scope,scope,origin))
@@ -147,6 +149,33 @@ class ContinuationOrderTest(unittest.TestCase):
             self.assertEqual((603,0),db.execute(sql,args).fetchone()[12:])
             db.execute("UPDATE remote_content_proofs SET md5='changed' WHERE account='a'")
             self.assertNotEqual(sha,db.execute(sql,args).fetchone()[1])
+
+    def test_bound_history_does_not_follow_another_filename_or_promote_an_offline_selection_to_network(self):
+        for watching in (False, True):
+            with self.subTest(watching=watching),self.population() as db:
+                table="playback_progress" if watching else "reading_progress"
+                sha="d"*64
+                db.execute("INSERT INTO originals VALUES(?,12,?)",(sha,"video/mp4" if watching else "text/plain"))
+                db.execute(f"INSERT INTO {table} VALUES(?,4,10,99999,802,0)",(sha,))
+                db.execute("INSERT INTO locations VALUES(801,?,'earlier','device','','')",(sha,))
+                origin=hashlib.sha256(b"terabox:a:802").hexdigest()
+                db.execute("INSERT INTO locations VALUES(802,?,'selected','cloud-verified','a',?)",(sha,origin))
+                db.execute("INSERT INTO remote_locations VALUES('a',802,12,?,'abc',1)",(sha,))
+                db.execute("INSERT INTO remote_content_proofs VALUES('a',802,12,?,'abc')",(sha,))
+                def selected(name=""):
+                    sql,*args=self.query(watching=watching,name=name,limit=1)
+                    row=db.execute(sql,args).fetchone()
+                    return row[12:] if row and row[1]==sha else None
+                self.assertEqual((802,1),selected())
+                self.assertIsNone(selected("earlier"))
+                db.execute(f"UPDATE {table} SET local_pin=1 WHERE sha256=?",(sha,))
+                db.execute("UPDATE remote_locations SET pinned=0 WHERE fs_id=802")
+                self.assertIsNone(selected())
+                db.execute(f"UPDATE {table} SET local_pin=0 WHERE sha256=?",(sha,))
+                self.assertEqual((802,0),selected())
+                db.execute("DELETE FROM locations WHERE id=802")
+                self.assertIsNone(selected())
+                self.assertEqual(802,db.execute(f"SELECT selected_location FROM {table} WHERE sha256=?",(sha,)).fetchone()[0])
 
     def test_history_metadata_upgrade_preserves_positions_and_missing_values(self):
         with self.population(legacy=True) as db:

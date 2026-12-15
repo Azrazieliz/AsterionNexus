@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import com.ailm.android.runtime.DuplicateCopies
 import com.ailm.android.runtime.DuplicateRetention
+import com.openlocal.office.core.FgTeraboxClient
 
 /** Only a Nexus-managed unpinned acquisition can yield its offline bytes
  * to this exact verified TeraBox survivor. Never delete an independent
@@ -28,16 +29,27 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
             pin.checksum==remote.md5 && pin.sha256==remote.sha256 && pin.bytes==remote.length
     }
 
-    override fun eligible(copies:DuplicateCopies):Boolean = runCatching {
+    // Review selects an exact survivor, not a row in the capped storage
+    // chooser. A later publication of the same bytes must not displace it.
+    private fun survivor(copies:DuplicateCopies):NexusRegistry.RemoteLocation {
         val item=local(copies)
-        NexusCloudRetention.candidates(context,item.sha256).any { matches(copies,it) }
+        val account=checkNotNull(copies.keeper.account)
+        val id=checkNotNull(copies.keeper.remoteId)
+        val registry=NexusRegistry(context)
+        check(registry.localPresent(item) && FgTeraboxClient.accounts(context).any{it.scope==account})
+        return checkNotNull(registry.cleanupCandidate(item.sha256,account,id)).also { check(matches(copies,it)) }
+    }
+
+    override fun eligible(copies:DuplicateCopies):Boolean = runCatching {
+        survivor(copies)
+        true
     }.getOrDefault(false)
 
     override fun isOffline(copies:DuplicateCopies):Boolean {
         val item=local(copies)
         val registry=NexusRegistry(context)
         if(registry.localPresent(item)) {
-            check(registry.verifyOriginal(item))
+            check(registry.verifyOriginal(item) && copies.current())
             return true
         }
         val retained=checkNotNull(registry.evictedLocation(item))
@@ -49,8 +61,7 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
     }
 
     override fun release(copies:DuplicateCopies,active:()->Boolean) {
-        val item=local(copies)
-        val selected=NexusCloudRetention.candidates(context,item.sha256).single { matches(copies,it) }
+        val selected=survivor(copies)
         val folder=selected.path.substringBeforeLast('/').ifEmpty{"/"}
         NexusPublicationLock.withFolderLock(context.filesDir,selected.account,folder,{!active()}){
             check(!NexusCloudTreeOrganization.conflicts(context,selected.account,listOf(selected.path)))
@@ -58,7 +69,9 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
             check(matches(copies,proof.remote))
             NexusCloudPublication.withArtworkIntakeLock(context) {
                 check(active() && copies.current())
-                NexusCloudRetention.evict(context,proof)
+                // A stop or stale pair during the final local rehash is a
+                // veto right up to unlink, not just at the start of cleanup.
+                NexusCloudRetention.evictLocked(context,proof){!active() || !copies.current()}
             }
         }
     }

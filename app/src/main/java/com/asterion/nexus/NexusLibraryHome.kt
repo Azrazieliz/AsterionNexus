@@ -143,6 +143,7 @@ internal fun NexusLibraryHome(
     refresh: Boolean,
     onLocalHomeReady: () -> Unit,
     onRoute: (String) -> Unit,
+    homeHandoff:NexusHomeHandoff,
     onRead: (Uri, String, String, Int) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
     onLibraryRefresh:()->Unit,
@@ -178,11 +179,14 @@ internal fun NexusLibraryHome(
     var preferenceUndo by remember{mutableStateOf<AsterionContentSuggestions.PreferenceUndo?>(null)}
     var acquiring by remember{mutableStateOf(false)}
     var status by remember { mutableStateOf("") }
-    var opening by remember { mutableStateOf(false) }
     var historyFilter by rememberSaveable{mutableStateOf(HomeHistoryFilter.All)}
     val tasks = rememberCoroutineScope()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(homeHandoff){onDispose{homeHandoff.cancel()}}
+    fun canOpen(ticket:Any)=homeHandoff.accepts(ticket)&&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)&&!activity.isFinishing&&!activity.isDestroyed
     var resumeEpoch by remember{mutableIntStateOf(0)}
+    var opening by remember(resumeEpoch){mutableStateOf(false)}
     var resumeFailure by remember(resumeEpoch){mutableStateOf("")}
     DisposableEffect(lifecycle){
         val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)resumeEpoch++}
@@ -662,14 +666,16 @@ internal fun NexusLibraryHome(
                         items(entries,key={(entry,video)->"$video:${entry.uri()}"}){(entry,video)->
                             ContinuationPreview(entry,video,!opening){
                                 if(!opening){
+                                    val ticket=homeHandoff.begin()
                                     opening=true;resumeFailure=""
                                     tasks.launch{
                                         try{
                                             val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
-                                            val savedQueue=withContext(Dispatchers.IO){
+                                            val savedQueue=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                                                 val verified=homePlaybackBinding(activity,entry)
                                                 if(video)NexusPlaybackQueueStore.resume(activity,original,verified) else null
                                             }
+                                            if(!canOpen(ticket))return@launch
                                             if(video){
                                                 // Keep the freshly verified Home anchor even if a
                                                 // historical registered URI used another location alias.
@@ -682,10 +688,11 @@ internal fun NexusLibraryHome(
                                                 val index=queue?.index()?:0
                                                 entries?.set(index,original)
                                                 NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
-                                                    index,entry.position(),queue?.continuation())
+                                                    index,entry.position(),queue?.continuation()){canOpen(ticket)}
                                             }else NexusFileOpen.resumeReading(activity,entry)
                                         }catch(e:CancellationException){throw e}
-                                        catch(e:Exception){resumeFailure=e.message?.takeIf{it.isNotBlank()}?:"Could not resume original"}
+                                        catch(_:Exception){if(canOpen(ticket))
+                                            resumeFailure="This original changed or is unavailable. Check access and refresh."}
                                         finally{opening=false}
                                     }
                                 }
@@ -703,18 +710,19 @@ internal fun NexusLibraryHome(
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(creative,key={it.uri.toString()+":"+it.specialist+":"+it.mode+":"+it.project}){entry->
                         Surface(Modifier.width(180.dp).clickable(enabled=!opening){
+                            val ticket=homeHandoff.begin()
                             opening=true;status=""
                             tasks.launch{
                                 try{
                                     val approved=withContext(Dispatchers.IO){
                                         NexusAstraRecents.approveRecentOpen(activity,entry)
                                     }
-                                    if(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+                                    if(canOpen(ticket)){
                                         approved()
                                         onRoute("Astra:"+entry.specialist)
                                     }
                                 }catch(cancel:CancellationException){throw cancel}
-                                catch(_:Exception){status="This saved workspace changed or lost access. Open its original from Astra."}
+                                catch(_:Exception){if(canOpen(ticket))status="This saved workspace changed or lost access. Open its original from Astra."}
                                 finally{opening=false}
                             }
                         },color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){

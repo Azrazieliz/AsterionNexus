@@ -13,6 +13,15 @@ final class NexusCollectionAlias {
         return eligible(scopes,metadata,args,false);
     }
     static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args,boolean manual){
+        return eligible(scopes,metadata,args,manual?" AND (cm.selected_location IS NULL OR cm.selected_location=other.id)":"");
+    }
+    static String history(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args){
+        // Apply the original row constraint before MIN/filtering: a disconnected
+        // or renamed selection cannot turn into a different filename match.
+        return eligible(scopes,metadata,args," AND (p.selected_location IS NULL OR p.selected_location=other.id)")+
+            " AND (p.local_pin=0 OR (p.selected_location=l.id AND "+retainedPin()+"=1))";
+    }
+    private static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args,String selected){
         String connected=scopes.isEmpty()?"0":"r.account IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
         args.addAll(scopes);args.addAll(metadata.args);
         String local="NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256=other.sha256)";
@@ -24,7 +33,6 @@ final class NexusCollectionAlias {
             "AND ("+device+" OR (other.account_key=r.account AND other.origin_key=nexus_collection_origin('terabox:'||r.account||':'||r.fs_id)))))";
         // Only the library's typed predicate is projected onto a matching alias.
         String filter=metadata.sql.replace("i.filename","other.display_name").replace("i.size_bytes","o.byte_length");
-        String selected=manual?" AND (cm.selected_location IS NULL OR cm.selected_location=other.id)":"";
         return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256"+selected+" AND "+accessible+" AND ("+filter+"))";
     }
 

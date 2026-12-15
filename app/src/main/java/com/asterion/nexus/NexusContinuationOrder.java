@@ -29,7 +29,7 @@ final class NexusContinuationOrder {
             String remote=watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1";
             String kind=watching?"watch":"read";
             String connected=scopes.isEmpty()?"1=0":"p.scope IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
-            String location=NexusCollectionAlias.eligible(scopes,FusionCollectionOrder.filter(view),args);
+            String location=NexusCollectionAlias.history(scopes,FusionCollectionOrder.filter(view),args);
             args.add(kind);args.add(kind);args.addAll(scopes);
             String population="SELECT 'local' AS source_kind,p.sha256 AS source_ref,l.display_name AS name,o.mime AS mime,p.sha256 AS identity,p."+position+
                 " AS position,p."+total+" AS total,p.updated_at,o.byte_length AS source_bytes,0 AS source_modified,'local:'||p.sha256 AS row_key,"+

@@ -40,6 +40,14 @@ public final class NexusRegistry {
             // Same-version recovery must retain usable Library access even
             // when an older interrupted installation omitted history artifacts.
             createCloudProgress(db);createDeviceProgress(db);
+            // Preserve historical hash-only offsets without assigning a source
+            // that the previous application never recorded.
+            for(String table:new String[]{"playback_progress","reading_progress"}){
+                java.util.Set<String> columns=new java.util.HashSet<>();
+                try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
+                if(!columns.contains("selected_location"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN selected_location INTEGER CHECK(selected_location IS NULL OR selected_location>0)");
+                if(!columns.contains("local_pin"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN local_pin INTEGER NOT NULL DEFAULT 0 CHECK(local_pin IN (0,1) AND (local_pin=0 OR selected_location IS NOT NULL))");
+            }
             for(String table:new String[]{"cloud_progress","device_progress"}){
                 java.util.Set<String> columns=new java.util.HashSet<>();
                 try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
@@ -1575,13 +1583,29 @@ public final class NexusRegistry {
         }finally{db.endTransaction();}
     }
 
+    /** Offsets remain content-keyed; the card that reopens them follows the
+     * exact last selection. A local-pin URI never becomes permission for a
+     * network read, even when another account has the same bytes. */
+    private void progressSource(ContentValues row,String sha,Uri source){
+        if(source==null)return;
+        if(!sha.equals(NexusPlaybackHistory.retainedSha(app,source)))
+            throw new IllegalArgumentException("The selected original changed");
+        if(source.getQueryParameter("location")==null&&source.getQueryParameter("localPin")==null)return;
+        Item exact=NexusLibraryProvider.selectedOriginal(app,source);
+        row.put("selected_location",exact.locationId);
+        row.put("local_pin",NexusLibraryProvider.retainedPin(app,source)?1:0);
+    }
     public void notePlaybackProgress(String sha,long position,long duration){
+        notePlaybackProgress(sha,position,duration,null);
+    }
+    public void notePlaybackProgress(String sha,long position,long duration,Uri source){
         requireRatingIdentity(sha);
         if(duration<=0||position<0||position>=duration)throw new IllegalArgumentException("Invalid playback progress");
         Database helper=new Database(app);
         boolean committed;
         try{
             ContentValues row=new ContentValues();row.put("sha256",sha);row.put("position_ms",position);row.put("duration_ms",duration);row.put("updated_at",System.currentTimeMillis());
+            progressSource(row,sha,source);
             committed=helper.getWritableDatabase().insertWithOnConflict("playback_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(true);
@@ -1761,7 +1785,7 @@ public final class NexusRegistry {
             db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
             String historyStamp=NexusCollectionRevision.stamp(db);
             List<String> args=new ArrayList<>();
-            String selected=NexusCollectionAlias.eligible(scopes,com.ailm.android.runtime.FusionCollectionOrder.filter(
+            String selected=NexusCollectionAlias.history(scopes,com.ailm.android.runtime.FusionCollectionOrder.filter(
                 new com.ailm.android.runtime.FusionCollectionOrder.View()),args);
             Collections.addAll(args,time,time,afterKey,size);
             try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+",o.byte_length,l.id,"+
@@ -1945,6 +1969,9 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
     public void noteReadingProgress(String sha,int position,int total){
+        noteReadingProgress(sha,position,total,null);
+    }
+    public void noteReadingProgress(String sha,int position,int total,Uri source){
         requireRatingIdentity(sha);
         if(position<0||total<1||position>=total)throw new IllegalArgumentException("Invalid reading progress");
         Database helper=new Database(app);
@@ -1952,6 +1979,7 @@ public final class NexusRegistry {
         try{
             ContentValues row=new ContentValues();
             row.put("sha256",sha);row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            progressSource(row,sha,source);
             committed=helper.getWritableDatabase().insertWithOnConflict("reading_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(false);
@@ -1982,6 +2010,7 @@ public final class NexusRegistry {
         CollectionPopulation(String kind,String value,com.ailm.android.runtime.FusionCollectionOrder.View view,
                              boolean videosOnly,List<String> scopes){
             boolean manual="manual".equals(kind);
+            String history="";
             membershipOrder=manual&&view.order.equals("Collection order");
             String filter;
             switch(kind){
@@ -1994,9 +2023,11 @@ public final class NexusRegistry {
                 case "offline_pin":
                     filter="EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=o.sha256 AND r.pinned=1)";break;
                 case "continue_watching":
-                    filter="o.mime LIKE 'video/%' AND EXISTS(SELECT 1 FROM playback_progress p WHERE p.sha256=o.sha256 AND p.position_ms>0)";break;
+                    history="JOIN playback_progress p ON p.sha256=o.sha256 ";
+                    filter="o.mime LIKE 'video/%' AND p.position_ms>0";break;
                 case "continue_reading":
-                    filter="EXISTS(SELECT 1 FROM reading_progress r WHERE r.sha256=o.sha256 AND r.position<r.total-1)";break;
+                    history="JOIN reading_progress p ON p.sha256=o.sha256 ";
+                    filter="p.position<p.total-1";break;
                 case "related_output":
                     filter="EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)";break;
                 case "media_type":
@@ -2014,7 +2045,8 @@ public final class NexusRegistry {
             com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
             String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
                 (manual?"cm.added_at":"0")+" AS membership_added_at,"+(manual?"cm.selected_location":"NULL")+" AS selected_location FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
-                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+NexusCollectionAlias.eligible(scopes,metadata,args,manual);
+                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":history)+"WHERE ("+filter+") AND "+
+                (history.isEmpty()?NexusCollectionAlias.eligible(scopes,metadata,args,manual):NexusCollectionAlias.history(scopes,metadata,args));
             from=" FROM ("+population+") i WHERE 1=1";
         }
     }

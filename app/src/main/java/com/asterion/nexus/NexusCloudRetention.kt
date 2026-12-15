@@ -99,7 +99,25 @@ object NexusCloudRetention{
         if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
         return Proof(sha,remote,System.currentTimeMillis(),binding.revision)
     }
-    fun evict(context:Context,proof:Proof)=evict(context,proof,false)
+    /** Storage and Duplicate decisions share publication's folder → intake
+     * lock order. A move begun while the confirmation sheet was open must
+     * not race the final revision check or removal of the local copy. */
+    fun evict(context:Context,proof:Proof){
+        val remote=proof.remote
+        val folder=remote.path.substringBeforeLast('/').ifEmpty{"/"}
+        NexusPublicationLock.withFolderLock(context.filesDir,remote.account,folder,
+            {Thread.currentThread().isInterrupted}){
+            check(!NexusCloudTreeOrganization.conflicts(context,remote.account,listOf(remote.path)))
+            NexusCloudPublication.withArtworkIntakeLock(context){
+                evictLocked(context,proof){Thread.currentThread().isInterrupted}
+            }
+        }
+    }
+
+    internal fun evictLocked(context:Context,proof:Proof,stop:()->Boolean){
+        if(stop())throw InterruptedIOException("Local cleanup stopped")
+        evict(context,proof,false,stop)
+    }
 
     private fun evict(context:Context,proof:Proof,stagingOnly:Boolean,stop:()->Boolean={false}){
         val registry=NexusRegistry(context)

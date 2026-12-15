@@ -51,7 +51,13 @@ internal object NexusContinuationSimulation {
             }
             val first=original("clip-a.mp4")
             val second=original("clip-b.mp4")
-            registry.notePlaybackProgress(first.sha256,100,2000)
+            val alternate=instrumentation.context.assets.open("nexus-fixtures/clip-a.mp4").use{
+                registry.ingest(it,"Selected alias.mp4","video/mp4","ci-continuation-fixture","fixture","alias",-1,null)
+            }
+            check(alternate.sha256==first.sha256&&alternate.locationId!=first.locationId)
+            val firstUri=NexusLibraryProvider.uriForItem(context,alternate)
+            val secondUri=NexusLibraryProvider.uriForItem(context,second)
+            registry.notePlaybackProgress(first.sha256,100,2000,firstUri)
             registry.notePlaybackProgress(second.sha256,200,2000)
             val scopes=listOf("82c81c8b-0000-4000-8000-000000000001","82c81c8b-0000-4000-8000-000000000002")
             // These deliberately non-credential values exist only in the
@@ -61,8 +67,6 @@ internal object NexusContinuationSimulation {
                 context.getSharedPreferences("fg_terabox_secure_"+scope,0).edit()
                     .putString("preview_scope",scope).putString("ndus","fixture").putString("iv","fixture").commit()
             }
-            val firstUri=NexusLibraryProvider.uriFor(context,first.sha256)
-            val secondUri=NexusLibraryProvider.uriFor(context,second.sha256)
             val expected=mutableSetOf(firstUri,secondUri)
             val identities=mutableMapOf(firstUri to (firstUri.toString() to 100L),secondUri to (secondUri.toString() to 200L))
             for((account,scope) in scopes.withIndex())repeat(if(account==0)70 else 3){index->
@@ -99,9 +103,9 @@ internal object NexusContinuationSimulation {
             context.getSharedPreferences("fg_terabox_secure_"+scopes[0],0).edit().clear().commit()
             check(registry.recentContinuation(true,100).size==5){"Disconnected account history crossed catalogue scope"}
             val book=FgTeraboxDocumentsProvider.uriForAccount(scopes[1],"/Books/Title.cbz",8192)
-            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","book-v1",false,2,10)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:1",false,2,10)
             check(registry.recentContinuation(false,100).single().uri()==book)
-            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","book-v2",false,9,10)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:2",false,9,10)
             check(registry.recentContinuation(false,100).isEmpty()){"A completed current book exposed obsolete progress"}
             status("CONTINUATION_PAGING_OK 75 equal-time local/cloud records, account isolation, exact identities, pagination and completed-book replacement")
         }finally{context.dispose()}
