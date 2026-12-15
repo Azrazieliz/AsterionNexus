@@ -26,11 +26,9 @@ final class NexusPlaybackQueueStore {
     private static File previousDirectory(Context context){return new File(context.getCacheDir(),"nexus-playback-queues");}
     private static SharedPreferences history(Context c){return c.getSharedPreferences(HISTORY_PREFERENCES,Context.MODE_PRIVATE);}
     private static String historyKey(NexusFileOpen.PlaybackItem item,NexusPlaybackHistory.Binding binding){
-        // A provider URI includes the exact account and path; a device URI
-        // includes its grant; only an immutable registered SHA may omit its
-        // location alias. No URI or account name is a preference key.
-        String address="local".equals(binding.kind())?"":item.uri().toString();
-        return NexusOriginalStore.sourceKey(binding.kind()+"\n"+binding.identity()+"\n"+address);
+        // A queue records the surrounding folder, not merely playable bytes.
+        // Equal content at another location must not inherit these neighbours.
+        return NexusOriginalStore.sourceKey(binding.kind()+"\n"+binding.identity()+"\n"+item.uri());
     }
     static void persist(Context context,List<NexusFileOpen.PlaybackItem> items,int index,Consumer<String> complete){
         persist(context,items,index,null,complete);
@@ -118,7 +116,13 @@ final class NexusPlaybackQueueStore {
     record HistoryOpen(Snapshot snapshot,boolean previousQueueUnavailable){}
     static HistoryOpen resume(Context context,NexusFileOpen.PlaybackItem selected,NexusPlaybackHistory.Binding binding){
         if(binding==null||!valid(selected))return new HistoryOpen(null,false);
-        Object raw=history(context).getAll().get(historyKey(selected,binding));
+        var records=history(context).getAll();
+        Object raw=records.get(historyKey(selected,binding));
+        if(raw==null&&"local".equals(binding.kind())){
+            // The previous key did not contain the location. The snapshot
+            // still did; only an exact URI match can reuse those neighbours.
+            raw=records.get(NexusOriginalStore.sourceKey("local\n"+binding.identity()+"\n"));
+        }
         if(raw==null)return new HistoryOpen(null,false);
         if(recordedAt(raw)<System.currentTimeMillis()-RETENTION_MS)return new HistoryOpen(null,true);
         String[] parts=((String)raw).split(":",-1);
@@ -165,8 +169,7 @@ final class NexusPlaybackQueueStore {
         if(!valid(anchor)||!valid(selected))return false;
         if("local".equals(binding.kind())){
             return selected.uri().equals(anchor.uri())
-                || ((context.getPackageName()+".library").equals(anchor.uri().getAuthority())
-                    && binding.identity().equals(anchor.uri().getLastPathSegment()));
+                && binding.identity().equals(NexusPlaybackHistory.retainedSha(context,anchor.uri()));
         }
         if(!selected.uri().equals(anchor.uri()))return false;
         if(anchor.uri().toString().equals(anchor.identity()))return true;

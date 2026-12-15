@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 
 /**
  * Crash-safe receipt for a completely finalized NATIVE staged media file.
@@ -44,11 +45,13 @@ internal object NativeMediaReceipt {
     internal fun matchesSavedCopy(input:InputStream,expected:ByteArray):Boolean =
         expected.size==32 && MessageDigest.isEqual(digestStream(input),expected)
 
-    private fun digest(file:File):String {
+    private fun digest(file:File,cancelled:()->Boolean):String {
         val d=MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered(131_072).use{input->
             val buffer=ByteArray(131_072)
             while(true){
+                if(cancelled() || Thread.currentThread().isInterrupted)
+                    throw CancellationException("Media readback paused")
                 val size=input.read(buffer)
                 if(size<0)break
                 if(size>0)d.update(buffer,0,size)
@@ -56,11 +59,11 @@ internal object NativeMediaReceipt {
         }
         return d.digest().joinToString(""){"%02x".format(it)}
     }
-    private fun payload(file:File):String =
-        file.length().toString()+"|"+digest(file)+"\n"
+    private fun payload(file:File,cancelled:()->Boolean):String =
+        file.length().toString()+"|"+digest(file,cancelled)+"\n"
 
-    fun matches(media:File,receipt:File):Boolean=runCatching{
-        if(!media.isFile || media.length()<=0L || !receipt.isFile)
+    fun matches(media:File,receipt:File,cancelled:()->Boolean={false}):Boolean=runCatching{
+        if(!media.isFile || media.length()<=0L || !receipt.isFile || receipt.length() !in 67L..85L)
             return@runCatching false
         val contents=receipt.readText(Charsets.US_ASCII)
         val parts=contents.trim().split('|')
@@ -68,21 +71,21 @@ internal object NativeMediaReceipt {
             !parts[1].matches(Regex("[0-9a-f]{64}")))return@runCatching false
         // The checksum is computed fresh: a resumed/stale/incomplete file
         // cannot impersonate the previous completed transfer.
-        contents==payload(media)
-    }.getOrDefault(false)
+        contents==payload(media,cancelled)
+    }.getOrElse{if(it is CancellationException || it is Error)throw it else false}
 
     /** Final byte ownership is recorded before renaming a completed part.
      * Only a matching, full transfer receipt may move a part on recovery;
      * the range ledger or the byte count alone is not a completion proof. */
-    internal fun promote(part:File,destination:File,receipt:File):Boolean{
+    internal fun promote(part:File,destination:File,receipt:File,cancelled:()->Boolean={false}):Boolean{
         require(part.parentFile==destination.parentFile&&part.parentFile==receipt.parentFile)
-        if(!matches(part,receipt))return false
+        if(!matches(part,receipt,cancelled))return false
         java.nio.file.Files.move(part.toPath(),destination.toPath(),
             java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         return true
     }
 
-    fun write(media:File,receipt:File){
+    fun write(media:File,receipt:File,cancelled:()->Boolean={false}){
         require(media.isFile && media.length()>0L){
             "Cannot attest an empty or missing original media file"
         }
@@ -92,7 +95,7 @@ internal object NativeMediaReceipt {
         val temporary=File(receipt.parentFile,receipt.name+".tmp")
         try {
             temporary.outputStream().use{
-                it.write(payload(media).toByteArray(Charsets.US_ASCII))
+                it.write(payload(media,cancelled).toByteArray(Charsets.US_ASCII))
                 it.fd.sync()
             }
             check(temporary.length()>0L){"Native media receipt was empty"}

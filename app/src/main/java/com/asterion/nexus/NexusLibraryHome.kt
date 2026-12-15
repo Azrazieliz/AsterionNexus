@@ -677,8 +677,8 @@ internal fun NexusLibraryHome(
                                             }
                                             if(!canOpen(ticket))return@launch
                                             if(video){
-                                                // Keep the freshly verified Home anchor even if a
-                                                // historical registered URI used another location alias.
+                                                // Keep the verified Home anchor. The queue store must
+                                                // match this exact location and access mode, not a hash alias.
                                                 val queue=savedQueue?.snapshot()
                                                 if(savedQueue?.previousQueueUnavailable()==true)
                                                     android.widget.Toast.makeText(activity,
@@ -1163,9 +1163,8 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     }
 }
 
-internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
+internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) =
     homePlaybackBinding(context,entry)
-}
 
 private fun homePlaybackBinding(context: Context, entry: NexusRegistry.Continuation):NexusPlaybackHistory.Binding {
     val uri=entry.uri()

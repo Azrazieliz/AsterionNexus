@@ -75,6 +75,18 @@ internal object NativeMediaDownloader {
         return FullRange(start,end,total)
     }
 
+    private class ChangedOverlap:IOException("Media resume source changed; discarded mismatched partial")
+
+    /** java.net.URI.resolve("?ticket=...") can drop the final path
+     * segment. A signed redirect must update only the raw query and leave
+     * the publisher-selected path and its percent escapes byte-for-byte. */
+    private fun redirected(current:String,location:String):String{
+        val link=location.trim().substringBefore('#')
+        if(link.isEmpty())throw IOException("Media redirect has no target")
+        return if(link.startsWith('?'))current.substringBefore('#').substringBefore('?')+link
+            else URI(current).resolve(link).toString()
+    }
+
     fun download(address:String,referer:String?,directory:File,
                  cookieHeader:String?=null,filenameStem:String="video",
                  proxy:java.net.Proxy?=null,progress:(Int)->Unit={},
@@ -132,11 +144,11 @@ internal object NativeMediaDownloader {
             origin.isFile && origin.readText().trim()==originHash
         }.getOrDefault(false)
         if(destination.isFile && matchesExistingSource &&
-            NativeMediaReceipt.matches(destination,receipt)){
+            NativeMediaReceipt.matches(destination,receipt,cancelled)){
             measured?.invoke(destination.length(),destination.length())
             return destination
         }
-        if(durableDirect&&matchesExistingSource&&NativeMediaReceipt.promote(partial,destination,receipt)){
+        if(durableDirect&&matchesExistingSource&&NativeMediaReceipt.promote(partial,destination,receipt,cancelled)){
             measured?.invoke(destination.length(),destination.length())
             return destination
         }
@@ -211,7 +223,7 @@ internal object NativeMediaDownloader {
                     if(redirects++>=5)throw IOException("Too many media redirects")
                     val location=conn.getHeaderField("Location")
                         ?:throw IOException("Media redirect has no Location")
-                    current=URI(current).resolve(location).toString()
+                    current=redirected(current,location)
                     continue
                 }
                 if(status==401 || status==403)
@@ -328,8 +340,7 @@ internal object NativeMediaDownloader {
                             partial.delete()
                             validator.delete()
                             origin.delete()
-                            throw IOException(
-                                "Media resume source changed; discarded mismatched partial")
+                            throw ChangedOverlap()
                         }
                         consumed=overlap.toLong()
                     }
@@ -384,7 +395,7 @@ internal object NativeMediaDownloader {
                     // A crash before or after the atomic rename can recover
                     // the same response without fetching a new revision.
                     FileOutputStream(partial,true).use{it.fd.sync()}
-                    NativeMediaReceipt.write(partial,receipt)
+                    NativeMediaReceipt.write(partial,receipt,cancelled)
                     java.nio.file.Files.move(partial.toPath(),destination.toPath(),
                         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -401,6 +412,14 @@ internal object NativeMediaDownloader {
                 // Keep only this SHA-256 source binding (never a private URL)
                 // so a future candidate cannot reuse another scene's file.
                 return destination
+            }catch(changed:ChangedOverlap){
+                // Even a supposedly strong ETag may be served for different
+                // bytes. Discarded above. Allow one clean request under the
+                // same authorized job, never append and never loop.
+                if(journal==null || restarted)throw changed
+                restarted=true
+                continuationTotal=null
+                measured?.invoke(0L,null)
             }finally{
                 conn.disconnect()
             }

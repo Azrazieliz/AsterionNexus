@@ -508,6 +508,38 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             finally{busy=false}
         }
     }
+    fun resumeVideo(item:CollectionMedia,record:NexusRegistry.Continuation){
+        val id=selected?.id?:return
+        if(busy)return
+        val expectedCore=coreStamp;val expectedLocal=localStamp
+        val generation=viewGeneration
+        val original=NexusFileOpen.PlaybackItem(record.uri(),record.mime(),record.name(),record.identity())
+        fun current()=selected?.id==id&&generation==viewGeneration&&item in entries&&
+            expectedCore==coreStamp&&expectedLocal==localStamp
+        busy=true
+        scope.launch{
+            try{
+                val saved=collectionQuery{
+                    requireCollectionView(ctx,expectedCore,expectedLocal,true)
+                    val binding=checkPlaybackSource(ctx,record)
+                    val found=NexusPlaybackQueueStore.resume(ctx,original,binding)
+                    requireCollectionView(ctx,expectedCore,expectedLocal,true)
+                    found
+                }
+                if(!current())return@launch
+                val queue=saved.snapshot()
+                val index=queue?.index()?:0
+                val items=queue?.items()?.toMutableList()
+                items?.set(index,original)
+                if(saved.previousQueueUnavailable())android.widget.Toast.makeText(ctx,
+                    "Playing this original. Its earlier queue is unavailable.",android.widget.Toast.LENGTH_SHORT).show()
+                NexusFileOpen.openPlaybackQueue(ctx as Activity,items?:listOf(original),index,
+                    record.position(),queue?.continuation()){current()}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){if(current())expireSelection()}
+            finally{busy=false}
+        }
+    }
     fun withCurrent(item:CollectionMedia,action:(Uri)->Unit){
         val id=selected?.id?:return
         if(busy)return
@@ -647,11 +679,10 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                         catch(e:Exception){if(selected?.id==chosen.id&&media in entries)expireSelection()}
                     }}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
-                        withCurrent(media){uri->
-                            val continuation=media.continuation
+                        val continuation=media.continuation
+                        if(continuation!=null&&media.mime.startsWith("video/"))resumeVideo(media,continuation)
+                        else withCurrent(media){uri->
                             if(continuation==null)onOpen(uri,media.mime,media.title,-1)
-                            else if(media.mime.startsWith("video/"))NexusFileOpen.openPlaybackQueue(ctx as Activity,
-                                listOf(NexusFileOpen.PlaybackItem(uri,media.mime,media.title,continuation.identity())),0,continuation.position())
                             else NexusFileOpen.resumeReading(ctx as Activity,continuation)
                         }
                     },contentAlignment=Alignment.Center){

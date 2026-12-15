@@ -94,6 +94,53 @@ class DirectRangeJournalTest {
         }
     }
 
+    @Test fun queryOnlyRedirectPreservesExactOriginalAndValidatorScope()=stage{dir->
+        val link="https://fixture.invalid/deep/a%2Fb%20copy.mp4?ticket=old"
+        val target=link.substringBefore('?')+"?ticket=a%2Bb%3D&part=2"
+        val calls=mutableListOf<String>()
+        val redirect=object:HttpURLConnection(URL(link)){
+            override fun connect(){}
+            override fun disconnect(){}
+            override fun usingProxy()=false
+            override fun getResponseCode()=302
+            override fun getHeaderField(name:String?)=if(name=="Location")"?ticket=a%2Bb%3D&part=2#local" else null
+        }
+        fun get(reply:Reply)=NativeMediaDownloader.download(link,null,dir,connection={address->
+            calls+=address
+            when(address){link->redirect;target->reply;else->error("Unexpected selection")}
+        },durableDirect=true)
+        assertTrue(runCatching{get(Reply(original.copyOf(8192),size=original.size.toLong()))}.isFailure)
+        val tail=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        assertArrayEquals(original,get(tail).readBytes())
+        assertEquals(listOf(link,target,link,target),calls)
+        assertNull(redirect.getRequestProperty("If-Range"))
+        assertNull(redirect.getRequestProperty("Range"))
+        assertEquals(tag,tail.getRequestProperty("If-Range"))
+        assertEquals("bytes=8128-",tail.getRequestProperty("Range"))
+    }
+
+    @Test fun changedOverlapRestartsWithoutMixingEvenWhenValidatorLies()=stage{dir->
+        interrupted(dir)
+        val different=original.copyOf().apply{this[30]=99;this[8130]=77}
+        val stale=Reply(different.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        val fresh=Reply(different)
+        assertArrayEquals(different,transfer(dir,stale,fresh).readBytes())
+        assertEquals("bytes=8128-",stale.getRequestProperty("Range"))
+        assertNull(fresh.getRequestProperty("Range"))
+        assertNull(fresh.getRequestProperty("If-Range"))
+    }
+
+    @Test fun stoppingReceiptReadbackNeverRevokesACompletedTransfer()=stage{dir->
+        val media=transfer(dir,Reply(original))
+        val proof=File(dir,"video.mp4.receipt")
+        assertThrows(java.util.concurrent.CancellationException::class.java){
+            NativeMediaDownloader.download(url,null,dir,connection={error("Unexpected second transfer")},
+                durableDirect=true,cancelled={true})
+        }
+        assertTrue(NativeMediaReceipt.matches(media,proof))
+        assertEquals(media,transfer(dir))
+    }
+
     @Test fun nonAdvancingOrWrongSizedChunksAreRefused()=stage{dir->
         interrupted(dir)
         val repeated=Reply(original.copyOfRange(8128,8192),"bytes 8128-8191/16384")

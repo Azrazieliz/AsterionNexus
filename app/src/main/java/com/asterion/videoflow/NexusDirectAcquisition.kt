@@ -120,7 +120,7 @@ object NexusDirectAcquisition {
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
             val receipt = File(privateStage, media.name + ".receipt")
-            check(NativeMediaReceipt.matches(media, receipt)) {
+            check(NativeMediaReceipt.matches(media, receipt,cancelled)) {
                 "Downloader transfer receipt does not match the original bytes"
             }
             val sha=receipt.readText(Charsets.US_ASCII).trim().substringAfter('|')

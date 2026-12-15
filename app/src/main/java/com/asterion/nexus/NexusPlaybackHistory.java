@@ -11,8 +11,8 @@ import org.json.JSONObject;
 /** Exact source-bound playback history. Provider/SQLite work is performed
  * by the playback activity's serial I/O executor, never its UI thread.
  * Unbound legacy URI-only offsets are retained but are not replayed. */
-final class NexusPlaybackHistory {
-    record Binding(String kind,String identity) {}
+public final class NexusPlaybackHistory {
+    public record Binding(String kind,String identity) {}
     record Opened(Binding binding,long position,Uri playbackUri) {}
     private NexusPlaybackHistory(){}
     static String retainedSha(Context context,Uri uri){
