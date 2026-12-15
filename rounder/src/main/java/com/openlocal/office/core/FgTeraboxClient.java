@@ -737,6 +737,10 @@ public final class FgTeraboxClient {
     /** Explicit creation under the selected folder identity. Return only an
      * object identity supplied by the provider, not an assumed path match. */
     public long createDirectorySelected(String scope,String parent,long parentId,String name)throws Exception {
+        return createDirectorySelected(scope,parent,parentId,name,()->true);
+    }
+    public long createDirectorySelected(String scope,String parent,long parentId,String name,
+                                        java.util.function.BooleanSupplier allowed)throws Exception {
         String safeParent=safePath(parent),target=cloudJoin(safeParent,checkedCloudName(name));
         requireScope(scope);
         if(directoryIdentity(scope,safeParent)!=parentId)throw new IOException("Selected parent folder changed");
@@ -746,6 +750,7 @@ public final class FgTeraboxClient {
         form.put("path",target);form.put("isdir","1");form.put("block_list","[]");
         form.put("rtype","0");
         JSONObject response;
+        if(!allowed.getAsBoolean())throw new java.io.InterruptedIOException("Folder creation paused before dispatch");
         try{response=postCloud("/api/create",query,form);}
         finally{invalidateCloudFolder(safeParent);}
         requireScope(scope);

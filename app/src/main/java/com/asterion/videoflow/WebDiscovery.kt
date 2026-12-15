@@ -139,6 +139,9 @@ object WebDiscovery {
             .map{VideoHit(it.title,it.url,it.preview)}
     }
 
+    private fun rendered(context:Context,address:String,wholeListing:Boolean)=
+        com.azrael.pixivdumpsync.BrowserPageFetch.html(context,address,null,null,exactAdaptivePage=wholeListing)
+
     private fun open(url:String,context:Context?=null,wholeListing:Boolean=false):Document{
         require(isUrl(url)){"Invalid public provider URL"}
         var current=url
@@ -147,6 +150,9 @@ object WebDiscovery {
                 "Provider redirected outside its approved website"
             }
             requirePublisherDestination(url,current)
+            if(wholeListing)require(VideoCatalogContinuation.samePage(url,current)){
+                "The provider changed the selected catalogue page. Cursor retained."
+            }
             val response=Jsoup.connect(current)
                 .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
                 .timeout(14_000).followRedirects(false).maxBodySize(2_500_000)
@@ -160,7 +166,8 @@ object WebDiscovery {
             if(response.statusCode() in 300..399){
                 val redirect=response.header("Location")
                     ?.takeIf{it.isNotBlank()}?:error("Provider redirect has no destination")
-                val target=URI(current).resolve(redirect).toString()
+                val target=if(redirect.startsWith('?'))current.substringBefore('?')+redirect
+                    else URI(current).resolve(redirect).toString()
                 require(target.startsWith("https://") &&
                     isUrl(target) && VideoSiteProfiles.sameProvider(url,target)){
                     "Provider redirected to a different website; review source URL"
@@ -171,7 +178,7 @@ object WebDiscovery {
                     context!=null &&
                     (SiteSession.bound(context,current) ||
                         com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(current))){
-                    val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(context,current)
+                    val html=rendered(context,current,wholeListing)
                     return org.jsoup.Jsoup.parse(html,current)
                 }
                 require(response.statusCode() in 200..299){
@@ -180,8 +187,9 @@ object WebDiscovery {
                             " · authorized login or browser verification needed"
                         else " · request unsuccessful"
                 }
-                if(wholeListing)check(response.bodyAsBytes().size<2_500_000){
-                    "Large listing truncated; retain this cursor"
+                if(wholeListing)check(response.statusCode()==200&&response.header("Content-Range")==null&&
+                    response.bodyAsBytes().size<2_500_000){
+                    "Incomplete or truncated listing. Cursor retained."
                 }
                 val document=response.parse()
                 val sourceHost=runCatching{URI(url).host.orEmpty()
@@ -192,22 +200,19 @@ object WebDiscovery {
                         com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(current))){
                     // A genuine JS-rendered watch card, not the HTTP 200
                     // Next.js empty shell or an invented first-party API.
-                    val rendered=Jsoup.parse(
-                        com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                            context,current),current)
-                    check(!dsysavCatalogNeedsBrowser(current,rendered)){
+                    val catalogue=Jsoup.parse(rendered(context,current,wholeListing),current)
+                    check(!dsysavCatalogNeedsBrowser(current,catalogue)){
                         "DSYSAV public catalog still exposes no publisher-owned "+
                         "watch cards after browser rendering; verify normal "+
                         "website access before retrying this source"
                     }
-                    return rendered
+                    return catalogue
                 }
                 if(sourceHost=="hentaihaven.xxx" && accessChallenge(document)){
                     if(context!=null &&
                         (SiteSession.bound(context,current) ||
                             com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(current))){
-                        val html=com.azrael.pixivdumpsync.BrowserPageFetch
-                            .html(context,current)
+                        val html=rendered(context,current,wholeListing)
                         val rendered=Jsoup.parse(html,current)
                         check(!accessChallenge(rendered)){
                             "HentaiHaven selected episode remains behind site verification"
@@ -225,8 +230,7 @@ object WebDiscovery {
                 // session instead of accepting a successful-but-empty shell.
                 if(epornerAccessGate(document)){
                     if(context!=null && SiteSession.bound(context,current)){
-                        val html=com.azrael.pixivdumpsync.BrowserPageFetch
-                            .html(context,current)
+                        val html=rendered(context,current,wholeListing)
                         val browser=Jsoup.parse(html,current)
                         require(!epornerAccessGate(browser)){
                             "Eporner authorized browser still exposes only an "+
@@ -245,8 +249,7 @@ object WebDiscovery {
                     document.select("a[href*='/watch/']").isEmpty() &&
                     document.text().contains(
                         "Explore the world's largest webcam archive",true)){
-                    val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(
-                        context,current)
+                    val html=rendered(context,current,wholeListing)
                     val browser=Jsoup.parse(html,current)
                     require(browser.select("a[href*='/watch/']").isNotEmpty()){
                         "Archivebate connected browser still has no recordings; "+
@@ -265,8 +268,7 @@ object WebDiscovery {
                     // browser gate. Use only an already-authorized in-app
                     // session or its explicitly public browser reader; never
                     // treat the gateway HTML as a playable video.
-                    val html=com.azrael.pixivdumpsync.BrowserPageFetch
-                        .html(context,current)
+                    val html=rendered(context,current,wholeListing)
                     val browser=Jsoup.parse(html,current)
                     val renderedTitle=browser.title().lowercase()
                     require(!renderedTitle.contains("just a moment") &&
@@ -335,7 +337,7 @@ object WebDiscovery {
         }
         requirePublisherDestination(root,address)
         val doc=try{
-            open(address,context)
+            open(address,context,wholeListing=true)
         }catch(error:Exception){
             if(error is java.util.concurrent.CancellationException ||
                 error is InterruptedException || Thread.currentThread().isInterrupted)throw error
@@ -345,11 +347,11 @@ object WebDiscovery {
                 !SiteSession.bound(context,address) &&
                 !com.azrael.pixivdumpsync.BrowserPageFetch.publicEligible(address)))
                 throw error
-            val html=com.azrael.pixivdumpsync.BrowserPageFetch.html(context,address)
+            val html=rendered(context,address,wholeListing=true)
             Jsoup.parse(html,address)
         }
-        require(VideoSiteProfiles.sameProvider(root,doc.location())){
-            "Unexpected source redirect across provider domains"
+        require(VideoSiteProfiles.sameProvider(root,doc.location())&&VideoCatalogContinuation.samePage(address,doc.location())){
+            "The provider changed the selected catalogue page. Cursor retained."
         }
         requirePublisherDestination(root,doc.location())
         val found=linkedMapOf<String,VideoHit>()
@@ -440,7 +442,7 @@ object WebDiscovery {
                  .matches(target.path))) {
             "Performer page crossed to a different source"
         }
-        val doc=open(address,context)
+        val doc=open(address,context,wholeListing=true)
         val location=URI(doc.location())
         require(location.scheme=="https" && location.host=="watchporn.to" &&
             location.userInfo==null&&location.port==-1&&location.rawQuery==null&&

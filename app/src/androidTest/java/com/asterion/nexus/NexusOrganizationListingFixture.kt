@@ -9,6 +9,11 @@ import org.json.JSONObject
  * its private spill path without a cloud session or a remote mutation. */
 object NexusOrganizationListingFixture {
     fun verify(context:Context){
+        check(NexusCloudTreeOrganization.parentMatches("/",0L,0L))
+        check(!NexusCloudTreeOrganization.parentMatches("/",71L,71L))
+        check(!NexusCloudTreeOrganization.parentMatches("/Albums",72L,71L))
+        check(!NexusCloudTreeOrganization.parentMatches("/Albums",0L,null))
+        check(NexusCloudTreeOrganization.parentMatches("/Albums",71L,71L))
         val width=FgTeraboxClient.pageSize()
         fun row(n:Int)=JSONObject().put("path","/incoming/file-$n")
             .put("server_filename","file-$n").put("fs_id",(9007199254740993L+n).toString()).put("isdir",0)

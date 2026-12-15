@@ -163,7 +163,7 @@ internal object NexusMixedStorageCopy {
         check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
         val target=NexusCloudOperations.target(folder,pick.name)
         check(client.directoryIdentity(scope,folder)==folderId){"Selected destination folder changed"}
-        check(C.locate(client,scope,target,stop)==null){"Destination already contains the selected name"}
+        check(C.locate(c,client,scope,target,stop)==null){"Destination already contains the selected name"}
         val nodes=captureDevice(c,tree,source,::active)
         for(node in nodes){
             val output=path(target,node.relative)
@@ -177,7 +177,7 @@ internal object NexusMixedStorageCopy {
         synchronized(O){synchronized(C){
             check(O.hasWrite(c,tree)){"Choose a connected writable destination folder"}
             val client=FgTeraboxClient.forScope(c,pick.scope)
-            val selected=C.locate(client,pick.scope,pick.path,stop)?:error("Selected cloud original unavailable")
+            val selected=C.locate(c,client,pick.scope,pick.path,stop)?:error("Selected cloud original unavailable")
             check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
                 (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected cloud original changed"}
             val name=pick.path.substringAfterLast('/')
@@ -208,7 +208,7 @@ internal object NexusMixedStorageCopy {
         fun sourceCurrent(){
             active()
             val actual=if(up)captureDevice(c,tree,O.exact(c,tree,deviceParent,first.pick(name)),::active)
-                else captureCloud(client,scope,C.locate(client,scope,cloudPath,stop)?:error("Selected cloud source disappeared"),stop)
+                else captureCloud(client,scope,C.locate(c,client,scope,cloudPath,stop)?:error("Selected cloud source disappeared"),stop)
             check(actual==manifest){"Recorded original hierarchy or bytes changed"}
         }
         val folders=listOf(cloudParent)+manifest.filter{it.folder}.map{path(cloudPath,it.relative)}
@@ -227,7 +227,7 @@ internal object NexusMixedStorageCopy {
                 }
                 sourceCurrent()
                 if(fresh){
-                    if(up)check(C.locate(client,scope,cloudPath,stop)==null){"Destination already exists"}
+                    if(up)check(C.locate(c,client,scope,cloudPath,stop)==null){"Destination already exists"}
                     else check(O.children(c,tree,deviceParent).none{C.fold(it.pick.name)==C.fold(name)}){"Destination already exists"}
                     save(c,j);recorded=true
                 }
@@ -268,12 +268,12 @@ internal object NexusMixedStorageCopy {
             folderCheck()
             val id=if(node.folder){
                 val created=if(saved==null){
-                    check(C.locate(client,scope,output,stop)==null){"Destination folder exists"}
+                    check(C.locate(c,client,scope,output,stop)==null){"Destination folder exists"}
                     C.writeRecord(file,row.put("state","CREATE_INTENT"));folderCheck()
                     val returned=client.createDirectorySelected(scope,outputParent,folderId,outputName)
                     C.writeRecord(file,row.put("state","BOUND").put("id",returned));returned
                 }else{check(row.has("id")){"Unconfirmed folder creation; no unbound object will be adopted"};row.getLong("id")}
-                val at=C.locate(client,scope,output,stop)
+                val at=C.locate(c,client,scope,output,stop)
                 check(at!=null&&at.folder&&at.id==created&&client.directoryIdentity(scope,output)==created){"Recorded cloud folder changed"}
                 created
             }else{
@@ -287,7 +287,7 @@ internal object NexusMixedStorageCopy {
             }
             ids[node.relative]=id.toString()
         }
-        val at=C.locate(client,scope,root,stop)?:error("Copied tree unavailable")
+        val at=C.locate(c,client,scope,root,stop)?:error("Copied tree unavailable")
         check(sameContent(manifest,captureCloud(client,scope,at,stop),ids,false)){"Copied cloud hierarchy or bytes differ"}
         val folders=linkedMapOf(C.parent(root) to j.getLong("cloudParentId"))
         manifest.filter{it.folder}.forEach{folders[path(root,it.relative)]=checkNotNull(ids[it.relative]).toLong()}

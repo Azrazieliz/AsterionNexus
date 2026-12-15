@@ -113,11 +113,18 @@ internal object NexusCloudTreeOrganization {
         }
         error("Folder listing incomplete")
     }
-    internal fun locate(client:FgTeraboxClient,scope:String,path:String,stop:AtomicBoolean):Child?{
-        val folder=parent(path);val id=client.directoryIdentity(scope,folder)
-        val hits=list(client,scope,folder,id,stop).filter{fold(it.path.substringAfterLast('/'))==fold(path.substringAfterLast('/'))}
-        check(hits.size<=1){"Ambiguous filename in destination"}
-        return hits.singleOrNull()?.also{check(it.path==path){"Destination contains a colliding filename"}}
+    internal fun locate(c:Context,client:FgTeraboxClient,scope:String,path:String,stop:AtomicBoolean,
+                        parentId:Long?=null,refresh:Boolean=false,allowed:()->Boolean={true}):Child?{
+        val wanted=fold(path.substringAfterLast('/'))
+        var hit:Child?=null
+        NexusOrganizationListing.walk(c,client,scope,parent(path),{stop.get()||!allowed()},parentId,refresh){_,row->
+            if(fold(row.name)==wanted){
+                check(hit==null&&row.path==path){"Ambiguous or colliding filename in destination"}
+                hit=Child(row.path,row.id,row.folder,if(row.folder)0L else row.raw.getLong("size"),
+                    FgCloudRevision.fromProviderSeconds(row.raw.optLong("server_mtime",-1)))
+            }
+        }
+        return hit
     }
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){String.format(Locale.ROOT,"%02x",it.toInt() and 255)}
     internal fun fileNode(client:FgTeraboxClient,scope:String,child:Child,relative:String,
@@ -315,7 +322,7 @@ internal object NexusCloudTreeOrganization {
         val destination=parent(target);val scope=pick.scope
         require(targets(listOf(pick),destination,target.substringAfterLast('/')).single()==target)
         val client=FgTeraboxClient.forScope(c,scope)
-        val selected=locate(client,scope,pick.path,stop)?:error("Selected item unavailable")
+        val selected=locate(c,client,scope,pick.path,stop)?:error("Selected item unavailable")
         check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
             (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected item changed"}
         val before=snapshot(client,scope,selected,copy,stop)
@@ -323,9 +330,9 @@ internal object NexusCloudTreeOrganization {
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(pick.path,target,before),stop::get){
             active(stop,client,scope)
             check(!conflicts(c,scope,listOf(pick.path,target))){"Reconcile the affected operation in cloud organization history first"}
-            val current=locate(client,scope,pick.path,stop)?:error("Selected item unavailable")
+            val current=locate(c,client,scope,pick.path,stop)?:error("Selected item unavailable")
             check(sameTree(before,snapshot(client,scope,current,false,stop),false)){"Selected tree changed"}
-            check(client.directoryIdentity(scope,destination)==destinationId&&locate(client,scope,target,stop)==null){
+            check(client.directoryIdentity(scope,destination)==destinationId&&locate(c,client,scope,target,stop)==null){
                 "Destination changed or contains an existing item"
             }
             val j=JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("scope",scope)
@@ -390,7 +397,7 @@ internal object NexusCloudTreeOrganization {
         val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==destinationScope}
             ?:error("Connect the destination account for uploads")
         check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
-        val selected=locate(source,pick.scope,pick.path,stop)?:error("Selected item unavailable")
+        val selected=locate(c,source,pick.scope,pick.path,stop)?:error("Selected item unavailable")
         check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
             (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected original changed"}
         val before=snapshot(source,pick.scope,selected,true,stop)
@@ -429,7 +436,7 @@ internal object NexusCloudTreeOrganization {
             fun sourceCurrent(){
                 authorized()
                 check(source.directoryIdentity(scope,parent(from))==j.getLong("sourceParentId")){"Source parent changed"}
-                val selected=locate(source,scope,from,stop)?:error("Selected source disappeared")
+                val selected=locate(c,source,scope,from,stop)?:error("Selected source disappeared")
                 val current=snapshot(source,scope,selected,true,stop)
                 check(sameTree(rows,current,false)&&rows.map{it.relative to it.sha}==current.map{it.relative to it.sha}){"Recorded source tree changed"}
             }
@@ -441,7 +448,7 @@ internal object NexusCloudTreeOrganization {
                     "Reconcile the other affected operation in cloud history first"
                 }
                 if(fresh){
-                    check(locate(dest,destinationScope,to,stop)==null){"Destination already contains the selected name"}
+                    check(locate(c,dest,destinationScope,to,stop)==null){"Destination already contains the selected name"}
                     write(c,j);recorded=true
                 }
                 val outputIds=linkedMapOf<String,Long>();var uploader:NduTeraboxClient?=null
@@ -467,7 +474,7 @@ internal object NexusCloudTreeOrganization {
                     folderCheck()
                     if(node.folder){
                         val id=if(saved==null){
-                            check(locate(dest,destinationScope,output,stop)==null){"Destination folder already exists"}
+                            check(locate(c,dest,destinationScope,output,stop)==null){"Destination folder already exists"}
                             row.put("state","CREATE_INTENT");writeRecord(file,row);folderCheck()
                             val created=dest.createDirectorySelected(destinationScope,outputParent,folderId,name)
                             check(created>0){"Created folder identity unavailable"}
@@ -476,12 +483,12 @@ internal object NexusCloudTreeOrganization {
                             check(row.has("id")){"Unconfirmed folder creation; inspect the destination before retrying"}
                             row.getLong("id")
                         }
-                        val observed=locate(dest,destinationScope,output,stop)
+                        val observed=locate(c,dest,destinationScope,output,stop)
                         check(observed!=null&&observed.folder&&observed.id==id&&dest.directoryIdentity(destinationScope,output)==id){"Copied folder changed"}
                         outputIds[node.relative]=id;continue
                     }
                     check(folderId>=0&&(folderId==0L)==(outputParent=="/")){"Destination folder has no exact identity"}
-                    val selected=locate(source,scope,original,stop)?:error("Source file unavailable")
+                    val selected=locate(c,source,scope,original,stop)?:error("Source file unavailable")
                     check(!selected.folder&&selected.id==node.id&&selected.bytes==node.bytes&&
                         (selected.modified<=0||selected.modified==node.modified)){"Selected source revision changed"}
                     check(fileNode(source,scope,selected,node.relative,false,stop).modified==node.modified){"Selected source revision changed"}
@@ -490,7 +497,7 @@ internal object NexusCloudTreeOrganization {
                     outputIds[node.relative]=publishCopyFile(c,dest,account,destinationScope,output,folderId,
                         job,node.relative,node.bytes,node.sha,uri,outputPaths,file,row,saved!=null,stop,::authorized,::upload)
                 }
-                val selectedOutput=locate(dest,destinationScope,to,stop)?:error("Copied tree unavailable")
+                val selectedOutput=locate(c,dest,destinationScope,to,stop)?:error("Copied tree unavailable")
                 val copied=snapshot(dest,destinationScope,selectedOutput,true,stop)
                 check(sameCrossTree(rows,copied,outputIds)){"Complete copied hierarchy failed independent readback"}
                 sourceCurrent();authorized()
@@ -538,7 +545,7 @@ internal object NexusCloudTreeOrganization {
         val plan=if(bytes>0)NduBoundUpload.scan(c,uri,{authorized();false},sha,bytes)else null
         if(!retained){
             folderCheck()
-            check(locate(dest,destinationScope,output,stop)==null&&locate(dest,destinationScope,stage,stop)==null){"Destination or operation stage is occupied"}
+            check(locate(c,dest,destinationScope,output,stop)==null&&locate(c,dest,destinationScope,stage,stop)==null){"Destination or operation stage is occupied"}
             row.put("stage",stage).put("state","UPLOAD_INTENT");writeRecord(file,row)
         }else check(row.getString("stage")==stage){"Recorded staging path changed"}
         fun verify(at:Child,expectedId:Long){
@@ -551,14 +558,14 @@ internal object NexusCloudTreeOrganization {
             val id=row.optLong("id",0L)
             check(id>0&&row.getString("state") in setOf("MOVE_INTENT","VERIFIED")){"Existing final object is not bound to this copy"}
             verify(at,id)
-            check(locate(dest,destinationScope,stage,stop)==null){"Operation stage remains; review before completion"}
+            check(locate(c,dest,destinationScope,stage,stop)==null){"Operation stage remains; review before completion"}
             row.put("state","VERIFIED").put("readbackAt",System.currentTimeMillis());writeRecord(file,row)
             return id
         }
-        val final=locate(dest,destinationScope,output,stop)
+        val final=locate(c,dest,destinationScope,output,stop)
         if(final!=null)return finish(final)
         check(row.getString("state")!="VERIFIED"){"Previously verified output is missing"}
-        var staged=locate(dest,destinationScope,stage,stop)
+        var staged=locate(c,dest,destinationScope,stage,stop)
         val known=row.optLong("id",0L)
         if(staged==null){
             check(known==0L&&row.getString("state")=="UPLOAD_INTENT"){"Recorded stage or final copy is missing"}
@@ -569,17 +576,17 @@ internal object NexusCloudTreeOrganization {
                 check(proof.path==stage&&proof.size==bytes&&proof.fsId>0){"Upload returned a different stage"}
                 row.put("id",proof.fsId).put("state","STAGE_BOUND");writeRecord(file,row)
             }else uploader().createEmptyStagedFile(outputParent,stageName,::folderCheck)
-            staged=locate(dest,destinationScope,stage,stop)?:error("Provider has not verified the created stage")
+            staged=locate(c,dest,destinationScope,stage,stop)?:error("Provider has not verified the created stage")
         }
         val actual=checkNotNull(staged)
         val id=row.optLong("id",0L).takeIf{it>0}?:actual.id
         verify(actual,id);row.put("id",id).put("state","STAGE_BOUND");writeRecord(file,row)
-        folderCheck();check(locate(dest,destinationScope,output,stop)==null){"Final destination is occupied"}
+        folderCheck();check(locate(c,dest,destinationScope,output,stop)==null){"Final destination is occupied"}
         row.put("state","MOVE_INTENT");writeRecord(file,row)
         var failure:Exception?=null
         try{dest.moveFileChecked(stage,outputParent,name,bytes,id,if(plan!=null)plan.md5 else "")}
         catch(e:Exception){failure=e}
-        val moved=locate(dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
+        val moved=locate(c,dest,destinationScope,output,stop)?:throw failure?:IOException("Copied stage move is not verified")
         return finish(moved)
     }
     private fun reconcileLocked(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean,undo:Boolean):JSONObject{
@@ -591,7 +598,7 @@ internal object NexusCloudTreeOrganization {
             active(stop,client,scope)
             check(client.directoryIdentity(scope,parent(to))==expectedParent&&
                 client.directoryIdentity(scope,parent(from))==formerParent){"Reserved folder identity changed"}
-            val target=locate(client,scope,to,stop);val original=locate(client,scope,from,stop)
+            val target=locate(c,client,scope,to,stop);val original=locate(c,client,scope,from,stop)
             if(target==null){
                 check(original!=null&&sameTree(rows,snapshot(client,scope,original,false,stop),false)){"Source or destination identity unresolved"}
                 return write(c,j.put("state",if(undo)"COMPLETED" else "NOT_APPLIED").put("error",""))
@@ -615,45 +622,63 @@ internal object NexusCloudTreeOrganization {
     }
     /** Journal creation separately: there is no moved source and an
      * uncertain request cannot be retried without identifying its result. */
-    @Synchronized fun createFolder(c:Context,scope:String,directory:String,name:String,stop:AtomicBoolean):JSONObject{
+    internal fun parentMatches(directory:String,observed:Long,expected:Long?)=
+        (if(directory=="/")observed==0L else observed>0L)&&(expected==null||expected==observed)
+
+    @Synchronized fun createFolder(c:Context,scope:String,directory:String,name:String,stop:AtomicBoolean,
+                                   expectedParentId:Long?=null,allowed:()->Boolean={true}):JSONObject{
         val target=NexusCloudOperations.target(directory,name)
+        fun current()=!stop.get()&&!Thread.currentThread().isInterrupted&&allowed()
+        check(current()){"Folder request stopped"}
         val client=FgTeraboxClient.forScope(c,scope)
         val parentId=client.directoryIdentity(scope,directory)
-        return NexusPublicationLock.withFolderLocks(c.filesDir,scope,listOf(directory,target),stop::get){
+        check(parentMatches(directory,parentId,expectedParentId)){"Selected parent folder changed"}
+        return NexusPublicationLock.withFolderLocks(c.filesDir,scope,listOf(directory,target),{!current()}){
             active(stop,client,scope)
+            check(current()){"Folder request superseded"}
             check(!conflicts(c,scope,listOf(directory,target))){"Reconcile the affected operation in cloud organization history first"}
-            check(client.directoryIdentity(scope,directory)==parentId&&locate(client,scope,target,stop)==null){
+            check(locate(c,client,scope,target,stop,parentId,allowed=allowed)==null){
                 "Parent identity changed or folder name already exists"
             }
+            check(current()){"Folder request superseded"}
             val j=JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("scope",scope)
                 .put("source",directory).put("target",target).put("destinationId",parentId)
                 .put("kind","CREATE_FOLDER").put("copy",false).put("nodes",JSONArray())
                 .put("created",System.currentTimeMillis()).put("state","REQUESTED")
             write(c,j)
+            var admitted=false
             try{
                 active(stop,client,scope)
-                val result=client.createDirectorySelected(scope,directory,parentId,name)
+                check(current()){"Folder request superseded"}
+                val result=client.createDirectorySelected(scope,directory,parentId,name){
+                    admitted=current()
+                    admitted
+                }
                 write(c,j.put("resultId",result))
-            }catch(e:Exception){return@withFolderLocks write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))}
-            reconcileCreated(c,j,client,stop)
+            }catch(e:Exception){
+                val state=if(admitted)"UNKNOWN" else "NOT_APPLIED"
+                return@withFolderLocks write(c,j.put("state",state).put("error",e.message.orEmpty().take(240)))
+            }
+            reconcileCreated(c,j,client,stop,allowed)
         }
     }
-    private fun reconcileCreated(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean):JSONObject{
+    private fun reconcileCreated(c:Context,j:JSONObject,client:FgTeraboxClient,stop:AtomicBoolean,allowed:()->Boolean={true}):JSONObject{
         try{
             val scope=j.getString("scope");val folder=j.getString("source");val target=j.getString("target")
             active(stop,client,scope)
-            check(client.directoryIdentity(scope,folder)==j.getLong("destinationId")){"Reserved parent identity changed"}
+            check(allowed()){"Folder verification paused"}
+            val parentId=j.getLong("destinationId")
             val result=j.optLong("resultId",-1)
             check(result>0){"Provider did not return a confirmed new folder identity"}
-            val actual=locate(client,scope,target,stop)
-            check(actual!=null&&actual.folder&&actual.id==result&&client.directoryIdentity(scope,target)==result){"Created folder identity is unconfirmed"}
-            check(list(client,scope,target,result,stop).isEmpty()){"Created folder was changed; review its contents"}
-            // Persist fresh metadata via the existing per-directory observation
-            // and index mechanism, without starting a whole-account scan.
-            for(page in 1..100000){
-                active(stop,client,scope)
-                if(client.refreshDirectoryPage(folder,page).length()<FgTeraboxClient.pageSize())break
+            // Confirm the parent and direct child while refreshing the affected
+            // index only. Duplicate or malformed pages can never prove success.
+            val actual=locate(c,client,scope,target,stop,parentId,true,allowed)
+            check(actual!=null&&actual.folder&&actual.id==result){"Created folder identity is unconfirmed"}
+            NexusOrganizationListing.walk(c,client,scope,target,{stop.get()||!allowed()},result){_,_->
+                error("Created folder was changed; review its contents")
             }
+            active(stop,client,scope)
+            check(allowed()&&client.directoryIdentity(scope,folder)==parentId){"Reserved parent identity changed"}
             return write(c,j.put("state","COMPLETED").put("error","").put("verifiedAt",System.currentTimeMillis()))
         }catch(e:Exception){return write(c,j.put("state","UNKNOWN").put("error",e.message.orEmpty().take(240)))}
     }
@@ -679,8 +704,8 @@ internal object NexusCloudTreeOrganization {
         val client=FgTeraboxClient.forScope(c,scope)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(from,to,rows),stop::get){
             check(!conflicts(c,scope,listOf(from,to),id)){"Reconcile the affected operation in cloud organization history first"}
-            val current=locate(client,scope,from,stop)?:error("Moved item unavailable")
-            check(sameTree(rows,snapshot(client,scope,current,false,stop),false)&&locate(client,scope,to,stop)==null&&
+            val current=locate(c,client,scope,from,stop)?:error("Moved item unavailable")
+            check(sameTree(rows,snapshot(client,scope,current,false,stop),false)&&locate(c,client,scope,to,stop)==null&&
                 client.directoryIdentity(scope,parent(to))==j.getLong("sourceParentId")&&
                 client.directoryIdentity(scope,parent(from))==j.getLong("destinationId")){"Moved tree or original destination changed"}
             val first=rows.single{it.relative.isEmpty()}

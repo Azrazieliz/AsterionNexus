@@ -807,7 +807,9 @@ internal class AdaptiveProviderEngine(
         private val NEXT_LABELS=setOf("next","next page","more results","load more","suivant","suivante","page suivante","次へ","次のページ")
         private fun selectionPath(uri:URI)=uri.rawPath.orEmpty().trimEnd('/').replace(PAGE_PATH,"")
         internal fun continuation(page:Document,catalog:Boolean,
-                              sameProvider:(String)->Boolean,native:Boolean=false):Continuation{
+                              sameProvider:(String)->Boolean,native:Boolean=false,
+                              sibling:(String,String)->Boolean=::paginationSibling,
+                              orderOf:(String)->Int?=::pageOrdinal):Continuation{
             val current=page.location()
             val accepted=linkedSetOf<String>()
             val advertised=linkedSetOf<String>()
@@ -817,21 +819,28 @@ internal class AdaptiveProviderEngine(
             // button is common on adaptive sites. Do not equate the absence
             // of rel=next or a .pagination wrapper with complete coverage.
             val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],[data-load-more],"+
-                "[data-has-more],[data-next-cursor],.load-more,.load-more-pages,.load-more-chapters")
+                "[data-has-more],[data-next-cursor],[data-infinite-scroll],.pagination [data-next],"+
+                ".load-more,.load-more-pages,.load-more-chapters")
             for(control in controls){
                 val marker=control.attr("data-has-more").trim().lowercase()
                 val more=marker=="true"||marker=="1"||control.attr("data-next-cursor").isNotBlank()||
+                    control.hasAttr("data-next")&&control.attr("data-next").lowercase() !in setOf("false","0")||
+                    control.hasAttr("data-infinite-scroll")&&control.attr("data-infinite-scroll").lowercase() !in setOf("false","0")||
                     control.hasAttr("data-load-more")&&control.attr("data-load-more").lowercase() !in setOf("false","0")||
                     control.hasClass("load-more")||control.hasClass("load-more-pages")||
                     control.hasClass("load-more-chapters")
                 val rel=control.hasAttr("rel")&&control.attr("rel").split(SPACE).any{it.equals("next",true)}
                 val explicit=rel || control.hasClass("next") || control.attr("aria-label").trim().lowercase() in NEXT_LABELS ||
                     control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
+                    control.normalName()=="a"&&(
+                        more&&control.hasAttr("href")||
+                        control.closest(".pagination-next,.wp-pag__next")!=null||
+                        control.hasClass("nextpostslink")&&control.closest(".wp-pagenavi")!=null)||
                     ((control.normalName()=="a"||control.normalName()=="button") && control.text().trim().lowercase() in NEXT_LABELS)
                 if(!more&&!explicit)continue
                 if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
-                    control.hasClass("disabled")||control.closest("li.disabled,li[aria-disabled=true]")!=null)continue
-                if(!rel&&control.closest("aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
+                    control.hasClass("disabled")||control.closest("[hidden],[aria-disabled=true],.disabled")!=null)continue
+                if(control.closest("aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
                 if(!rel&&(marker=="false"||marker=="0")&&!control.hasAttr("href")&&!control.hasAttr("data-next-url"))continue
                 if(more)hasMore=true
                 if(!explicit)continue
@@ -846,19 +855,19 @@ internal class AdaptiveProviderEngine(
                 val targets=declarations.map{raw->if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)}
                 val url=targets.distinct().singleOrNull()
                 if(url==null||!sameProvider(url)||
-                    numbered&&(hint.toIntOrNull()==null||hint.toIntOrNull()!=pageOrdinal(url))){
+                    numbered&&(hint.toIntOrNull()==null||hint.toIntOrNull()!=orderOf(url))){
                     unsupported=true
                     continue
                 }
                 if(sameCursor(current,url))throw AdapterException("Publisher pagination repeats the current page")
-                if(paginationSibling(current,url)){
+                if(sibling(current,url)){
                     // Compare *all* publisher-declared siblings before
                     // filtering gaps. Two conflicting next links are not
                     // made consistent by discarding one as out of sequence.
                     advertised+=url
                     if(advertised.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
-                    val to=pageOrdinal(url)?.toLong()
-                    val from=pageOrdinal(current)?.toLong()?:1L
+                    val to=orderOf(url)?.toLong()
+                    val from=orderOf(current)?.toLong()?:1L
                     if(to!=null&&to!=from+1L)unsupported=true else accepted+=url
                 }
                 // A next-album link is navigation, never an instruction to merge
@@ -870,25 +879,26 @@ internal class AdaptiveProviderEngine(
                 // successor exists. Never skip a gap or re-enter a prior slice.
                 val selectedOrdinal=page.selectFirst(".pagination [aria-current=page],.pager [aria-current=page],.pagination .active,.pager .active")
                     ?.text()?.trim()?.toIntOrNull()
-                val ordinal=pageOrdinal(current)?:selectedOrdinal?:1
+                val ordinal=orderOf(current)?:selectedOrdinal?:1
                 var later=false
                 val numbered=if(native)"a[href]" else ".pagination a[href],.pager a[href],a.page-numbers[href],nav[aria-label*=pagination] a[href]"
                 for(control in page.select(numbered)){
                     if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
-                        control.hasClass("disabled")||control.closest("li.disabled,li[aria-disabled=true]")!=null)continue
+                        control.hasClass("disabled")||control.closest("[hidden],[aria-disabled=true],.disabled,"+
+                            "aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
                     val raw=control.attr("href")
                     val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
-                    val paging=url!=null&&sameProvider(url)&&paginationSibling(current,url)
+                    val paging=url!=null&&sameProvider(url)&&sibling(current,url)
                     if(native&&!paging&&control.closest(".pagination,.pager,.page-numbers")==null)continue
-                    if(!paging&&url!=null&&pageOrdinal(url)==null&&
+                    if(!paging&&url!=null&&orderOf(url)==null&&
                         selectionPath(URI(current))!=selectionPath(URI(url)))continue
                     val label=control.text().trim().replace(",","").toIntOrNull()
-                    val number=label?:if(paging)pageOrdinal(requireNotNull(url)) else null
+                    val number=label?:if(paging)orderOf(requireNotNull(url)) else null
                     if(number==null)continue
                     if(number<=ordinal)continue
                     later=true
                     if(number.toLong()!=ordinal+1L)continue
-                    if(paging&&url!=null&&pageOrdinal(url)==number)accepted+=url
+                    if(paging&&url!=null&&orderOf(url)==number)accepted+=url
                 }
                 if(later&&accepted.isEmpty())unsupported=true
             }

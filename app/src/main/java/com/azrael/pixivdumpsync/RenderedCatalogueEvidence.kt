@@ -9,7 +9,7 @@ internal object RenderedCatalogueEvidence {
         (function(){
             const names=['aria-label','aria-current','aria-disabled','download',
                 'data-next-page','data-next-url','data-has-more','data-next-cursor',
-                'data-load-more','data-file-url','data-download-url'];
+                'data-load-more','data-infinite-scroll','data-next','data-file-url','data-download-url'];
             const navigation='.pagination,.pager,nav[aria-label*="pagination" i]';
             const rejected='aside,.related,.recommendations,.ads,.advertisement,'+
                 '[data-ad],.carousel,.slider';
@@ -17,14 +17,19 @@ internal object RenderedCatalogueEvidence {
                 const extra=names.filter(k=>el.hasAttribute(k)).map(k=>{
                     const value=el.getAttribute(k)||'';
                     // This is a more-results marker, not a transport input.
-                    const visible=k==='data-next-cursor'?(value.trim()?'present':''):value;
+                    const visible=k==='data-next-cursor'?(value.trim()?'present':''):
+                        ['data-infinite-scroll','data-next','data-load-more'].includes(k)?
+                        (['false','0'].includes(value.toLowerCase())?'false':'present'):value;
                     return ' '+k+'="'+esc(visible)+'"';
                 }).join('');
                 return extra+(el.hasAttribute('disabled') ||
-                    el.closest('li.disabled,li[aria-disabled=true]')?' disabled':'');
+                    el.closest('.disabled,[aria-disabled=true],[hidden]')?' disabled':'');
             }
             function scope(el,markup){
                 if(el.closest(rejected))return '<aside>'+markup+'</aside>';
+                if(el.matches('a') && (el.closest('.pagination-next,.wp-pag__next') ||
+                    el.matches('.wp-pagenavi .nextpostslink')))
+                    return '<div class="pagination-next">'+markup+'</div>';
                 if(el.closest(navigation))return '<nav class="pagination">'+markup+'</nav>';
                 if(el.closest('nav,header,footer,.preview,.trailer,.teaser'))return '<nav>'+markup+'</nav>';
                 if(el.closest('main'))return '<main>'+markup+'</main>';
@@ -33,6 +38,7 @@ internal object RenderedCatalogueEvidence {
             const controls=document.querySelectorAll('link[rel~=next i],button,'+
                 'a[rel~=next i]:not([href]),a.next:not([href]),[data-next-url],'+
                 '[data-next-page],[data-has-more],[data-next-cursor],[data-load-more],'+
+                '[data-infinite-scroll],.pagination [data-next],'+
                 '.load-more,.load-more-pages,.load-more-chapters,.pagination [aria-current=page],'+
                 '.pager [aria-current=page],.pagination .active,.pager .active');
             if(controls.length>2500)return null;

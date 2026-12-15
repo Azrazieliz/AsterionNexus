@@ -17,6 +17,7 @@ internal object NexusOrganizationListing {
     data class Child(val path:String,val name:String,val id:Long,val folder:Boolean,val raw:JSONObject)
 
     fun walk(c:Context,cloud:FgTeraboxClient,scope:String,parent:String,stop:()->Boolean,
+             expectedParentId:Long?=null,refresh:Boolean=false,
              visit:(Int,Child)->Unit){
         fun active(){
             if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Folder check stopped")
@@ -24,13 +25,14 @@ internal object NexusOrganizationListing {
         active()
         val epoch=cloud.directoryObservationEpoch(scope,parent)
         val id=cloud.directoryIdentity(scope,parent)
+        check(expectedParentId==null||expectedParentId==id){"Parent identity changed before verification"}
         fun checkFolder(){
             active()
             check(cloud.directoryObservationEpoch(scope,parent)==epoch){"Folder changed during verification"}
         }
         scan(c,parent,stop,{page->
             checkFolder()
-            cloud.listPage(parent,page).also{checkFolder()}
+            (if(refresh)cloud.refreshDirectoryPage(parent,page) else cloud.listPage(parent,page)).also{checkFolder()}
         },visit)
         checkFolder()
         check(cloud.directoryIdentity(scope,parent)==id){"Folder identity changed during verification"}
