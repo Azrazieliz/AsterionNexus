@@ -844,7 +844,8 @@ internal fun NexusCloudMediaPane(
                     val active = NexusInlinePreviewAllowed(previewEnabled) && !restoring && selectedKeys.isEmpty() &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     NexusVideoPage(item.name,item.uri,cloudPreviewState(item,clients,previewDispatcher,book=false),
-                        active,item.version in selectedLookup,onLong={toggle(item)}) { position ->
+                        active,item.version in selectedLookup,onLong={toggle(item)},
+                        durationKey=remember(item.version){com.openlocal.office.core.FgVideoTiming.cloudKey(item.uri)}) { position ->
                         open(item,position)
                     }
                 }

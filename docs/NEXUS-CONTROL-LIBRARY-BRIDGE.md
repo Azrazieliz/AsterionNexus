@@ -295,7 +295,11 @@ single-line strings, `name` a logical token matching
   shot UUID), `sourceDelivery` (digest of the earlier signed E03 receipt),
   `sourceSha256` (that exact GLB) and `paletteSha256` (its signed
   dependencies.surface.paletteSha256). This representation delivers
-  **only** a prepared shot-local animated rig, not the picture.
+  **only** a prepared shot-local animated rig, not the picture. To include a
+  sculpted target set `morph=true` on the motion request only, with exactly
+  `targetCount=1`, `targetAttributes=POSITION+NORMAL`, and
+  `shape=e04.rest-sculpt/1`. The signed E03 source remains morph-free.
+  A clip with a different target requirement is not interchangeable.
 - E05 arrangement / E06 phrases: format `audio/wav`, sampleRate, channels
   (1 or 2), encoding `pcm24le`, loop false. The receipt includes the actual
   section or phrase sample intervals. No private transcript, script, model,
@@ -371,19 +375,28 @@ not certify individual triangles, contact, anatomy or a facial expression.
 
 ### Local animated GLB derivative
 
-On a completed whole shot with changing pivot keys the owner can prepare
+On a completed whole shot with changing pivot or shape keys the owner can prepare
 a separate `model/gltf-binary` 2.0 clip. This is not a world-space scene
 or a re-synthesis. It preserves the source rig's complete embedded binary
 prefix, hierarchy, materials and skin semantics. A single STEP animation
 adds local glTF XYZW rotation channels for the keyed pivots. Each input is
 binary32 seconds at or just before the corresponding frame, strictly less
 than half a sample early. A terminal hold preserves duration. Unsupported
-clock precision, an unchanged rotation, incomplete source, mismatched
+clock precision, all tracks stationary, incomplete source, mismatched
 revision, partial repair, unprepared rig or changed consent fails closed.
 Do **not** apply camera, stage placement or the support-plane correction
 as joint motion. Preserve source axes, all influences, names, clip rate
 and STEP interpolation when importing. No retarget, engine playback,
 contact fidelity at arbitrary times or commercial suitability is asserted.
+
+If the shot contains a sculpted rest target, preserve mesh target 0 and
+the node's STEP weight track. The single weight defaults to zero in the
+mesh. Sample it even for a clip without a changing rotation track. Apply
+both POSITION and NORMAL deltas before skinning. Normal deltas encode
+the inverse-transpose endpoint of the soft brush, not an engine relight.
+Normalize after blending and after skinning. The clip receipt includes
+the track offsets and endpoint delta. Check actual vertex extrema and
+directions. The original mesh BIN stays unchanged.
 
 The existing Files GLB serializer frames the document, rereads typed
 channels and checks quaternion basis error. Nexus preserves the original

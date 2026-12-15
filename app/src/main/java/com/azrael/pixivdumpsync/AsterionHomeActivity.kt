@@ -825,16 +825,10 @@ class AsterionHomeActivity:Activity(){
         }
         when(SourceRouter.classify(value)){
             DownloadKind.PIXIV->{
-                val id=SourceRouter.pixivArtistId(value)
-                if(id==null){toast("Add a Pixiv artist profile URL");return}
-                AppDb(this).use{it.addArtist(id)}
-                val sync=Intent(this,SyncForegroundService::class.java).apply{
-                    action=SyncForegroundService.ACTION_START
-                    putExtra(SyncForegroundService.EXTRA_MODE,"BACKFILL")
-                    putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,id)
+                if(InputParser.parseUserIds(value).singleOrNull()==null){
+                    toast("Add a Pixiv artist profile URL");return
                 }
-                startForegroundService(sync)
-                toast("Pixiv artist added")
+                AsterionSmartAdd.enrollFromSearch(this,value,{message->toast(message)},{})
             }
             DownloadKind.X->{
                 val ok=XPhotoQueue(this).use{it.addSource(value)}

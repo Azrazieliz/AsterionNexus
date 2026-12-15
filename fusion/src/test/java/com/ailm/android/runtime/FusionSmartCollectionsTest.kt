@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FusionSmartCollectionsTest{
+    @Test fun anExplicitZeroIsNotAnUnsetOrMalformedProfile(){
+        assertTrue(FusionSmartCollections.explicitRating("""{"precision_overall_set":true,"precision_overall_score":0}"""))
+        assertFalse(FusionSmartCollections.explicitRating("""{"precision_overall_set":false,"precision_overall_score":86}"""))
+        assertFalse(FusionSmartCollections.explicitRating("""{"text":"precision_overall_set"}"""))
+        assertFalse(FusionSmartCollections.explicitRating("{\"precision_overall_set\":true"))
+        assertFalse(FusionSmartCollections.explicitRating(null))
+    }
     @Test fun canonicalRuleRetainsExactIdentity(){
         val rule=FusionSmartCollections.Rule("character","CH00013",75)
         assertEquals(rule,FusionSmartCollections.Rule.parse(rule.json()))

@@ -17,6 +17,11 @@ class LocalDatabase @JvmOverloads constructor(
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
         db.execSQL("PRAGMA foreign_keys = ON")
+        // JSON1 isn't guaranteed on every supported phone. Apply the same
+        // explicit-rating test as the owner editor, before SQL LIMIT/COUNT.
+        db.setCustomScalarFunction("nexus_explicit_rating"){metadata->
+            if(FusionSmartCollections.explicitRating(metadata))"1" else "0"
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {

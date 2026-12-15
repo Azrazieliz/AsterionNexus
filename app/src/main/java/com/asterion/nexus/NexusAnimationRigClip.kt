@@ -46,8 +46,10 @@ internal object NexusAnimationRigClip{
         val cut=result.take.shots[index]
         val model=checkNotNull(cut.surface)
         val rig=checkNotNull(model.skin)
-        require(rig.morph==null){"This export path cannot discard the shot’s blend-shape motion."}
-        require(cut.frames in 2 until Int.MAX_VALUE&&rig.keys.isNotEmpty()){"Key a changing rig pose before exporting."}
+        require(cut.frames in 2 until Int.MAX_VALUE&&(rig.keys.isNotEmpty()||rig.morph!=null)){
+            "Key a changing joint or blend shape before exporting."
+        }
+        rig.morph?.check(cut.frames)
         val observed=result.record.getJSONArray("shotEvidence").getJSONObject(index)
         require(observed.get("id")==shot&&observed.getInt("frames")==cut.frames)
         require(!observed.has("repair")){"A region repair combines takes. Render a whole cut before exporting its motion."}
@@ -110,6 +112,7 @@ internal object NexusAnimationRigClip{
         val size=record.getLong("bytes")
         require(p.same(record.getJSONObject("binding"),cut.binding)&&record.get("mime")==MIME&&
             record.get("interpolation")=="STEP"&&record.get("qualityAccepted")==false&&record.get("trainingAuthorized")==false)
+        require(record.has("morph")== (cut.rig.morph!=null))
         require(size in 1..cut.grant&&cut.file.length()==size&&p.sha.matches(sha)&&p.hex(hash(cut.file,size,signal).digest())==sha)
         return Artifact(cut.file,sha,size,record)
     }
@@ -143,6 +146,8 @@ internal object NexusAnimationRigClip{
             local.get("interpolation")=="STEP"&&local.get("qualityAccepted")==false&&local.get("trainingAuthorized")==false)
         for(name in listOf("scope","targets","binaryStart","clockStart","samples","clipSpace","clock","headerSha256"))
             require(p.canonical(local.get(name))==p.canonical(dependencies.get(name)))
+        require(local.has("morph")== (tech.get("morph")==true)&&dependencies.has("morph")==local.has("morph"))
+        if(local.has("morph"))require(p.same(local.getJSONObject("morph"),dependencies.getJSONObject("morph")))
         return File(dir,"joints.glb")
     }
     private fun extent(header:ByteArray,total:Long,binary:Long){
@@ -153,10 +158,12 @@ internal object NexusAnimationRigClip{
         words.position(header.size-8)
         require((words.int.toLong() and 0xffff_ffffL)==binary&&words.int==0x004e4942)
     }
-    internal fun observeLanes(file:RandomAccessFile,start:Long,frames:Int,fps:Int,channels:Int,check:()->Unit){
-        require(start>=0&&frames in 2 until Int.MAX_VALUE&&fps in 1..65535&&channels in 1..65536)
+    internal fun observeLanes(file:RandomAccessFile,start:Long,frames:Int,fps:Int,channels:Int,
+                              morph:E04ShapeClip?=null,check:()->Unit){
+        require(start>=0&&frames in 2 until Int.MAX_VALUE&&fps in 1..65535)
         val samples=frames+1
-        require(file.length()==Math.addExact(start,samples*(4L+16L*channels)))
+        val tracks=morph?.layout?:E04ClipLayout(samples,channels)
+        require(tracks.channels==channels&&tracks.samples==samples&&file.length()==Math.addExact(start,tracks.tail))
         file.seek(start)
         val bytes=ByteArray(PAGE)
         val words=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -198,7 +205,8 @@ internal object NexusAnimationRigClip{
                 }
             }
         }
-        require(file.filePointer==file.length()&&moves){"The sampled clip contains no changing joint rotations."}
+        if(morph!=null)moves=morph.observe(file,check)||moves
+        require(file.filePointer==file.length()&&moves){"The sampled clip contains no changing joint or shape track."}
     }
 
     fun prepare(c:Context,pin:NexusPrivateReviewSource.Binding,plan:String,shot:String,signal:CancellationSignal,
@@ -209,7 +217,9 @@ internal object NexusAnimationRigClip{
         val original=cut.proof
         val samples=Math.addExact(cut.shot.frames,1)
         val targets=cut.rig.keys.map{it.joint}.distinct()
-        val tail=samples*(4L+targets.size*16L)
+        val vertices=if(cut.rig.morph!=null)original.detail.getJSONObject("surface").getInt("vertices") else 0
+        val tracks=E04ClipLayout(samples,targets.size,vertices)
+        val tail=tracks.tail
         require(cut.binary in 1..cut.grant&&tail<cut.grant-cut.binary){"The signed export allowance does not cover this rig and shot."}
         val free=Runtime.getRuntime().let{it.maxMemory()-(it.totalMemory()-it.freeMemory())}
         val meta=minOf(free/48,cut.memory/48,Int.MAX_VALUE/8L)
@@ -222,7 +232,8 @@ internal object NexusAnimationRigClip{
             .put("plan",plan).put("sourceSha256",original.sha).put("cutEvidence",cut.binding.get("cutEvidence"))
             .put("skin",cut.rig.placement(original,source)).put("fps",cut.fps).put("duration",cut.shot.frames)
             .put("binaryBytes",cut.binary)
-        require(p.utf8(request.toString()).size<=meta)
+        val requestBytes=p.utf8(request.toString()).size
+        require(requestBytes<=meta)
         NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(query:JSONObject):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
@@ -231,7 +242,8 @@ internal object NexusAnimationRigClip{
                 require(decoded.get("schema")=="asterion.e04-pivot-clip/1"&&decoded.get("mime")==MIME&&
                     decoded.get("revision")==pin.revision&&decoded.get("namespace")==pin.namespace&&
                     decoded.get("sourceSha256")==original.sha&&decoded.getLong("tailBytes")==tail&&
-                    decoded.getInt("samples")==samples&&decoded.get("qualityAccepted")==false)
+                    decoded.getInt("samples")==samples&&decoded.get("qualityAccepted")==false&&
+                    decoded.has("morph")== (cut.rig.morph!=null))
                 return decoded
             }
             fun readback(row:JSONObject,n:Int)=wire.unpack(row.getString("data"),n).also{require(wire.sha(it)==row.getString("sha256"))}
@@ -253,6 +265,11 @@ internal object NexusAnimationRigClip{
                 .put("samples",samples).put("clipSpace","right-handed glTF joint rotations; placement and camera excluded")
                 .put("clock","binary32 seconds, step at or just before source frame; final pose held to clip duration")
                 .put("qualityAccepted",false).put("trainingAuthorized",false)
+            val shape=cut.rig.morph?.let{tracks.bind(layout,head.toLong(),origin,it,cut.rig.smooth)}
+            if(shape!=null){
+                metadata.put("morph",shape.json())
+                metadata.put("clipSpace","right-handed glTF rest morph before skinning; placement and camera excluded")
+            }
             val marker=p.digest(metadata)
             val checkpoint=AtomicFile(cut.checkpoint)
             val hasCheckpoint=cut.checkpoint.exists()||File(cut.checkpoint.path+".bak").exists()
@@ -260,10 +277,7 @@ internal object NexusAnimationRigClip{
             val cursor=if(hasCheckpoint)read(cut.checkpoint,PENDING)else null
             var lane=cursor?.getInt("lane")?:0
             var position=cursor?.getInt("next")?:0
-            require(lane in 0..targets.size+1&&position in 0 until samples&&
-                (lane<=targets.size||position==0))
-            val retained=if(cursor==null)0L else origin+if(lane==0)4L*position else
-                samples*4L+(lane-1)*samples.toLong()*16L+position*16L
+            val retained=if(cursor==null)0L else Math.addExact(origin,tracks.offset(lane,position))
             val path=cut.file
             require(path.canonicalFile==path&&(!path.exists()||path.isFile)&&path.length() in retained..total)
             require(NexusPhoneBudget.spendable(cut.directory)>=total-path.length()+PAGE){"Private storage reserve reached"}
@@ -320,15 +334,24 @@ internal object NexusAnimationRigClip{
                 }
                 request.put("mode","pivot-page").put("scope",scope)
                 var previous=-1
-                var maximum=PAGE/16
-                while(lane<=targets.size){
+                var maximum=if(shape==null)PAGE/16 else minOf(PAGE/16L,(meta-requestBytes-1024L)/48L).toInt()
+                require(maximum>0){"Not enough room for one shape page."}
+                while(lane<=tracks.last){
                     signal.throwIfCanceled()
-                    val n=minOf(maximum,samples-position)
+                    require(out.filePointer==origin+tracks.offset(lane,position))
+                    val rows=tracks.rows(lane)
+                    val n=minOf(maximum,rows-position)
+                    val kind=tracks.track(lane)
                     if(lane!=previous){
-                        report(if(lane==0)"Writing the shot clock…" else "Joint "+lane+" of "+targets.size+" · pivot-"+targets[lane-1])
+                        report(when{
+                            lane==0->"Writing the shot clock…"
+                            kind!=null->"Writing blend shape · "+kind
+                            else->"Joint "+lane+" of "+targets.size+" · pivot-"+targets[lane-1]
+                        })
                         previous=lane
                     }
                     val page=try{
+                        tracks.supply(request,out,head.toLong(),lane,position,n)
                         invoke(request.put("lane",lane).put("start",position).put("count",n))
                     }catch(e:Exception){
                         signal.throwIfCanceled()
@@ -337,16 +360,19 @@ internal object NexusAnimationRigClip{
                         maximum=n/2;continue
                     }
                     require(page.get("scope")==scope&&page.getInt("lane")==lane&&page.getInt("start")==position&&
-                        page.getInt("count")==n&&(if(lane==0)!page.has("pivot")else page.getInt("pivot")==targets[lane-1]))
-                    emit(readback(page,n*(if(lane==0)4 else 16)))
+                        page.getInt("count")==n&&page.opt("track")==kind)
+                    if(shape!=null)require(p.same(page.getJSONObject("morph"),layout.getJSONObject("morph")))
+                    if(lane in 1..targets.size)require(page.getInt("pivot")==targets[lane-1])
+                    else require(!page.has("pivot"))
+                    emit(readback(page,n*tracks.stride(lane)))
                     position+=n
-                    if(position==samples){lane++;position=0}
-                    if(lane>targets.size||SystemClock.elapsedRealtime()-savedAt>=2500)checkpointNow()
+                    if(position==rows){lane++;position=0}
+                    if(lane>tracks.last||SystemClock.elapsedRealtime()-savedAt>=2500)checkpointNow()
                 }
                 require(out.filePointer==total&&out.length()==total)
                 out.fd.sync()
-                report("Checking every time sample and joint quaternion…")
-                observeLanes(out,origin,cut.shot.frames,cut.fps,targets.size){NexusPhoneBudget.ready(c,signal)}
+                report("Checking every time sample, joint rotation and shape target…")
+                observeLanes(out,origin,cut.shot.frames,cut.fps,targets.size,shape){NexusPhoneBudget.ready(c,signal)}
             }
             val sha=p.hex(outputHash.digest())
             require(sha==p.hex(hash(path,total,signal).digest()))

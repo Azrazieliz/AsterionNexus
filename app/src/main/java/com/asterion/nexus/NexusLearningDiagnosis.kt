@@ -14,14 +14,7 @@ internal object NexusLearningDiagnosis {
     private const val SELECTION="nexus.independent-intervention-selection/1"
 
     fun importDiagnosis(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):JSONObject {
-        val bytes=checkNotNull(c.contentResolver.openInputStream(uri)).use { input ->
-            val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(65536)
-            while(true){signal.throwIfCanceled();val n=input.read(buffer);if(n<0)break
-                require(out.size().toLong()+n<=3L*1024*1024){"Diagnosis exceeds the independent review memory allowance"}
-                out.write(buffer,0,n)}
-            out.toByteArray()
-        }
-        val raw=JSONObject(NexusGenesisInput.exact(bytes,3 shl 20))
+        val raw=checkNotNull(c.contentResolver.openInputStream(uri)).use{NexusIntegratedControl.receive(it,signal)}
         val envelope=raw.optJSONObject("diagnosis")?:raw
         val verified=NexusCompetenceQualification.verifyDiagnosis(c,pin,envelope,signal)
         store.attachDiagnosis(c,pin,envelope,verified,signal)

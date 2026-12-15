@@ -27,8 +27,8 @@ internal object NexusCompetenceQualification {
             signal.setOnCancelListener(native::cancel)
             try{
             signal.throwIfCanceled()
-            val result=JSONObject(native.request(NexusSymbolicRequest.signed(JSONObject().put("method",method)
-                .put("expected",pin.revision).put(field,value).apply{if(prior!=null)put("predecessorCertificate",prior)}).toString(Charsets.UTF_8)))
+            val result=NexusReviewStatements.verify(native,JSONObject().put("method",method)
+                .put("expected",pin.revision).put(field,value).apply{if(prior!=null)put("predecessorCertificate",prior)},signal)
             require(result.getString("candidate")==pin.revision&&
                 result.getString("candidateSha256")==pin.sha&&result.getString("namespace")==pin.namespace&&
                 result.getString("profile")==pin.profile&&!result.getBoolean("published"))
@@ -51,16 +51,7 @@ internal object NexusCompetenceQualification {
 
     class Outcome(val qualification:JSONObject?,val diagnosis:JSONObject?)
     fun receive(c:Context,pin:NexusPrivateReviewSource.Binding,uri:Uri,signal:CancellationSignal):Outcome{
-        val bytes=checkNotNull(c.contentResolver.openInputStream(uri)).use{input->
-            val out=java.io.ByteArrayOutputStream();val block=ByteArray(65536)
-            while(true){
-                signal.throwIfCanceled();val n=input.read(block);if(n<0)break
-                require(out.size().toLong()+n<=3L*1024*1024){"Qualification exceeds the review memory allowance"}
-                out.write(block,0,n)
-            }
-            out.toByteArray()
-        }
-        val raw=JSONObject(NexusGenesisInput.exact(bytes,3 shl 20))
+        val raw=checkNotNull(c.contentResolver.openInputStream(uri)).use{NexusIntegratedControl.receive(it,signal)}
         return accept(c,pin,raw,signal)
     }
     internal fun accept(c:Context,pin:NexusPrivateReviewSource.Binding,raw:JSONObject,signal:CancellationSignal):Outcome{
@@ -79,7 +70,7 @@ internal object NexusCompetenceQualification {
                 val verified=verify(c,pin,it,signal)
                 for(field in listOf("issuer","profile","contractDigest","reviewDigest","candidateSha256","baselineSha256"))
                     require(verified.getString(field)==diagnosis.getString(field))
-                for(field in listOf("review","contract","releasePolicy"))require(p.same(body.getJSONObject(field),it.getJSONObject("body").getJSONObject(field)))
+                for(field in listOf("review","contract","releasePolicy"))require(NexusReviewStatements.same(body.getJSONObject(field),it.getJSONObject("body").getJSONObject(field)))
                 verified
             }
             // No installation is attempted until every delivered signature,

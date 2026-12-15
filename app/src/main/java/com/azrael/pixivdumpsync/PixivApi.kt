@@ -63,10 +63,12 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
     }
 
     fun userProfile(userId: String): UserProfile {
+        require(userId.matches(Regex("[1-9][0-9]*")))
         val root = getJson("$BASE/ajax/user/$userId?full=1&lang=en")
         val body = root.getJSONObject("body")
+        if(body.optString("userId","")!=userId)throw IOException("Pixiv returned a different or unidentified artist")
         return UserProfile(
-            userId = body.optString("userId", userId),
+            userId = userId,
             name = body.optString("name", body.optString("userName", "Pixiv user $userId")),
             imageUrl = firstNonBlank(
                 body.optString("imageBig", ""),

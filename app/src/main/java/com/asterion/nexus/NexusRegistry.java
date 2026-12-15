@@ -1789,50 +1789,90 @@ public final class NexusRegistry {
         String filter=metadata.sql.replace("i.filename","other.display_name").replace("i.size_bytes","o.byte_length");
         return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256 AND "+accessible+" AND ("+filter+"))";
     }
+    /** A page and its count must query the identical eligible population. */
+    private static final class CollectionPopulation {
+        final boolean membershipOrder;
+        final ArrayList<String> args=new ArrayList<>();
+        final String from;
+        CollectionPopulation(String kind,String value,com.ailm.android.runtime.FusionCollectionOrder.View view,
+                             boolean videosOnly,List<String> scopes){
+            boolean manual="manual".equals(kind);
+            membershipOrder=manual&&view.order.equals("Collection order");
+            String filter;
+            switch(kind){
+                case "manual":
+                    filter="cm.collection_id=?";args.add(value);break;
+                case "local_rating":
+                    int score=Integer.parseInt(value);
+                    if(score<0||score>100)throw new IllegalArgumentException("Invalid rating");
+                    filter="EXISTS(SELECT 1 FROM file_ratings r WHERE r.sha256=o.sha256 AND r.score>=?)";args.add(value);break;
+                case "offline_pin":
+                    filter="EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=o.sha256 AND r.pinned=1)";break;
+                case "continue_watching":
+                    filter="o.mime LIKE 'video/%' AND EXISTS(SELECT 1 FROM playback_progress p WHERE p.sha256=o.sha256 AND p.position_ms>0)";break;
+                case "continue_reading":
+                    filter="EXISTS(SELECT 1 FROM reading_progress r WHERE r.sha256=o.sha256 AND r.position<r.total-1)";break;
+                case "related_output":
+                    filter="EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)";break;
+                case "media_type":
+                    switch(value){
+                        case "image":filter="o.mime LIKE 'image/%'";break;
+                        case "video":filter="o.mime LIKE 'video/%'";break;
+                        case "audio":filter="o.mime LIKE 'audio/%'";break;
+                        case "books":filter="(o.mime IN ('application/pdf','text/plain','application/epub+zip','application/x-cbz','application/x-cbr') OR o.mime LIKE '%comic%' OR o.mime LIKE '%wordprocessingml%')";break;
+                        case "assets":filter="(o.mime NOT LIKE 'image/%' AND o.mime NOT LIKE 'video/%' AND o.mime NOT LIKE 'audio/%' AND o.mime NOT IN ('application/pdf','text/plain','application/epub+zip','application/x-cbz','application/x-cbr') AND o.mime NOT LIKE '%comic%' AND o.mime NOT LIKE '%wordprocessingml%')";break;
+                        default:throw new IllegalArgumentException("Invalid media rule");
+                    }break;
+                default:throw new IllegalArgumentException("Unsupported content collection");
+            }
+            if(videosOnly)filter="("+filter+") AND o.mime LIKE 'video/%'";
+            com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
+            String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
+                (manual?"cm.added_at":"0")+" AS membership_added_at FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+collectionAlias(scopes,metadata,args);
+            from=" FROM ("+population+") i WHERE 1=1";
+        }
+    }
+    long collectionCount(String kind,String value,com.ailm.android.runtime.FusionCollectionOrder.View view,List<String> only){
+        if(only!=null){
+            if(only.size()>100)throw new IllegalArgumentException("Invalid collection overlap page");
+            if(only.isEmpty())return 0L;
+            for(String sha:only)requireRatingIdentity(sha);
+        }
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            List<String> scopes=connectedHistoryScopes();
+            CollectionPopulation plan=new CollectionPopulation(kind,value,view,false,scopes);
+            String predicate="";
+            if(only!=null){
+                predicate=" AND i.sha256 IN ("+String.join(",",Collections.nCopies(only.size(),"?"))+")";
+                plan.args.addAll(only);
+            }
+            String before=NexusCollectionRevision.stamp(db);
+            long count;
+            try(Cursor rows=db.rawQuery("SELECT COUNT(*)"+plan.from+predicate,plan.args.toArray(new String[0]))){
+                if(!rows.moveToFirst())throw new IllegalStateException("Collection count unavailable");
+                count=rows.getLong(0);
+            }
+            if(!before.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
+                throw new IllegalStateException("Collection changed while counting");
+            return count;
+        }finally{helper.close();}
+    }
     private List<Item> collectionPage(String kind,String value,long after,int limit,com.ailm.android.runtime.FusionCollectionOrder.View view,boolean videosOnly){
         if(after<0||limit<1||limit>100)throw new IllegalArgumentException("Invalid collection page");
-        boolean manual="manual".equals(kind);
-        boolean membershipOrder=manual&&view.order.equals("Collection order");
-        String filter;
-        ArrayList<String> args=new ArrayList<>();
-        switch(kind){
-            case "manual":
-                filter="cm.collection_id=?";args.add(value);break;
-            case "local_rating":
-                int score=Integer.parseInt(value);
-                if(score<0||score>100)throw new IllegalArgumentException("Invalid rating");
-                filter="EXISTS(SELECT 1 FROM file_ratings r WHERE r.sha256=o.sha256 AND r.score>=?)";args.add(value);break;
-            case "offline_pin":
-                filter="EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=o.sha256 AND r.pinned=1)";break;
-            case "continue_watching":
-                filter="o.mime LIKE 'video/%' AND EXISTS(SELECT 1 FROM playback_progress p WHERE p.sha256=o.sha256 AND p.position_ms>0)";break;
-            case "continue_reading":
-                filter="EXISTS(SELECT 1 FROM reading_progress r WHERE r.sha256=o.sha256 AND r.position<r.total-1)";break;
-            case "related_output":
-                filter="EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)";break;
-            case "media_type":
-                switch(value){
-                    case "image":filter="o.mime LIKE 'image/%'";break;
-                    case "video":filter="o.mime LIKE 'video/%'";break;
-                    case "audio":filter="o.mime LIKE 'audio/%'";break;
-                    case "books":filter="(o.mime IN ('application/pdf','text/plain','application/epub+zip','application/x-cbz','application/x-cbr') OR o.mime LIKE '%comic%' OR o.mime LIKE '%wordprocessingml%')";break;
-                    case "assets":filter="(o.mime NOT LIKE 'image/%' AND o.mime NOT LIKE 'video/%' AND o.mime NOT LIKE 'audio/%' AND o.mime NOT IN ('application/pdf','text/plain','application/epub+zip','application/x-cbz','application/x-cbr') AND o.mime NOT LIKE '%comic%' AND o.mime NOT LIKE '%wordprocessingml%')";break;
-                    default:throw new IllegalArgumentException("Invalid media rule");
-                }break;
-            default:throw new IllegalArgumentException("Unsupported content collection");
-        }
-        if(videosOnly)filter="("+filter+") AND o.mime LIKE 'video/%'";
         ArrayList<Item> rows=new ArrayList<>();
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
             db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
             List<String> scopes=connectedHistoryScopes();
-            com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata=com.ailm.android.runtime.FusionCollectionOrder.filter(view);
-            String population="SELECT l.id AS image_id,l.sha256,l.display_name AS filename,o.mime AS mime_type,l.source_kind,l.account_key,o.byte_length AS size_bytes,NULL AS modified_at_ms,"+
-                (manual?"cm.added_at":"0")+" AS membership_added_at FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
-                (manual?"JOIN collection_members cm ON cm.sha256=o.sha256 ":"")+"WHERE ("+filter+") AND "+collectionAlias(scopes,metadata,args);
-            String from=" FROM ("+population+") i WHERE 1=1";
+            CollectionPopulation plan=new CollectionPopulation(kind,value,view,videosOnly,scopes);
+            boolean membershipOrder=plan.membershipOrder;
+            ArrayList<String> args=plan.args;
+            String from=plan.from;
             // BEGIN IMMEDIATE reserves the single WAL writer, even for a SELECT.
             // Compare the trigger-backed frontier on both sides instead.
             String before=NexusCollectionRevision.stamp(db);

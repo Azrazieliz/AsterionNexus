@@ -18,7 +18,7 @@ internal object PixivForegroundAdmission {
                 .also{intent.putExtra(SyncForegroundService.EXTRA_BACKFILL_REQUEST,it.id)}
         }else null
         try{
-            context.startForegroundService(intent)
+            checkNotNull(context.startForegroundService(intent)){"Pixiv service unavailable"}
         }catch(failure:RuntimeException){
             if(retained==null)throw failure
             if(!Scheduler.requestManual(context))throw IllegalStateException("Pixiv request retained; resume to retry",failure)

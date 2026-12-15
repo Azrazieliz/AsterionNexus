@@ -28,9 +28,10 @@ public class CollectionSqlHarness {
     String kind="manual",value="set";
     boolean videosOnly=false;
     List<String> scopes=List.of("connected");
-    /* REGISTRY_MEMBERSHIP */
-    FusionCollectionOrder.Predicate metadata=FusionCollectionOrder.filter(view);
-    /* REGISTRY_POPULATION */
+    CollectionPopulation plan=new CollectionPopulation(kind,value,view,videosOnly,scopes);
+    boolean membershipOrder=plan.membershipOrder;
+    ArrayList<String> args=plan.args;
+    String from=plan.from;
     /* REGISTRY_TAIL */
     return new Query(/* REGISTRY_QUERY */,args);
   }
@@ -76,16 +77,14 @@ class CollectionOrderTest(unittest.TestCase):
         code=code.replace("/* REGISTRY_REVISION */",installer(APP/"NexusCollectionRevision.java","installRegistry"))
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('    public List<Item> collectionPage(String kind,String value,long after,int limit,')
         alias=registry.index("    private static String collectionAlias(",start)
-        code=code.replace("/* REGISTRY_ALIAS */",registry[alias:registry.index('    private List<Item> collectionPage(',alias)])
-        membership=registry.index('        boolean manual="manual".equals(kind);',start);membership_end=registry.index('        ArrayList<Item> rows=',membership)
-        population=registry.index('            String population=',membership_end);token='            String from=" FROM ("+population+") i WHERE 1=1";';population_end=registry.index(token,population)+len(token)
+        population_end=registry.index('    long collectionCount(',alias)
+        code=code.replace("/* REGISTRY_ALIAS */",registry[alias:population_end])
         tail=registry.index('            String continuation;',population_end)
         tail_end=registry.index('            try(Cursor c=db.rawQuery(',tail)
         code=code.replace("/* REGISTRY_TAIL */",registry[tail:tail_end])
         query=registry.index('"SELECT i.image_id,i.sha256,i.filename,i.mime_type,i.source_kind,i.account_key,i.size_bytes,i.membership_added_at"',tail_end)
         query_end=registry.index(',args.toArray',query)
-        code=code.replace("/* REGISTRY_MEMBERSHIP */",registry[membership:membership_end])
-        code=code.replace("/* REGISTRY_POPULATION */",registry[population:population_end]).replace("/* REGISTRY_QUERY */",registry[query:query_end])
+        code=code.replace("/* REGISTRY_QUERY */",registry[query:query_end])
         cls.temp=tempfile.TemporaryDirectory();harness=pathlib.Path(cls.temp.name)/"CollectionSqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
         subprocess.run(compiler+["-d",cls.temp.name,str(FUSION/"FusionCollectionOrder.java"),str(harness)],check=True)

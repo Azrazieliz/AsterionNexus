@@ -193,11 +193,13 @@ public final class FgRounderOriginalPreviews {
             long size,long modified,boolean video)throws Exception{
         FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
         FgCloudRevision.Selection selected=pin.selection();
-        Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,pin.observedSize(),selected):
+        long[] duration={-1L};
+        Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,pin.observedSize(),selected,ms->duration[0]=ms):
             original(path,pin.observedSize(),selected);
         if(bitmap==null)throw new IOException("No original-derived preview");
         try{
             pin.verify(cloud);
+            if(video&&pin.durable())FgVideoTiming.remember(FgVideoTiming.cloudKey(scope,selected),duration[0]);
             return new FgDerivedPreviewCache.Produced(bitmap,pin.durable());
         }catch(Exception changed){bitmap.recycle();throw changed;}
     }

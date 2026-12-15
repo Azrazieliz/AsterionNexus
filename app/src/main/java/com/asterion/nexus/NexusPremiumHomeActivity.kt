@@ -286,7 +286,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
             // Metadata queries on document providers may block; the same
             // bounded lifecycle dispatch is used by external file opening.
-            NexusIncomingFileActivity.openSelected(this,uri,null,onFailure={message->error=message})
+            NexusIncomingFileActivity.openSelected(this,uri,null,onFailure={message->
+                android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
+            })
         }
     }
 
@@ -396,7 +398,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                                     .setDataAndType(uri,mime)
                                     .putExtra("title",title).putExtra("chapter",chapter))
                             }else NexusFileOpen.open(this,uri,mime,title)
-                        }.onFailure{error="Cannot open selection: "+it.javaClass.simpleName}
+                        }.onFailure{android.widget.Toast.makeText(this,
+                            "Could not open this selection. Check access and reopen the source.",android.widget.Toast.LENGTH_LONG).show()}
                     }
                 )
                 }
@@ -1204,7 +1207,7 @@ private fun NexusHome(
                             {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
                             onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
-                            poster=NexusPosterControls(phase,state.retry))
+                            poster=NexusPosterControls(phase,state.retry),durationKey=NexusContentThumbnail.durationKey(item))
                     }
                 }else Box(Modifier.fillMaxSize()){
                     if(compact){
@@ -1382,7 +1385,7 @@ private fun NexusVideoFeed(
         val active=allowed&&!pager.isScrollInProgress&&index==pager.settledPage
         val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
         NexusVideoPage(item.displayName,uri,registeredPreview(item),active,registeredVersion(item) in selection,
-            onLong={onSelect(item)},onOpen={onOpen(item,it)})
+            onLong={onSelect(item)},durationKey=NexusContentThumbnail.durationKey(item),onOpen={onOpen(item,it)})
     }
 }
 
@@ -1696,6 +1699,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
 }
 
 internal object NexusContentThumbnail {
+    fun durationKey(item:NexusRegistry.Item)="retained-video:"+item.locationId+":"+item.sha256
     private fun sampledImage(context:android.content.Context,open:()->java.io.InputStream?):Bitmap?{
         val source=open()?:return null
         try{
@@ -1730,6 +1734,7 @@ internal object NexusContentThumbnail {
                 ?:throw java.io.IOException("Selected verified cloud location unavailable") else null
             val client=remote?.let{com.openlocal.office.core.FgTeraboxClient.forScope(context,it.account)}
             remote?.let{client!!.requireScope(it.account)}
+            var duration=-1L
             val generator=com.openlocal.office.core.FgDerivedPreviewCache.Generator{
             val uri=NexusLibraryProvider.uriForItem(context,item)
             val image=if(item.mime.startsWith("image/")){
@@ -1737,7 +1742,7 @@ internal object NexusContentThumbnail {
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
                     retriever.setDataSource(context,uri)
-                    com.openlocal.office.core.FgRounderVideoPreviews.frame(retriever)
+                    com.openlocal.office.core.FgRounderVideoPreviews.frame(retriever){duration=it}
                 }
             }else if(item.mime.startsWith("audio/")){
                 MediaMetadataRetriever().use{retriever->
@@ -1780,6 +1785,7 @@ internal object NexusContentThumbnail {
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
             check(after.accountKey==item.accountKey&&after.sourceKind==item.sourceKind)
             remote?.let{client!!.requireScope(it.account)}
+            if(duration>0L)com.openlocal.office.core.FgVideoTiming.remember(durationKey(item),duration)
             preview
         }catch(_:AbsentArtwork){null}
     }

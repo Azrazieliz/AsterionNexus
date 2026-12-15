@@ -6,7 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
-import android.system.Os
+import android.os.StatFs
 import android.util.AtomicFile
 import android.util.JsonWriter
 import com.asterion.nexus.NexusCorpusProtocol
@@ -221,8 +221,9 @@ internal class ExportManager(context: Context, private val format: CatalogFormat
         fd.use {
             val length = it.statSize
             require(length in 0..current.bytes && (prior || length == 0L))
-            val space = Os.fstatvfs(it.fileDescriptor)
-            val usable = Math.multiplyExact(space.f_bavail, space.f_frsize)
+            // Query the volume behind the live, owner-selected document, not
+            // the private stage's volume or a filename from provider metadata.
+            val usable = StatFs("/proc/self/fd/" + it.fd).availableBytes
             require(current.bytes - length <= NexusPhoneBudget.spendableFrom(usable))
         }
         val bound = if (current.destination == null) persist(current.copy(destination = key)) else current

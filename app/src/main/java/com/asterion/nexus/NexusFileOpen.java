@@ -65,6 +65,19 @@ public final class NexusFileOpen {
             return NexusReaderActivity.class;
         return null;
     }
+    /** Incoming ACTION_VIEW closes its receipt Activity after dispatch.
+     * Stage a detached queue before returning from the background metadata read,
+     * not via a callback that would outlive that Activity. */
+    static Intent prepareDetachedSelection(Activity owner,Uri uri,String resolved,String title)throws Exception{
+        if(nativeHandler(resolved,title)!=NexusRounderPlaybackActivity.class)return null;
+        PlaybackItem selected=new PlaybackItem(uri,resolved,title,uri.toString());
+        if(NexusQueueParcel.inline(selected))return null;
+        String token=NexusPlaybackQueueStore.writeSnapshot(owner.getApplicationContext(),List.of(selected),0,null);
+        return new Intent(owner,NexusRounderPlaybackActivity.class)
+            .putExtra("queue_anchor_witness",NexusQueueParcel.witness(selected))
+            .putExtra("playback_queue_token",token);
+    }
+
     /** Incoming ACTION_VIEW never delegates back to an external implicit
      * intent. Unsupported content is rejected without a routing loop. */
     public static boolean openNative(Activity activity,Uri uri,String mime,String title,long positionMs){

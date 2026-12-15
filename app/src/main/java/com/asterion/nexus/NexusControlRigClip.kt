@@ -22,6 +22,8 @@ internal object NexusControlRigClip{
         shape.put("motion","e04.local-pivots/1").put("interpolation","STEP").put("clock","binary32-seconds")
             .put("loop",false).put("frames",frames).put("fps",natural("fps",65535))
             .put("shot",(values.get("shot") as String).also{require(p.uuid.matches(it))})
+        if(values.opt("morph")==true)shape.put("morph",true).put("targetCount",1)
+            .put("targetAttributes","POSITION+NORMAL").put("shape","e04.rest-sculpt/1")
         for(name in listOf("sourceDelivery","sourceSha256","paletteSha256")){
             shape.put(name,(values.get(name) as String).also{require(p.sha.matches(it))})
         }
@@ -68,7 +70,7 @@ internal object NexusControlRigClip{
             binding.get("paletteSha256")==rig.palette&&binding.get("picture")==saved.sha&&binding.get("asset")==model.id)
         val actual=p.copy(source.output.format).put("sourceDelivery",shape.getString("sourceDelivery"))
             .put("sourceSha256",source.output.sha).put("paletteSha256",rig.palette)
-            .put("fps",result.take.fps).put("frames",cut.frames).put("shot",shot)
+            .put("fps",result.take.fps).put("frames",cut.frames).put("shot",shot).put("morph",rig.morph!=null)
         val format=constraints(actual)
         require(p.same(format,shape)&&fact.getLong("samples")==cut.frames+1L)
         // BIN is identical up to the newly appended lanes. Texture disclosure
@@ -88,6 +90,13 @@ internal object NexusControlRigClip{
             .put("curves",rig.json()).put("asset",model.id).put("cutEvidence",binding.getString("cutEvidence"))
         for(field in listOf("scope","targets","binaryStart","clockStart","samples","clipSpace","clock","headerSha256")){
             detail.put(field,fact.get(field))
+        }
+        if(rig.morph!=null){
+            val morph=fact.getJSONObject("morph")
+            require(morph.get("type")=="POSITION+NORMAL"&&morph.getInt("vertices")==parent.getInt("vertices")&&
+                morph.getLong("normalStart")+12L*morph.getInt("vertices")==clip.bytes)
+            detail.put("morph",morph)
+                .put("shapeImport","Keep target 0 and sample its STEP weight before skinning. Normalize the morphed and transformed normals.")
         }
         detail.put("import","Keep every influence set and local transform; sample STEP once per original frame. No world placement, contact correction, retargeting, camera, sound or lighting.")
         return NexusCreativeMedia.Asset(clip.file,clip.sha,clips.MIME,format,detail)

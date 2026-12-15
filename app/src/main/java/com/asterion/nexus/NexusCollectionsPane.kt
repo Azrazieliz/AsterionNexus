@@ -31,6 +31,7 @@ import com.ailm.android.runtime.FusionCollectionOrder
 import com.ailm.android.runtime.StandaloneRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
@@ -67,7 +68,8 @@ private class CollectionPages(
     private val manual=collection.kind=="manual"
     private val rule=if(manual)"manual" to collection.id else registryKind(collection.rule)
     private val continued=rule?.first in setOf("continue_reading","continue_watching")
-    private val store=if(manual||collection.rule?.coreRule==true)StandaloneRuntime.nexusSmartCollections(ctx)else null
+    private val definitions=if(collection in builtins)null else StandaloneRuntime.nexusSmartCollections(ctx)
+    private val store=if(manual||collection.rule?.coreRule==true)definitions?:StandaloneRuntime.nexusSmartCollections(ctx)else null
     private val registry=if(rule==null)null else NexusRegistry(ctx)
     private val initial=CollectionCursor(if(store!=null)0 else null,
         if(registry==null)null else if(continued)Long.MAX_VALUE else 0L)
@@ -75,8 +77,9 @@ private class CollectionPages(
     fun read(start:CollectionCursor?=null,expectedCore:String?=null,expectedLocal:String?=null,
              depth:Int=1,limit:Int=60):CollectionPageResult{
         require(depth in 1..3&&limit in 1..99)
-        val core=store?.viewStamp()?:"none"
+        val core=(definitions?:store)?.viewStamp()?:"none"
         val local=registry?.collectionViewStamp()?:"none"
+        check(definitions?.isCurrent(collection)!=false){"Collection definition changed. Choose the collection again."}
         check((expectedCore==null||expectedCore==core)&&(expectedLocal==null||expectedLocal==local)){
             "Collection changed. Refresh the view."
         }
@@ -93,6 +96,40 @@ private class CollectionPages(
         }
         requireCollectionView(ctx,core,local,continued)
         return CollectionPageResult(pages,core,local)
+    }
+
+    /** Never expand all members into a Kotlin list just to count a tile.
+     * Compare the rare overlapping canonical links in bounded intersections.
+     * Continuations instead require live per-document grant and revision
+     * checks; their visible prefix stays labelled as a lower bound. */
+    suspend fun total(core:String,local:String):Long? {
+        if(continued)return null
+        val (artwork,registered)=collectionQuery{
+            requireCollectionView(ctx,core,local,false)
+            check(definitions?.isCurrent(collection)!=false){"Collection definition changed."}
+            val artists=store?.visibleCount(collection,view)?:0L
+            val items=if(rule==null)0L else checkNotNull(registry).collectionCount(rule.first,rule.second,view,null)
+            artists to items
+        }
+        var overlap=0L
+        if(manual&&artwork>0&&registered>0){
+            val prefix="content://"+ctx.packageName+".library/original/"
+            var after=""
+            while(true){
+                val (links,shared)=collectionQuery{
+                    requireCollectionView(ctx,core,local,false)
+                    val keys=checkNotNull(store).manualOriginalLinks(collection.id,prefix,after,view,96)
+                    keys to checkNotNull(registry).collectionCount("manual",collection.id,view,keys)
+                }
+                overlap=Math.addExact(overlap,shared)
+                check(overlap<=minOf(artwork,registered)){"Collection changed while counting."}
+                if(links.size<96)break
+                check(links.last()>after)
+                after=links.last()
+            }
+        }
+        collectionQuery{requireCollectionView(ctx,core,local,false)}
+        return Math.addExact(artwork,registered-overlap)
     }
 
     private fun continuations(cursor:CollectionCursor,limit:Int):CollectionChunk{
@@ -426,6 +463,18 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 NexusCollectionEpisodePicker(chosen.name,collectionRule,assemblyView){assembling=false}
             }
 
+            val exactCount by key(chosen.id,order,metadata,coreStamp,localStamp){
+                produceState<Long?>(null){
+                    if(coreStamp.isNotBlank()&&localStamp.isNotBlank()&&moreAfter){
+                        try{
+                            val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
+                            val reader=collectionQuery{CollectionPages(ctx,chosen,view)}
+                            value=reader.total(coreStamp,localStamp)
+                        }catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:Exception){value=null} // the page count remains explicitly a lower bound
+                    }
+                }
+            }
             if(entries.isEmpty()&&!busy&&status.isEmpty()){
                 if(moreBefore)TextButton(onClick={load(previous=true)}){Text("Previous items")}
                 else if(moreAfter)TextButton(onClick={load()}){Text("Continue collection")}
@@ -467,7 +516,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             NexusFloatingAction("More","Collection item actions"){mediaOptions=true}
                             DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
                                 DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text((firstPosition+pager.currentPage+1).toString()+" / "+(firstPosition+entries.size)+if(moreAfter)"+" else "")},enabled=false,onClick={})
+                                val total=exactCount?.toString()?:((firstPosition+entries.size).toString()+if(moreAfter)"+" else "")
+                                DropdownMenuItem(text={Text((firstPosition+pager.currentPage+1).toString()+" / "+total)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){uri->NexusFileDetails.show(ctx as android.app.Activity,uri,current.mime,current.title)}})
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
@@ -573,15 +623,19 @@ private data class CollectionSummary(
     val candidates:List<CollectionMedia> = emptyList(),
     val count:String = "Loading…",
     val cover:Bitmap? = null,
-    val failed:Boolean = false
+    val failed:Boolean = false,
+    val more:Boolean = false,
+    val core:String = "none",val local:String = "none"
 )
 
 /** Sample the same complete set of stores as the collection viewer. A
  * truncated page is a lower bound, never a guessed total or an empty tile. */
 private fun collectionSummary(ctx:android.content.Context,c:FusionSmartCollections.Collection):CollectionSummary{
     if(!c.supported)return CollectionSummary(count="Imported rule unavailable")
-    val page=CollectionPages(ctx,c,FusionCollectionOrder.View()).read(limit=8).pages.single()
-    return CollectionSummary(page.rows.take(3),collectionCount(page.rows.size,page.next!=null))
+    val result=CollectionPages(ctx,c,FusionCollectionOrder.View()).read(limit=8)
+    val page=result.pages.single()
+    return CollectionSummary(page.rows,collectionCount(page.rows.size,page.next!=null),more=page.next!=null,
+        core=result.coreStamp,local=result.localStamp)
 }
 
 private fun collectionContext(c:FusionSmartCollections.Collection):String=when(c.rule?.kind){
@@ -602,11 +656,20 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,re
         try{
             val snapshot=collectionQuery{collectionSummary(ctx,c)}
             value=snapshot
-            // Never serialize decoding or original access behind the read gate.
-            for(item in snapshot.candidates){
-                val bitmap=runInterruptible(Dispatchers.IO){collectionCover(ctx,item)}?:continue
-                value=snapshot.copy(cover=bitmap)
-                break
+            coroutineScope{
+                if(snapshot.more)launch{
+                    val reader=collectionQuery{CollectionPages(ctx,c,FusionCollectionOrder.View())}
+                    val total=reader.total(snapshot.core,snapshot.local)
+                    if(total!=null)value=value.copy(count=collectionCount(total,false))
+                }
+                // Never serialize decoding or original access behind the read gate.
+                for(item in snapshot.candidates){
+                    val bitmap=runInterruptible(Dispatchers.IO){collectionCover(ctx,item)}?:continue
+                    collectionQuery{requireCollectionView(ctx,snapshot.core,snapshot.local,
+                        c.rule?.kind in setOf("continue_reading","continue_watching"))}
+                    value=value.copy(cover=bitmap)
+                    break
+                }
             }
         }catch(cancelled:CancellationException){throw cancelled}
         catch(error:Exception){value=CollectionSummary(count=collectionReadMessage(error),failed=true)}

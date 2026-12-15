@@ -24,7 +24,6 @@ internal object NexusIntegratedExecutables {
     data class Revision(val binding: NexusPrivateReviewSource.Binding,
                         val admission: NexusNativeTaskOptions.Admission, val manifest: String, val candidate:Boolean=false)
     private val p = NexusCorpusProtocol
-    private const val SIGNED_CONTROL = 8 shl 20
     private fun signedControl(file:File)=file.name.endsWith(".comparison.json")||file.name.endsWith(".competence.json")||
         file.name.endsWith(".diagnosis.json")||file.name.endsWith(".outcome.json")
     private val monitors=profiles.associateWith{Any()}
@@ -50,9 +49,7 @@ internal object NexusIntegratedExecutables {
     private fun read(file: File): JSONObject {
         require(file.canonicalFile == file)
         return AtomicFile(file).openRead().use {
-            if (!signedControl(file)) return@use NexusIntegratedControl.read(it)
-            require(it.channel.size() in 1..SIGNED_CONTROL.toLong())
-            JSONObject(it.readBytes().toString(Charsets.UTF_8))
+            NexusIntegratedControl.read(it,signedControl(file))
         }
     }
     private fun write(file: File, value: JSONObject,requireScopedContinuity:Boolean=false) {
@@ -67,6 +64,7 @@ internal object NexusIntegratedExecutables {
                 }catch(failure:Exception){
                     // A revocation or damaged parent may retire this pointer
                     // during recovery; a promotion may never discard it.
+                    NexusResidentBudget.preserveJournal(failure)
                     if(requireScopedContinuity)throw failure
                     false
                 }
@@ -78,13 +76,11 @@ internal object NexusIntegratedExecutables {
             }
         }
         require(file.canonicalFile == file)
-        val bytes = if (signedControl(file)) NexusSymbolicRequest.signed(value).also {
-            require(it.size in 1..SIGNED_CONTROL)
-        } else null
+        val signedSpace=if(signedControl(file))NexusPhoneBudget.spendable(checkNotNull(file.parentFile))else null
         val target = AtomicFile(file)
         val out = target.startWrite()
         try {
-            if (bytes != null) out.write(bytes) else NexusIntegratedControl.write(out, value)
+            NexusIntegratedControl.write(out,value,signedSpace)
             target.finishWrite(out)
         }
         catch (failure: Throwable) { target.failWrite(out); throw failure }
@@ -1106,6 +1102,10 @@ internal object NexusIntegratedExecutables {
         require(trial.binding==pin&&trial.candidate&&read(File(dir,pin.sha+".json")).getString("baselineSha256")==baseline)
         require(diagnosis.getString("baselineSha256")==baseline&&diagnosis.getString("candidateSha256")==pin.sha)
         require((certificate==null)==(qualification==null))
+        // Revocation can race a lengthy native verification. Check both
+        // statement keys against the current enrollment under the write lock.
+        NexusJointActivation.requireAuthority(envelope,s.optJSONObject("competenceAuthorities"))
+        if(certificate!=null)NexusJointActivation.requireAuthority(certificate,s.optJSONObject("competenceAuthorities"))
         val next=JSONObject().put("diagnosis",JSONObject().put("envelope",envelope).put("verification",diagnosis))
         if(qualification!=null){
             require(qualification.getString("reviewDigest")==diagnosis.getString("reviewDigest"))
@@ -1114,7 +1114,7 @@ internal object NexusIntegratedExecutables {
         signal.throwIfCanceled()
         val existing=outcome(dir,pin.sha)
         if(existing!=null){
-            require(p.same(existing,next)){"A different verified outcome is already retained for this trial"}
+            require(NexusReviewStatements.same(existing,next)){"A different verified outcome is already retained for this trial"}
             return@locked
         }
         if(diagnosis.optString("activation")=="scoped_components"||
@@ -1125,7 +1125,7 @@ internal object NexusIntegratedExecutables {
             }){"Keep the earlier independent review for this candidate"}
         }
         write(File(dir,pin.sha+".outcome.json"),next)
-        require(p.same(next,checkNotNull(outcome(dir,pin.sha))))
+        require(NexusReviewStatements.same(next,checkNotNull(outcome(dir,pin.sha))))
     }
     private fun diagnosisRecord(dir:File,sha:String):JSONObject?{
         outcome(dir,sha)?.let{return it.getJSONObject("diagnosis")}
@@ -1157,6 +1157,7 @@ internal object NexusIntegratedExecutables {
         }
         signal.throwIfCanceled()
         require(outcome(dir,pin.sha)==null){"This trial has a paired outcome. Replace it with a complete evaluator outcome."}
+        NexusJointActivation.requireAuthority(envelope,s.optJSONObject("competenceAuthorities"))
         write(File(dir,pin.sha+".diagnosis.json"),JSONObject().put("envelope",envelope).put("verification",verified))
     }
     /** A single identity write archives the failed trial and selects only a
@@ -1208,6 +1209,7 @@ internal object NexusIntegratedExecutables {
         require(active.getString(active.length()-1)==verified.getString("baselineSha256")){"The qualified predecessor is no longer operational"}
         signal.throwIfCanceled()
         require(outcome(dir,pin.sha)==null){"This trial has a paired outcome. Replace it with a complete evaluator outcome."}
+        NexusJointActivation.requireAuthority(certificate,s.optJSONObject("competenceAuthorities"))
         write(File(dir,pin.sha+".competence.json"),JSONObject().put("certificate",certificate).put("verification",verified))
     }
     /** One durable identity write commits the evaluation, the active revision

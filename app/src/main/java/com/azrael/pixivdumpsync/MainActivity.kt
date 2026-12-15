@@ -40,15 +40,20 @@ class MainActivity : Activity() {
     private lateinit var followingFeedSwitch: Switch
     private lateinit var autoSyncSwitch: Switch
     private lateinit var autoSyncStatus: TextView
-    private lateinit var followImportButton: Button
+    private lateinit var followImportHost: LinearLayout
+    private var importOwner:String?=null
     private lateinit var followingPreviewStatus: TextView
     private lateinit var followingPreviewRow: LinearLayout
 
     private val handler = Handler(Looper.getMainLooper())
     private var enrichStarted = false
-    private var importFollowsRunning = false
-    private var followingPreviewLoading = false
-    private var visibleArtistLimit = 20
+    private val artistReader=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var artistRefresh=0L
+    private var artistRead:java.util.concurrent.Future<*>?=null
+    @Volatile private var previewGeneration=0L
+    private var followingPreviewRequest=0L
+    private var followingPreviewOwner:String?=null
+    private var artistPage=0
     private var refreshTick = 0
     private var lastSyncRunning = false
 
@@ -83,6 +88,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = UiKit.bg
         window.navigationBarColor = UiKit.bg
+        artistPage=savedInstanceState?.getInt("artist_page",0)?.coerceAtLeast(0)?:0
         buildUi()
         requestNotificationPermissionIfNeeded()
         if (SessionStore.autoSync(this)) {
@@ -102,9 +108,22 @@ class MainActivity : Activity() {
         refreshFollowingPreview()
     }
 
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putInt("artist_page",artistPage)
+        super.onSaveInstanceState(outState)
+    }
     override fun onPause() {
         handler.removeCallbacks(refreshTask)
+        artistRefresh++
+        artistRead?.cancel(false)
+        followingPreviewRequest++;followingPreviewOwner=null
+        previewGeneration++
+        enrichStarted=false
         super.onPause()
+    }
+    override fun onDestroy(){
+        artistReader.shutdownNow()
+        super.onDestroy()
     }
 
     private fun buildUi() {
@@ -579,8 +598,7 @@ class MainActivity : Activity() {
             minHeight = dp(40)
             setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener {
-                AppDb(this@MainActivity).use { it.setAllSelected(true) }
-                renderArtists()
+                changeArtists(importOwner){it.setAllSelected(true)}
             }
         })
 
@@ -590,8 +608,7 @@ class MainActivity : Activity() {
             minHeight = dp(40)
             setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener {
-                AppDb(this@MainActivity).use { it.setAllSelected(false) }
-                renderArtists()
+                changeArtists(importOwner){it.setAllSelected(false)}
             }
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -611,19 +628,8 @@ class MainActivity : Activity() {
 
         root.addView(artistToolbar)
 
-        followImportButton = Button(this).apply {
-            text = "Import Pixiv follows"
-            UiKit.styleSecondaryButton(this@MainActivity, this)
-            minHeight = dp(48)
-            setOnClickListener { importPixivFollows() }
-        }
-        root.addView(
-            followImportButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(9) }
-        )
+        followImportHost=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+        root.addView(followImportHost,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(9)})
 
         artistList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -718,72 +724,111 @@ class MainActivity : Activity() {
     }
 
     private fun renderArtists() {
-        if (!::artistList.isInitialized) return
-        artistList.removeAllViews()
-
-        AppDb(this).use { db ->
-            val artists = db.listArtists()
-            val selected = artists.count { it.selected }
-            val shown = artists.take(visibleArtistLimit)
-            artistCount.text =
-                "${artists.size} watched • $selected selected • ${shown.size} shown"
-
-            if (artists.isEmpty()) {
-                val empty = card()
-                empty.gravity = Gravity.CENTER
-                empty.addView(TextView(this).apply {
-                    text = "No watched artists yet"
-                    UiKit.title(this, 16f)
-                    gravity = Gravity.CENTER
-                })
-                empty.addView(TextView(this).apply {
-                    text = "Add a Pixiv user ID or import your follows. Kuroha will show each profile and its newest works."
-                    UiKit.body(this, 12.5f)
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(6), 0, 0)
-                })
-                artistList.addView(empty)
-                return
+        if(!::artistList.isInitialized||isFinishing||isDestroyed||artistReader.isShutdown)return
+        val owner=SessionStore.verifiedAccount(this)
+        if(importOwner!=owner||followImportHost.childCount==0){
+            // Use the same page-wise, owner-bound import and stop control
+            // as the main specialist. Importing is not a download grant.
+            followImportHost.removeAllViews()
+            if(importOwner!=owner)artistList.removeAllViews()
+            if(importOwner!=null)artistPage=0
+            importOwner=owner
+            previewGeneration++;enrichStarted=false
+            if(owner!=null)PixivUnifiedFeatures.importControl(this,followImportHost){
+                artistPage=0
+                previewGeneration++
+                renderArtists()
             }
-
-            for ((index, artist) in shown.withIndex()) {
-                val progress = db.artistProgress(artist.userId, artist.knownTotal)
-                artistList.addView(
-                    artistCard(db, artist, progress),
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        if (index > 0) topMargin = dp(9)
-                    }
-                )
+        }
+        val revision=++artistRefresh
+        artistRead?.cancel(false)
+        if(owner==null){
+            artistList.removeAllViews()
+            artistCount.text="Connect Pixiv to view this account’s artists."
+            return
+        }
+        val page=artistPage
+        val app=applicationContext
+        artistCount.text="Reading artists…"
+        artistRead=artistReader.submit{
+            val result=runCatching{
+                AppDb(app,owner).use{db->
+                    val data=db.readArtistPage(page)
+                    val progress=data.rows.map{db.artistProgress(it.userId,it.knownTotal)}
+                    data to progress
+                }
             }
-
-            if (shown.size < artists.size) {
-                val remaining = artists.size - shown.size
-                artistList.addView(
-                    Button(this).apply {
-                        text = "Show ${minOf(20, remaining)} more • $remaining remaining"
-                        UiKit.styleSecondaryButton(this@MainActivity, this)
-                        minHeight = dp(48)
-                        setOnClickListener {
-                            visibleArtistLimit += 20
-                            enrichStarted = false
+            runOnUiThread{
+                if(revision!=artistRefresh||isFinishing||isDestroyed||SessionStore.verifiedAccount(this)!=owner)
+                    return@runOnUiThread
+                val data=result.getOrNull()
+                artistList.removeAllViews()
+                if(data==null){
+                    artistCount.text="Artist list unavailable. Return to this page to retry."
+                    return@runOnUiThread
+                }
+                val (shown,progress)=data
+                artistPage=shown.page
+                if(shown.total==0){
+                    artistCount.text="No watched artists yet. Add a Pixiv ID or import followed artists."
+                    return@runOnUiThread
+                }
+                val start=shown.page*shown.size+1
+                artistCount.text="${shown.total} watched · ${shown.selected} selected · $start–${start+shown.rows.size-1}"
+                fun move(label:String,target:Int){
+                    artistList.addView(Button(this).apply{
+                        text=label;minHeight=dp(48)
+                        UiKit.styleSecondaryButton(this@MainActivity,this)
+                        setOnClickListener{
+                            if(SessionStore.verifiedAccount(this@MainActivity)!=owner){
+                                renderArtists();return@setOnClickListener
+                            }
+                            artistPage=target
+                            previewGeneration++;enrichStarted=false
                             renderArtists()
                             enrichMissingArtists()
                         }
-                    },
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(48)
-                    ).apply { topMargin = dp(10) }
-                )
+                    },LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
+                }
+                if(shown.page>0)move("Previous artists",shown.page-1)
+                for((index,artist) in shown.rows.withIndex()){
+                    artistList.addView(artistCard(artist,progress[index]),
+                        LinearLayout.LayoutParams(-1,-2).apply{if(index>0)topMargin=dp(9)})
+                }
+                if(start-1+shown.rows.size<shown.total)move("Next artists",shown.page+1)
+            }
+        }
+    }
+
+    private fun changeArtist(artist:ArtistRecord,action:(AppDb)->Unit){
+        changeArtists(artist.pixivAccount){db->
+            check(db.artist(artist.userId)!=null)
+            action(db)
+        }
+    }
+
+    private fun changeArtists(owner:String?,action:(AppDb)->Unit){
+        if(isFinishing||isDestroyed||artistReader.isShutdown)return
+        if(owner==null){
+            Toast.makeText(this,"Connect Pixiv first",Toast.LENGTH_LONG).show()
+            return
+        }
+        val app=applicationContext
+        artistReader.execute{
+            val saved=runCatching{
+                check(SessionStore.verifiedAccount(app)==owner)
+                AppDb(app,owner).use(action)
+            }.isSuccess
+            runOnUiThread{
+                if(!isFinishing&&!isDestroyed){
+                    if(!saved)Toast.makeText(this,"Artist or account changed. Check again.",Toast.LENGTH_LONG).show()
+                    renderArtists()
+                }
             }
         }
     }
 
     private fun artistCard(
-        db: AppDb,
         artist: ArtistRecord,
         progress: ArtistProgress
     ): View {
@@ -804,8 +849,7 @@ class MainActivity : Activity() {
                 intArrayOf(UiKit.accent, UiKit.muted)
             )
             setOnCheckedChangeListener { _, checked ->
-                db.setArtistSelected(artist.userId, checked)
-                updateArtistCountOnly()
+                changeArtist(artist){it.setArtistSelected(artist.userId,checked)}
             }
         }
         top.addView(selectedBox)
@@ -863,9 +907,7 @@ class MainActivity : Activity() {
                 intArrayOf(UiKit.accent, UiKit.muted)
             )
             setOnCheckedChangeListener { _, checked ->
-                AppDb(this@MainActivity).use {
-                    it.setArtistLiveEnabled(artist.userId, checked)
-                }
+                changeArtist(artist){it.setArtistLiveEnabled(artist.userId,checked)}
             }
         }
         top.addView(liveSwitch)
@@ -961,7 +1003,7 @@ class MainActivity : Activity() {
             UiKit.styleSecondaryButton(this@MainActivity, this)
             minHeight = dp(38)
             setPadding(dp(12), 0, dp(12), 0)
-            setOnClickListener { startSync(SyncMode.BACKFILL, artist.userId) }
+            setOnClickListener { startSync(SyncMode.BACKFILL, artist.userId,artist.pixivAccount) }
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             dp(40)
@@ -977,8 +1019,7 @@ class MainActivity : Activity() {
                     .setTitle("Remove artist?")
                     .setMessage("Downloaded files and Pixiv bookmarks will not be deleted.")
                     .setPositiveButton("Remove") { _, _ ->
-                        AppDb(this@MainActivity).use { it.removeArtist(artist.userId) }
-                        renderArtists()
+                        changeArtist(artist){it.removeArtist(artist.userId)}
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -1020,13 +1061,6 @@ class MainActivity : Activity() {
         return archive + counts + live
     }
 
-    private fun updateArtistCountOnly() {
-        AppDb(this).use { db ->
-            val artists = db.listArtists()
-            artistCount.text = "${artists.size} artists • ${artists.count { it.selected }} selected"
-        }
-    }
-
     private fun showAddArtistsDialog() {
         val input = EditText(this).apply {
             hint = "Pixiv user ID or profile URL"
@@ -1062,68 +1096,49 @@ class MainActivity : Activity() {
     }
 
     private fun addArtists(ids: List<String>) {
-        Toast.makeText(this, "Looking up ${ids.size} artist(s)…", Toast.LENGTH_SHORT).show()
-
-        Thread {
-            var resolved = 0
-            AppDb(applicationContext).use { db ->
-                val api = if (SessionStore.isLoggedIn(applicationContext)) {
-                    runCatching { PixivApi(applicationContext) }.getOrNull()
-                } else {
-                    null
-                }
-
-                for (id in ids) {
-                    val profile = api?.let { runCatching { it.userProfile(id) }.getOrNull() }
-                    val snapshot = api?.let {
-                        runCatching {
-                            it.userArtworkSnapshot(
-                                id,
-                                previewLimit = 5,
-                                resolveMissingPreviews = true
-                            )
-                        }.getOrNull()
-                    }
-                    db.addArtist(
-                        userId = id,
-                        label = profile?.name,
-                        liveCursor = snapshot?.ids?.firstOrNull(),
-                        avatarUrl = profile?.imageUrl,
-                        previewJson = snapshot?.previews
-                            ?.takeIf { it.isNotEmpty() }
-                            ?.let { ArtworkPreviewCodec.encode(it) }
-                    )
-                    if (profile != null) resolved++
-                    Thread.sleep(120L)
-                }
-            }
-
-            runOnUiThread {
+        val owner=SessionStore.verifiedAccount(this)
+        if(owner==null||owner!=importOwner){
+            Toast.makeText(this,"Reconnect Pixiv and confirm these artists again",Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this,"Checking ${ids.size} artist(s)…",Toast.LENGTH_SHORT).show()
+        Thread({
+            val saved=runCatching{
+                PixivProfileAdmission.save(applicationContext,owner,ids,PixivProfileAdmission.Mode.NEW_LIVE)
+            }.isSuccess
+            runOnUiThread{
+                if(isFinishing||isDestroyed)return@runOnUiThread
+                previewGeneration++
+                enrichStarted=false
                 renderArtists()
-                Toast.makeText(
-                    this,
-                    "Added ${ids.size} artist(s) • $resolved profiles resolved",
-                    Toast.LENGTH_LONG
-                ).show()
+                if(SessionStore.verifiedAccount(this)==owner){
+                    Toast.makeText(this,if(saved)"Confirmed ${ids.size} artist(s). Existing settings kept."
+                        else "Could not confirm all artists. No subscriptions changed.",Toast.LENGTH_LONG).show()
+                    if(saved)enrichMissingArtists()
+                }
             }
-        }.start()
+        },"nexus-confirm-artists").start()
     }
 
     private fun enrichMissingArtists() {
-        if (enrichStarted || !SessionStore.isLoggedIn(this)) return
-        enrichStarted = true
-
+        if(enrichStarted||!AppPower.enabled(this))return
+        val owner=SessionStore.verifiedAccount(this)?:return
+        val preview=++previewGeneration
+        val page=artistPage
+        enrichStarted=true
         Thread {
+            fun current()=preview==previewGeneration&&SessionStore.verifiedAccount(applicationContext)==owner&&
+                AppPower.enabled(applicationContext)
             runCatching {
-                AppDb(applicationContext).use { db ->
-                    val api = PixivApi(applicationContext)
-                    for (artist in db.listArtists().take(visibleArtistLimit)) {
+                AppDb(applicationContext,owner).use { db ->
+                    val api = PixivApi(applicationContext,owner)
+                    for (artist in db.readArtistPage(page).rows) {
+                        if(!current())break
                         val needsProfile =
                             artist.label.isNullOrBlank() || artist.avatarUrl.isNullOrBlank()
                         val storedPreviews = ArtworkPreviewCodec.decode(artist.previewJson)
                         val needsArtwork =
-                            artist.liveCursor.isNullOrBlank() ||
-                                artist.previewJson.isNullOrBlank() ||
+                            artist.previewJson.isNullOrBlank() ||
                                 ArtworkPreviewCodec.needsThumbnailRecovery(storedPreviews)
 
                         if (needsProfile || needsArtwork) {
@@ -1144,10 +1159,12 @@ class MainActivity : Activity() {
                                 null
                             }
 
+                            // Loading card previews cannot advance the live
+                            // download cursor past unsaved originals.
+                            if(!current())break
                             db.updateArtistIdentity(
                                 userId = artist.userId,
                                 label = profile?.name,
-                                liveCursor = snapshot?.ids?.firstOrNull(),
                                 avatarUrl = profile?.imageUrl,
                                 previewJson = snapshot?.previews
                                     ?.takeIf { it.isNotEmpty() }
@@ -1158,53 +1175,64 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            runOnUiThread { renderArtists() }
+            runOnUiThread{if(current())renderArtists()}
         }.start()
     }
 
     private fun refreshFollowingPreview(force: Boolean = false) {
         if (!::followingPreviewRow.isInitialized) return
 
+        val owner=SessionStore.verifiedAccount(this)
+        if(!force&&owner!=null&&owner==followingPreviewOwner)return
+        val request=++followingPreviewRequest
+        followingPreviewOwner=null
+        followingPreviewRow.removeAllViews()
+        if(owner==null){
+            followingPreviewStatus.text="Connect Pixiv to view Following."
+            return
+        }
         val cached = ArtworkPreviewCodec.decode(SessionStore.followingPreviewJson(this))
         if (cached.isNotEmpty()) {
             renderFollowingPreview(cached, "Cached latest works • refreshing…")
         }
 
-        if (!SessionStore.isLoggedIn(this)) {
-            followingPreviewStatus.text = "Connect your Pixiv account to view Following."
+        if(!AppPower.enabled(this)){
+            followingPreviewStatus.text=if(cached.isEmpty())"Downloads are paused." else "Showing saved previews · downloads paused"
             return
         }
-        if (followingPreviewLoading) return
-
-        followingPreviewLoading = true
+        if(cached.isEmpty())followingPreviewStatus.text="Looking up recent works…"
+        followingPreviewOwner=owner
         Thread {
             val result = runCatching {
-                PixivApi(applicationContext).followingFeedPage(1).items.take(10)
+                PixivApi(applicationContext,owner).followingFeedPage(1).items.take(10)
             }
 
             runOnUiThread {
-                followingPreviewLoading = false
+                if(isFinishing||isDestroyed||request!=followingPreviewRequest)return@runOnUiThread
+                followingPreviewOwner=null
+                if(SessionStore.verifiedAccount(this)!=owner){
+                    followingPreviewRow.removeAllViews()
+                    followingPreviewStatus.text="Account changed. Reopen Following."
+                    return@runOnUiThread
+                }
                 result.onSuccess { items ->
                     if (items.isNotEmpty()) {
                         SessionStore.setFollowingPreviewJson(
                             this,
-                            ArtworkPreviewCodec.encode(items)
+                            ArtworkPreviewCodec.encode(items),owner
                         )
                         renderFollowingPreview(
                             items,
                             "Latest Pixiv Following works • ${items.size} shown"
                         )
                     } else {
+                        SessionStore.setFollowingPreviewJson(this,null,owner)
                         followingPreviewRow.removeAllViews()
                         followingPreviewStatus.text = "No Following artworks returned."
                     }
-                }.onFailure { error ->
-                    followingPreviewStatus.text =
-                        if (cached.isNotEmpty()) {
-                            "Showing cached works • refresh failed: ${error.message}"
-                        } else {
-                            "Could not load Following: ${error.message}"
-                        }
+                }.onFailure {
+                    followingPreviewStatus.text=if(cached.isNotEmpty())"Showing saved previews · refresh failed"
+                        else "Could not load Following. Check Pixiv and try again."
                 }
             }
         }.start()
@@ -1249,81 +1277,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun importPixivFollows() {
-        if (importFollowsRunning) return
-        if (!SessionStore.isLoggedIn(this)) {
-            Toast.makeText(this, "Connect your Pixiv account first", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Import Pixiv follows?")
-            .setMessage(
-                "Kuroha will add the accounts you follow to Watched Artists. Existing artists are kept. Profiles import first; artwork previews and Live baselines fill in afterward."
-            )
-            .setPositiveButton("Import") { _, _ ->
-                importFollowsRunning = true
-                followImportButton.isEnabled = false
-                followImportButton.text = "Importing follows…"
-
-                Thread {
-                    var imported = 0
-                    var errorMessage: String? = null
-
-                    runCatching {
-                        val api = PixivApi(applicationContext)
-                        val follows = api.followingUsers()
-
-                        AppDb(applicationContext).use { db ->
-                            for (profile in follows) {
-                                db.addArtist(
-                                    userId = profile.userId,
-                                    label = profile.name,
-                                    avatarUrl = profile.imageUrl
-                                )
-                                imported++
-                            }
-                        }
-                    }.onFailure {
-                        errorMessage = it.message ?: it.javaClass.simpleName
-                    }
-
-                    runOnUiThread {
-                        importFollowsRunning = false
-                        followImportButton.isEnabled = true
-                        followImportButton.text = "Import Pixiv follows"
-                        visibleArtistLimit = 20
-                        renderArtists()
-
-                        if (errorMessage == null) {
-                            enrichStarted = false
-                            enrichMissingArtists()
-                            Toast.makeText(
-                                this,
-                                "Imported $imported followed artist(s). Profiles will finish enriching in the background.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } else {
-                            Toast.makeText(
-                                this,
-                                "Import failed: $errorMessage",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                }.start()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun retryArtist(artist: ArtistRecord) {
         if (SyncControl.snapshot().running) {
             Toast.makeText(this, "Stop the current sync before retrying.", Toast.LENGTH_SHORT).show()
             return
         }
 
-        AppDb(this).use { it.clearArtistError(artist.userId) }
+        if(SessionStore.verifiedAccount(this)!=artist.pixivAccount){renderArtists();return}
         val mode = if (
             artist.archiveStatus == "PARTIAL" ||
             artist.archiveStatus == "ERROR" ||
@@ -1334,7 +1294,7 @@ class MainActivity : Activity() {
             SyncMode.LIVE
         }
 
-        startSync(mode, artist.userId)
+        startSync(mode,artist.userId,artist.pixivAccount)
     }
 
     private fun openPixivUrl(url: String) {
@@ -1374,8 +1334,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startSync(mode: SyncMode, targetArtistId: String? = null) {
-        if (mode != SyncMode.CLOUD && !SessionStore.isLoggedIn(this)) {
+    private fun startSync(mode: SyncMode, targetArtistId: String? = null,
+                          expectedOwner:String?=SessionStore.verifiedAccount(this)) {
+        if (mode != SyncMode.CLOUD && (expectedOwner==null||SessionStore.verifiedAccount(this)!=expectedOwner)) {
             Toast.makeText(this, "Connect your Pixiv account first", Toast.LENGTH_LONG).show()
             return
         }
@@ -1392,29 +1353,28 @@ class MainActivity : Activity() {
         val intent = Intent(this, SyncForegroundService::class.java)
             .setAction(SyncForegroundService.ACTION_START)
             .putExtra(SyncForegroundService.EXTRA_MODE, mode.name)
+            .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,expectedOwner)
             .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY, targetArtistId == null)
         if (targetArtistId != null) {
             intent.putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID, targetArtistId)
         }
 
-        startForegroundService(intent)
-        Toast.makeText(
-            this,
-            if (targetArtistId != null) {
-                "Retry started"
-            } else if (mode == SyncMode.CLOUD) {
-                "TeraBox upload started"
-            } else if (mode == SyncMode.LIVE) {
-                if (SessionStore.followingFeedEnabled(this)) {
-                    "Checking your Following feed and selected watched artists"
-                } else {
-                    "Checking selected watched artists for new works"
+        kotlin.concurrent.thread(name="pixiv-confirmed-run"){
+            val admitted=runCatching{
+                PixivForegroundAdmission.launch(applicationContext,intent,expectedOwner)
+            }.isSuccess
+            runOnUiThread{
+                if(isFinishing||isDestroyed)return@runOnUiThread
+                val message=when{
+                    !admitted->"Could not confirm start. Check retained requests before retrying."
+                    mode==SyncMode.CLOUD->"TeraBox upload requested"
+                    targetArtistId!=null->"Artist sync requested"
+                    mode==SyncMode.LIVE->"New artwork check requested"
+                    else->"Backfill requested"
                 }
-            } else {
-                "Backfill started"
-            },
-            Toast.LENGTH_SHORT
-        ).show()
+                Toast.makeText(this,message,Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun togglePause() {

@@ -272,15 +272,17 @@ object AsterionAccountPanels {
             menu.menu.add("Add artists").setOnMenuItemClickListener{
                 if(!current())return@setOnMenuItemClickListener true
                 val input=entry(a,"Artist ID or profile link")
-                val dialog=android.app.AlertDialog.Builder(a).setTitle("Add Pixiv artists").setView(input)
+                val dialog=android.app.AlertDialog.Builder(a).setTitle("Add Pixiv artists")
+                    .setMessage("Check these profiles with Pixiv. New artists start paused. Existing settings stay as they are.")
+                    .setView(input)
                     .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create()
                 dialog.setOnShowListener{
                     dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                         val ids=InputParser.parseUserIds(input.text.toString())
-                        if(ids.isEmpty())input.error="Enter a Pixiv artist ID or profile link"
+                        if(ids.isEmpty())input.error="Check each artist ID or profile link"
                         else{
                             dialog.dismiss()
-                            if(current())pixivWrite(a,account,refresh){ctx->AppDb(ctx,currentOwner()).use{db->ids.forEach{db.addArtist(it)}}}
+                            if(current())pixivWrite(a,account,refresh){ctx->PixivProfileAdmission.save(ctx,currentOwner(),ids)}
                         }
                     }
                 }

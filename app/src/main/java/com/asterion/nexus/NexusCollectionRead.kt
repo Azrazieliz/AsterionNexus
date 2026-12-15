@@ -14,11 +14,13 @@ internal class CollectionReadGate {
     suspend fun <T> query(read: suspend () -> T): T = gate.withLock { read() }
 }
 
-internal fun collectionCount(visible: Int, more: Boolean): String = when {
-    visible == 0 && more -> "More items available"
-    visible == 0 -> "No items"
+internal fun collectionCount(visible: Int, more: Boolean): String = collectionCount(visible.toLong(),more)
+
+internal fun collectionCount(visible: Long, more: Boolean): String = when {
+    visible == 0L && more -> "More items available"
+    visible == 0L -> "No items"
     more -> "$visible+ items"
-    visible == 1 -> "1 item"
+    visible == 1L -> "1 item"
     else -> "$visible items"
 }
 

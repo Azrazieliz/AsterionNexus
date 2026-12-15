@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 /** Preparing the checked local derivative is explicitly separate from
  * choosing a new Android document. Neither action grants Control access. */
 @Composable internal fun AnimationRigExport(
-    pin:NexusPrivateReviewSource.Binding,plan:String,shot:String,enabled:Boolean
+    pin:NexusPrivateReviewSource.Binding,plan:String,shot:String,enabled:Boolean,morph:Boolean
 ){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -61,6 +61,7 @@ import kotlinx.coroutines.*
     Text("Shot "+shot,style=MaterialTheme.typography.bodySmall)
     Text("Includes the entire project model, generated texture, material, weights and local joint rotations. STEP samples follow this shot. No world transform, ground correction, camera, lighting or audio. Check the importer before use.",
         style=MaterialTheme.typography.bodySmall)
+    if(morph)Text("Includes one editable blend shape with position and normal deltas. Keep the target, all joint influences and the STEP weight track when importing.")
     if(chosen==null)OutlinedButton(enabled=idle,onClick={
         run{signal,report->
             val clip=service.prepare(app,pin,plan,shot,signal,report)
@@ -68,14 +69,14 @@ import kotlinx.coroutines.*
             scope.launch{if(!signal.isCanceled)chosen=clip.sha}
             "Checked "+clip.receipt.getInt("samples")+" samples per track · "+clip.bytes+" bytes"
         }
-    }){Text("Prepare or resume joint clip")}
+    }){Text("Prepare or resume rig clip")}
     else OutlinedButton(enabled=idle,onClick={
         pending=chosen
         try{
             target.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(service.MIME)
                 .putExtra(Intent.EXTRA_TITLE,"joint-"+plan.take(10)+"-"+shot.take(8)+".glb"))
         }catch(_:Exception){pending=null;message="No GLB document destination available."}
-    }){Text("Export joint animation · GLB")}
+    }){Text("Export rig animation · GLB")}
     if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop")}
     if(message.isNotBlank())Text(message)
 }

@@ -48,7 +48,7 @@ Java_com_asterion_nexus_NexusFirstFiles_close0(JNIEnv *env, jobject receiver, jl
 /* Repeat the managed check at the actual JNI transfer, before malloc. A
  * plan cannot set its own admission. The Files visitor independently meters
  * shape, allocation and work while the exact control bytes remain live. */
-static int stage_extent(JNIEnv *env, jsize count) {
+static uint64_t stage_reply_limit(JNIEnv *env, jsize count, int reviewing) {
     if (count <= 0 || count > (64 << 20)) return 0;
     jclass type = (*env)->FindClass(env, "java/lang/Runtime");
     if (!type) return 0;
@@ -68,15 +68,30 @@ static int stage_extent(JNIEnv *env, jsize count) {
     if ((*env)->ExceptionCheck(env) || committed < 0 || committed > heap) return 0;
     jlong available = (*env)->CallLongMethod(env, vm, free_bytes);
     if ((*env)->ExceptionCheck(env) || available < 0 || available > committed) return 0;
+    const jlong headroom = heap - committed + available;
+    if (count > headroom / 4) return 0;
+    if (reviewing) {
+        /* Input is the compact grant pointer (or a legacy inline request).
+         * A complete outcome can contain two signatures, matched arms,
+         * diagnostic findings and the retained independent observation.
+         * Bound the actual receipt separately; native output, work and
+         * memory grants remain authoritative. Never truncate the proof. */
+        if (count > (8 << 20)) return 0;
+        jlong window = heap / 16;
+        if (window < (8 << 20)) window = 8 << 20;
+        if (window > (64 << 20)) window = 64 << 20;
+        return (uint64_t)(window < headroom / 12 ? window : headroom / 12);
+    }
     jlong plan = heap / 32;
     if (plan < (6 << 20)) plan = 6 << 20;
-    return count <= plan + (2 << 20) && count <= (heap - committed + available) / 4;
+    return count <= plan + (2 << 20) ? (2u << 20) : 0;
 }
 
 static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket, int reviewing) {
     const jsize count = request ? (*env)->GetArrayLength(env, request) : 0;
-    if (reviewing ? (count <= 0 || count > (8 << 20)) : !stage_extent(env, count))
-        return failed(env, "First-file construction envelope exceeds its limit");
+    const uint64_t reply_limit = stage_reply_limit(env, count, reviewing);
+    if (!reply_limit) return failed(env, reviewing ? "Not enough working memory for the independent record."
+                                                  : "First-file construction envelope exceeds its limit");
     void *store = dlopen("libasterion_store.so", RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
     if (!store) return failed(env, "The integrated Files runtime is unavailable");
     version_fn version = (version_fn)dlsym(store, "ast_abi_version");
@@ -98,11 +113,11 @@ static jbyteArray stage_file(JNIEnv *env, jbyteArray request, uint64_t ticket, i
         dlclose(store);
         return NULL;
     }
-    AstBuffer result = ticket ? stage(ticket, argument, (size_t)count, 2u << 20)
+    AstBuffer result = ticket ? stage(ticket, argument, (size_t)count, reply_limit)
                               : construct(argument, (size_t)count);
     free(argument);
     jbyteArray response = NULL;
-    if (result.status == 0 && result.data && result.len && result.len <= (2u << 20)) {
+    if (result.status == 0 && result.data && result.len && result.len <= reply_limit) {
         response = (*env)->NewByteArray(env, (jsize)result.len);
         if (response) (*env)->SetByteArrayRegion(env, response, 0, (jsize)result.len, (const jbyte *)result.data);
     }

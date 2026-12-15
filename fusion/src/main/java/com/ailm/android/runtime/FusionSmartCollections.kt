@@ -9,7 +9,15 @@ import java.util.UUID
  * query uses canonical IDs, not display-name substring guesses. No separate
  * image catalog, rating store, or copied media bytes. */
 class FusionSmartCollections(private val database:LocalDatabase){
+    companion object{
+        internal fun explicitRating(metadata:String?):Boolean{
+            if(metadata.isNullOrBlank())return false
+            return try{JSONObject(metadata).optBoolean("precision_overall_set",false)}
+                catch(_:org.json.JSONException){false}
+        }
+    }
     fun viewStamp():String=FusionCollectionRevision.stamp(database.readableDatabase)
+    fun isCurrent(expected:Collection):Boolean=get(database.readableDatabase,expected.id)==expected
     data class Rule(val kind:String,val value:String,val minRating:Int=-1){
         init{
             require(kind in setOf("character","series","tag","artist","manual_rating","media_type","local_rating","offline_pin","continue_reading","continue_watching","related_output"))
@@ -173,12 +181,41 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }
         if(rule.minRating>=0){
             // Distinguish an explicitly saved zero from the default zero.
-            clauses.add("i.image_id IN (SELECT image_id FROM fusion_image_profiles WHERE rating>=? AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.precision_overall_set')=1 ELSE 0 END)")
+            clauses.add("i.image_id IN (SELECT image_id FROM fusion_image_profiles WHERE rating BETWEEN CAST(? AS INTEGER) AND 100 AND nexus_explicit_rating(COALESCE(metadata_json,''))='1')")
             args.add(rule.minRating.toString())
         }
         check(clauses.isNotEmpty())
         return clauses.joinToString(" AND ") to args
     }
+    fun visibleCount(collection:Collection,view:FusionCollectionOrder.View):Long{
+        val manual=collection.kind=="manual"
+        val (where,args)=if(manual)"m.collection_id=?" to listOf(collection.id)
+            else predicate(checkNotNull(collection.rule).also{require(it.coreRule)})
+        val filter=FusionCollectionOrder.filter(view)
+        val sql="SELECT COUNT(*) FROM images i "+(if(manual)"JOIN fusion_collection_images m ON m.image_id=i.image_id " else "")+
+            "WHERE i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+where+") AND ("+filter.sql+")"
+        return database.readableDatabase.rawQuery(sql,(args+filter.args).toTypedArray()).use{c->
+            check(c.moveToFirst()){"Collection count unavailable"}
+            c.getLong(0)
+        }
+    }
+
+    /** Exact generic Library links only. The unique URI index bounds the
+     * overlap walk; no borrowed path or equal filename implies identity. */
+    fun manualOriginalLinks(id:String,prefix:String,after:String,view:FusionCollectionOrder.View,limit:Int):List<String>{
+        require(prefix.startsWith("content://")&&prefix.endsWith("/original/")&&limit in 1..100)
+        require(after.isEmpty()||after.matches(Regex("[a-f0-9]{64}")))
+        val filter=FusionCollectionOrder.filter(view)
+        val sql="SELECT i.uri FROM images i JOIN fusion_collection_images m ON m.image_id=i.image_id "+
+            "WHERE m.collection_id=? AND i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+filter.sql+") "+
+            "AND i.uri>? AND i.uri<? AND length(i.uri)=length(?)+64 AND substr(i.uri,length(?)+1) NOT GLOB '*[^a-f0-9]*' "+
+            "ORDER BY i.uri LIMIT ?"
+        val args=listOf(id)+filter.args+listOf(prefix+after,prefix+"g",prefix,prefix,limit.toString())
+        return database.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+            buildList{while(c.moveToNext())add(c.getString(0).removePrefix(prefix))}
+        }
+    }
+
     fun page(id:String,after:Int=0,limit:Int=60,view:FusionCollectionOrder.View=FusionCollectionOrder.View()):Page{
         require(after>=0&&limit in 1..100)
         val db=database.readableDatabase

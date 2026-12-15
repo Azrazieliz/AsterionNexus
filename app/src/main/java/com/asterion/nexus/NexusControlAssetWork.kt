@@ -121,7 +121,7 @@ internal object NexusControlAssetWork {
                 Text("Direction: "+direction+"\nAcceptance: "+b.getString("acceptance"))
                 Text(constraints.toString(2),style=MaterialTheme.typography.bodySmall)
                 if(NexusControlRigClip.requested(b)){
-                    Text("Open the requested shot in an existing sequence, retain the full updated shot and prepare its joint clip. The request expects the same model, shot, frame count and clock. The preview shows the original sequence, not a GLB import.")
+                    Text("Open the requested shot in an existing sequence, retain the full updated shot and prepare its rig clip. The request expects the same model, shot, frame count and clock. The preview shows the original sequence, not a GLB import.")
                 }
                 if(useDirection!=null)OutlinedButton(enabled=enabled,onClick={useDirection(direction)}){
                     Text("Copy direction into the empty brief")

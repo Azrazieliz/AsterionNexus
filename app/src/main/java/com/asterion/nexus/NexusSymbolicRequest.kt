@@ -65,14 +65,16 @@ internal object NexusSymbolicRequest {
 
     /** Same exact UTF-8 and typed numbers for an already bounded sink.
      * The caller owns the destination, cancellation and durability. */
-    internal fun stream(staged: JSONObject,output:java.io.OutputStream) {
+    internal fun stream(staged: JSONObject,output:java.io.OutputStream,meter:((Int,Int)->Unit)?=null) {
         val text = OutputStreamWriter(output, Charsets.UTF_8).buffered()
         fun emit(x: Any, depth: Int) {
             require(depth <= 128)
+            meter?.invoke(depth,if(x is String)x.length else 0)
             when (x) {
                 is JSONObject -> {
                     text.append('{')
                     for ((i, key) in x.keys().asSequence().toList().sorted().withIndex()) {
+                        meter?.invoke(depth,key.length)
                         if (i != 0) text.append(',')
                         text.append(JSONObject.quote(key)).append(':')
                         emit(x.get(key), depth + 1)

@@ -30,6 +30,9 @@ public final class FgRounderVideoPreviews {
         return name!=null&&FgTeraboxClient.mime(name).startsWith("video/");
     }
     public static Bitmap frame(MediaMetadataRetriever retriever){
+        return frame(retriever,ignored->{});
+    }
+    public static Bitmap frame(MediaMetadataRetriever retriever,java.util.function.LongConsumer measured){
         int width=0,height=0,rotation=0;
         try{
             width=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
@@ -91,6 +94,7 @@ public final class FgRounderVideoPreviews {
                     finally{if(candidate!=null)candidate.recycle();}
                 }
             }
+            if(best!=null&&durationUs>0)measured.accept(durationUs/1000L);
             Bitmap result=best;best=null;
             return result;
         }finally{if(best!=null)best.recycle();}
@@ -134,12 +138,16 @@ public final class FgRounderVideoPreviews {
     }
     static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size,
                              FgCloudRevision.Selection selected)throws Exception{
+        return cloudFrame(provider,path,size,selected,ignored->{});
+    }
+    static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size,
+                             FgCloudRevision.Selection selected,java.util.function.LongConsumer measured)throws Exception{
         if(size<=0)throw new IOException("Video size unavailable");
         String scope=provider.metadataScope();provider.requireScope(scope);
         MediaMetadataRetriever retriever=new MediaMetadataRetriever();
         try(RangedVideo source=new RangedVideo(provider,path,size,selected)){
             retriever.setDataSource(source);
-            Bitmap result=frame(retriever);
+            Bitmap result=frame(retriever,measured);
             try{
                 if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Video preview cancelled");
                 provider.requireScope(scope);

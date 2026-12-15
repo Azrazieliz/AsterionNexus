@@ -29,13 +29,16 @@ internal object NexusDevicePreviews {
     internal fun key(uri:String,identity:String,kind:String)=
         FgDerivedPreviewCache.identity("nexus-device-preview-v1",uri,identity,kind)
     private fun checkThread(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Preview interrupted")}
-    private fun decodeOriginal(c:Context,uri:Uri,name:String,kind:String,size:Long):Bitmap?{
+    fun durationKey(uri:Uri,size:Long,modified:Long):String?=
+        NexusDeviceRevision.Observation(size,modified).revision(uri)?.identity()
+    private fun decodeOriginal(c:Context,uri:Uri,name:String,kind:String,size:Long,
+        measured:java.util.function.LongConsumer=java.util.function.LongConsumer{}):Bitmap?{
         checkThread()
         return when(kind){
             "still"->FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(c.contentResolver,uri))
             "video"->{
                 val decoder=MediaMetadataRetriever()
-                try{decoder.setDataSource(c,uri);FgRounderVideoPreviews.frame(decoder)}
+                try{decoder.setDataSource(c,uri);FgRounderVideoPreviews.frame(decoder,measured)}
                 finally{decoder.release()}
             }
             else->if(name.endsWith(".cbr",true)||name.endsWith(".rar",true))
@@ -67,9 +70,10 @@ internal object NexusDevicePreviews {
             P.require(observed()==initial,"STALE","Device preview revision or permission changed")
         }
         confirm()
+        var duration=-1L
         val generator=FgDerivedPreviewCache.Generator{
             confirm()
-            val image=decodeOriginal(c,uri,name,kind,initial.size())?:throw IOException("No original-derived preview")
+            val image=decodeOriginal(c,uri,name,kind,initial.size()){duration=it}?:throw IOException("No original-derived preview")
             try{
                 if(kind=="video"&&!FgRounderVideoPreviews.usableFrame(image))throw IOException("No usable video frame")
                 confirm()
@@ -80,6 +84,7 @@ internal object NexusDevicePreviews {
             else FgDerivedPreviewCache.load(c,cacheKey,generator)
         confirm()
         if(durable&&!FgDerivedPreviewCache.hasVerifiedDurable(c,cacheKey))throw IOException("Persistent WebP not retained")
+        if(kind=="video"&&duration>0L)com.openlocal.office.core.FgVideoTiming.remember(initial.identity(),duration)
         return bitmap
     }
     /** The inventory is an observation, not permission to read a changed

@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusVideoViewportPolicyTest{
+    @Test fun doNotInventDurationOrWrapLongPrograms(){
+        assertNull(NexusVideoHandoff.time(-1L))
+        assertNull(NexusVideoHandoff.time(0L))
+        assertEquals("<1 s",NexusVideoHandoff.time(200L))
+        assertEquals("0:09",NexusVideoHandoff.time(9_999L))
+        assertEquals("59:59",NexusVideoHandoff.time(3_599_999L))
+        assertEquals("1:00:00",NexusVideoHandoff.time(3_600_000L))
+        assertEquals("104:01:05",NexusVideoHandoff.time(104*3_600_000L+65_000L))
+    }
+    @Test fun durationIsEphemeralAndExactToRevision(){
+        val exact=com.openlocal.office.core.FgCloudRevision.Selection("/one",10,1200,1_750_345_010L)
+        val changed=com.openlocal.office.core.FgCloudRevision.Selection("/one",10,1200,1_750_345_011L)
+        val key=com.openlocal.office.core.FgVideoTiming.cloudKey("bound",exact)
+        assertNotNull(key)
+        assertNull(com.openlocal.office.core.FgVideoTiming.cloudKey("bound",null))
+        com.openlocal.office.core.FgVideoTiming.remember(key,87_000L)
+        assertEquals(87_000L,com.openlocal.office.core.FgVideoTiming.read(key))
+        assertNotEquals(key,com.openlocal.office.core.FgVideoTiming.cloudKey("bound",changed))
+        assertNotEquals(key,com.openlocal.office.core.FgVideoTiming.cloudKey("other",exact))
+        assertEquals(-1L,com.openlocal.office.core.FgVideoTiming.read(null))
+    }
+
     @Test fun failedOrDetachedPreviewCannotResetResumeToZero(){
         assertNull(NexusVideoHandoff.position(true,true,true,0L))
         assertNull(NexusVideoHandoff.position(true,true,false,null))

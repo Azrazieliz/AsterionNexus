@@ -141,11 +141,9 @@ object AsterionSmartAdd {
                         val profile=checkNotNull(CrossPlatformProfileParser.normalized(address))
                         require(profile.second=="PIXIV")
                         val artist=profile.first.substringAfterLast('/')
-                        AppDb(app,owner).use{db->
-                            db.addArtist(artist,activate=false)
-                            if(action.live)db.setArtistSync(artist,true)
-                            checkNotNull(db.artist(artist))
-                        }
+                        PixivProfileAdmission.save(app,owner,listOf(artist),
+                            if(action.live)PixivProfileAdmission.Mode.ENABLE_LIVE
+                            else PixivProfileAdmission.Mode.SAVE_PAUSED)
                         if(action.live)Scheduler.ensure(app)
                         if(action.history)PixivForegroundAdmission.launch(app,
                             android.content.Intent(app,SyncForegroundService::class.java)

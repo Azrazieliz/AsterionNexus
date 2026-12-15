@@ -43,7 +43,7 @@ internal object NexusFirstFiles {
             s.throwIfCanceled()
             val receipt=if(review)review0(raw,ticket)else stage0(raw,ticket)
             s.throwIfCanceled()
-            return JSONObject(receipt.toString(Charsets.UTF_8))
+            return if(review)NexusIntegratedControl.localReview(receipt,s) else JSONObject(receipt.toString(Charsets.UTF_8))
         } catch(e:IOException) {
             s.throwIfCanceled()
             throw e

@@ -184,7 +184,11 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
                 }
                 val motion = NexusControlRigClip.requested(body)
-                if (motion) Text("This is a single shot’s joint motion, not a movie. Prepare the exact shot’s GLB in Director, then choose its completed sequence here. The full texture, material, weights and pivots travel with the mesh.")
+                if (motion) {
+                    Text("This is a single shot’s rig motion, not a movie. Prepare the exact shot’s GLB in Director, then choose its completed sequence here. The full texture, material, weights and pivots travel with the mesh.")
+                    if(body.getJSONObject("constraints").opt("morph")==true)
+                        Text("One editable shape, its rest-position and normal changes, and its full timing curve will also be shared.")
+                }
                 if (q.profile == "E03" && body.getJSONObject("constraints").opt("skin") == true)
                     Text("This delivers the generated texture, material, pivot hierarchy, inverse binds and all skin weights. Check the license and preserve the joint order on import. No motion or engine compatibility is implied.")
                 else if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
@@ -240,7 +244,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     val output = picked.output
                     Text(ControlApprovalDetails.label(picked.saved.name) + "\n" + output.mime + " · " +
                         output.file.length() + " bytes\n" + output.sha)
-                    if (motion) Text("This preview shows the original sequence. Only local joint motion travels with the model, not placement, contact adjustments, sound, lighting or camera.")
+                    if (motion) Text("This preview shows the original sequence. Only local rig motion travels with the model, not placement, contact adjustments, sound, lighting or camera.")
                     NexusResultPreview(picked.saved,compact = true)
                     val surfaceAllowed = if (q.profile == "E03" || motion) TextureDisclosure(output, !busy) else true
                     Text("Control receives these generation and dependency facts, in addition to the signed brief and the file. No source recordings, executable bytes, project paths or credentials.")

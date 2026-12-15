@@ -11,6 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.openlocal.office.core.FgMediaPreview
+import com.openlocal.office.core.FgVideoTiming
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -114,6 +115,15 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
 internal enum class NexusPosterPhase { PREPARING, READY, UNAVAILABLE, FAILED }
 internal data class NexusPosterControls(val phase:NexusPosterPhase,val retry:()->Unit)
 internal object NexusVideoHandoff {
+    fun time(milliseconds:Long):String?{
+        if(milliseconds<=0L)return null
+        if(milliseconds<1000L)return "<1 s"
+        val seconds=milliseconds/1000L
+        val hours=seconds/3600L
+        val minutes=seconds/60L%60L
+        val tail=(seconds%60L).toString().padStart(2,'0')
+        return if(hours>0L)"$hours:"+minutes.toString().padStart(2,'0')+":" + tail else "$minutes:$tail"
+    }
     fun position(active:Boolean,ready:Boolean,failed:Boolean,actual:Long?):Long?=
         actual?.takeIf{active&&ready&&!failed&&it>=0L}
     fun phase(hasPoster:Boolean,finished:Boolean,failed:Boolean)=when{
@@ -146,7 +156,7 @@ internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,m
         }
         val phase=NexusVideoHandoff.phase(result.image!=null,result.finished,result.failed)
         NexusVideoTile(title,result.image,selected,onOpen,onLong,uri,autoplay,onOpenAt,
-            NexusPosterControls(phase){attempt++})
+            NexusPosterControls(phase){attempt++},remember(uri,version){FgVideoTiming.cloudKey(uri)})
     }
 }
 
@@ -154,7 +164,9 @@ internal fun NexusCloudVideoTile(title:String,uri:Uri,version:String,size:Long,m
 @Composable
 internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen:()->Unit,onLong:()->Unit,
                             uri:Uri?=null,autoplay:Boolean=false,onOpenAt:((Long)->Unit)?=null,
-                            poster:NexusPosterControls?=null){
+                            poster:NexusPosterControls?=null,durationKey:String?=null){
+    var timeline by remember(uri,durationKey){mutableLongStateOf(-1L)}
+    val clock=NexusVideoHandoff.time(if(timeline>0)timeline else if(preview!=null)FgVideoTiming.read(durationKey) else -1L)
     val active=autoplay&&!selected&&uri!=null
     var player by remember(uri,active){mutableStateOf<FgMediaPreview?>(null)}
     var ready by remember(uri,active){mutableStateOf(false)}
@@ -181,12 +193,12 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
                     }
                 else Text(label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall)
             }
-            if(active&&!failed&&uri!=null)key(uri){
+            if(active&&!failed&&uri!=null)key(uri,durationKey){
                 AndroidView(factory={context->
                     try{
                         val engine=FgMediaPreview(context,uri,{ready=true},{failed=true},{value->
                             if(value.isFinite()&&value>0f)ratio=value
-                        })
+                        },{ms->timeline=ms;FgVideoTiming.remember(durationKey,ms)})
                         player=engine
                         engine.view.apply{tag=engine}
                     }catch(_:Exception){failed=true;View(context)}
@@ -206,6 +218,8 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
             if(selected)Text("✓",Modifier.padding(end=4.dp),color=NexusVisual.silver)
             Text(remember(title){NexusMediaCaption.title(title)},Modifier.weight(1f),color=NexusVisual.text,
                 style=MaterialTheme.typography.labelMedium,minLines=2,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if(clock!=null)Text(clock,Modifier.padding(start=4.dp),color=NexusVisual.muted,
+                style=MaterialTheme.typography.labelSmall,maxLines=1)
         }
     }
 }
@@ -215,8 +229,10 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boolean,
-    selected:Boolean,onLong:()->Unit,onOpen:(Long)->Unit){
-    key(uri,active){
+    selected:Boolean,onLong:()->Unit,durationKey:String?,onOpen:(Long)->Unit){
+    var timeline by remember(uri,durationKey){mutableLongStateOf(-1L)}
+    val clock=NexusVideoHandoff.time(if(timeline>0)timeline else if(poster.image!=null)FgVideoTiming.read(durationKey) else -1L)
+    key(uri,active,durationKey){
         var preview by remember{mutableStateOf<FgMediaPreview?>(null)}
         var ready by remember{mutableStateOf(false)}
         var failed by remember{mutableStateOf(false)}
@@ -237,7 +253,7 @@ internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boole
                     try{
                         val engine=FgMediaPreview(context,uri,{ready=true},{failed=true},{value->
                             if(value.isFinite()&&value>0f)ratio=value
-                        })
+                        },{ms->timeline=ms;FgVideoTiming.remember(durationKey,ms)})
                         preview=engine
                         engine.view.apply{tag=engine}
                     }catch(_:Exception){failed=true;View(context)}
@@ -259,6 +275,8 @@ internal fun NexusVideoPage(title:String,uri:Uri,poster:HomePreview,active:Boole
                     if(selected)Text("✓",Modifier.padding(end=8.dp),color=NexusVisual.silver)
                     Text(title,Modifier.weight(1f),color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
                         maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(clock!=null)Text(clock,Modifier.padding(start=8.dp),color=NexusVisual.text,
+                        style=MaterialTheme.typography.labelMedium,maxLines=1)
                 }
             }
         }

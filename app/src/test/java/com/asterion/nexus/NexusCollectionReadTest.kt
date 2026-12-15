@@ -10,6 +10,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCollectionReadTest {
+    @Test fun exactCountsRetainTheirWidthAndUnknownTailsStayExplicit(){
+        assertEquals("4294967298 items",collectionCount(4294967298L,false))
+        assertEquals("8+ items",collectionCount(8,true))
+        assertEquals("1 item",collectionCount(1L,false))
+    }
     private class Locked : Exception()
     private val isLock: (Exception) -> Boolean = { it is Locked }
 

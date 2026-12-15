@@ -11,6 +11,7 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** Muted inline playback from the same original source as the full player. */
 @UnstableApi
@@ -22,6 +23,11 @@ public final class FgMediaPreview implements AutoCloseable {
 
     public FgMediaPreview(Context context, Uri uri, Runnable ready, Runnable failed,
                           Consumer<Float> aspectRatio) {
+        this(context,uri,ready,failed,aspectRatio,ignored->{});
+    }
+
+    public FgMediaPreview(Context context, Uri uri, Runnable ready, Runnable failed,
+                          Consumer<Float> aspectRatio,LongConsumer timing) {
         view = new TextureView(context);
         view.setImportantForAccessibility(TextureView.IMPORTANT_FOR_ACCESSIBILITY_NO);
         player = new ExoPlayer.Builder(context)
@@ -40,7 +46,13 @@ public final class FgMediaPreview implements AutoCloseable {
             player.setAudioAttributes(AudioAttributes.DEFAULT, false);
             player.setRepeatMode(Player.REPEAT_MODE_ONE);
             player.addListener(new Player.Listener() {
-                @Override public void onRenderedFirstFrame() { if(!closed)ready.run(); }
+                private void publishTime(){
+                    if(closed||player.getPlaybackState()!=Player.STATE_READY||player.isCurrentMediaItemLive())return;
+                    long value=player.getDuration();
+                    if(value>0)timing.accept(value);
+                }
+                @Override public void onPlaybackStateChanged(int state) { if(state==Player.STATE_READY)publishTime(); }
+                @Override public void onRenderedFirstFrame() { if(!closed){publishTime();ready.run();} }
                 @Override public void onPlayerError(PlaybackException error) { if(!closed)failed.run(); }
                 @Override public void onVideoSizeChanged(VideoSize size) {
                     if (!closed && size.width > 0 && size.height > 0)

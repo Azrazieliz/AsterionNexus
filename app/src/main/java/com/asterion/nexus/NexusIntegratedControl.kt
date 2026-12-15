@@ -1,5 +1,6 @@
 package com.asterion.nexus
 
+import android.os.CancellationSignal
 import android.util.JsonReader
 import android.util.JsonToken
 import org.json.JSONArray
@@ -14,7 +15,8 @@ import java.io.OutputStreamWriter
  * Identity/revision snapshots keep their historical JSON representation and
  * the caller's single AtomicFile transaction. Stream both directions instead
  * of retaining a full serialized copy alongside the lineage and its digests.
- * Never re-encode detached comparison, diagnosis or qualification envelopes.
+ * The signed path uses the symbolic writer instead: preserving numeric kinds
+ * and signed zero is mandatory for comparison and diagnosis envelopes.
  */
 internal object NexusIntegratedControl {
     private val maximum get() = NexusJournalWire.request
@@ -36,28 +38,58 @@ internal object NexusIntegratedControl {
 
     /** Do not let a concurrently changed descriptor grow past the checked
      * length. AtomicFile normally gives a stable old or new inode. */
-    private class Source(val input: FileInputStream, var left: Int) : InputStream() {
+    private class Source(val input: InputStream, var left: Int,val signal:CancellationSignal?) : InputStream() {
         override fun read(): Int {
             if (left == 0) return -1
+            signal?.throwIfCanceled()
             return input.read().also { if (it >= 0) left-- }
         }
         override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
             if (length == 0) return 0
             if (left == 0) return -1
+            signal?.throwIfCanceled()
             return input.read(bytes, offset, minOf(length, left)).also { if (it > 0) left -= it }
         }
     }
 
-    fun read(input: FileInputStream): JSONObject {
-        val n = input.channel.size()
-        require(n > 0L)
-        if (n > maximum.toLong()) throw NexusResidentBudget.MemoryPressure()
-        NexusJournalWire.admit(n.toInt(), maximum)
-        val meter = Meter(true)
-        val source = Source(input, n.toInt())
+    fun read(input:FileInputStream,signed:Boolean=false):JSONObject {
+        val n=input.channel.size()
+        val limit=if(signed)NexusReviewStatements.window() else maximum
+        require(n>0)
+        if(n>limit.toLong())throw NexusResidentBudget.MemoryPressure()
+        NexusJournalWire.admit(n.toInt(),limit)
+        return decodeInput(input,n.toInt(),true,null)
+    }
+
+    /** A provider length is not evidence. Meter the actual stream and the
+     * tree independently, including unknown-length and compressed sources. */
+    fun receive(stream:InputStream,signal:CancellationSignal):JSONObject=
+        decodeInput(stream,NexusReviewStatements.liveWindow(),false,signal)
+
+    fun localReview(bytes:ByteArray,signal:CancellationSignal):JSONObject{
+        NexusJournalWire.admit(bytes.size,NexusReviewStatements.window(),6)
+        return decodeInput(java.io.ByteArrayInputStream(bytes),bytes.size,true,signal)
+    }
+
+    fun verified(text:String,signal:CancellationSignal):JSONObject{
+        NexusJournalWire.admit(text.length,NexusReviewStatements.window(),6)
+        return JsonReader(java.io.StringReader(text)).use{decode(it,signal)}
+    }
+
+    private fun decodeInput(stream:InputStream,limit:Int,exact:Boolean,signal:CancellationSignal?):JSONObject {
+        val source=Source(stream,limit,signal)
         return JsonReader(InputStreamReader(source, Charsets.UTF_8.newDecoder())).use { reader ->
+            val result=decode(reader,signal)
+            signal?.throwIfCanceled()
+            require((!exact||source.left==0)&&stream.read()==-1){"Independent review exceeds the admitted input or changed during reading"}
+            result
+        }
+    }
+    private fun decode(reader:JsonReader,signal:CancellationSignal?):JSONObject {
+            val meter=Meter(true)
             reader.isLenient = false
             fun decode(depth: Int): Any {
+                signal?.throwIfCanceled()
                 val token = reader.peek()
                 if (token != JsonToken.STRING) meter.item(depth)
                 return when (token) {
@@ -94,27 +126,35 @@ internal object NexusIntegratedControl {
                 }
             }
             val row = decode(0) as JSONObject
-            require(reader.peek() == JsonToken.END_DOCUMENT && source.left == 0 && input.read() == -1)
-            row
-        }
+            require(reader.peek() == JsonToken.END_DOCUMENT)
+            return row
     }
 
-    fun write(out: OutputStream, row: JSONObject) {
+    fun write(out:OutputStream,row:JSONObject,signedSpace:Long?=null) {
         val meter = Meter(false)
         val bounded = object : OutputStream() {
-            var left = maximum
+            var left = if(signedSpace!=null)NexusReviewStatements.window() else maximum
+            var storage = signedSpace?:Long.MAX_VALUE
             override fun write(value: Int) {
                 if (left == 0) throw NexusResidentBudget.MemoryPressure()
+                check(storage>0){"Free space for the complete independent record before resuming."}
                 out.write(value)
+                storage--
                 left--
             }
             override fun write(bytes: ByteArray, offset: Int, length: Int) {
                 if (length > left) throw NexusResidentBudget.MemoryPressure()
+                check(storage>=length){"Free space for the complete independent record before resuming."}
                 out.write(bytes, offset, length)
+                storage-=length
                 left -= length
             }
             override fun flush() = out.flush()
             // The caller, not this encoder, commits or aborts the AtomicFile.
+        }
+        if(signedSpace!=null){
+            NexusSymbolicRequest.stream(row,bounded,meter::item)
+            return
         }
         OutputStreamWriter(bounded, Charsets.UTF_8.newEncoder()).buffered().use { writer ->
             fun encode(value: Any, depth: Int) {

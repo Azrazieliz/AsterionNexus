@@ -115,6 +115,10 @@ class NexusControlCreativeBriefTest {
             NexusControlRigClip.requireSource(parsed.body,parsed.key,witness)
         }
         accept(request)
+        val developed=NexusCreativeMedia.format("E04",p.copy(info).put("morph",true))
+        accept(p.copy(request).put("constraints",developed))
+        assertTrue(runCatching{accept(p.copy(request).put("constraints",p.copy(developed).put("targetCount",2)))}.isFailure)
+        assertTrue(runCatching{accept(p.copy(request).put("constraints",p.copy(info).put("morph",true)))}.isFailure)
         for(bad in listOf("frames" to 1,"fps" to 65536,"loop" to true,"interpolation" to "LINEAR",
             "motion" to "none","weightSets" to 1,"shot" to "first","paletteSha256" to p.digest("wrong"),
             "sourceSha256" to p.digest("other"),"sourceDelivery" to "url","uri" to "local")){

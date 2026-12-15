@@ -433,7 +433,10 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             }
             db.insertWithOnConflict("pixiv_account_artists",null,values,SQLiteDatabase.CONFLICT_IGNORE)
             db.delete("removed_sources","creator=? AND pixiv_account=?",arrayOf(userId,artistOwner))
-            updateArtistIdentity(userId,label,liveCursor,avatarUrl,previewJson)
+            // A preview or a repeated follow must never advance the
+            // existing live frontier. Only a newly inserted row can seed it.
+            updateArtistIdentity(userId,label,null,avatarUrl,previewJson)
+            requireCurrentOwner()
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

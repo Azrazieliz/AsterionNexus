@@ -471,7 +471,8 @@ internal fun NexusDeviceFolders(
                             val state=devicePreview(row)
                             val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
                             NexusVideoTile(row.name,state.image,row.version in selectionLookup,{open(row)},{toggle(row)},
-                                row.uri,active,{position->open(row,position)},NexusPosterControls(phase,state.retry))
+                                row.uri,active,{position->open(row,position)},NexusPosterControls(phase,state.retry),
+                                remember(row.uri,row.size,row.modified){NexusDevicePreviews.durationKey(row.uri,row.size,row.modified)})
                         }
                     }
                 }
