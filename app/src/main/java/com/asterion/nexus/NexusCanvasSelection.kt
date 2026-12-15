@@ -70,7 +70,7 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
 }
 
 @Composable internal fun NexusCanvasSelection(source:NexusCanvasOriginal,area:NexusCanvasCrop?,text:String,
-                                             enabled:Boolean,whole:Boolean,change:(String)->Unit){
+                                             enabled:Boolean,whole:Boolean,locked:Boolean=false,change:(String)->Unit){
     key(source.sha){
         var draw by rememberSaveable{mutableStateOf(true)}
         var numeric by rememberSaveable{mutableStateOf(false)}
@@ -119,8 +119,8 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
         if(enabled){
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                FilterChip(selected=draw,onClick={draw=true},label={Text("Select")})
-                FilterChip(selected=!draw,onClick={draw=false},label={Text("Pan")})
+                if(!locked)FilterChip(selected=draw,onClick={draw=true},label={Text("Select")})
+                if(!locked)FilterChip(selected=!draw,onClick={draw=false},label={Text("Pan")})
                 TextButton(onClick={transform=fitted}){Text("Fit")}
                 TextButton(onClick={move(1f/base/transform.scale)}){Text("1:1")}
                 TextButton(onClick={move(2f)}){Text("Zoom in")}
@@ -132,10 +132,10 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
                 .clipToBounds().background(Color(0xff090a0d)).onSizeChanged{viewport=it}){
                 Canvas(Modifier.fillMaxSize().semantics{
                     contentDescription="Original in stored orientation. $description. Exact pixel fields available below."
-                }.pointerInput(source,viewport,draw){
+                }.pointerInput(source,viewport,draw,locked){
                     awaitEachGesture{
                         val start=awaitFirstDown(requireUnconsumed=false)
-                        var shifting=!draw
+                        var shifting=locked||!draw
                         var moving=false
                         val from=start.position
                         try{
@@ -192,13 +192,13 @@ private fun loadCanvasTile(source:NexusCanvasOriginal,window:NexusCanvasCrop.Win
                 }
             }
             val step=tile?.sample?.step
-            Text((if(draw)"Drag over the pixels to change." else "Drag to move the image.")+
+            Text((if(locked)"Signed edit area. Drag to move the view." else if(draw)"Drag over the pixels to change." else "Drag to move the image.")+
                 " Pinch to zoom. Stored orientation · ${(view.scale*100).roundToInt()}%"+
                 if(step!=null&&step>1)" · 1/$step preview" else "",
                 style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Text(description,style=MaterialTheme.typography.bodyMedium)
-        if(enabled){
+        if(enabled&&!locked){
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
                 TextButton(onClick={numeric=!numeric}){Text(if(numeric)"Hide coordinates" else "Exact pixels")}
                 if(whole)TextButton(onClick={change("0 0 ${source.width} ${source.height}")}){Text("Whole image")}

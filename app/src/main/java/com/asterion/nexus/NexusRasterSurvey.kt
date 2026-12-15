@@ -48,6 +48,32 @@ internal object NexusRasterSurvey {
             require(it.isFile&&it.canonicalFile==it.absoluteFile&&hash(it,signal)==digest){"Original is unavailable or changed"}
         }
     }
+    /** Rejoin a verified owner-selected generated PNG without copying its
+     * bytes. Only this app's immutable project result can be an alias source. */
+    fun reuseResult(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal,inspect:(File)->Unit):File?{
+        require(saved.profile in setOf("E01","E02")&&saved.mime=="image/png"&&saved.project!=null)
+        val (exact,source)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,saved))
+        require(exact==saved)
+        NexusIntegratedResults.verify(source,saved,signal)
+        inspect(source)
+        val dir=root(c)
+        val target=File(dir,saved.sha+".source")
+        require(target.canonicalFile==target.absoluteFile)
+        synchronized(this){
+            signal.throwIfCanceled()
+            if(!target.exists())try{
+                android.system.Os.link(source.path,target.path)
+            }catch(e:android.system.ErrnoException){
+                if(e.errno in setOf(android.system.OsConstants.EXDEV,android.system.OsConstants.EPERM,
+                        android.system.OsConstants.EOPNOTSUPP))return null
+                if(e.errno!=android.system.OsConstants.EEXIST)throw e
+            }
+            val fd=android.system.Os.open(dir.path,android.system.OsConstants.O_RDONLY,0)
+            try{android.system.Os.fsync(fd)}finally{android.system.Os.close(fd)}
+        }
+        return original(c,saved.sha,signal)
+    }
+
     fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false,
                 beforeRetain:((File)->Unit)?=null):File{
         require(!review||beforeRetain==null)

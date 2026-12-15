@@ -25,6 +25,7 @@ internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
     val brief=mutableStateOf("")
     val selected=mutableStateOf(emptyList<JSONObject>())
     val privateEdit=mutableStateOf<String?>(null)
+    val signedCrop=mutableStateOf<NexusCanvasCrop?>(null)
 }
 
 class NexusCanvasActivity:ComponentActivity(){
@@ -52,6 +53,8 @@ class NexusCanvasActivity:ComponentActivity(){
         var sourceKey by (if(intent.hasExtra(NexusControlAssetWork.EXTRA))draft.privateEdit else ordinaryKey)
         var source by remember{mutableStateOf<NexusCanvasOriginal?>(null)}
         var pending by remember{mutableStateOf<Uri?>(null)}
+        var earlierOutput by remember{mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+        var signedCrop by draft.signedCrop
         var requestedCrop by remember{mutableStateOf<Pair<NexusCanvasCrop,String>?>(null)}
         var box by rememberSaveable(pin.sha){mutableStateOf("")}
         var options by rememberSaveable(pin.sha){mutableStateOf(false)}
@@ -81,7 +84,8 @@ class NexusCanvasActivity:ComponentActivity(){
             }catch(e:CancellationException){throw e}
             catch(_:Exception){knowledgeError=true}
         }
-        fun bind(uri:Uri?,key:String?,limit:Long=0L,requested:Pair<NexusCanvasCrop,String>?=null){
+        fun bind(uri:Uri?,key:String?,limit:Long=0L,requested:Pair<NexusCanvasCrop,String>?=null,
+                 earlier:NexusIntegratedResults.Saved?=null){
             if(!idle)return
             val signal=CancellationSignal()
             intake=signal
@@ -89,16 +93,18 @@ class NexusCanvasActivity:ComponentActivity(){
             scope.launch{
                 try{
                     val original=withContext(Dispatchers.IO){
-                        if(uri!=null)NexusCanvasOriginal.retain(applicationContext,uri,limit,signal)
+                        if(earlier!=null)NexusCanvasOriginal.reuse(applicationContext,earlier,signal)
+                        else if(uri!=null)NexusCanvasOriginal.retain(applicationContext,uri,limit,signal)
                         else NexusCanvasOriginal.restore(applicationContext,checkNotNull(key),signal)
                     }
                     signal.throwIfCanceled()
                     if(uri!=null){
                         val crop=requested?.first
                         require(crop==null||NexusCanvasCrop.parse(crop.coordinates,original.width,original.height)==crop)
+                        signedCrop=crop
                         box=crop?.coordinates.orEmpty()
                         if(brief.isBlank()&&requested!=null)brief=requested.second
-                    }
+                    }else signedCrop?.let{box=it.coordinates}
                     source=original;sourceKey=original.sha
                     width=original.width.toString();height=original.height.toString()
                     selected=selected.filter{it.getString("profile") in setOf("K02","K04")}
@@ -113,20 +119,23 @@ class NexusCanvasActivity:ComponentActivity(){
             }
         }
         LaunchedEffect(Unit){sourceKey?.let{bind(null,it)}}
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle){requestedCrop=null;pending=it}}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle){requestedCrop=null;earlierOutput=null;pending=it}}
         pending?.let{uri->
             val capacity by produceState<Long?>(null,uri){
                 value=withContext(Dispatchers.IO){NexusPhoneBudget.spendable(noBackupFilesDir)}
             }
             val room=capacity
-            AlertDialog(onDismissRequest={pending=null},title={Text("Keep this original for editing?")},
-                text={Text("Nexus will keep a private copy on this phone so the preview and the edit use exactly the same pixels. Nothing is trained or shared. Clearing the selection does not delete the retained original. "+
+            val retained=earlierOutput
+            AlertDialog(onDismissRequest={pending=null;earlierOutput=null;requestedCrop=null},title={Text("Keep this original for editing?")},
+                text={Text((if(retained==null)"Nexus will keep a private copy on this phone. " else "Nexus will reuse the retained image when supported by this volume. ")+
+                    "The preview and edit use the same pixels. Nothing is trained or shared. Clearing selection does not delete the original. "+
                     when{room==null->"Checking storage…";room<=0->"No room beyond the storage reserve."
                         else->NexusDownloadMeter.size(room)+" available beyond the storage reserve."})},
-                confirmButton={TextButton(enabled=room!=null&&room>0,onClick={
-                    val edit=requestedCrop;requestedCrop=null;pending=null;bind(uri,null,checkNotNull(room),edit)
+                confirmButton={TextButton(enabled=retained!=null||room!=null&&room>0,onClick={
+                    val edit=requestedCrop;requestedCrop=null;earlierOutput=null;pending=null
+                    bind(uri,null,room?:0L,edit,retained)
                 }){Text("Retain and open")}},
-                dismissButton={TextButton(onClick={pending=null}){Text("Cancel")}})
+                dismissButton={TextButton(onClick={pending=null;earlierOutput=null;requestedCrop=null}){Text("Cancel")}})
         }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
@@ -139,11 +148,11 @@ class NexusCanvasActivity:ComponentActivity(){
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
                     useSize=if(!editing)({w:Int,h:Int->width=w.toString();height=h.toString()})else null,
                     usePrevious=if(!editing)({prior:NexusControlAssets.Selected->
-                        requestedCrop=null
+                        requestedCrop=null;earlierOutput=prior.saved
                         pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
                     })else null,
                     reviseImage=if(!editing)({prior:NexusControlAssets.Selected,crop:NexusCanvasCrop,direction:String->
-                        requestedCrop=crop to direction
+                        requestedCrop=crop to direction;earlierOutput=prior.saved
                         pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
                     })else null)
                 OutlinedTextField(brief,{brief=it},Modifier.fillMaxWidth(),enabled=idle,
@@ -156,15 +165,15 @@ class NexusCanvasActivity:ComponentActivity(){
                 val visible=source
                 if(visible!=null){
                     Text(visible.width.toString()+" × "+visible.height+" px · "+NexusDownloadMeter.size(visible.bytes)+" · private original")
-                    NexusCanvasSelection(visible,area,box,idle,permit==null){box=it}
+                    NexusCanvasSelection(visible,area,box,idle,permit==null,locked=signedCrop!=null){box=it}
                     if(area!=null&&!validArea)Text("This edition requires a partial edit. Leave some pixels protected.")
                 }
-                OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){
+                if(signedCrop==null)OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){
                     Text(if(editing)"Choose a different original" else "Edit an original at its own dimensions")
                 }
                 if(editing){
                     if(visible==null&&idle)TextButton(onClick={bind(null,sourceKey)}){Text("Retry opening original")}
-                    TextButton(enabled=idle,onClick={source=null;sourceKey=null;box="";status=""}){Text("Return to generation")}
+                    TextButton(enabled=idle,onClick={source=null;sourceKey=null;signedCrop=null;box="";status=""}){Text("Return to generation")}
                 }
                 if(intake!=null){
                     LinearProgressIndicator(Modifier.fillMaxWidth())

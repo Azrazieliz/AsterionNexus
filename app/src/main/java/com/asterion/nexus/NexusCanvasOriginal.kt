@@ -55,6 +55,13 @@ internal class NexusCanvasOriginal private constructor(
             })
             return open(file,checkNotNull(checked))
         }
+        fun reuse(c:Context,saved:NexusIntegratedResults.Saved,signal:CancellationSignal):NexusCanvasOriginal{
+            var expected:Pair<Int,Int>?=null
+            val file=NexusRasterSurvey.reuseResult(c,saved,signal){expected=dimensions(it)}
+            return if(file==null){
+                retain(c,NexusIntegratedResults.uri(c,saved),saved.bytes,signal).also{require(it.sha==saved.sha)}
+            }else open(file,checkNotNull(expected))
+        }
         fun restore(c:Context,sha:String,signal:CancellationSignal):NexusCanvasOriginal{
             val file=NexusRasterSurvey.original(c,sha,signal)
             return open(file,dimensions(file))
