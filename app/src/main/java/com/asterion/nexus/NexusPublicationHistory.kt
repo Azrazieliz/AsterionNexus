@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.os.CancellationSignal
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -81,7 +82,11 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
-    LaunchedEffect(group,search,edge,epoch,present){
+    // Cancel SQLite itself, not just the coroutine awaiting a long sparse
+    // name search. A changed filter or hidden board never needs that scan.
+    val readSignal=remember(group,search,edge,epoch,present){CancellationSignal()}
+    DisposableEffect(readSignal){onDispose{readSignal.cancel()}}
+    LaunchedEffect(readSignal){
         if(!present)return@LaunchedEffect
         val state=group.takeUnless{it=="ALL"}
         val term=search
@@ -91,7 +96,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
             if(busy==null&&pending==null&&renewRequest==null&&!connecting)try{
                 val next=runInterruptible(Dispatchers.IO){
                     val (page,positions)=NduCloudQueue(activity).use{queue->
-                        val page=queue.publicationPage(state,edge,term)
+                        val page=queue.publicationPage(state,edge,term,readSignal)
+                        readSignal.throwIfCanceled()
                         page to queue.transferPositions(page.rows)
                     }
                     val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)

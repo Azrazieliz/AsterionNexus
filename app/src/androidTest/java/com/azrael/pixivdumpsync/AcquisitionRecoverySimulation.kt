@@ -69,6 +69,7 @@ internal object AcquisitionRecoverySimulation {
             publicationIntake(context)
             confirmedPhoneOnly(context)
             heldTranslation(context)
+            unicodeUploadHistory(context)
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
@@ -328,6 +329,45 @@ internal object AcquisitionRecoverySimulation {
             check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
             queue.approvedBook(scope,uri.toString(),name,91L,true)
             check(queue.nextBatchScoped(scope,1,true).isEmpty())
+        }
+    }
+
+    private fun unicodeUploadHistory(context:IsolatedContext){
+        val scope=UUID.randomUUID().toString()
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,"f".repeat(64)).toString()
+        // Legacy rows have no precomputed key. Interleaved decoys force
+        // literal matching before both limits and before/after edge checks.
+        NduCloudQueue(context).use{queue->
+            val db=queue.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                for(i in 0 until 210){
+                    val name=when(i%4){
+                        0->"Ｅ\u0301ＴÉ%_ΘΕΟΣ-$i.cbz"
+                        2->"été%_θεος-$i.cbz"
+                        else->"étéXXθεος-$i.cbz"
+                    }
+                    db.execSQL("""INSERT INTO jobs(category,name,content_uri,account_scope,
+                        obligation_key,state) VALUES('comics',?,?,?,?,'CANCELLED')""",
+                        arrayOf(name,uri,scope,"unicode-$i"))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        NduCloudQueue(context).use{queue->
+            val query="E\u0301té%_ΘΕΟΣ"
+            fun page(edge:NduCloudQueue.PublicationEdge?)=queue.publicationPage("CANCELLED",edge,query)
+            val newest=page(null)
+            val middle=page(checkNotNull(newest.after))
+            val oldest=page(checkNotNull(middle.after))
+            check(newest.rows.size==48&&middle.rows.size==48&&oldest.rows.size==9)
+            check(newest.before==null&&oldest.after==null&&page(checkNotNull(middle.before))==newest)
+            val rows=newest.rows+middle.rows+oldest.rows
+            check(rows.map{it.ledgerId}.distinct().size==105&&rows.all{it.scope==scope&&it.name.contains("%_")})
+            check(rows.last().name=="Ｅ\u0301ＴÉ%_ΘΕΟΣ-0.cbz")
+            check(queue.publicationPage("PENDING",null,query).rows.isEmpty())
+            val cancelled=android.os.CancellationSignal().apply{cancel()}
+            check(runCatching{queue.publicationPage(null,null,query,cancelled)}.exceptionOrNull() is android.os.OperationCanceledException)
         }
     }
 

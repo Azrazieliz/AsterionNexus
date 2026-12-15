@@ -136,7 +136,7 @@ class FederatedSqlTest(unittest.TestCase):
           CREATE TABLE files(root TEXT,generation INTEGER,doc TEXT,name TEXT,lookup TEXT,mime TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent_path TEXT);
           CREATE TABLE objects(scope TEXT,generation INTEGER,path TEXT,name TEXT,needle TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent TEXT,listing_page INTEGER,preview_missing INTEGER,fs_id INTEGER);
           CREATE TABLE preview_marks(scope TEXT,path TEXT,marked INTEGER);
-          CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER);
+          CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER,source_location INTEGER);
           CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER);
           CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61);
           CREATE VIRTUAL TABLE book_cjk USING fts4(terms,tokenize=unicode61);
@@ -154,7 +154,7 @@ class FederatedSqlTest(unittest.TestCase):
             db.execute("INSERT INTO locations VALUES(?,?,?,?,?,?)",(i+1,sha,name,kind,"",i%20))
             db.execute("INSERT INTO registry.originals VALUES(?,?,?)",(sha,size,"text/plain"))
             db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(i+1,sha,name))
-            db.execute("INSERT INTO books VALUES(?,?,?,?,?)",(sha,"Outdated title",i,"text/plain",1))
+            db.execute("INSERT INTO books VALUES(?,?,?,?,?,?)",(sha,"Outdated title",i,"text/plain",1,i+1))
             db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
             db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
             db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
@@ -196,6 +196,26 @@ class FederatedSqlTest(unittest.TestCase):
                     self.assertTrue(all("100%_" in r[1 if kind=="device" else 2] for r in allrows))
                     self.assertEqual(len(allrows),len({r[0] for r in allrows}))
                     if order=="Largest first":self.assertEqual(sorted([r[5 if kind=="device" else 6] for r in allrows],reverse=True),[r[5 if kind=="device" else 6] for r in allrows])
+
+    def test_default_text_hits_use_the_indexed_copy_before_sort_and_limit(self):
+        with self.population() as db:
+            i,sha,title,*_=self.samples[-1]
+            db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(990,sha,"Chosen needle"))
+            db.execute("UPDATE books SET source_location=990 WHERE sha=?",(sha,))
+            def hits(name="",phrase="needle"):
+                sql,*args=self.query("book",phrase=phrase,name=name,limit=1)
+                return [(row[0],row[1],row[5]) for row in db.execute(sql,args)]
+            self.assertEqual([(sha,"Chosen needle",990)],hits())
+            self.assertEqual([(sha,"Chosen needle",990)],hits("needle","日本髪"))
+            self.assertEqual([(sha,title,i+1)],hits(title))
+            db.execute("DELETE FROM registry.locations WHERE id=990")
+            self.assertNotEqual(sha,hits()[0][0])
+            self.assertEqual([(sha,title,i+1)],hits(title))
+            db.execute("UPDATE books SET source_location=NULL,title=? WHERE sha=?",(title,sha))
+            db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(991,sha,"Other"))
+            self.assertEqual([(sha,title,i+1)],hits())
+            db.execute("UPDATE registry.locations SET display_name=? WHERE id=991",(title,))
+            self.assertNotEqual(sha,hits()[0][0])
 
     def test_text_metadata_join_uses_current_names_and_original_extents(self):
         for phrase in ["needle","日本髪"]:

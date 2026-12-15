@@ -3,10 +3,12 @@ package com.azrael.pixivdumpsync
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.MediaStore
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.azrael.galleryflow.GalleryDb
+import com.openlocal.office.core.FgFilenameSearch
 
 /**
  * One shared persistent outbox for Kuroha & Kyora. Downloads are never deleted,
@@ -23,6 +25,12 @@ class NduCloudQueue(context: Context) :
     internal data class RetainedPublication(val destination:String,val receiptPath:String,val remote:NduRemoteReceipt)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
+    override fun onConfigure(db:SQLiteDatabase){
+        super.onConfigure(db)
+        // Fold at query time so pre-upgrade rows and newly inserted jobs
+        // use the same search key. Do not rewrite names, commands or receipts.
+        db.setCustomScalarFunction("nexus_fold_name"){FgFilenameSearch.fold(it)}
+    }
     override fun onCreate(db:SQLiteDatabase) {
         createBase(db)
         installHistory(db)
@@ -576,7 +584,8 @@ class NduCloudQueue(context: Context) :
     internal data class PublicationPage(val rows:List<NexusPublication>,val before:PublicationEdge?,val after:PublicationEdge?)
     private val publicationStates=listOf("PENDING","VERIFY_PENDING","PAUSED","CANCELLED","VERIFIED")
     private val originalPrefix get()="content://"+app.packageName+".library/original/%"
-    private fun publicationRows(where:String,values:List<String>,newer:Boolean,limit:Int):List<NexusPublication>{
+    private fun publicationRows(where:String,values:List<String>,newer:Boolean,limit:Int,
+                                cancel:CancellationSignal?=null):List<NexusPublication>{
         val rows=mutableListOf<NexusPublication>()
         readableDatabase.rawQuery(
             "SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,"+
@@ -587,7 +596,7 @@ class NduCloudQueue(context: Context) :
             "AND a.folder_id=jobs.destination_folder_id) ELSE 0 END "+
             "FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+where+
             " ORDER BY ledger_id "+(if(newer)"ASC" else "DESC")+" LIMIT "+limit,
-            (listOf(originalPrefix)+values).toTypedArray()).use{c->
+            (listOf(originalPrefix)+values).toTypedArray(),cancel).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
                 c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9),
                 c.getLong(10),c.getLong(11),if(c.isNull(12))null else c.getLong(12),if(c.isNull(13))null else c.getLong(13),
@@ -619,24 +628,25 @@ class NduCloudQueue(context: Context) :
             PublicationWork(cursor.getLong(0),cursor.getLong(1),cursor.getLong(2),cursor.getLong(3))
         }
     }
-    internal fun publicationPage(state:String?,edge:PublicationEdge?,name:String=""):PublicationPage{
+    internal fun publicationPage(state:String?,edge:PublicationEdge?,name:String="",cancel:CancellationSignal?=null):PublicationPage{
         require(state==null||state=="ISSUES"||state=="OPEN"||state in publicationStates)
-        val search=name.trim().takeIf{it.isNotEmpty()}
+        cancel?.throwIfCanceled()
+        val search=FgFilenameSearch.needle(name).takeIf{it.isNotEmpty()}
         // User text is literal. '%' and '_' in a filename are not SQL wildcards.
         val stateFilter=when(state){
             null->""
             "OPEN"->openPublicationFilter
             "ISSUES"->" AND state IN ('PENDING','VERIFY_PENDING') AND last_error IS NOT NULL"
             else->" AND state=?"
-        }+(if(search==null)"" else " AND instr(lower(name),lower(?))>0")
+        }+(if(search==null)"" else " AND instr(nexus_fold_name(name),?)>0")
         val args=listOfNotNull(state?.takeIf{it in publicationStates},search)
         val newer=edge?.newer==true
         val comparison=if(edge==null)"" else if(newer)" AND ledger_id>?" else " AND ledger_id<?"
-        val rows=publicationRows(stateFilter+comparison,args+listOfNotNull(edge?.id?.toString()),newer,48)
+        val rows=publicationRows(stateFilter+comparison,args+listOfNotNull(edge?.id?.toString()),newer,48,cancel)
         fun hasMore(id:Long,above:Boolean)=readableDatabase.rawQuery(
             "SELECT 1 FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+stateFilter+
                 (if(above)" AND ledger_id>?" else " AND ledger_id<?")+" LIMIT 1",
-            (listOf(originalPrefix)+args+id.toString()).toTypedArray()).use{it.moveToFirst()}
+            (listOf(originalPrefix)+args+id.toString()).toTypedArray(),cancel).use{it.moveToFirst()}
         val first=rows.firstOrNull()?.ledgerId
         val last=rows.lastOrNull()?.ledgerId
         return PublicationPage(rows,first?.takeIf{hasMore(it,true)}?.let{PublicationEdge(it,true)},

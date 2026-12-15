@@ -36,7 +36,7 @@ public final class NexusBookIndex {
             this.boundary=boundary;this.location=location;
         }
         public NexusRegistry.Item displayedItem(NexusRegistry registry){
-            if(location<=0)return registry.find(sha256);
+            if(location<=0)return null;
             NexusRegistry.Item chosen=registry.findLocation(location,sha256);
             return chosen!=null && title.equals(chosen.displayName)?chosen:null;
         }
@@ -898,14 +898,22 @@ public final class NexusBookIndex {
         DB helper=new DB(app);
         boolean cjk=NexusCjkTerms.contains(sanitized);
         boolean metadata=!order.equals("Relevance")||!literalName.isEmpty()||minimum!=null||maximum!=null;
-        String title=metadata?"l.display_name":"b.title";
         ArrayList<String> args=new ArrayList<>(cjk?Arrays.asList(sanitized,sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized):Arrays.asList(escaped,escaped,escaped));
-        // Apply a literal-name constraint before selecting a representative
-        // location; an earlier different alias must not hide the matching one.
-        String selectedName=literalName.isEmpty()?"":" AND instr(nexus_fold_name(other.display_name),?)>0";
-        String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,"+title+",c.chapter,m.passage,m.boundary,"+(metadata?"l.id":"0")+" "+
+        // Default search, sort and size filters all use the indexed copy.
+        // A missing bound row is not permission to open a different one.
+        // For older indexes without a row, keep an unambiguous original
+        // name or the sole remaining location. Explicit filename filters
+        // can still find a different named copy and bind its displayed row.
+        String selection=literalName.isEmpty()?
+            "COALESCE(b.source_location,(SELECT CASE WHEN COUNT(*)=1 THEN MIN(other.id) "+
+            "WHEN SUM(other.display_name=b.title)=1 THEN MIN(CASE WHEN other.display_name=b.title THEN other.id END) END "+
+            "FROM registry.locations other WHERE other.sha256=c.sha))":
+            "(SELECT COALESCE(MIN(CASE WHEN other.id=b.source_location THEN other.id END),MIN(other.id)) "+
+            "FROM registry.locations other WHERE other.sha256=c.sha AND instr(nexus_fold_name(other.display_name),?)>0)";
+        String sql=passageQuery(sanitized,cjk,args)+"SELECT c.sha,l.display_name,c.chapter,m.passage,m.boundary,l.id "+
             "FROM reader_passages m JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha"+
-            (metadata?" JOIN registry.originals o ON o.sha256=c.sha JOIN registry.locations l ON l.sha256=c.sha AND l.id=(SELECT MIN(other.id) FROM registry.locations other WHERE other.sha256=c.sha"+selectedName+")":"")+
+            " JOIN registry.locations l ON l.sha256=c.sha AND l.id="+selection+
+            (metadata?" JOIN registry.originals o ON o.sha256=c.sha":"")+
             " WHERE c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)";
         if(!literalName.isEmpty())args.add(com.openlocal.office.core.FgFilenameSearch.fold(literalName));
         if(minimum!=null){sql+=" AND o.byte_length>=CAST(? AS INTEGER)";args.add(minimum.toString());}
@@ -917,16 +925,15 @@ public final class NexusBookIndex {
             SQLiteDatabase indexed=helper.getReadableDatabase();
             // A dedicated read-only connection avoids changing the live
             // index writer's WAL mode when attaching registry metadata.
-            SQLiteDatabase db=metadata?SQLiteDatabase.openDatabase(indexed.getPath(),null,SQLiteDatabase.OPEN_READONLY):indexed;
+            SQLiteDatabase db=SQLiteDatabase.openDatabase(indexed.getPath(),null,SQLiteDatabase.OPEN_READONLY);
             try{
-                if(metadata){
+                if(!literalName.isEmpty())
                     db.setCustomScalarFunction("nexus_fold_name",com.openlocal.office.core.FgFilenameSearch::fold);
-                    db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
-                }
+                db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
                 try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]))){
                     while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2),c.getInt(4)!=0,c.getLong(5)));
                 }
-            }finally{if(metadata)db.close();}
+            }finally{db.close();}
         }finally{helper.close();}
         return found;
     }
