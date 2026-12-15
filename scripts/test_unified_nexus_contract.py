@@ -435,9 +435,11 @@ def check():
     gallery=core.split("private fun LibraryBrowserScreen(",1)[1].split("private fun LegacyLibraryBrowserScreen(",1)[0]
     assert '?: cloudOpenFeedback.takeIf(String::isNotBlank)' in gallery
     assert 'state.searchPagingError == null' in gallery.split("snapshotFlow",1)[0]
-    page_notice=gallery.split('state.searchPagingError?.let { rawError ->',1)[1].split('val activeError =',1)[0]
-    assert 'val error = rawError.ifBlank {' in page_notice and 'Text("Retry")' in page_notice
-    assert 'onAdvancedSearch(request)' in page_notice and '"append" to images.isNotEmpty()' in page_notice
+    page_notice=gallery.split('state.searchPagingError?.takeIf{matching}?.let { rawError ->',1)[1].split('val activeError =',1)[0]
+    assert 'val error = rawError.ifBlank {' in page_notice and 'TextButton(onClick=::refresh) { Text("Retry") }' in page_notice
+    assert 'fun refresh()=onAdvancedSearch(request+("page" to 1))' in gallery
+    assert '!state.searchLoadingMore&&state.searchPagingError==null' in gallery
+    assert 'onAdvancedSearch(request+mapOf("page" to page,"append" to true))' in gallery
     assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))
@@ -459,7 +461,7 @@ def check():
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
     assert 'originalPin=remember(item.key,item.uri){NexusViewerOriginalPin()}' in shared
-    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin)' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,decodeViewport,originalPin,item.deviceImage)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
     observed=progressive.split('suspend fun observePreview(',1)[1].split('fun load(',1)[0]
@@ -484,11 +486,21 @@ def check():
     assert 'nexus-image-' not in shared, "Unbounded random original staging is forbidden"
     assert 'HorizontalPager(state=pager' in shared and 'pager.settledPage' in shared
     assert 'NexusGalleryDialog(images,chosen' in cloud_media
-    assert 'decoded.withSource{NexusImageRegion.decode(it,request)}' in shared
+    region=(APP/"java/com/asterion/nexus/NexusImageRegion.kt").read_text(encoding="utf-8")
+    assert 'NexusImageRegion.window(decoded,request)' in shared
+    region_window=region.split('fun window(original:NexusOriginalImage.Decoded,requested:Request):Window{',1)[1].split('fun decode(',1)[0]
+    assert 'original.withSource{source->' in region_window and 'ready.add(decode(source,part))' in region_window
+    assert 'val budget=NexusDecodeBudget.region()' in region_window
+    assert 'for(tile in ready)tile.bitmap.recycle()' in region_window
     assert 'active?.close()' in shared and 'lease?.close()' in shared, "Source lease must outlive tiles and close when its viewer is disposed"
     assert 'NexusArtworkMetadataActivity.open(activity,item.uri' in shared
     assert 'case "Books":' in registry and 'case "Other":' in registry
-    assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
+    video_grid=(APP/"java/com/asterion/nexus/NexusVideoGrid.kt").read_text(encoding="utf-8")
+    media_preview=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgMediaPreview.java").read_text(encoding="utf-8")
+    assert "VerticalPager(state=pager" in shell and "NexusVideoPage(item.displayName,uri" in shell
+    assert 'if(active&&!failed)' in video_grid and 'FgMediaPreview(context,uri' in video_grid and 'engine?.close()' in video_grid
+    assert 'player.setVolume(0f);' in media_preview and 'FgApplicationAudio.volume(muted,true)' in media_preview
+    assert 'player.setAudioAttributes(AudioAttributes.DEFAULT, false)' in media_preview and 'player.release()' in media_preview
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell
     assert "nexus_position_ms" in router and "openAt(" in router
     assert "NexusCloudContentTile(" in workspace and "NexusMediaPreviews.observePreview(ctx,uri,revisionKey,entry.size,entry.modified," in workspace
@@ -569,9 +581,14 @@ def artwork_ingress_regression(registry):
     # originals are not a reason to block new artwork acquisitions.
     queue=(APP/"java/com/azrael/pixivdumpsync/XPhotoQueue.kt").read_text(encoding="utf-8")
     selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
-    sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
-    assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector
-    assert "allowsModes(c.getInt(8),live,c.getInt(10)==1)" in selector
+    sql=re.search(r'val sql="""(SELECT.*?)"""',selector,re.S).group(1)
+    assert '" AND photos.source=?"' in selector and '" AND photos.id=?"' in selector
+    assert '" ORDER BY photos.id LIMIT 96"' in selector
+    assert "val owner=if(run.captured)captureOwner() else null" in selector
+    assert "allowsModes(c.getInt(8),live,run.history&&c.getInt(10)==1)" in selector
+    assert "run.live&&c.getInt(9)==1" in selector and "(!run.captured||c.getInt(11)!=1)" in selector
+    assert "listOf(owner.orEmpty(),after.toString(),owner.orEmpty())+listOfNotNull(targetSource,run.photo?.toString())" in selector
+    assert "if(count<96)return null" in selector
     assert "acquisition_modes" in queue and "if(oldVersion<5)" in queue
     assert "if(modes==0)live && backfill" in queue
     assert "modes and 1 != 0 && live" in queue and "modes and 2 != 0 && backfill" in queue
@@ -580,18 +597,24 @@ def artwork_ingress_regression(registry):
         db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
         db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER,acquisition_modes INTEGER)")
         db.executemany("INSERT INTO sources VALUES(?,?,?,?)",[("a","queued",1,0),("b","queued",0,1),("c","disabled",1,1),("d","queued",0,0)])
-        for i,source in enumerate(("a","b","c","d"),1):
-            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0,?)",(i,source,"https://example.test/"+source,i%3+1))
+        for i,(source,modes) in enumerate((("a",1),("b",2),("c",3),("d",3)),1):
+            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0,?)",(i,source,"https://example.test/"+source,modes))
         # The production selector now includes explicit, owner-bound
         # capture grants. Execute its actual DDL and bind both owner slots.
         capture_schema=re.search(r'db\.execSQL\("""(CREATE TABLE IF NOT EXISTS x_capture_grants.*?)"""\)',queue,re.S).group(1)
         db.execute(capture_schema)
         owner="account-a"
-        def selected(source=None,who=owner):
-            query=sql+(" AND photos.source=?" if source is not None else "")+" ORDER BY id LIMIT 1"
-            args=(who,who)+( (source,) if source is not None else () )
+        def selected(source=None,who=owner,modes=3,after=0,photo=None):
+            assert modes in (1,2,3)
+            # XPhotoRun.captured is true only for the all-mode request.
+            scoped_owner=who if modes==3 else ""
+            query=sql.replace("${run.modes}",str(modes))+(" AND photos.source=?" if source is not None else "")+(" AND photos.id=?" if photo is not None else "")+" ORDER BY photos.id LIMIT 96"
+            args=(scoped_owner,after,scoped_owner)+((source,) if source is not None else ())+((photo,) if photo is not None else ())
             return db.execute(query,args).fetchone()
         assert selected()[0]==1
+        assert selected(after=1)[0]==2 and selected(photo=2)[0]==2
+        assert selected("a",modes=1)[0]==1 and selected("a",modes=2) is None
+        assert selected("b",modes=2)[0]==2 and selected("b",modes=1) is None
         assert selected("b")[0]==2
         assert selected("c") is None
         assert selected("d") is None
@@ -599,6 +622,8 @@ def artwork_ingress_regression(registry):
         assert selected("d")[0]==4 and selected("d")[11]==1
         assert selected("d","account-b") is None
         assert selected("d","") is None
+        assert selected("d",modes=1) is None and selected("d",modes=2) is None
+        assert selected("d",photo=3) is None
         db.execute("DELETE FROM x_capture_grants WHERE owner=?",(owner,))
         assert selected("d") is None
     usage=registry.split("long[] artworkStagingUsage()",1)[1].split("public List<Item> publicationStaging",1)[0]
@@ -616,10 +641,10 @@ def artwork_ingress_regression(registry):
     assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
     assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
     x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
-    assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,automatic,targetSource)' in x
+    assert 'db.next(targetSource,automatic,selection)' in x and 'requestImmediate(context,automatic,targetSource,selection)' in x
     assert x.index('artworkIngressScope(context,"x",photo.photo)') < x.index('fetchPhoto(context,photo.photo,uploadScope,gate)')
     assert 'requestedUploadScope=uploadScope' in x
-    assert 'sourceAllowsTransfer(photo.source,automatic,photo.id)' in x
+    assert 'sourceAllowsTransfer(photo.source,automatic,photo.id,selection)' in x
     assert 'enqueuePhotos(db,source,post,newestModes())' in x
     assert 'db.commitTimelinePage(source,identity,latest.route,null,latest.next,starting,modes,latest.observations)' in x
     assert 'db.commitTimelinePage(source,identity,pinned.route,pinned.next,page.next,true,2,page.observations)' in x
