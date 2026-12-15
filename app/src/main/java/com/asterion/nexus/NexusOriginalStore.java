@@ -76,6 +76,28 @@ public final class NexusOriginalStore {
             });
         } finally {Files.deleteIfExists(part.toPath());}
     }
+    /** Only the two closed, proof-bearing private MP4 stages. The caller
+     * cannot pass a path, an original, an input lease, or a provider URI. */
+    static File videoCandidate(File privateRoot,String identity,boolean edit)throws IOException{
+        if(privateRoot==null||!"nexus-library".equals(privateRoot.getName())||identity==null||
+                (edit?!identity.matches("video-edl-v2:[a-f0-9]{64}"):!identity.startsWith("assembly-v2:")))
+            throw new IOException("Invalid video project identity");
+        File files=privateRoot.getAbsoluteFile().getParentFile().getCanonicalFile();
+        File area=new File(files,edit?"nexus-video-projects":"nexus-assemblies");
+        String key=edit?identity.substring("video-edl-v2:".length()):sourceKey(identity);
+        File stage=new File(area,key+(edit?".partial.mp4":".complete.mp4"));
+        if(!stage.equals(stage.getCanonicalFile())||Files.isSymbolicLink(stage.toPath()))
+            throw new IOException("Invalid private video stage");
+        return stage;
+    }
+
+    static VerifiedFile adoptVideo(File privateRoot,String identity,boolean edit,long length,String sha,
+                                   java.util.function.BooleanSupplier stop)throws IOException{
+        if(length<=0||sha==null||!sha.matches("[0-9a-f]{64}"))
+            throw new IOException("Invalid verified MP4 binding");
+        return adoptPrivateEdition(privateRoot,videoCandidate(privateRoot,identity,edit),length,sha,stop);
+    }
+
     /**
      * Only for a completed on-device draft in the private translation work
      * area, never for a selected original or a provider path. Both the path

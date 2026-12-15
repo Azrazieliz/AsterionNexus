@@ -91,7 +91,8 @@ internal object FusionSubjectTraits {
     data class Filter(val sql: String, val args: List<String>)
 
     fun filter(options: LibraryQueryOptions, current: String): Filter? {
-        fun labelsOf(values:List<String>)=values.map{it.trim().lowercase()}.filter(String::isNotBlank).distinct()
+        fun labelOf(value:String)=FusionSmartCollections.foldOption(value).trim()
+        fun labelsOf(values:List<String>)=values.map(::labelOf).filter(String::isNotBlank).distinct()
         val labels=labelsOf(options.tags)
         val alternatives=labelsOf(options.anyTags)
         val excluded=labelsOf(options.excludedTags)
@@ -99,15 +100,24 @@ internal object FusionSubjectTraits {
         val anchored=labels.isNotEmpty() || taxonomy.isNotEmpty() || alternatives.isNotEmpty()
         if(!anchored && excluded.isEmpty())return null
         require(!options.sameSubject || anchored){"Choose a positive label to identify a subject before excluding observations."}
-        require((labels+alternatives+excluded).none{it.contains('\u0000') || it.contains('|')}){
+        val families = taxonomy.map { (key,value) -> labelOf(key) to labelOf(value) }
+        require((labels+alternatives+excluded+families.flatMap { listOf(it.first,it.second) })
+            .none{it.contains('\u0000') || it.contains('|')}){
             "Separate individual labels before searching."
         }
         val args = mutableListOf<String>()
         val terms = mutableListOf<String>()
+        // A retained observation stores the original spelling, not a second
+        // dictionary. Edits and aliases must take effect in all four operators
+        // without changing a single image or re-running inference.
+        fun names(word:String) = """(nexus_collection_fold(t.tag_id)=$word OR
+            nexus_collection_fold(COALESCE((SELECT live.canonical_name FROM fusion_tags live
+                WHERE live.tag_id=t.tag_id),t.tag_name))=$word OR EXISTS(
+                SELECT 1 FROM fusion_tag_aliases alias WHERE alias.tag_id=t.tag_id
+                AND nexus_collection_fold(alias.alias_value)=$word))"""
         fun match(family: String?, label: String) {
-            val name = """(lower(t.tag_id)=? OR lower(t.tag_name)=? OR EXISTS(
-                SELECT 1 FROM fusion_tag_aliases alias WHERE alias.tag_id=t.tag_id AND lower(alias.alias_value)=?))"""
-            val familyClause = if (family == null) "" else "AND lower(substr(t.tag_id,1,2))=?"
+            val name = names("?")
+            val familyClause = if (family == null) "" else "AND nexus_collection_fold(substr(t.tag_id,1,2))=?"
             fun bindName() {
                 if (family != null) args += family
                 repeat(3) { args += label }
@@ -127,7 +137,7 @@ internal object FusionSubjectTraits {
                 terms += """(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id
                     AND t.tag_scope!='character_reference' AND (t.source='manual' OR (t.confidence>=0.65 AND $current))
                     $familyClause AND $name)
-                    OR (instr('|'||lower(COALESCE($legacy,''))||'|',?)>0 AND NOT EXISTS(
+                    OR (instr('|'||nexus_collection_fold($legacy)||'|',?)>0 AND NOT EXISTS(
                         SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id $familyClause AND $name)))"""
             }
         }
@@ -138,8 +148,7 @@ internal object FusionSubjectTraits {
         fun group(values:List<String>,all:Boolean=false,negative:Boolean=false){
             if(values.isEmpty())return
             val rows=values.joinToString(","){"(?)"}
-            val same="""(lower(t.tag_id)=wanted.word OR lower(t.tag_name)=wanted.word OR EXISTS(
-                SELECT 1 FROM fusion_tag_aliases a WHERE a.tag_id=t.tag_id AND lower(a.alias_value)=wanted.word))"""
+            val same=names("wanted.word")
             val observed=if(options.sameSubject){
                 """EXISTS(SELECT 1 FROM fusion_subject_traits x JOIN fusion_image_canonical_tags t
                    ON t.image_id=s.image_id AND t.tag_id=x.tag_id AND t.tag_scope='character_observed'
@@ -147,7 +156,7 @@ internal object FusionSubjectTraits {
             }else{
                 """(EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id
                    AND t.tag_scope!='character_reference' AND (t.source='manual' OR (t.confidence>=0.65 AND $current))
-                   AND $same) OR (instr('|'||lower(COALESCE(i.tags_text,''))||'|','|'||wanted.word||'|')>0
+                   AND $same) OR (instr('|'||nexus_collection_fold(i.tags_text)||'|','|'||wanted.word||'|')>0
                    AND NOT EXISTS(SELECT 1 FROM fusion_image_canonical_tags t WHERE t.image_id=i.image_id AND $same)))"""
             }
             val outer=if(all || negative)"NOT " else ""
@@ -158,7 +167,7 @@ internal object FusionSubjectTraits {
             args.addAll(values)
         }
         if(labels.size<=4)labels.forEach { match(null,it) } else group(labels,all=true)
-        taxonomy.forEach { (key,value) -> match(key.trim().lowercase(), value.trim().lowercase()) }
+        families.forEach { (key,value) -> match(key,value) }
         group(alternatives)
         group(excluded,negative=true)
         require(args.size<=900){"Use fewer labels in one search to fit this phone's SQLite query budget."}

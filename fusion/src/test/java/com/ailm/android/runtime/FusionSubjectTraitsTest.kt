@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FusionSubjectTraitsTest {
+    @Test fun equivalentLabelsFoldBeforeGroupingAndDelimiterValidation() {
+        val filter=checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(
+            tags=listOf("Ｅ́ＴÉ","Été"), anyTags=listOf("花","ＡＵＴＯＭＮＥ"),
+            excludedTags=listOf("ＨＩＶＥＲ"),sameSubject=true),"fresh"))
+        assertEquals(listOf("été","été","été","花","automne","hiver"),filter.args)
+        assertEquals(filter.sql.count { it=='?' },filter.args.size)
+        assertTrue(filter.sql.contains("live.canonical_name"))
+        assertTrue(runCatching { FusionSubjectTraits.filter(
+            LibraryQueryOptions(tags=listOf("Blue｜White")),"fresh") }.isFailure)
+    }
+
     @Test fun oneOuterSubjectBindsEveryLabelAndPickerCode() {
         val filter = checkNotNull(FusionSubjectTraits.filter(LibraryQueryOptions(
             tags=listOf("Blue eyes", " Blue Eyes ","Long hair"),

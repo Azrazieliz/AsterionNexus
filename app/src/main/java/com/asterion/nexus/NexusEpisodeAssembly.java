@@ -555,16 +555,16 @@ public final class NexusEpisodeAssembly {
         NexusMediaOutputProof.Proof proof=NexusMediaOutputProof.read(project);
         require("exact-packet-equality/1".equals(project.getString("validation"))&&project.getLong("duration_us")>0,
             "No completed exact-packet validation receipt");
-        NexusMediaOutputProof.requireExact(output,proof,()->Thread.currentThread().isInterrupted());
+        if(output.isFile())NexusMediaOutputProof.requireExact(output,proof,()->Thread.currentThread().isInterrupted());
+        else require(registry.hasMovedVideo(proof),"Restore the verified assembly before registering it");
         checkpoint();
         registry.job(identity,"VERIFIED",proof.bytes(),null);
         NexusRegistry.Item item=registry.findSourceIdentity("nexus-assembly","device",identity);
         if(item==null||!item.sha256.equals(proof.sha256())||item.length!=proof.bytes()||!registry.verifyOriginal(item)){
-            require(NexusPhoneBudget.INSTANCE.spendable(output.getParentFile())>=Math.addExact(proof.bytes(),1048576L),
-                "Verified output retained. Free space above the reserve for Library publication");
-            try(InputStream in=new FileInputStream(output)){
-                item=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,proof.bytes(),proof.sha256());
-            }
+            require(NexusPhoneBudget.INSTANCE.spendable(output.getParentFile())>=1048576L,
+                "Verified output retained. Free space above the reserve for Library registration");
+            item=registry.adoptVideo(identity,false,name.replaceFirst("(?i)\\.mp4$","")+".mp4",proof,
+                ()->Thread.currentThread().isInterrupted());
         }
         require(item.sha256.equals(proof.sha256())&&item.length==proof.bytes()&&registry.verifyOriginal(item),
             "Registered assembly does not match verified output");
@@ -619,7 +619,8 @@ public final class NexusEpisodeAssembly {
                 }
             }
             if(("VERIFIED".equals(state)||"INDEXED".equals(state))&&
-                "complete-sha256/1".equals(previous.optString("output_proof"))&&preparedFile.isFile()){
+                "complete-sha256/1".equals(previous.optString("output_proof"))&&
+                (preparedFile.isFile()||registry.hasMovedVideo(NexusMediaOutputProof.read(previous)))){
                 progress.report("saving",ids.size(),ids.size(),0);
                 NexusRegistry.Item restored=registerPrepared(registry,identity,name,ids,preparedFile,manifest,previous);
                 preparedFile.delete();return restored;
@@ -789,7 +790,7 @@ public final class NexusEpisodeAssembly {
             boolean cancelled=Thread.currentThread().isInterrupted()||e instanceof InterruptedIOException||e instanceof InterruptedException;
             project.put("state",prepared?"VERIFIED":cancelled?"INTERRUPTED":e instanceof TranscodingRequiredException?"TRANSCODE_REQUIRED":"FAILED")
                 .put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
-            try{journal(manifest,project);registry.job(identity,prepared?"VERIFIED":"FAILED",prepared&&output!=null?output.length():0,
+            try{journal(manifest,project);registry.job(identity,prepared?"VERIFIED":"FAILED",prepared?project.optLong("output_bytes",0L):0,
                 cancelled?"AssemblyInterrupted":e.getClass().getSimpleName());}
             catch(Exception journalFailure){e.addSuppressed(journalFailure);}
             throw e;

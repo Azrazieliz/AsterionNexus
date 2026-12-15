@@ -1,6 +1,6 @@
 package com.asterion.nexus;
 
- import android.content.Context;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
 import android.net.Uri;
@@ -74,6 +74,37 @@ public final class NexusSourceRegistry {
         return result;
     }
     public List<Uri> roots(){return new ArrayList<>(connections().keySet());}
+    static boolean sameConnection(String expected,String active){
+        return expected!=null&&!expected.isEmpty()&&!REVOKED.equals(expected)&&expected.equals(active);
+    }
+
+    /** The owner chose this same connected tree again in Android's write
+     * picker. A successful take may change persistedTime; treat that as a
+     * fresh connection instead of invalidating the newly approved grant or
+     * letting old operations inherit the new authority. */
+    public String enableOrganization(Uri source,String expectedEpoch){
+        synchronized(LOCK){
+            if(!sameConnection(expectedEpoch,connectionsLocked().get(source)))
+                throw new SecurityException("The selected folder connection changed");
+            app.getContentResolver().takePersistableUriPermission(source,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION|
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            add(source);
+            String connection=connectionsLocked().get(source);
+            for(UriPermission permission:app.getContentResolver().getPersistedUriPermissions()){
+                if(connection!=null&&source.equals(permission.getUri())&&
+                    permission.isReadPermission()&&permission.isWritePermission())return connection;
+            }
+            throw new SecurityException("Organization access was not granted");
+        }
+    }
+    public void disconnect(Uri source,String expectedEpoch){
+        synchronized(LOCK){
+            if(!sameConnection(expectedEpoch,connectionsLocked().get(source)))
+                throw new SecurityException("The selected folder connection changed");
+            remove(source);
+        }
+    }
     public void add(Uri source){
         if(source==null||!"content".equals(source.getScheme())||
            source.getAuthority()==null)throw new IllegalArgumentException("Invalid SAF source URI");

@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.net.Uri
+import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduCloudScheduler
 import com.azrael.pixivdumpsync.NduSettings
@@ -147,20 +148,21 @@ object NexusCloudPublication {
      * only an inspection position; never infer upload or permission from
      * it. Account selection and renewal must not walk or hash the Library. */
     internal fun recoverUnassigned(context:Context,queue:NduCloudQueue,kind:NduCloudQueue.RecoveryKind,
-                                  accounts:List<NduSettings.UploadAccount>,oneOff:Long=0L,stop:()->Boolean):Boolean {
+                                  accounts:List<NduSettings.UploadAccount>,oneOff:Long=0L,
+                                  canStart:()->Boolean={true},stop:()->Boolean):Boolean {
         require(kind!=NduCloudQueue.RecoveryKind.STAGING)
         require(oneOff==0L||kind==NduCloudQueue.RecoveryKind.GALLERY)
         val gallery=kind==NduCloudQueue.RecoveryKind.GALLERY
         val registry=NexusRegistry(context)
         val limit=if(gallery)32 else 128
-        if(stop())return true
+        if(stop()||!canStart())return true
         var sweep=queue.sweep(kind,if(oneOff==0L)"library-intake" else "phone-intake"){
             registry.publicationCeiling(gallery)
         }?:return false
         val page=if(gallery)registry.pendingGalleryPublications(sweep.visited,sweep.ceiling,limit+1,oneOff>0L)
             else registry.pendingAcquisitions(sweep.visited,sweep.ceiling,limit+1)
         for(item in page.take(limit)){
-            if(stop())return true
+            if(stop()||!canStart())return true
             // Commit the inspection cursor only after its effect. A crash
             // between reservation and acknowledgement re-enters the exact
             // idempotent reservation, not the next location.
@@ -677,7 +679,23 @@ object NexusCloudPublication {
         val item=NexusRegistry(context).find(sha)?:throw IllegalArgumentException("Original unavailable")
         val registry=NexusRegistry(context)
         val local=registry.localPresent(item)
-        if(local)check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){
+        // A Library URI can ordinarily resolve an evicted original in the
+        // cloud. Direct uploads authorize the local bytes only, including
+        // every reopen for multipart replay and rejected-session recovery.
+        fun privateOriginal():InputStream{
+            check(!stop()&&phoneSource&&uri==NexusLibraryProvider.uriFor(context,item.sha256))
+            check(registry.localPresent(item)){"Selected phone original is no longer available"}
+            return registry.original(item).inputStream()
+        }
+        val localPlan=if(phoneSource&&local){
+            // The manifest already verifies the full length, SHA and EOF.
+            // Do not hash a multi-GB original a second time before transfer.
+            require(item.length in 1..128L*1024*1024*1024)
+            privateOriginal().buffered().use{
+                NduBoundUpload.scan(it,item.length,NduTeraboxClient.chunkSizeFor(item.length),stop,item.sha256)
+            }
+        }else null
+        if(local&&!phoneSource)check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){
             if(stop())throw java.io.InterruptedIOException("Publication paused")
         }){"Original bytes no longer match their verified identity"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
@@ -706,10 +724,10 @@ object NexusCloudPublication {
             // substitute a remote alias through the Library provider here.
             check(!phoneSource){"Reopen the selected local original to upload it"}
         }
-        val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
+        val plan=if(phoneSource)checkNotNull(localPlan) else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
-        val existing=client.verifyPinned(plan,safeName,folder,stop)
+        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource)
         if(existing?.hashVerified==true){
             val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop)
             folderCheck()
@@ -728,10 +746,12 @@ object NexusCloudPublication {
             client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
         val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
-        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)
-            ?:(if(destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
+        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop,settle=!phoneSource)
+            // Direct phone uploads never used the old truncated-name stage.
+            // Do not claim a matching legacy object's move for this request.
+            ?:(if(!phoneSource&&destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
-                destinationFolderId,safeName,::folderCheck)}
+                destinationFolderId,safeName,::folderCheck,if(phoneSource) ::privateOriginal else null)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         // A provider MD5 receipt cannot admit a move of unproven bytes.
         verifyRemoteBytes(cloud,browserScope,staged,plan,stop)
@@ -763,8 +783,9 @@ object NexusCloudPublication {
             cloud.requireScope(scope)
             folderCheck()
         }
+        var attempted=false
         return reconcileMove({
-            client.verifyPinned(plan,name,folder,stop)?.also{
+            client.verifyPinned(plan,name,folder,stop,settle=attempted)?.also{
                 check(it.fsId==staged.fsId){"A different remote object occupies the publication destination"}
             }
         },{
@@ -775,7 +796,9 @@ object NexusCloudPublication {
                 current.size==plan.bytes&&current.remoteMd5.equals(plan.md5,true)){
                 "Verified staging identity changed before move"
             }
-            active();cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
+            active()
+            attempted=true
+            cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
         },::active)
     }
     /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.

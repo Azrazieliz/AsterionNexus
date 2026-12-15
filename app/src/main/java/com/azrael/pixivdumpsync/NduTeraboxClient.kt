@@ -216,31 +216,31 @@ class NduTeraboxClient(private val ndus: String,
      * When a remote whole-file hash is available, require it to match as well.
      */
     private fun confirmRemote(path:String,size:Long,localMd5:String,
-                              requireRemoteHash:Boolean=false,cancelled:()->Boolean={false}):NduRemoteReceipt? {
-        repeat(4){attempt->
+                              requireRemoteHash:Boolean=false,cancelled:()->Boolean={false},settle:Boolean=true):NduRemoteReceipt? {
+        val item=NduRemoteProof.observe(path,settle,{wait->
+            NduBoundUpload.active(cancelled)
+            Thread.sleep(wait)
+        }){
             NduBoundUpload.active(cancelled)
             val response=request("/api/filemetas","GET",mapOf(
                 "target" to JSONArray(listOf(path)).toString(),"dlink" to "0"))
-            val item=NduRemoteProof.exactPathRow(response,path)
-            if(item!=null){
-                val remoteSize=item.optLong("size",-1L)
-                val fsId=item.optLong("fs_id",0L)
-                val remoteMd5=item.optString("md5").trim()
-                if(remoteSize!=size||fsId<=0L||item.optInt("isdir",-1)!=0)
-                    throw java.io.IOException("Existing cloud path is not the selected original")
-                if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
-                    throw java.io.IOException("TeraBox remote hash does not match the local file")
-                if(!NduRemoteProof.matches(path,size,localMd5,path,
-                    remoteSize,fsId,remoteMd5,requireRemoteHash))
-                    throw java.io.IOException("Existing cloud path lacks the required hash proof")
-                NduBoundUpload.active(cancelled)
-                return NduRemoteReceipt(path,size,fsId,
-                    remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
-                    if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
-            }
-            if(attempt<3)Thread.sleep(1200L*(attempt+1))
-        }
-        return null
+            NduBoundUpload.active(cancelled)
+            response
+        }?:return null
+        val remoteSize=item.optLong("size",-1L)
+        val fsId=item.optLong("fs_id",0L)
+        val remoteMd5=item.optString("md5").trim()
+        if(remoteSize!=size||fsId<=0L||item.optInt("isdir",-1)!=0)
+            throw java.io.IOException("Existing cloud path is not the selected original")
+        if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
+            throw java.io.IOException("TeraBox remote hash does not match the local file")
+        if(!NduRemoteProof.matches(path,size,localMd5,path,
+            remoteSize,fsId,remoteMd5,requireRemoteHash))
+            throw java.io.IOException("Existing cloud path lacks the required hash proof")
+        NduBoundUpload.active(cancelled)
+        return NduRemoteReceipt(path,size,fsId,
+            remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
+            if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
     }
     /** Recheck historical completed records before crediting them as verified. */
     fun verifyExisting(context:Context,uri:Uri,fileName:String,
@@ -249,9 +249,9 @@ class NduTeraboxClient(private val ndus: String,
         return verifyPinned(plan,fileName,categoryPath,cancelled)
     }
     internal fun verifyPinned(plan:NduBoundUpload.Plan,fileName:String,categoryPath:String,
-                              cancelled:()->Boolean):NduRemoteReceipt?{
+                              cancelled:()->Boolean,settle:Boolean=true):NduRemoteReceipt?{
         val path=operationPath(categoryPath,safeFileName(fileName))
-        return confirmRemote(path,plan.bytes,plan.md5,true,cancelled)
+        return confirmRemote(path,plan.bytes,plan.md5,true,cancelled,settle)
     }
     fun upload(context: Context, uri: Uri, fileName: String, categoryPath: String,
                cancelled: () -> Boolean = { false },
@@ -263,11 +263,12 @@ class NduTeraboxClient(private val ndus: String,
     internal fun uploadPinned(context:Context,uri:Uri,fileName:String,categoryPath:String,
                               account:String,plan:NduBoundUpload.Plan,cancelled:()->Boolean,
                               progress:(Long,Long)->Unit,destinationFolderId:Long?=null,
-                              finalName:String?=null,destinationCheck:()->Unit={}):NduRemoteReceipt{
+                              finalName:String?=null,destinationCheck:()->Unit={},
+                              openPrivate:(()->InputStream)?=null):NduRemoteReceipt{
         val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)
         NduBoundUpload.requireStageName(name,plan.sha256,destinationFolderId,finalName)
         return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
-            transfer(context,uri,name,folder,plan,session,cancelled,progress,destinationCheck)
+            transfer(context,uri,name,folder,plan,session,cancelled,progress,destinationCheck,openPrivate)
         }
     }
     /** Separate operation-owned stage from ordinary publication obligations. */
@@ -291,9 +292,10 @@ class NduTeraboxClient(private val ndus: String,
     }
     private fun transfer(context:Context,uri:Uri,name:String,folder:String,plan:NduBoundUpload.Plan,
                          session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit,
-                         destinationCheck:()->Unit={}):NduRemoteReceipt{
+                         destinationCheck:()->Unit={},openPrivate:(()->InputStream)?=null):NduRemoteReceipt{
         val path=operationPath(folder,name);val size=plan.bytes
         fun active(){NduBoundUpload.active(cancelled);destinationCheck();NduBoundUpload.active(cancelled)}
+        fun source():InputStream?=if(openPrivate!=null)openPrivate() else context.contentResolver.openInputStream(uri)
         fun complete():NduRemoteReceipt{
             active()
             val proof=confirmRemote(path,size,plan.md5,true,cancelled)
@@ -303,7 +305,8 @@ class NduTeraboxClient(private val ndus: String,
         active()
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
-        verifyPinned(plan,name,folder,cancelled)?.let{active();session?.clear();progress(size,size);return it}
+        verifyPinned(plan,name,folder,cancelled,settle=openPrivate==null||session==null||session.uploadId!=null)
+            ?.let{active();session?.clear();progress(size,size);return it}
         fun negotiate():JSONObject{
             // Preserve the established provider negotiation. A new upload ID
             // does not inherit the acknowledgements of an older ID.
@@ -339,11 +342,14 @@ class NduTeraboxClient(private val ndus: String,
             // parts need not be retransmitted. A mutable donor cannot supply
             // a new file under the old original's staging identity.
             var uploaded=0L
-            context.contentResolver.openInputStream(uri)?.buffered()?.use{stream->
+            source()?.buffered()?.use{stream->
                 for((index,part) in plan.parts.withIndex()){
-                    active()
+                    // Replaying an acknowledged prefix is strictly a local
+                    // read. Do not query the same remote folder for each
+                    // replayed part. Every mutation still checks its identity.
                     if(index<accepted)NduBoundUpload.copyPart(stream,null,part,cancelled)
                     else{
+                        active()
                         require(context.cacheDir.usableSpace>part.bytes.toLong()+32L*1024*1024){"Insufficient temporary part space"}
                         val cache=session?.partFile()?:File.createTempFile("asterion-cloud-part-",".tmp",context.cacheDir)
                         try{
@@ -360,7 +366,8 @@ class NduTeraboxClient(private val ndus: String,
             // A concurrent publication may have populated the stage while
             // parts were in flight. Accept exact bytes only; do not finalize
             // across a conflict or an unconfirmed metadata response.
-            verifyPinned(plan,name,folder,cancelled)?.let{active();session?.clear();progress(size,size);return it}
+            verifyPinned(plan,name,folder,cancelled,settle=openPrivate==null||recovered||session==null)
+                ?.let{active();session?.clear();progress(size,size);return it}
             active()
             val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "0"),mapOf(
                 "path" to path,"size" to size.toString(),"uploadid" to id,"target_path" to folder,
@@ -381,7 +388,7 @@ class NduTeraboxClient(private val ndus: String,
             // different provider condition. Renew at most once in this call,
             // after live account authentication and fresh exact source proof.
             try{
-                context.contentResolver.openInputStream(uri)?.buffered()?.use{
+                source()?.buffered()?.use{
                     NduBoundUpload.verifyStream(it,plan,cancelled)
                 }?:throw java.io.IOException("Cannot reopen original for upload recovery")
                 active();connect();active()

@@ -82,6 +82,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
                 "character"->{
                     lookups.add("instr(nexus_collection_fold(c.localized_name),?)>0")
                     lookups.add("instr(nexus_collection_fold(c.romaji_name),?)>0")
+                    lookups.add("EXISTS(SELECT 1 FROM fusion_character_aliases a WHERE a.character_id=c.character_id AND instr(nexus_collection_fold(a.alias_value),?)>0)")
                 }
                 "series"->{
                     lookups.add("instr(nexus_collection_fold(c.localized_title),?)>0")

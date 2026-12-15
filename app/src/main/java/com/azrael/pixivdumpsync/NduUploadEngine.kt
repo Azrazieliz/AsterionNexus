@@ -123,9 +123,14 @@ object NduUploadEngine {
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
                                  stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean,oneOff:Long):Result{
         val begin=SystemClock.elapsedRealtime()
+        // A queue slice limits admissions, not the size of one original.
+        // A forced eight-minute cutoff inside the SHA pass restarted that
+        // pass from byte zero forever. Android's lease, power, account,
+        // source and row cancellation still apply to every in-flight read.
+        fun expired()=SystemClock.elapsedRealtime()-begin>=durationMs
         fun cancelled()=stop()||Thread.currentThread().isInterrupted||
-            !NduSettings.allowsPass(context,oneOff)||SystemClock.elapsedRealtime()-begin>=durationMs
-        if(cancelled())return Result(0,0,0,continuation=true)
+            !NduSettings.allowsPass(context,oneOff)
+        if(cancelled()||expired())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
         if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
         ChapterQueue(context).use{chapters->
@@ -143,9 +148,8 @@ object NduUploadEngine {
             fun recover(kind:NduCloudQueue.RecoveryKind,done:AtomicBoolean){
                 if(!done.compareAndSet(false,true))return
                 val more=try{
-                    com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context,queue,kind,accounts,oneOff){
-                        cancelled()||SystemClock.elapsedRealtime()-begin>=durationMs/4
-                    }
+                    com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context,queue,kind,accounts,oneOff,
+                        canStart={SystemClock.elapsedRealtime()-begin<durationMs/4},stop=::cancelled)
                 }catch(failure:Exception){
                     if(!cancelled())error="Checking retained downloads was interrupted"
                     true
@@ -162,10 +166,10 @@ object NduUploadEngine {
             }
             val clients=mutableMapOf<String,NduTeraboxClient>()
             val failedAccounts=mutableSetOf<String>()
-            while(attempted<maximum&&!cancelled()){
+            while(attempted<maximum&&!cancelled()&&!expired()){
                 var advanced=false
                 for(account in accounts){
-                    if(attempted>=maximum||cancelled())break
+                    if(attempted>=maximum||cancelled()||expired())break
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
                     var job=queue.nextBatchScoped(account.scope,1,nexusOnly,oneOff).firstOrNull()?:continue
                     advanced=true;attempted++
@@ -262,7 +266,7 @@ object NduUploadEngine {
             }
             val registry=com.asterion.nexus.NexusRegistry(context)
             for(account in accounts){
-                if(cancelled()){continuation=true;break}
+                if(cancelled()||expired()){continuation=true;break}
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
                 if(stopped())continue
                 val sweepOwner=if(oneOff==0L)account.browserScope else "phone:"+account.browserScope
@@ -273,7 +277,7 @@ object NduUploadEngine {
                 var interrupted=false
                 val inspected=hashSetOf<String>()
                 for(location in page.take(32)){
-                    if(stopped()){interrupted=true;break}
+                    if(stopped()||expired()){interrupted=true;break}
                     // Reserve only an inspection position, not a cleanup
                     // decision. A large or interrupted readback cannot starve
                     // later originals; this one is reconsidered on the next pass.

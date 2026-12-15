@@ -7,6 +7,27 @@ class NduRemoteProofTest {
     private val path="/Nocturne/Books/chapter.epub"
     private val hash="a".repeat(32)
 
+    @Test fun anEmptyPreflightDoesNotSleepButLostWriteEvidenceStillGetsRechecked(){
+        val empty=org.json.JSONObject().put("errno",0).put("info",org.json.JSONArray())
+        val match=org.json.JSONObject().put("errno",0).put("info",
+            org.json.JSONArray().put(org.json.JSONObject().put("path",path)))
+        var calls=0
+        assertNull(NduRemoteProof.observe(path,false,{error("Unexpected wait")}){calls++;empty})
+        assertEquals(1,calls)
+        calls=0
+        val delays=mutableListOf<Long>()
+        val result=NduRemoteProof.observe(path,true,{delays.add(it)}){
+            if(++calls<4)empty else match
+        }
+        assertEquals(path,result?.getString("path"))
+        assertEquals(listOf(1200L,2400L,3600L),delays)
+        for(settle in listOf(false,true)){
+            assertThrows(java.io.IOException::class.java){
+                NduRemoteProof.observe(path,settle,{error("Ambiguous observation")}){org.json.JSONObject()}
+            }
+        }
+    }
+
     @Test fun acceptsExactRemoteReceipt(){
         assertTrue(NduRemoteProof.matches(path,2048,hash,path,2048,128L,hash,true))
     }

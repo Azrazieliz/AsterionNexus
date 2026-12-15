@@ -401,27 +401,52 @@ class LocalRepository(
             whereClauses += "i.folder_uri = ?"
             args += it
         }
-        options.folderQuery?.takeIf { it.isNotBlank() }?.let {
-            whereClauses += "LOWER(i.folder_uri) LIKE ?"
-            args += "%${it.trim().lowercase()}%"
+        options.folderQuery?.trim()?.takeIf { it.isNotBlank() }?.let { folder ->
+            require('\u0000' !in folder) { "Invalid folder search" }
+            if (folder.startsWith("content://")) {
+                whereClauses += "i.folder_uri=?"
+                args += folder
+            } else {
+                // A SAF document ID is opaque. Search the displayed name and
+                // recorded ancestors only, never the filename or SQL wildcards.
+                whereClauses += """(instr(nexus_collection_fold(i.folder_name),?)>0 OR (
+                    substr(i.relative_path,-length(i.filename)-1)='/'||i.filename AND
+                    instr(nexus_collection_fold(substr(i.relative_path,1,
+                        length(i.relative_path)-length(i.filename)-1)),?)>0))"""
+                val term = FusionSmartCollections.foldOption(folder)
+                repeat(2) { args += term }
+            }
         }
         val current="""EXISTS (SELECT 1 FROM fusion_automation_state a WHERE a.image_id=i.image_id
             AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
             AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed')"""
         val evidence="""(t.source='manual' OR (t.confidence>=0.65 AND $current))"""
-        val tagMatch="""EXISTS (SELECT 1 FROM fusion_image_canonical_tags t
-            WHERE t.image_id=i.image_id AND t.tag_scope!='character_reference' AND $evidence AND
-            (instr(lower(t.tag_name),?)>0 OR lower(t.tag_id)=?))"""
         options.query?.trim()?.takeIf{it.isNotEmpty()}?.let{query->
-            val term=query.lowercase()
-            // Literal text, never LIKE wildcards or an opaque encoded cloud ID.
-            whereClauses+="""(instr(lower(i.filename),?)>0 OR instr(lower(i.relative_path),?)>0
-                OR instr(lower(i.metadata_text),?)>0 OR instr(lower(i.tags_text),?)>0
-                OR instr(lower(i.taxonomy_text),?)>0 OR $tagMatch
+            require('\u0000' !in query) { "Invalid artwork search" }
+            val term=FusionSmartCollections.foldOption(query)
+            // SQLite lower() is ASCII-only. Fold both sides exactly as the
+            // collection picker does and resolve current dictionary aliases
+            // once per query, not through an unbounded host-side ID list.
+            val search="""(instr(nexus_collection_fold(i.filename),?)>0
+                OR instr(nexus_collection_fold(i.relative_path),?)>0
+                OR instr(nexus_collection_fold(i.metadata_text),?)>0
+                OR instr(nexus_collection_fold(i.tags_text),?)>0
+                OR instr(nexus_collection_fold(i.taxonomy_text),?)>0
+                OR EXISTS (SELECT 1 FROM fusion_image_canonical_tags t
+                    WHERE t.image_id=i.image_id AND t.tag_scope!='character_reference' AND $evidence AND (
+                        nexus_collection_fold(t.tag_id)=? OR t.tag_id IN (
+                            SELECT tag_id FROM fusion_tags WHERE instr(nexus_collection_fold(canonical_name),?)>0
+                            UNION ALL SELECT tag_id FROM fusion_tag_aliases WHERE instr(nexus_collection_fold(alias_value),?)>0)
+                        OR (instr(nexus_collection_fold(t.tag_name),?)>0 AND NOT EXISTS (
+                            SELECT 1 FROM fusion_tags live WHERE live.tag_id=t.tag_id))))
                 OR ($current AND EXISTS(SELECT 1 FROM fusion_image_subjects s
-                    JOIN fusion_characters c ON c.character_id=s.resolved_character_id
-                    WHERE s.image_id=i.image_id AND instr(lower(c.canonical_name),?)>0)))"""
-            repeat(8){args+=term}
+                    WHERE s.image_id=i.image_id AND s.subject_index>=0 AND s.resolved_character_id IN (
+                        SELECT character_id FROM fusion_characters WHERE instr(nexus_collection_fold(canonical_name),?)>0
+                            OR instr(nexus_collection_fold(localized_name),?)>0 OR instr(nexus_collection_fold(romaji_name),?)>0
+                            OR nexus_collection_fold(character_id)=?
+                        UNION ALL SELECT character_id FROM fusion_character_aliases WHERE instr(nexus_collection_fold(alias_value),?)>0))))"""
+            whereClauses+=search
+            repeat(search.count { it=='?' }) { args+=term }
         }
         FusionSubjectTraits.filter(options,current)?.let { filter ->
             if (options.sameSubject && options.semanticAfterId==null) FusionSubjectTraits.refresh(database.writableDatabase,signal)
@@ -481,7 +506,9 @@ class LocalRepository(
         val placeholders=ids.joinToString(",") { "?" }
         val labels=mutableMapOf<Int,MutableList<String>>()
         database.readableDatabase.rawQuery(
-            """SELECT t.image_id,t.tag_name FROM fusion_image_canonical_tags t JOIN images i ON i.image_id=t.image_id
+            """SELECT t.image_id,COALESCE(live.canonical_name,t.tag_name)
+                FROM fusion_image_canonical_tags t JOIN images i ON i.image_id=t.image_id
+                LEFT JOIN fusion_tags live ON live.tag_id=t.tag_id
                 LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
                 WHERE t.image_id IN ($placeholders) AND t.tag_scope!='character_reference'
                 AND (t.source='manual' OR (t.confidence>=0.65 AND a.pipeline_complete=1 AND a.needs_review=0

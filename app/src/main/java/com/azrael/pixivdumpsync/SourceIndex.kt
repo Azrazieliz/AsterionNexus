@@ -1840,6 +1840,11 @@ object SourceIndex {
     internal val catalogAdapters = setOf("generic", AdaptiveProviderActions.ADAPTER, AdultGalleryActions.INDEX_ADAPTER)
     private const val RECURRING_ID=48531
     internal const val CATCHUP_ID=48532
+    // Alternate the *same* persisted wake so scheduling a continuation
+    // cannot ask Android to replace a worker still finishing its page.
+    private const val CONTINUE_ID=48533
+    private const val DUE_AT="catalogue-wake-at"
+    private val wakes=SavingWakeOrder()
     private const val STATE="asterion_source_index_cursor"
     private val busy=AtomicBoolean(false)
     private val previewBusy=AtomicBoolean(false)
@@ -2048,14 +2053,43 @@ object SourceIndex {
                 db.hasPendingDetails()||db.hasPendingDirect()
         }
     }
-    fun scheduleCatchup(context:Context,force:Boolean=false,delayMs:Long=30_000L){
-        val jobs=context.getSystemService(JobScheduler::class.java)
-        if(!force && jobs.allPendingJobs.any{it.id==CATCHUP_ID})return
-        val delay=delayMs.coerceIn(1_000L,6L*60*60_000L)
-        jobs.schedule(JobInfo.Builder(CATCHUP_ID,ComponentName(context,SourceIndexJob::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
-            .setMinimumLatency(delay).setOverrideDeadline(delay+4L*60_000L).build())
+    @Synchronized fun scheduleCatchup(context:Context,force:Boolean=false,delayMs:Long=30_000L){
+        if(!AppPower.enabled(context))return
+        val due=System.currentTimeMillis()+delayMs.coerceIn(1_000L,6L*60*60_000L)
+        if(wakes.offer(due))return
+        if(!scheduleWake(context,due,-1,force))
+            Log.w("AsterionSourceIndex","Catalogue wake unavailable; pending requests retained")
     }
+
+    private fun scheduleWake(context:Context,due:Long,running:Int,force:Boolean):Boolean{
+        val jobs=context.getSystemService(JobScheduler::class.java)
+        val ids=listOf(CATCHUP_ID,CONTINUE_ID).filter{it!=running}
+        val pending=ids.mapNotNull{jobs.getPendingJob(it)}
+        val now=System.currentTimeMillis()
+        // A scheduled six-hour watch must not hold up an immediate registration
+        // or a ready retry. Conversely, another request never postpones work.
+        // An explicitly retried, overdue job may be in Android's own backoff.
+        if(pending.any{keepScheduledWake(it.extras.getLong(DUE_AT,0L),due,now,force)})return true
+        val id=pending.firstOrNull()?.id?:ids.first()
+        return jobs.schedule(JobInfo.Builder(id,ComponentName(context,SourceIndexJob::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setExtras(android.os.PersistableBundle().apply{putLong(DUE_AT,due)})
+            .setMinimumLatency((due-now).coerceIn(1_000L,6L*60*60_000L))
+            .build())==JobScheduler.RESULT_SUCCESS
+    }
+
+    internal fun keepScheduledWake(existing:Long,due:Long,now:Long,force:Boolean)=
+        existing in 1L..due&&(!force||existing>=now)
+
+    @Synchronized internal fun beginWake(context:Context,id:Int):SavingWakeOrder.Lease?{
+        if(!AppPower.enabled(context))return null
+        return wakes.start(id,System.currentTimeMillis()+30_000L)
+    }
+    @Synchronized internal fun endWake(context:Context,lease:SavingWakeOrder.Lease,retry:Boolean):Boolean{
+        val due=wakes.finish(lease,if(retry)System.currentTimeMillis()+60_000L else null)
+        return due==null||!AppPower.enabled(context)||scheduleWake(context,due,lease.id,false)
+    }
+    @Synchronized internal fun stopWake(lease:SavingWakeOrder.Lease)=wakes.retire(lease)
     /**
      * Examine every registered provider in this module, not just four per
      * 15-minute interval. These listing checks never enqueue originals or
@@ -2810,47 +2844,45 @@ object SourceIndex {
 }
 
 class SourceIndexJob:JobService() {
-    private class Run {
-        val stopped=AtomicBoolean(false)
+    private class Run(val lease:SavingWakeOrder.Lease) {
         var worker:Thread?=null
-        fun stop(){stopped.set(true);worker?.interrupt()}
+        fun stop(){SourceIndex.stopWake(lease);worker?.interrupt()}
     }
-    private val active=mutableMapOf<Int,Run>()
+    private var active:Run?=null
     private val main=Handler(Looper.getMainLooper())
     override fun onStartJob(params:JobParameters):Boolean {
-        val run=Run()
-        active.put(params.jobId,run)?.stop()
+        val lease=SourceIndex.beginWake(applicationContext,params.jobId)?:return false
+        val run=Run(lease)
+        active=run
         run.worker=thread(name="asterion-source-index-job"){
             var retry=true
-            var catchupDelay:Long?=null
             try{
-                retry=!SourceIndex.scan(applicationContext){run.stopped.get()}
-                if(!retry&&!run.stopped.get()&&AppPower.enabled(applicationContext)){
-                    catchupDelay=if(SourceIndex.needsCatchup(applicationContext))30_000L
-                    else SourceIndex.nextRetryMs(applicationContext)
-                }
+                // scan's existing finally block computes the next eligible
+                // operation; requests arriving in flight join that same wake.
+                retry=!SourceIndex.scan(applicationContext){lease.stopped.get()}
             }catch(failure:Exception){
                 retry=true
-                if(!run.stopped.get())Log.w("AsterionSourceIndex","Background discovery run unavailable",failure)
+                if(!lease.stopped.get())Log.w("AsterionSourceIndex","Background discovery run unavailable")
             }finally{
                 main.post{
-                    if(active[params.jobId]!==run||run.stopped.get())return@post
-                    active.remove(params.jobId)
-                    jobFinished(params,retry)
-                    catchupDelay?.let{SourceIndex.scheduleCatchup(applicationContext,
-                        force=params.jobId==SourceIndex.CATCHUP_ID,delayMs=it)}
+                    if(active!==run||lease.stopped.get())return@post
+                    active=null
+                    val retained=runCatching{SourceIndex.endWake(applicationContext,lease,retry)}.getOrDefault(false)
+                    jobFinished(params,!retained&&AppPower.enabled(applicationContext))
                 }
             }
         }
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{
-        active.remove(params.jobId)?.stop()
-        return true
+        val run=active?.takeIf{it.lease.id==params.jobId}?:return false
+        active=null
+        run.stop()
+        return AppPower.enabled(applicationContext)
     }
     override fun onDestroy(){
-        active.values.forEach{it.stop()}
-        active.clear()
+        active?.stop()
+        active=null
         super.onDestroy()
     }
 }

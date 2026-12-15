@@ -24,6 +24,19 @@ data class NduRemoteReceipt @JvmOverloads constructor(
 
 /** Strict, deterministic checks before a cloud transfer can be called verified. */
 object NduRemoteProof {
+    /** A preflight for a new file does not need a consistency wait after
+     * explicit absence. A pending write, recovered session or lost response
+     * still gets the complete read-after-write window. Errors are never
+     * interpreted as an absent row. */
+    internal fun observe(path:String,settle:Boolean,pause:(Long)->Unit,
+                         query:()->org.json.JSONObject):org.json.JSONObject?{
+        val attempts=if(settle)4 else 1
+        repeat(attempts){attempt->
+            exactPathRow(query(),path)?.let{return it}
+            if(attempt+1<attempts)pause(1200L*(attempt+1))
+        }
+        return null
+    }
     /** Metadata errors, missing arrays, foreign rows and incomplete hashes
      * are uncertainty, never permission to create at an occupied path. */
     internal fun exactPathRow(response:org.json.JSONObject,path:String):org.json.JSONObject?{

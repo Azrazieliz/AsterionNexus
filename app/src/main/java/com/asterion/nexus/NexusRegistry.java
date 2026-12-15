@@ -453,6 +453,29 @@ public final class NexusRegistry {
         return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,null,null);
     }
 
+    /** Recovery hint only. The adopted original must still pass complete
+     * hash readback under the publication lock before it is registered. */
+    boolean hasMovedVideo(NexusMediaOutputProof.Proof proof){
+        File file=new File(new File(privateRoot,"originals"),proof.sha256());
+        return java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            && file.length()==proof.bytes();
+    }
+
+    /** For a VERIFIED remux or transcode only. Never invoked on a partial
+     * codec receipt. Atomic move and recovery share the edition store. */
+    Item adoptVideo(String identity,boolean edit,String name,NexusMediaOutputProof.Proof proof,
+                    java.util.function.BooleanSupplier stopped)throws IOException{
+        if(name==null||!name.endsWith(".mp4")||name.contains("/")||name.contains("\\")||proof==null)
+            throw new IOException("Invalid MP4 edition");
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.adoptVideo(
+                privateRoot,identity,edit,proof.bytes(),proof.sha256(),stopped);
+            if(stopped.getAsBoolean())throw new InterruptedIOException("Video registration paused");
+            return registerVerified(bytes,name,"video/mp4",edit?"nexus-video-edit":"nexus-assembly","device",
+                NexusOriginalStore.sourceKey(identity),true,null,null,null);
+        });
+    }
+
     /** The caller supplies no file or URI. Only the translation worker's
      * private scratch name for this exact source, revision and format is
      * eligible for a zero-copy transfer. Other intake paths still copy. */

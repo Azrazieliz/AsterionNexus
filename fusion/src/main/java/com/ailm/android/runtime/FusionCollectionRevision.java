@@ -17,7 +17,7 @@ final class FusionCollectionRevision {
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_folder_order AFTER UPDATE OF added_at_ms ON library_folders WHEN OLD.added_at_ms IS NOT NEW.added_at_ms BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
         db.execSQL("CREATE TRIGGER IF NOT EXISTS fusion_search_view_order AFTER UPDATE OF folder_name,relative_path,imported_order ON images "+
             "WHEN OLD.folder_name IS NOT NEW.folder_name OR OLD.relative_path IS NOT NEW.relative_path OR OLD.imported_order IS NOT NEW.imported_order BEGIN UPDATE fusion_collection_revision SET revision=revision+1 WHERE id=1; END");
-        for(String table:new String[]{"fusion_visual_search_index","fusion_image_fingerprints","fusion_image_subjects","fusion_characters","fusion_tag_aliases","fusion_automation_state","images","fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags",
+        for(String table:new String[]{"fusion_visual_search_index","fusion_image_fingerprints","fusion_image_subjects","fusion_characters","fusion_character_aliases","fusion_tags","fusion_tag_aliases","fusion_automation_state","images","fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_characters","fusion_image_series","fusion_image_artists","fusion_image_canonical_tags",
                 "library_folders","nexus_artwork_catalog_accounts","nexus_artwork_catalog_bindings",
                 "nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots"}){
             try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",new String[]{table})){if(!c.moveToFirst())continue;}
@@ -27,6 +27,7 @@ final class FusionCollectionRevision {
                 // Invalidate keyset pages on access changes, but never on each
                 // scan heartbeat, pagination cursor or seen-generation write.
                 if(event.equals("UPDATE")){
+                    if(table.equals("fusion_tags"))when=" WHEN OLD.tag_id IS NOT NEW.tag_id OR OLD.canonical_name IS NOT NEW.canonical_name";
                     if(table.equals("fusion_automation_state"))when=" WHEN OLD.image_id IS NOT NEW.image_id OR OLD.state IS NOT NEW.state OR OLD.pipeline_complete IS NOT NEW.pipeline_complete OR OLD.needs_review IS NOT NEW.needs_review OR OLD.source_modified_at_ms IS NOT NEW.source_modified_at_ms";
                     if(table.equals("library_folders"))when=" WHEN OLD.enabled IS NOT NEW.enabled OR OLD.folder_uri IS NOT NEW.folder_uri";
                     if(table.equals("nexus_artwork_catalog_accounts"))when=" WHEN OLD.authorized IS NOT NEW.authorized OR OLD.account IS NOT NEW.account";

@@ -121,7 +121,7 @@ object NexusVideoExport {
     }
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
     /** Actual physical ownership differs by phase. Selected-track copies
-     * coexist with the encoder output, not with publication of a second copy. */
+     * coexist with the encoder output. Publication moves that same output. */
     internal fun phaseBytes(newOutput:Long,selectedTracks:Long,metadata:Long=0L):Long{
         require(newOutput>=0&&selectedTracks>=0&&metadata>=0)
         return Math.addExact(Math.addExact(newOutput,selectedTracks),metadata)
@@ -235,7 +235,10 @@ object NexusVideoExport {
         val mime=if(profile.hevc)MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         fun publish():NexusRegistry.Item{
             val exact=checkNotNull(proof)
-            NexusMediaOutputProof.requireExact(output,exact,cancel::get)
+            if(output.isFile)NexusMediaOutputProof.requireExact(output,exact,cancel::get)
+            else check(durableState=="VERIFIED" && registry.hasMovedVideo(exact)){
+                "Restore the verified export before registering it."
+            }
             if(durableState!="VERIFIED"){
                 validate(output,duration,profile,mime,hasAudio)
                 if(clips.size>1)intervalProof=NexusEpisodeJoinReadback.inspect(output,clips,selected){stopped(cancel)}
@@ -251,18 +254,25 @@ object NexusVideoExport {
             val existing=registry.findSourceIdentity("nexus-video-edit","device",identity)
                 ?.takeIf{it.sha256==exact.sha256()&&it.length==exact.bytes()&&registry.verifyOriginal(it)}
             val item=existing?:run{
-                room(dir,phaseBytes(exact.bytes(),0L,indexHeadroom))
-                output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4",
-                    "video/mp4","nexus-video-edit","device",identity,exact.bytes(),exact.sha256())}
+                room(dir,indexHeadroom)
+                registry.adoptVideo(identity,true,title.trim().removeSuffix(".mp4")+".mp4",exact,cancel::get)
             }
             check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&registry.verifyOriginal(item)){"Registered video differs from the verified output"}
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
             journal("INDEXED")
-            preserveComplete=false
             registry.job(identity,"INDEXED",item.length,null)
+            preserveComplete=false
             return item
         }
-        if(prior!=null&&prior.optString("state") in setOf("BYTES_COMPLETE","VERIFIED","INDEXED")&&output.isFile){
+        // The atomic move may have completed just before process death.
+        // Never promote mere BYTES_COMPLETE metadata without validation.
+        val moved=prior!=null && !output.exists() && prior.optString("state") in setOf("VERIFIED","INDEXED") &&
+            prior.optString("output_proof")=="complete-sha256/1" &&
+            prior.optString("validation")=="track, duration and representative decode" &&
+            (clips.size==1 || prior.optString("join_validation")==NexusEpisodeJoinReadback.METHOD &&
+                prior.optJSONArray("reopened_intervals")?.length()==clips.size) &&
+            registry.hasMovedVideo(NexusMediaOutputProof.read(prior))
+        if(prior!=null&&prior.optString("state") in setOf("BYTES_COMPLETE","VERIFIED","INDEXED")&&(output.isFile||moved)){
             if(prior.optString("output_proof")=="complete-sha256/1"){
                 proof=NexusMediaOutputProof.read(prior)
                 if(prior.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
@@ -379,13 +389,14 @@ object NexusVideoExport {
             journal("BYTES_COMPLETE")
             preserveComplete=true;durableState="BYTES_COMPLETE"
             registry.job(identity,"BYTES_COMPLETE",checkNotNull(proof).bytes(),null)
-            // No selected-track copy is needed for publication. Do not
-            // remove it until Media3 has fully surrendered the codec thread.
-            if(stageDir.exists()){
-                handler.post{worker.quitSafely()}
-                worker.join(10000L)
-                if(worker.isAlive)throw IOException("Encoded bytes retained. Retry publication after the codec releases its tracks.")
-                check(stageDir.deleteRecursively()){"Encoded bytes retained. The private track staging could not be retired."}
+            // The original will own the same inode as this private output,
+            // even when no separate selected-track stage exists. Release the
+            // codec completely before any transfer to the Library.
+            handler.post{worker.quitSafely()}
+            worker.join(10000L)
+            if(worker.isAlive)throw IOException("Encoded bytes retained. Retry publication after the codec releases its tracks.")
+            if(stageDir.exists())check(stageDir.deleteRecursively()){
+                "Encoded bytes retained. The private track staging could not be retired."
             }
             return publish()
         }catch(e:Exception){
@@ -397,7 +408,7 @@ object NexusVideoExport {
             throw e
         }finally{
             abort.set(true)
-            handler.post{runCatching{transformer.get()?.cancel()};worker.quitSafely()}
+            if(worker.isAlive)handler.post{runCatching{transformer.get()?.cancel()};worker.quitSafely()}
             // Never remove a file while codec cancellation may still write to it.
             var interrupted=Thread.interrupted()
             try{worker.join(10000)}catch(_:InterruptedException){interrupted=true}

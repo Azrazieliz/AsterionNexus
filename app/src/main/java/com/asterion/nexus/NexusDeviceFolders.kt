@@ -140,15 +140,41 @@ internal fun NexusDeviceFolders(
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusSourceRegistry(activity)}
     val viewPrefs=remember(activity){activity.getSharedPreferences("nexus_device_folder_views",Context.MODE_PRIVATE)}
-    var roots by remember{mutableStateOf(registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY})}
+    var grants by remember{mutableStateOf<Map<Uri,String>>(emptyMap())}
+    var writable by remember{mutableStateOf<Set<Uri>>(emptySet())}
+    val roots=remember(grants){grants.keys.toList()}
+    var loadingRoots by remember{mutableStateOf(true)}
+    var rootsUnavailable by remember{mutableStateOf(false)}
+    var readRoots by remember{mutableIntStateOf(0)}
+    fun reload(){
+        loadingRoots=true
+        readRoots++
+    }
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,registry){
         val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)
-                roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)reload()
         }
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
+    }
+    // Permission inspection may persist observed revocations. Do not run
+    // binder calls, preference commits or provider queries from composition.
+    LaunchedEffect(registry,readRoots){
+        try{
+            val access=runInterruptible(Dispatchers.IO){
+                val connected=registry.connections().filterKeys{uri->
+                    uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(uri)
+                }
+                val writes=activity.contentResolver.persistedUriPermissions.filter{
+                    it.uri in connected&&it.isReadPermission&&it.isWritePermission
+                }.map{it.uri}.toSet()
+                connected to writes
+            }
+            grants=access.first;writable=access.second;rootsUnavailable=false
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){grants=emptyMap();writable=emptySet();rootsUnavailable=true}
+        loadingRoots=false
     }
     var treeText by rememberSaveable{mutableStateOf("")}
     var history by rememberSaveable{mutableStateOf(emptyList<String>())}
@@ -176,7 +202,7 @@ internal fun NexusDeviceFolders(
     }
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)menu=false}
-    val tree=roots.firstOrNull{it.toString()==treeText}
+    val tree=roots.firstOrNull{it.toString()==treeText&&!loadingRoots}
     fun rootName(uri:Uri)=runCatching{DocumentsContract.getTreeDocumentId(uri).substringAfterLast('/').substringAfterLast(':')}
         .getOrNull()?.ifBlank{"Device folder"}?:"Device folder"
     fun select(uri:Uri){
@@ -192,7 +218,8 @@ internal fun NexusDeviceFolders(
         val target=requestedFolder[1]
         try{
             val chain=runInterruptible(Dispatchers.IO){
-                require(root in registry.roots()){"Folder access revoked"}
+                require(root.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(root))
+                val connection=checkNotNull(registry.connections()[root]){"Folder access revoked"}
                 val base=DocumentsContract.getTreeDocumentId(root)
                 val document=DocumentsContract.buildDocumentUriUsingTree(root,target)
                 val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -200,8 +227,15 @@ internal fun NexusDeviceFolders(
                 fun name(id:String):String{
                     val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
                     return activity.contentResolver.query(uri,fields,null,null,null)?.use{c->
-                        check(c.moveToFirst()&&c.getString(0)==id&&c.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR){"Folder changed"}
-                        c.getString(1)
+                        val identity=c.getColumnIndexOrThrow(fields[0])
+                        val mime=c.getColumnIndexOrThrow(fields[2])
+                        val label=c.getColumnIndex(fields[1])
+                        check(c.moveToFirst()&&c.getString(identity)==id&&
+                            c.getString(mime)==DocumentsContract.Document.MIME_TYPE_DIR){"Folder changed"}
+                        val display=if(label>=0)c.getString(label) else null
+                        check(!c.moveToNext()&&!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
+                            c.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Folder listing incomplete"}
+                        display?.takeIf{it.isNotBlank()}?:"Device folder"
                     }?:throw java.io.IOException("Folder unavailable")
                 }
                 val last=name(target)
@@ -210,54 +244,72 @@ internal fun NexusDeviceFolders(
                 // jump from the granted root, not a fabricated path of names.
                 val ids=path?.dropWhile{it!=base}?.takeIf{it.firstOrNull()==base&&it.lastOrNull()==target}
                     ?:listOf(base,target).distinct()
+                require(ids.all{it.isNotBlank()}&&ids.toSet().size==ids.size){"Folder path changed"}
                 val labels=ids.map{if(it==base)rootName(root)else if(it==target)last else name(it)}
-                require(root in registry.roots()){"Folder access revoked"}
+                require(registry.connections()[root]==connection){"Folder access changed"}
                 ids to labels
             }
             treeText=root.toString();history=chain.first;names=chain.second;error=""
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){error=e.message?:"Selected folder unavailable"}
-        finally{onFolderRequestConsumed()}
+        catch(_:Exception){error="Selected folder unavailable. Check access and reopen it from search."}
+        onFolderRequestConsumed()
     }
     fun up(){
         if(history.size>1){history=history.dropLast(1);names=names.dropLast(1)}
         else{treeText="";history=emptyList();names=emptyList()}
         error=""
     }
+    val openingFolder=requestedFolder.size==3
     val back=NexusNavigationFrame.folderBack(searchVisible,query,treeText.isNotEmpty())
-    BackHandler(enabled=back!=NexusNavigationFrame.FolderBack.DEFER){
-        if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery()
+    BackHandler(enabled=openingFolder||back!=NexusNavigationFrame.FolderBack.DEFER){
+        if(openingFolder)onFolderRequestConsumed()
+        else if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery()
         else if(tree==null){treeText="";history=emptyList();names=emptyList()}else up()
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
-        if(uri!=null){
-            runCatching{
+        if(uri!=null)tasks.launch{
+            try{
                 require(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){"Open TeraBox from Library"}
-                activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                registry.add(uri)
-                roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+                require(DocumentsContract.isTreeUri(uri))
+                withContext(Dispatchers.IO){
+                    activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    registry.add(uri)
+                }
                 select(uri)
-            }.onFailure{error=it.message?:"Folder access unavailable"}
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){error="Could not connect that device folder. Choose a readable folder in Android Files."}
+            reload()
         }
     }
+    fun connect(){
+        try{picker.launch(null)}catch(_:Exception){error="Android’s folder picker is unavailable."}
+    }
     var writeRequested by rememberSaveable{mutableStateOf("")}
+    var writeEpoch by rememberSaveable{mutableStateOf("")}
     val writePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
-        if(uri!=null)runCatching{
-            require(uri.toString()==writeRequested){"Select the same connected folder to enable organization"}
-            activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            check(NexusDeviceOrganization.hasWrite(activity,uri)){"Write permission was not granted"}
-            refresh++
-        }.onFailure{error=it.message?:"Organization access unavailable";observationMessage=error}
-        writeRequested=""
+        val expected=writeRequested
+        val epoch=writeEpoch
+        writeRequested="";writeEpoch=""
+        if(uri!=null)tasks.launch{
+            try{
+                require(uri.toString()==expected&&uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)
+                withContext(Dispatchers.IO){registry.enableOrganization(uri,epoch)}
+                refresh++
+                error="";observationMessage="Organization enabled for this folder"
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){error="Choose the same connected folder and allow organization access."}
+            reload()
+        }
     }
     val requestChrome=LocalNexusRequestChrome.current
     val atRoots=tree==null||history.isEmpty()
     @Composable fun BoxScope.DevicePath(){
+        if(openingFolder||loadingRoots)return
         if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
             Box{
                 NexusFloatingAction("Folder","Device folders and path"){menu=true}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                    DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;picker.launch(null)})
+                    DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;connect()})
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
                         names.forEachIndexed{index,name->
@@ -266,24 +318,37 @@ internal fun NexusDeviceFolders(
                             })
                         }
                         DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
-                        if(NexusDeviceOrganization.hasWrite(activity,tree)){
+                        if(tree in writable){
                             DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
                         }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
                             menu=false
+                            val epoch=grants[tree].orEmpty()
                             android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
                                 .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
-                                .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->writeRequested=tree.toString();writePicker.launch(tree)}.show()
+                                .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->
+                                    writeRequested=tree.toString();writeEpoch=epoch
+                                    try{writePicker.launch(tree)}catch(_:Exception){
+                                        writeRequested="";writeEpoch="";error="Android’s folder picker is unavailable."
+                                    }
+                                }.show()
                         })
-                        if(NexusDeviceOrganization.hasRead(activity,tree))
-                            DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
+                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                         DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
                         DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
                         DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
                         DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})
                         DropdownMenuItem(text={Text("Disconnect folder")},onClick={
-                            menu=false;registry.remove(tree)
-                            roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
-                            treeText="";history=emptyList();names=emptyList()
+                            menu=false
+                            val epoch=grants[tree].orEmpty()
+                            tasks.launch{
+                                try{
+                                    withContext(Dispatchers.IO){registry.disconnect(tree,epoch)}
+                                    if(treeText==tree.toString()){treeText="";history=emptyList();names=emptyList()}
+                                    error=""
+                                }catch(cancel:CancellationException){throw cancel}
+                                catch(_:Exception){error="The connection changed. Check the current folder before disconnecting."}
+                                reload()
+                            }
                         })
                     }
                     roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
@@ -296,11 +361,16 @@ internal fun NexusDeviceFolders(
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
         if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
-        if(tree==null&&treeText.isNotEmpty()){
+        if(error.isNotBlank())Text(error,color=NexusVisual.error,fontSize=12.sp,modifier=Modifier.padding(10.dp))
+        if(rootsUnavailable&&!loadingRoots)TextButton(onClick=::reload){Text("Could not read connected folders · Retry")}
+        if(openingFolder||loadingRoots){
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(openingFolder)TextButton(onClick=onFolderRequestConsumed){Text("Cancel opening folder")}
+        }else if(tree==null&&treeText.isNotEmpty()){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
                     Text("This device folder is no longer connected",color=NexusVisual.muted)
-                    TextButton(onClick={picker.launch(null)}){Text("Reconnect folder")}
+                    TextButton(onClick=::connect){Text("Reconnect folder")}
                     TextButton(onClick={treeText="";history=emptyList();names=emptyList();error=""}){Text("Return to device Library")}
                 }
             }
@@ -318,17 +388,19 @@ internal fun NexusDeviceFolders(
                     }
                 }
             }
-            if(error.isNotBlank())Text(error,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(10.dp))
             Box(Modifier.weight(1f).fillMaxWidth()){indexedContent()}
         }else{
             val id=history.last()
             val folderKey=org.json.JSONArray(listOf(treeText,id)).toString()
-            LaunchedEffect(folderKey){
-                val retained=ArrayList(savedFolders.filterNot{it==folderKey}+folderKey)
+            val folderStateKey=remember(folderKey,grants[tree]){
+                NexusCorpusProtocol.digest(org.json.JSONArray(listOf(folderKey,grants[tree])).toString())
+            }
+            LaunchedEffect(folderStateKey){
+                val retained=ArrayList(savedFolders.filterNot{it==folderStateKey}+folderStateKey)
                 while(retained.size>6)folderStates.removeState(retained.removeAt(0))
                 savedFolders=retained
             }
-            folderStates.SaveableStateProvider(folderKey){
+            folderStates.SaveableStateProvider(folderStateKey){
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var filterName by rememberSaveable{mutableStateOf(viewPrefs.getString("name:$folderKey","").orEmpty())}
             var filterMinimum by rememberSaveable{mutableStateOf(viewPrefs.getString("minimum:$folderKey","").orEmpty())}
@@ -346,7 +418,7 @@ internal fun NexusDeviceFolders(
                 filterName=value.name;filterMinimum=value.minimum?.toString().orEmpty();filterMaximum=value.maximum?.toString().orEmpty()
             }
             var viewMenu by remember{mutableStateOf(false)}
-            val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("device",folderKey,query,viewFilter)).toString())
+            val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("device",folderStateKey,query,viewFilter)).toString())
             var selected by selectionState
             var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
             var selectionQuery by rememberSaveable{mutableStateOf(query)}
