@@ -25,24 +25,26 @@ final class NexusCollectionRevision {
         }
         if(!required.isEmpty()||!hasSelectedLocation(db))return false;
         for(String table:new String[]{"playback_progress","reading_progress"}){
-            boolean selected=false,pin=false;
+            boolean selected=false,pin=false,remaining=table.equals("playback_progress");
             try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){
                 while(c.moveToNext()){
                     selected|="selected_location".equals(c.getString(1));
                     pin|="local_pin".equals(c.getString(1));
+                    remaining|="remaining_scroll".equals(c.getString(1));
                 }
             }
-            if(!selected||!pin)return false;
+            if(!selected||!pin||!remaining)return false;
         }
         for(String table:new String[]{"cloud_progress","device_progress"}){
-            boolean bytes=false,modified=false;
+            boolean bytes=false,modified=false,remaining=false;
             try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){
                 while(c.moveToNext()){
                     bytes|="source_bytes".equals(c.getString(1));
                     modified|="source_modified".equals(c.getString(1));
+                    remaining|="remaining_scroll".equals(c.getString(1));
                 }
             }
-            if(!bytes||!modified)return false;
+            if(!bytes||!modified||!remaining)return false;
         }
         try(Cursor c=db.rawQuery("SELECT 1 FROM collection_view_revision WHERE id=1",null)){
             return c.moveToFirst();

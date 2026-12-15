@@ -109,6 +109,19 @@ internal object NexusContinuationSimulation {
             check(registry.recentContinuation(false,100).single().uri()==book)
             registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:2",false,9,10)
             check(registry.recentContinuation(false,100).isEmpty()){"A completed current book exposed obsolete progress"}
+            val volume="One section. ".repeat(1200).byteInputStream().use{
+                registry.ingest(it,"Single.txt","text/plain","ci-continuation-fixture","fixture","single",-1,null)
+            }
+            val exact=NexusLibraryProvider.uriForItem(context,volume)
+            registry.noteReadingProgress(volume.sha256,0,1,exact,true)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:2",false,9,10,true)
+            val finalPages=registry.recentContinuation(false,100)
+            check(finalPages.associate{it.uri() to (it.position() to it.total())}==mapOf(exact to (0L to 1L),book to (9L to 10L)))
+            val view=com.ailm.android.runtime.FusionCollectionOrder.View()
+            check(registry.continuationViewPage(false,view,"",10).items().map{it.uri()}.toSet()==setOf(exact,book))
+            registry.noteReadingProgress(volume.sha256,0,1,exact,false)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","${scopes[1]}:1:8192:2",false,9,10,false)
+            check(registry.recentContinuation(false,100).isEmpty()){"Completed final sections remained on Continue reading"}
             status("CONTINUATION_PAGING_OK 75 equal-time local/cloud records, account isolation, exact identities, pagination and completed-book replacement")
         }finally{context.dispose()}
     }

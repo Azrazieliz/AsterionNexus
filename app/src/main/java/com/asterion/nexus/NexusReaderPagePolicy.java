@@ -40,6 +40,12 @@ final class NexusReaderPagePolicy {
         if(!Double.isFinite(fraction)||extent<=0)return 0;
         return (int)Math.min(extent-1,Math.max(0,Math.round(Math.max(0,Math.min(1,fraction))*extent)));
     }
+    /** A last comic page may be many viewports tall. Merely becoming
+     * the largest visible page does not mean its final edge was reached. */
+    static boolean finalEdgeVisible(int offset,int size,int start,int end){
+        long edge=(long)offset+size;
+        return size>0&&end>start&&edge>start&&edge<=end;
+    }
     static int tapDelta(float x,float width){
         if(!Float.isFinite(x)||!Float.isFinite(width)||width<=0)return 0;
         float fraction=x/width;

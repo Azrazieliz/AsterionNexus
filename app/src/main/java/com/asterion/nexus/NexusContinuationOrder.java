@@ -25,8 +25,8 @@ final class NexusContinuationOrder {
         Plan(boolean watching,FusionCollectionOrder.View view,List<String> scopes){
             if(scopes.size()>256||scopes.stream().anyMatch(s->s==null||s.isEmpty()))throw new IllegalArgumentException("Invalid connected history scope");
             String table=watching?"playback_progress":"reading_progress",position=watching?"position_ms":"position",total=watching?"duration_ms":"total";
-            String local=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"p.position<p.total-1";
-            String remote=watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1";
+            String local=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"(p.position<p.total-1 OR p.remaining_scroll=1)";
+            String remote=watching?"p.mime LIKE 'video/%' AND p.position>0":"(p.position<p.total-1 OR p.remaining_scroll=1)";
             String kind=watching?"watch":"read";
             String connected=scopes.isEmpty()?"1=0":"p.scope IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
             String location=NexusCollectionAlias.history(scopes,FusionCollectionOrder.filter(view),args);

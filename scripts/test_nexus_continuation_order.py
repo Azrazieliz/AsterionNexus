@@ -18,7 +18,7 @@ import java.io.*;
 import java.util.*;
 import com.ailm.android.runtime.FusionCollectionOrder;
 public class HistorySqlHarness {
-  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified","selected_location","local_pin"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
+  static class Cursor implements AutoCloseable{int row=-1;String[]names;Cursor(boolean warm){names=warm?new String[]{"source_bytes","source_modified","selected_location","local_pin","remaining_scroll"}:new String[0];}boolean moveToNext(){return ++row<names.length;}String getString(int i){return names[row];}public void close(){}}
   static class SQLiteDatabase{boolean warm;List<String> statements=new ArrayList<>();SQLiteDatabase(boolean w){warm=w;}void execSQL(String s){statements.add(s);}Cursor rawQuery(String s,String[]a){return new Cursor(warm);}}
   /* MIGRATION */
   static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
@@ -94,15 +94,15 @@ class ContinuationOrderTest(unittest.TestCase):
                 self.rows.append(("local",sha,name,mime,sha,position,total,updated,max(size,1),0,"local:"+sha))
             elif source==1:
                 uri="content://device/"+str(i);row=(uri,kind,name,mime,"device-revision:"+sha,position,total,updated)
-                db.execute("INSERT INTO device_progress VALUES("+",".join(["?"]*(8 if legacy else 10))+")",row if legacy else (*row,size,modified))
+                db.execute("INSERT INTO device_progress VALUES("+",".join(["?"]*(8 if legacy else 11))+")",row if legacy else (*row,size,modified,0))
                 self.rows.append(("device",uri,name,mime,row[4],position,total,updated,size,modified,"device:"+uri))
             else:
                 scope="revoked" if i%13==0 else "a" if i%2 else "b";uri="content://cloud/"+scope+"/"+str(i);identity=scope+":"+sha
                 row=(uri,kind,scope,name,mime,identity,position,total,updated)
-                db.execute("INSERT INTO cloud_progress VALUES("+",".join(["?"]*(9 if legacy else 11))+")",row if legacy else (*row,size,modified))
+                db.execute("INSERT INTO cloud_progress VALUES("+",".join(["?"]*(9 if legacy else 12))+")",row if legacy else (*row,size,modified,0))
                 if scope!="revoked":self.rows.append(("cloud",uri,name,mime,identity,position,total,updated,size,modified,"cloud:"+uri))
                 # Invalid newer evidence cannot supersede the admitted scope.
-                if not legacy:db.execute("INSERT INTO cloud_progress VALUES(?,?,?,?,?,?,?,?,?,?,?)",(uri,kind,scope,name,mime,"wrong:"+sha,position,total,updated+100,size,modified))
+                if not legacy:db.execute("INSERT INTO cloud_progress VALUES(?,?,?,?,?,?,?,?,?,?,?,0)",(uri,kind,scope,name,mime,"wrong:"+sha,position,total,updated+100,size,modified))
         db.commit();return db
 
     def expected(self,order,name,minimum,maximum,watching):
@@ -156,7 +156,8 @@ class ContinuationOrderTest(unittest.TestCase):
                 table="playback_progress" if watching else "reading_progress"
                 sha="d"*64
                 db.execute("INSERT INTO originals VALUES(?,12,?)",(sha,"video/mp4" if watching else "text/plain"))
-                db.execute(f"INSERT INTO {table} VALUES(?,4,10,99999,802,0)",(sha,))
+                offsets="position_ms,duration_ms" if watching else "position,total"
+                db.execute(f"INSERT INTO {table}(sha256,{offsets},updated_at,selected_location,local_pin) VALUES(?,4,10,99999,802,0)",(sha,))
                 db.execute("INSERT INTO locations VALUES(801,?,'earlier','device','','')",(sha,))
                 origin=hashlib.sha256(b"terabox:a:802").hexdigest()
                 db.execute("INSERT INTO locations VALUES(802,?,'selected','cloud-verified','a',?)",(sha,origin))
@@ -177,12 +178,30 @@ class ContinuationOrderTest(unittest.TestCase):
                 self.assertIsNone(selected())
                 self.assertEqual(802,db.execute(f"SELECT selected_location FROM {table} WHERE sha256=?",(sha,)).fetchone()[0])
 
+    def test_unfinished_final_chapter_remains_without_inventing_an_extra_page(self):
+        with self.population() as db:
+            sha="f"*64
+            db.execute("INSERT INTO originals VALUES(?,100,'text/plain')",(sha,))
+            db.execute("INSERT INTO locations VALUES(901,?,'one-section local','device','','')",(sha,))
+            db.execute("INSERT INTO reading_progress(sha256,position,total,updated_at,selected_location,remaining_scroll) VALUES(?,0,1,99999,901,1)",(sha,))
+            db.execute("INSERT INTO device_progress(uri,kind,name,mime,identity,position,total,updated_at,remaining_scroll) VALUES('content://device/one','read','one-section device','text/plain','device-revision:f',0,1,99998,1)")
+            db.execute("INSERT INTO cloud_progress(uri,kind,scope,name,mime,identity,position,total,updated_at,remaining_scroll) VALUES('content://cloud/a/one','read','a','one-section cloud','text/plain','a:f',0,1,99997,1)")
+            sql,*args=self.query(name="one-section")
+            rows=db.execute(sql,args).fetchall()
+            self.assertEqual(["local","device","cloud"],[row[0] for row in rows])
+            self.assertTrue(all(row[5:7]==(0,1) for row in rows))
+            for table in ("reading_progress","device_progress","cloud_progress"):
+                db.execute(f"UPDATE {table} SET remaining_scroll=0")
+            self.assertEqual([],db.execute(sql,args).fetchall())
+
     def test_history_metadata_upgrade_preserves_positions_and_missing_values(self):
         with self.population(legacy=True) as db:
             before=db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall()
             for sql in self.query(operation="migration"):db.execute(sql)
             self.assertEqual(before,db.execute("SELECT uri,identity,position,total FROM device_progress ORDER BY uri").fetchall())
             self.assertTrue(all(r==(None,None) for r in db.execute("SELECT source_bytes,source_modified FROM device_progress")))
+            for table in ("reading_progress","device_progress","cloud_progress"):
+                self.assertEqual(0,db.execute(f"SELECT count(*) FROM {table} WHERE remaining_scroll<>0").fetchone()[0])
             warm=self.query(operation="migration-warm")
             self.assertFalse(any("ALTER TABLE" in sql for sql in warm))
             for sql in warm:db.execute(sql)

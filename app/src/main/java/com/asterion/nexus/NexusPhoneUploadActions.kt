@@ -90,12 +90,14 @@ internal object NexusPhoneUploadActions {
     fun selected(a:Activity,folder:NexusPhoneUpload.Folder,uris:List<Uri>){
         task(a,"Review files","Checking selected phone files. Nothing has been sent.",
             "Could not read the complete selection. Choose non-empty local documents and try again.",{stop,status->
-            val items=uris.mapIndexed{index,uri->
-                status("Checking file ${index+1} of ${uris.size} on this phone…")
-                NexusPhoneUpload.inspect(a.applicationContext,uri,stop)
+            uris.mapIndexed{index,uri->
+                val heading="Checking file ${index+1} of ${uris.size} on this phone"
+                status(heading+"…")
+                NexusPhoneUpload.inspect(a.applicationContext,uri,stop){bytes,total->
+                    status(heading+"\n"+NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(total))
+                }
             }
-            NexusPhoneUpload.review(a.applicationContext,folder,items)
-        }){review(a,it)}
+        }){namedFiles(a,folder,it)}
     }
 
     /** Caller passes an owned final publication, not an arbitrary content
@@ -130,33 +132,58 @@ internal object NexusPhoneUploadActions {
     /** Name edits affect only the reviewed remote copy, never the source,
      * extension, byte commitment, or filename of a prior request. */
     private fun chooseName(a:Activity,item:NexusPhoneUpload.Original){
+        edit(a,item,"TeraBox filename","Choose folder"){edited->
+            NexusMixedStorageActions.chooseCloudFolder(a){browser,path,id->
+                destination(a,browser,path,id){folder->namedFiles(a,folder,listOf(edited))}
+            }
+        }
+    }
+
+    private fun edit(a:Activity,item:NexusPhoneUpload.Original,title:String,confirm:String,
+                     done:(NexusPhoneUpload.Original)->Unit){
+        val initial=item.name.takeIf(NexusPhoneUpload::displayable).orEmpty()
         val dot=item.name.lastIndexOf('.')
-        val suffix=if(dot in 1 until item.name.lastIndex)item.name.substring(dot) else ""
+        val suffix=if(dot in 1 until item.name.lastIndex)
+            item.name.substring(dot).takeIf{NexusPhoneUpload.legalName("a"+it)}.orEmpty() else ""
         val field=android.widget.EditText(a).apply{
             setSingleLine()
-            setText(item.name.removeSuffix(suffix));setSelection(text.length)
+            setText(initial.removeSuffix(suffix));setSelection(text.length)
             hint="Remote filename"
         }
-        val dialog=AlertDialog.Builder(a).setTitle("TeraBox filename")
-            .setMessage(if(suffix.isEmpty())"Only the new remote copy uses this name."
-                else "Enter the name without $suffix. Nexus keeps the extension and the original file.")
-            .setView(field).setPositiveButton("Choose folder",null).setNegativeButton("Cancel",null).show()
+        val source=item.pickedName?.let{it+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
+        val help=if(suffix.isEmpty())"Only the new remote copy uses this name."
+            else "Enter the name without $suffix. Nexus keeps the extension and the original file."
+        val dialog=AlertDialog.Builder(a).setTitle(title)
+            .setMessage(source+help)
+            .setView(field).setPositiveButton(confirm,null).setNegativeButton("Cancel",null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             val base=field.text.toString()
             val name=base+suffix
             if(base.isBlank()||!NexusPhoneUpload.legalName(name)){
-                field.error="Use a name without slashes, repeated dots or control characters, up to 180 characters including the extension."
+                field.error="Use a distinct name without slashes, repeated dots, hidden controls or a reserved staging name. Limit: 180 characters including the extension."
                 return@setOnClickListener
             }
             dialog.dismiss()
-            NexusMixedStorageActions.chooseCloudFolder(a){browser,path,id->
-                destination(a,browser,path,id){folder->
-                    task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this original.",{_,_->
-                        NexusPhoneUpload.review(a.applicationContext,folder,listOf(item.copy(name=name)))
-                    }){review(a,it)}
-                }
-            }
+            done(item.copy(name=name))
         }
+    }
+
+    private fun editAt(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,index:Int,title:String){
+        edit(a,items[index],title,"Review"){edited->
+            namedFiles(a,folder,items.toMutableList().apply{set(index,edited)})
+        }
+    }
+
+    private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>){
+        val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
+        if(index>=0){
+            val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
+            editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}")
+            return
+        }
+        task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{_,_->
+            NexusPhoneUpload.review(a.applicationContext,folder,items)
+        }){review(a,it)}
     }
 
     private fun review(a:Activity,request:NexusPhoneUpload.Request){
@@ -166,7 +193,11 @@ internal object NexusPhoneUploadActions {
         val detail=buildString{
             append(folder.label).append(" · ").append(folder.path).append("\n\n")
             if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
-            for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
+            for((index,file) in files.withIndex()){
+                if(files.size>1)append(index+1).append(" · ")
+                file.pickedName?.takeIf{it!=file.name}?.let{append(it).append(" → ")}
+                append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
+            }
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
             if(files.any{it.edition&&it.mime in setOf("application/epub+zip",NexusDocxEdition.MIME)})
@@ -175,11 +206,18 @@ internal object NexusPhoneUploadActions {
             append("No overwrites. Saved means the remote bytes were verified.")
         }
         AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)
+            .setNeutralButton(if(files.size==1)"Edit name" else "Edit names"){_,_->
+                if(files.size==1)editAt(a,folder,files,0,"TeraBox filename")
+                else AlertDialog.Builder(a).setTitle("Choose a remote filename to edit")
+                    .setItems(files.mapIndexed{i,f->"${i+1} · ${f.name} · "+NexusDownloadMeter.size(f.bytes)}.toTypedArray()){_,index->
+                        editAt(a,folder,files,index,"TeraBox filename · ${index+1} of ${files.size}")
+                    }.setNegativeButton("Back"){_,_->review(a,request)}.show()
+            }
             .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request)}.show()
     }
 
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
-        row.state=="CANCELLED"->"Previously cancelled · not restarted"
+        row.state=="CANCELLED"->"Previously cancelled · not restarted. Choose a new remote name or folder to send a separate copy."
         row.state=="PAUSED"->"Paused · resume in Upload history"
         row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
         row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"

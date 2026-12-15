@@ -70,7 +70,8 @@ internal class NexusContinuousReader(
     knownAspect:KnownAspect,
     onPosition: PositionListener,
     private val onTap:Runnable,
-    onScroll:Runnable
+    onScroll:Runnable,
+    onSettled:Runnable
 ) {
     fun interface Decoder {
         fun page(index: Int, viewportPixels: Int): Bitmap
@@ -133,6 +134,12 @@ internal class NexusContinuousReader(
         return Anchor(first.index,NexusReaderPagePolicy.anchorFraction(offset,first.size),offset)
     }
     fun readingAnchor():Anchor?=if(navigationSettled)visibleAnchor()?:retainedAnchor else null
+    fun finalEdgeVisible():Boolean{
+        if(!navigationSettled||displayedPages[count-1]!=true)return false
+        val info=list.layoutInfo
+        val page=info.visibleItemsInfo.lastOrNull{it.index==count-1}?:return false
+        return NexusReaderPagePolicy.finalEdgeVisible(page.offset,page.size,info.viewportStartOffset,info.viewportEndOffset)
+    }
     val view = ComposeView(context).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent { NexusSkin {
@@ -175,8 +182,13 @@ internal class NexusContinuousReader(
                 }.collect { if(it!=null&&it.first==target.second)onPosition.changed(it.second) }
             }
             LaunchedEffect(list){
-                snapshotFlow{if(navigationSettled)visibleAnchor()else null}.collect{anchor->
-                    if(anchor!=null)retainedAnchor=anchor
+                snapshotFlow{
+                    if(navigationSettled)visibleAnchor()?.let{it to !list.isScrollInProgress} else null
+                }.collect{observed->
+                    if(observed!=null){
+                        retainedAnchor=observed.first
+                        if(observed.second)onSettled.run()
+                    }
                 }
             }
             BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(readingScroll).background(NexusVisual.imageBackdrop)) {

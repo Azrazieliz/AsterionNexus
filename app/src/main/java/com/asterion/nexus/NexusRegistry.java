@@ -47,12 +47,18 @@ public final class NexusRegistry {
                 try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
                 if(!columns.contains("selected_location"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN selected_location INTEGER CHECK(selected_location IS NULL OR selected_location>0)");
                 if(!columns.contains("local_pin"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN local_pin INTEGER NOT NULL DEFAULT 0 CHECK(local_pin IN (0,1) AND (local_pin=0 OR selected_location IS NOT NULL))");
+                // Preserve the original page and chapter counts. Earlier
+                // readers did not record how much of the last page remained.
+                if(table.equals("reading_progress")&&!columns.contains("remaining_scroll"))
+                    db.execSQL("ALTER TABLE reading_progress ADD COLUMN remaining_scroll INTEGER NOT NULL DEFAULT 0 CHECK(remaining_scroll IN (0,1))");
             }
             for(String table:new String[]{"cloud_progress","device_progress"}){
                 java.util.Set<String> columns=new java.util.HashSet<>();
                 try(Cursor c=db.rawQuery("PRAGMA table_info("+table+")",null)){while(c.moveToNext())columns.add(c.getString(1));}
                 if(!columns.contains("source_bytes"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN source_bytes INTEGER");
                 if(!columns.contains("source_modified"))db.execSQL("ALTER TABLE "+table+" ADD COLUMN source_modified INTEGER");
+                if(!columns.contains("remaining_scroll"))
+                    db.execSQL("ALTER TABLE "+table+" ADD COLUMN remaining_scroll INTEGER NOT NULL DEFAULT 0 CHECK(remaining_scroll IN (0,1))");
             }
         }
         @Override public void onCreate(SQLiteDatabase db){
@@ -1852,7 +1858,7 @@ public final class NexusRegistry {
     }
 
     /** Direct TeraBox browsing has scoped original IDs even before a SHA is registered. */
-    public void noteCloudProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+    public void noteCloudProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total,boolean more){
         String scope=cloudScope(uri);
         if(scope==null||position<0||position>=total||identity==null||identity.isEmpty())return;
         Database helper=new Database(app);
@@ -1862,11 +1868,15 @@ public final class NexusRegistry {
             row.put("scope",scope);row.put("kind",video?"watch":"read");row.put("identity",identity);
             row.put("uri",uri.toString());row.put("mime",mime!=null?mime:"application/octet-stream");row.put("name",label(name,"File"));
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            row.put("remaining_scroll",!video&&more&&position==total-1?1:0);
             long bytes=FgTeraboxDocumentsProvider.sizeHint(uri);if(bytes>=0)row.put("source_bytes",bytes);
             try{com.openlocal.office.core.FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(uri);if(revision!=null)row.put("source_modified",revision.modified);}catch(IOException|IllegalArgumentException unavailable){}
             committed=helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(video);
+    }
+    public void noteCloudProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+        noteCloudProgress(uri,mime,name,identity,video,position,total,false);
     }
     public long cloudPlaybackPosition(Uri uri,String identity){return cloudPosition(uri,identity,true);}
     public long cloudPosition(Uri uri,String identity,boolean video){
@@ -1960,7 +1970,7 @@ public final class NexusRegistry {
 
     /** Persist only a previously opened, still-authorized document with the
      * same provider revision; this is reading history, not a local library. */
-    public void noteDeviceProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+    public void noteDeviceProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total,boolean more){
         if(position<0||position>=total||identity==null||!identity.startsWith("device-revision:"))return;
         NexusDeviceRevision actual=NexusDeviceRevision.read(app,uri);
         if(actual==null||!identity.equals(actual.identity()))return;
@@ -1971,12 +1981,16 @@ public final class NexusRegistry {
             row.put("uri",uri.toString());row.put("kind",video?"watch":"read");row.put("identity",identity);
             row.put("mime",mime==null?"application/octet-stream":mime);row.put("name",label(name,"File"));
             row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            row.put("remaining_scroll",!video&&more&&position==total-1?1:0);
             row.put("source_bytes",actual.size());row.put("source_modified",actual.modified());
             committed=helper.getWritableDatabase().insertWithOnConflict("device_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(video);
     }
 
+    public void noteDeviceProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+        noteDeviceProgress(uri,mime,name,identity,video,position,total,false);
+    }
     public long devicePosition(Uri uri,String identity,boolean video){
         if(identity==null||!identity.startsWith("device-revision:"))return -1L;
         Database helper=new Database(app);
@@ -1996,7 +2010,7 @@ public final class NexusRegistry {
         String table=watching?"playback_progress":"reading_progress";
         String position=watching?"position_ms":"position";
         String total=watching?"duration_ms":"total";
-        String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"p.position<p.total-1";
+        String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"(p.position<p.total-1 OR p.remaining_scroll=1)";
         String time=Long.toString(afterUpdatedAt),size=Integer.toString(limit+1);
         List<String> scopes=connectedHistoryScopes();
         Database helper=new Database(app);
@@ -2020,7 +2034,7 @@ public final class NexusRegistry {
             }
             // No new provider scan: inspect the small retained continuation
             // list, and omit revoked grants or changed device originals.
-            String deviceFilter=watching?"mime LIKE 'video/%' AND position>0":"position<total-1";
+            String deviceFilter=watching?"mime LIKE 'video/%' AND position>0":"(position<total-1 OR remaining_scroll=1)";
             try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at,total FROM device_progress WHERE kind=? AND "+
                 deviceFilter+" AND (updated_at<? OR (updated_at=? AND ('device:'||uri)>?))"+
                 " ORDER BY updated_at DESC,uri ASC",new String[]{watching?"watch":"read",time,time,afterKey})){
@@ -2034,7 +2048,7 @@ public final class NexusRegistry {
                 }
             }
             for(String scope:scopes){
-                String cloudFilter=(watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1")+
+                String cloudFilter=(watching?"p.mime LIKE 'video/%' AND p.position>0":"(p.position<p.total-1 OR p.remaining_scroll=1)")+
                     " AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'";
                 String scanTime=time,scanKey=afterKey;
                 int admitted=0;
@@ -2188,7 +2202,7 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }finally{helper.close();}
     }
-    public void noteReadingProgress(String sha,int position,int total,Uri source){
+    public void noteReadingProgress(String sha,int position,int total,Uri source,boolean more){
         requireRatingIdentity(sha);
         if(position<0||total<1||position>=total)throw new IllegalArgumentException("Invalid reading progress");
         Database helper=new Database(app);
@@ -2196,10 +2210,14 @@ public final class NexusRegistry {
         try{
             ContentValues row=new ContentValues();
             row.put("sha256",sha);row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            row.put("remaining_scroll",more&&position==total-1?1:0);
             progressSource(row,sha,source);
             committed=helper.getWritableDatabase().insertWithOnConflict("reading_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE)!=-1L;
         }finally{helper.close();}
         if(committed)publishHistoryChange(false);
+    }
+    public void noteReadingProgress(String sha,int position,int total,Uri source){
+        noteReadingProgress(sha,position,total,source,false);
     }
     public void noteReadingProgress(String sha,int position,int total){
         noteReadingProgress(sha,position,total,null);
@@ -2247,7 +2265,7 @@ public final class NexusRegistry {
                     filter="o.mime LIKE 'video/%' AND p.position_ms>0";break;
                 case "continue_reading":
                     history="JOIN reading_progress p ON p.sha256=o.sha256 ";
-                    filter="p.position<p.total-1";break;
+                    filter="(p.position<p.total-1 OR p.remaining_scroll=1)";break;
                 case "related_output":
                     filter="EXISTS(SELECT 1 FROM content_relations r WHERE r.output_sha=o.sha256)";break;
                 case "media_type":

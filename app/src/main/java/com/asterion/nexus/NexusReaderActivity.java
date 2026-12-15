@@ -33,6 +33,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private final ExecutorService progressWriter=Executors.newSingleThreadExecutor();
     private final android.os.Handler progressHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable pendingProgress;
+    private boolean progressPaused=true;
     // Per-open-original cache: never share page pixels across books, accounts,
     // or reader sessions. The UI may retain a bitmap after LRU eviction.
     private final android.util.LruCache<String,Bitmap> decodedPages=
@@ -284,6 +285,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         web.getSettings().setSupportZoom(true);
         web.getSettings().setBuiltInZoomControls(true);
         web.getSettings().setDisplayZoomControls(false);
+        web.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
+            if(current==requestedPage&&htmlGeneration==renderGeneration&&!renderFailed&&restoreGeneration<0)
+                scheduleReadingPosition();
+        });
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest request){
                 Uri uri=request.getUrl();
@@ -1064,21 +1069,43 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         syncReadingSeek();
         if(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)
             getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey,current).apply();
+        scheduleReadingPosition();
+    }
+    private void scheduleReadingPosition(){
+        if(progressPaused||readerClosed||current<0||current!=requestedPage||mode==5||mode==7)return;
         if(pendingProgress!=null)progressHandler.removeCallbacks(pendingProgress);
-        pendingProgress=()->{pendingProgress=null;persistReadingPosition();};
+        pendingProgress=()->{
+            pendingProgress=null;
+            if(!progressPaused&&!readerClosed&&current==requestedPage&&!renderFailed){
+                captureReadingViewport();
+                persistReadingPosition();
+            }
+        };
         progressHandler.postDelayed(pendingProgress,700L);
+    }
+    private boolean remainingScroll(){
+        if(current!=count-1)return false;
+        // A pending seek, a failed display or an unmeasured view is not
+        // affirmative evidence that the final page was read to its edge.
+        if(current!=requestedPage||renderFailed)return true;
+        if(rasterContinuous())return continuous==null||!continuous.finalEdgeVisible();
+        if(rasterMode())return false;
+        if(htmlGeneration!=renderGeneration||restoreGeneration>=0||web.getVisibility()!=View.VISIBLE||
+            web.getWidth()<=0||web.getHeight()<=0)return true;
+        return web.canScrollVertically(1)||web.canScrollHorizontally(1);
     }
     private void persistReadingPosition(){
         if(mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&cloudRevision==null&&deviceRevision==null)||progressWriter.isShutdown())return;
         final int p=current,n=count;
+        final boolean more=remainingScroll();
         final String mime=getIntent().getType(),title=heading.getText().toString();
         final String cloud=cloudRevision;final NexusDeviceRevision device=deviceRevision;
         progressWriter.execute(()->{
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
-                if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n,source);
-                else if(cloud!=null)registry.noteCloudProgress(source,mime,title,cloud,false,p,n);
-                else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n);
+                if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n,source,more);
+                else if(cloud!=null)registry.noteCloudProgress(source,mime,title,cloud,false,p,n,more);
+                else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n,more);
             }catch(RuntimeException ignored){}
         });
     }
@@ -1230,7 +1257,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             index->{
                 if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&renderGeneration==generation&&index>=0&&index<count&&
                     (index!=current||requestedPage!=index||opening.getVisibility()==View.VISIBLE))markDisplayed(index);
-            },this::toggleReaderChrome,()->{if(!renderFailed)setReaderChrome(false);});
+            },this::toggleReaderChrome,()->{if(!renderFailed)setReaderChrome(false);},
+            ()->{if(!renderFailed&&layoutMode!=0&&generation==renderGeneration)scheduleReadingPosition();});
         continuous=reader;
         view.addView(reader.getView(),view.indexOfChild(web),new LinearLayout.LayoutParams(-1,0,1));
     }
@@ -1416,9 +1444,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             web.loadDataWithBaseURL(expectedHtmlUrl,html,"text/html","UTF-8",expectedHtmlUrl);
         });
     }
-    @Override protected void onPause(){
-        if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
-        persistReadingPosition();
+    private void captureReadingViewport(){
         if(count>0&&current>=0&&sourceKey!=null&&(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)){
             if(continuous!=null){
                 NexusContinuousReader.Anchor anchor=continuous.readingAnchor();
@@ -1433,6 +1459,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     .putFloat(sourceKey+":scroll-fraction",(float)fraction()).remove(sourceKey+":raster-fraction").apply();
             }
         }
+    }
+    @Override protected void onResume(){
+        super.onResume();progressPaused=false;
+        scheduleReadingPosition();
+    }
+    @Override protected void onPause(){
+        progressPaused=true;
+        if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
+        captureReadingViewport();
+        persistReadingPosition();
         super.onPause();
     }
     @Override protected void onDestroy(){

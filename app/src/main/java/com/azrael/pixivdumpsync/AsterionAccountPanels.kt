@@ -275,8 +275,9 @@ object AsterionAccountPanels {
         add(a,account,primary)
         if(snapshot.page.selected==0&&!snapshot.following)
             add(a,account,ui.text(a,"Import follows or select an artist to sync new works.",13f,ui.secondary),4)
-        PixivUnifiedFeatures.runControls(a,account,refresh)
-        PixivUnifiedFeatures.importControl(a,account,refresh)
+        PixivUnifiedFeatures.runControls(a,account,owner,refresh)
+        // Attached panel invalidation also reaches a replacement Activity.
+        PixivUnifiedFeatures.importControl(a,account,owner,refresh)
         val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         var prepared=false
         fun prepareAccountOptions(){
@@ -347,10 +348,10 @@ object AsterionAccountPanels {
             panelState.feedExpanded=following
             artistList.visibility=if(following)View.GONE else View.VISIBLE
             feed.visibility=if(following)View.VISIBLE else View.GONE
-            if(following&&feed.childCount==0)PixivUnifiedFeatures.feed(a,feed,refresh)
+            if(following&&feed.childCount==0)PixivUnifiedFeatures.feed(a,feed,owner,refresh)
             sections.removeAllViews()
             for((label,isFeed) in listOf("Artists" to false,"Following artwork" to true)){
-                sections.addView(ui.action(a,label,following==isFeed){showSection(isFeed)},
+                sections.addView(ui.action(a,label,following==isFeed){if(current())showSection(isFeed)},
                     LinearLayout.LayoutParams(0,-2,1f))
             }
         }

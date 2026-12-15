@@ -27,6 +27,15 @@ class NexusPhoneUploadTest {
         }
     }
 
+    @Test fun remoteNameConflictsRequireAnExplicitEditBeforeReview(){
+        val names=listOf("Book.epub","Été.mp4","E\u0301TE\u0301.MP4")
+        assertEquals(2,NexusPhoneUpload.firstNameToEdit(names))
+        assertEquals(-1,NexusPhoneUpload.firstNameToEdit(names.take(2)+"Été 2.mp4"))
+        for(name in listOf("two..mp4","x".repeat(181),"\u202efoo.png","nexus-folder-"+sha,"two\\parts.wav")){
+            assertEquals(1,NexusPhoneUpload.firstNameToEdit(listOf("First.png",name)))
+        }
+    }
+
     @Test fun historyIsNotEvidenceThatTheNewRequestWasSent(){
         fun status(phase:String,proof:Boolean=false)=NexusPhoneUploadActions.summary(
             NduCloudQueue.NexusPublication("content://example","File",phase,null,17,null,upload,"k",proof,

@@ -48,7 +48,8 @@ internal object NduBoundUpload {
     fun active(stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Cloud publication interrupted")
     }
-    fun scan(c:Context,uri:Uri,stop:()->Boolean,expectedSha:String?=null,expectedBytes:Long?=null):Plan{
+    fun scan(c:Context,uri:Uri,stop:()->Boolean,expectedSha:String?=null,expectedBytes:Long?=null,
+             progress:(Long,Long)->Unit={_,_->}):Plan{
         val observed=try{c.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L}
             catch(e:IOException){if(expectedBytes==null)throw e else -1L}
         // A pipe-backed SAF document may report -1. A previously observed
@@ -56,7 +57,9 @@ internal object NduBoundUpload {
         // EOF and the supplied digest, not a metadata-only length estimate.
         val size=if(observed>=0)observed else expectedBytes?:-1L
         require(size in 1..128L*1024*1024*1024&&(expectedBytes==null||expectedBytes==size)){"Invalid or changed source extent"}
-        return c.contentResolver.openInputStream(uri)?.buffered()?.use{scan(it,size,NduTeraboxClient.chunkSizeFor(size),stop,expectedSha)}
+        return c.contentResolver.openInputStream(uri)?.buffered()?.use{
+            scan(it,size,NduTeraboxClient.chunkSizeFor(size),stop,expectedSha){bytes->progress(bytes,size)}
+        }
             ?:throw IOException("Original stream unavailable")
     }
     internal fun scan(input:InputStream,size:Long,chunk:Int,stop:()->Boolean,expectedSha:String?=null,

@@ -183,9 +183,12 @@ object SessionStore {
     }
 
     fun followingPreviewJson(context: Context): String? =
+        verifiedAccount(context)?.let{followingPreviewJson(context,it)}
+
+    internal fun followingPreviewJson(context:Context,owner:String):String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(accountKey(context,FOLLOWING_PREVIEW_KEY),null)
-            ?.takeIf { it.isNotBlank() }
+            .getString(accountKey(context,FOLLOWING_PREVIEW_KEY,owner),null)
+            ?.takeIf { it.isNotBlank()&&verifiedAccount(context)==owner }
 
     fun backgroundArtistOffset(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

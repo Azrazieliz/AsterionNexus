@@ -196,17 +196,92 @@ internal object NexusCloudTreeOrganization {
         require(UUID.fromString(id).toString()==id)
         return AtomicFile(File(root(c),id+".json"))
     }
-    private fun write(c:Context,j:JSONObject):JSONObject{
+    private val receiptIO=Any()
+    private fun write(c:Context,j:JSONObject):JSONObject = synchronized(receiptIO) {
         val file=journal(c,j.getString("id"));val out=file.startWrite()
         try{out.write(j.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
         catch(e:Exception){file.failWrite(out);throw e}
-        return j
+        j
     }
-    private fun read(c:Context,id:String):JSONObject=JSONObject(String(journal(c,id).readFully(),Charsets.UTF_8)).also{
-        check(it.getInt("version")==1&&it.getString("id")==id)
+    private fun read(c:Context,id:String):JSONObject=synchronized(receiptIO) {
+        JSONObject(String(journal(c,id).readFully(),Charsets.UTF_8)).also{
+            check(it.getInt("version")==1&&it.getString("id")==id)
+        }
     }
-    fun history(c:Context):List<JSONObject> =root(c).listFiles().orEmpty().filter{it.extension=="json"}
-        .map{read(c,it.nameWithoutExtension)}.sortedByDescending{it.getLong("created")}
+
+    /** Inspecting history or looking for a conflict used to materialize
+     * every node of every completed tree, even for one pending path.
+     * Always read current receipts, never a cached authorization. */
+    internal fun summary(input:java.io.Reader,id:String,stop:AtomicBoolean?):JSONObject {
+        val row=JSONObject()
+        android.util.JsonReader(input).use { json->
+            json.beginObject()
+            while(json.hasNext()) {
+                if(stop?.get()==true || Thread.currentThread().isInterrupted)
+                    throw InterruptedIOException("History read stopped")
+                val key=json.nextName()
+                check(!row.has(key)){"Repeated operation field"}
+                when(key) {
+                    "version","created"->row.put(key,json.nextLong())
+                    "copy"->row.put(key,json.nextBoolean())
+                    "id","scope","source","target","state","kind","destinationScope","error"->row.put(key,json.nextString())
+                    else->json.skipValue()
+                }
+            }
+            json.endObject()
+            check(json.peek()==android.util.JsonToken.END_DOCUMENT)
+        }
+        check(row.getLong("version")==1L && row.getString("id")==id && row.getLong("created")>=0L)
+        row.getBoolean("copy")
+        for(key in listOf("scope","source","target"))check(row.getString(key).isNotBlank())
+        check(row.getString("state") in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN",
+            "NOT_APPLIED","COMPLETED","ROLLED_BACK")){"Unknown operation state"}
+        return row
+    }
+
+    private fun anyReceipt(c:Context,stop:AtomicBoolean?,accept:(JSONObject)->Boolean):Boolean {
+        java.nio.file.Files.newDirectoryStream(root(c).toPath()).use { stream ->
+            for(path in stream) {
+                val name=path.fileName.toString()
+                val id=when {
+                    name.endsWith(".json")->name.removeSuffix(".json")
+                    name.endsWith(".json.bak") && !File(path.toString().removeSuffix(".bak")).exists()->
+                        name.removeSuffix(".json.bak")
+                    else->continue
+                }
+                val record=synchronized(receiptIO) {
+                    journal(c,id).openRead().bufferedReader(Charsets.UTF_8).use{ summary(it,id,stop) }
+                }
+                if(accept(record))return true
+            }
+        }
+        return false
+    }
+
+    data class HistoryPage(val rows:List<JSONObject>,val previous:Boolean,val next:Boolean)
+    internal class HistoryWindow(private val anchor:JSONObject?,private val backwards:Boolean){
+        private val newest=compareByDescending<JSONObject>{it.getLong("created")}.thenByDescending{it.getString("id")}
+        private val order=if(backwards)newest.reversed() else newest
+        private val queue=java.util.PriorityQueue<JSONObject>(25,order.reversed())
+        private val visible=HashSet<String>()
+        fun offer(row:JSONObject){
+            if(anchor!=null && order.compare(row,anchor)<=0)return
+            if(!visible.add(row.getString("id")))return
+            queue.add(row)
+            if(queue.size>25)visible.remove(queue.remove().getString("id"))
+        }
+        fun page():HistoryPage {
+            val rows=queue.sortedWith(order).take(24)
+            return if(backwards)HistoryPage(rows.reversed(),queue.size>24,true)
+                else HistoryPage(rows,anchor!=null,queue.size>24)
+        }
+    }
+    fun history(c:Context,anchor:JSONObject?,backwards:Boolean,stop:AtomicBoolean):HistoryPage {
+        require(!backwards || anchor!=null)
+        val window=HistoryWindow(anchor,backwards)
+        anyReceipt(c,stop){row->window.offer(row);false}
+        return window.page()
+    }
     private fun nodes(j:JSONObject):List<Node>{
         val a=j.getJSONArray("nodes")
         return (0 until a.length()).map{Node.parse(a.getJSONObject(it))}
@@ -296,7 +371,7 @@ internal object NexusCloudTreeOrganization {
         first=="/"||second=="/"||first==second||first.startsWith(second+"/")||second.startsWith(first+"/")
     internal fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=
         NexusMixedStorageCopy.cloudConflicts(c,scope,paths,except)||
-            NexusCloudOperations.pendingConflicts(c,scope,paths,except)||history(c).any{j->
+            NexusCloudOperations.pendingConflicts(c,scope,paths,except)||anyReceipt(c,null){j->
         if(j.optString("id")==except||j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
         else{
             val affected=ArrayList<String>()
@@ -805,12 +880,23 @@ internal object NexusCloudTreeActions{
         }
         dialog.show()
     }
-    fun history(a:Activity,changed:()->Unit){
-        task(a,"Read cloud organization history",{NexusCloudTreeOrganization.history(a.applicationContext)},{rows->
-            if(rows.isEmpty())AlertDialog.Builder(a).setTitle("Organization history").setMessage("No recorded operations.").setPositiveButton("Close",null).show()
-            else AlertDialog.Builder(a).setTitle("Organization history").setItems(rows.map{it.getString("source")+" · "+it.getString("state")}.toTypedArray()){_,index->
-                detail(a,rows[index],changed)
-            }.setNegativeButton("Close",null).show()
+    fun history(a:Activity,changed:()->Unit)=historyPage(a,changed,null,false)
+
+    private fun historyPage(a:Activity,changed:()->Unit,anchor:JSONObject?,backwards:Boolean){
+        task(a,"Read cloud organization history",{
+            NexusCloudTreeOrganization.history(a.applicationContext,anchor,backwards,it)
+        },{page->
+            val rows=page.rows
+            val dialog=AlertDialog.Builder(a).setTitle("Organization history").setNegativeButton("Close",null)
+            if(rows.isEmpty())dialog.setMessage("No recorded operations.")
+            else {
+                dialog.setItems(rows.map{literal(it.getString("source"))+" · "+it.getString("state")}.toTypedArray()){_,index->
+                    detail(a,rows[index],changed)
+                }
+                if(page.previous)dialog.setNeutralButton("Newer"){_,_->historyPage(a,changed,rows.first(),true)}
+                if(page.next)dialog.setPositiveButton("Older"){_,_->historyPage(a,changed,rows.last(),false)}
+            }
+            dialog.show()
         },{})
     }
     private fun detail(a:Activity,j:JSONObject,changed:()->Unit){
@@ -821,7 +907,7 @@ internal object NexusCloudTreeActions{
             j.getBoolean("copy")->"Copy receipt"
             else->"Move receipt"
         })
-            .setMessage(j.getString("source")+" → "+j.getString("target")+"\n"+
+            .setMessage(literal(j.getString("source"))+" → "+literal(j.getString("target"))+"\n"+
                 (if(j.optString("kind")=="CROSS_ACCOUNT_COPY")"Destination: "+
                     (FgTeraboxClient.accounts(a).singleOrNull{it.scope==j.optString("destinationScope")}?.label?:"Recorded disconnected account")+"\n" else "")+
                 state+"\n"+j.optString("error"))

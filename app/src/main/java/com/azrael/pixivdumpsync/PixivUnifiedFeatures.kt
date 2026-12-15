@@ -25,15 +25,14 @@ internal object PixivUnifiedFeatures {
     private data class ImportNotice(val owner:String,val message:String,val resumable:Boolean=false)
     @Volatile private var importStatus:ImportNotice?=null
     private val feedLoading=AtomicBoolean(false)
-    @Volatile private var feedAccount=""
-    @Volatile private var feedAttempted=false
-    @Volatile private var feedProblem=""
+    // Only UI status lives here. The existing account-keyed preview cache
+    // is the single source, including when a successful refresh is empty.
+    private data class FeedAttempt(val owner:String,val failed:Boolean=false)
+    private var feedAttempt:FeedAttempt?=null
     private val artistPreviews=java.util.concurrent.ThreadPoolExecutor(2,2,0L,
         java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(24),
         { task->Thread(task,"nexus-pixiv-preview").apply{isDaemon=true} },
         java.util.concurrent.ThreadPoolExecutor.AbortPolicy())
-    private val savedCopies=LatestSuggestionWork()
-    @Volatile private var feedPreview:List<PixivApi.ArtworkPreview> = emptyList()
 
     private fun notice(a:Activity,message:String){
         if(!a.isFinishing && !a.isDestroyed)
@@ -89,8 +88,9 @@ internal object PixivUnifiedFeatures {
 
     /** Never bury cancellation under settings. This strip exists only while
      * an actual run is active, and only on the originating attached account. */
-    fun runControls(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val owner=SessionStore.verifiedAccount(a)?:return
+    fun runControls(a:Activity,p:LinearLayout,owner:String,refresh:()->Unit){
+        val initialScope=NduSettings.currentAccountScope(a)
+        val initiallyPowered=AppPower.enabled(a)
         val state=ui.text(a,"",13f,ui.secondary).apply{visibility=View.GONE}
         p.addView(state,ui.lp(a,7))
         val runActions=ui.row(a).apply{visibility=View.GONE}
@@ -132,9 +132,18 @@ internal object PixivUnifiedFeatures {
         fun status(token:Long){
             if(token!=statusGeneration.get() || a.isDestroyed ||
                 a.isFinishing || !state.isAttachedToWindow)return
-            if(SessionStore.verifiedAccount(a)!=owner){refresh();return}
+            if(SessionStore.verifiedAccount(a)!=owner||NduSettings.currentAccountScope(a)!=initialScope||
+                AppPower.enabled(a)!=initiallyPowered){
+                refresh();return
+            }
+            val previous=displayed?.first
             displayed=SyncControl.activeFor(owner)
             val current=displayed?.second
+            if(previous!=null&&previous!=displayed?.first){
+                // Re-read the completed summary and any saved-copy labels
+                // once, not on every status update while work is running.
+                refresh()
+            }
             if(current==null){
                 state.visibility=View.GONE;runActions.visibility=View.GONE
                 state.postDelayed({status(token)},1200L)
@@ -191,15 +200,15 @@ internal object PixivUnifiedFeatures {
 
     /** Keep import accessible independently of the collapsed sync settings.
      * Attached views observe real committed counts, not a blocking toast. */
-    fun importControl(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val owner=SessionStore.verifiedAccount(a)?:return
+    fun importControl(a:Activity,p:LinearLayout,expectedOwner:String?=SessionStore.verifiedAccount(a),refresh:()->Unit){
+        val owner=expectedOwner?:return
         val state=ui.text(a,"",12f,ui.secondary).apply{visibility=View.GONE}
         var recovered:ImportNotice?=null
         val button=ui.action(a,"Import followed artists",false){
             if(SessionStore.verifiedAccount(a)!=owner)refresh()
             else if(importing.get()){
                 if(importStatus?.owner==owner)stopImport.set(true)
-            }else importFollows(a,owner,refresh)
+            }else importFollows(a,owner){if(p.isAttachedToWindow)refresh()}
         }
         p.addView(button,ui.lp(a,5))
         p.addView(state,ui.lp(a,3))
@@ -305,6 +314,7 @@ internal object PixivUnifiedFeatures {
                     importStatus=ImportNotice(owner,message,latest?.state=="active")
                     importing.set(false)
                     a.runOnUiThread{
+                        AsterionAccountPanels.pixivChanged()
                         if(a.isFinishing||a.isDestroyed||SessionStore.verifiedAccount(a)!=owner)return@runOnUiThread
                         notice(a,message)
                         refresh()
@@ -498,7 +508,7 @@ internal object PixivUnifiedFeatures {
             check(SessionStore.verifiedAccount(a)==artist.pixivAccount){"Pixiv account changed"}
             AppDb(a.applicationContext,artist.pixivAccount).use{it.artistProgress(artist.userId,artist.knownTotal)}
         }){result->
-            if(!a.isFinishing&&!a.isDestroyed){
+            if(!a.isFinishing&&!a.isDestroyed&&SessionStore.verifiedAccount(a)==artist.pixivAccount){
                 result.onSuccess{record->
                     summary.text="Archive: "+artist.archiveStatus+" · "+
                         record.done+" saved · "+expected+" · "+
@@ -576,32 +586,50 @@ internal object PixivUnifiedFeatures {
         controls.addView(more,LinearLayout.LayoutParams(ui.px(a,48),-2).apply{leftMargin=ui.px(a,4)})
     }
 
-    fun feed(a:Activity,p:LinearLayout,refresh:()->Unit){
+    fun feed(a:Activity,p:LinearLayout,account:String,refresh:()->Unit){
+        if(SessionStore.verifiedAccount(a)!=account){
+            action(a,p,"Account changed · Refresh artists"){refresh()}
+            return
+        }
         p.addView(ui.text(a,"Pixiv · Latest from Following",19f,ui.white,true),ui.lp(a,16))
         val opts=ui.row(a)
-        opts.addView(ui.action(a,if(feedLoading.get())"LOADING..." else "REFRESH FOLLOWING",false){
-            refreshFeed(a,refresh)
-        },LinearLayout.LayoutParams(-1,-2))
+        val powered=AppPower.enabled(a)
+        val load=ui.action(a,"Refresh Following",false){}
+        fun updateButton(){
+            load.text=when{
+                !powered->"Downloads paused · resume Nexus first"
+                feedLoading.get()->"Checking Following…"
+                else->"Refresh Following"
+            }
+            load.isEnabled=powered&&!feedLoading.get()
+        }
+        fun request(){
+            if(!p.isAttachedToWindow||!p.isShown||a.isFinishing||a.isDestroyed)return
+            if(SessionStore.verifiedAccount(a)!=account||!AppPower.enabled(a)){refresh();return}
+            refreshFeed(a,account)
+            updateButton()
+        }
+        load.setOnClickListener{request()}
+        updateButton()
+        opts.addView(load,LinearLayout.LayoutParams(-1,-2))
         p.addView(opts,ui.lp(a,6))
         val allowPosters=ui.showPreviews(a)
         if(!allowPosters)p.addView(ui.text(a,"Previews hidden",12f,ui.secondary),ui.lp(a,5))
-        val account=SessionStore.verifiedAccount(a).orEmpty()
-        if(feedAccount!=account){
-            feedAccount=account;feedPreview=emptyList();feedAttempted=false;feedProblem=""
-        }
-        val previews=feedPreview.ifEmpty{
-            ArtworkPreviewCodec.decode(SessionStore.followingPreviewJson(a))
-        }
+        val attempted=feedAttempt?.takeIf{it.owner==account}
+        val previews=ArtworkPreviewCodec.decode(SessionStore.followingPreviewJson(a,account))
+            .distinctBy{it.id}.take(40)
+        if(attempted?.failed==true)p.addView(ui.text(a,
+            if(previews.isEmpty())"Following unavailable. Check your connection or reconnect Pixiv."
+            else "Refresh failed · showing saved previews",12f,ui.secondary),ui.lp(a,5))
         if(previews.isEmpty()){
-            p.addView(ui.text(a,when{
+            if(attempted?.failed!=true)p.addView(ui.text(a,when{
                 feedLoading.get()->"Loading followed artwork"
-                feedProblem.isNotBlank()->feedProblem
+                attempted!=null->"No recent artworks returned"
                 else->"No followed artwork loaded"
             },12f,ui.secondary),ui.lp(a,5))
-            if(allowPosters&&SessionStore.isLoggedIn(a)&&!feedAttempted&&!feedLoading.get()){
-                p.post{if(p.isAttachedToWindow&&ui.showPreviews(a)&&!feedAttempted){
-                    feedAttempted=true
-                    refreshFeed(a,refresh)
+            if(powered&&allowPosters&&attempted==null&&!feedLoading.get()){
+                p.post{if(ui.showPreviews(a)&&feedAttempt?.owner!=account&&!feedLoading.get()){
+                    request()
                 }}
             }
             return
@@ -641,32 +669,46 @@ internal object PixivUnifiedFeatures {
             card.addView(controls,ui.lp(a,4))
             ui.appendTwoColumn(p,card)
         }
-        val scope=NduSettings.currentAccountScope(a)
-        savedCopies.submit(work={AppDb(a.applicationContext,account).use{db->
-            shown.associate{it.id to FileStore.workPublicationVerified(a.applicationContext,db,it.id,scope)}
-        }},deliver={token,result->a.runOnUiThread{
-            if(savedCopies.isCurrent(token)&&!a.isFinishing&&!a.isDestroyed&&SessionStore.verifiedAccount(a)==account&&NduSettings.currentAccountScope(a)==scope){
-                for(preview in shown)savedLabels[preview.id]?.takeIf{it.isAttachedToWindow}?.text=
-                    if(result.getOrNull()?.get(preview.id)==true)"Saved to TeraBox" else if(result.isFailure)"Saved copy unavailable" else "Not saved"
+        val app=a.applicationContext
+        val scope=NduSettings.currentAccountScope(app)
+        if(scope.isBlank())savedLabels.values.forEach{it.text="Connect TeraBox to check"}
+        else AsterionAccountPanels.readWhileAttached(p,{
+            AppDb(app,account).use{db->
+                shown.associate{preview->
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    check(SessionStore.verifiedAccount(app)==account&&NduSettings.currentAccountScope(app)==scope)
+                    preview.id to FileStore.workPublicationVerified(app,db,preview.id,scope)
+                }
             }
-        }})
+        }){result->
+            if(!a.isFinishing&&!a.isDestroyed&&SessionStore.verifiedAccount(app)==account){
+                val sameScope=NduSettings.currentAccountScope(app)==scope
+                for((id,label) in savedLabels)label.text=when{
+                    !sameScope->"TeraBox changed · refresh"
+                    result.isFailure->"Saved copy unavailable"
+                    result.getOrNull()?.get(id)==true->"Saved to TeraBox"
+                    else->"No verified copy"
+                }
+            }
+        }
         if(previews.size>limit)action(a,p,"SHOW MORE FOLLOWING ARTWORK",false){
             prefs.edit().putInt("feed_visible",(limit+10).coerceAtMost(40)).apply()
             refresh()
         }
     }
 
-    private fun refreshFeed(a:Activity,refresh:()->Unit){
-        if(!SessionStore.isLoggedIn(a)){notice(a,"Connect Pixiv first");return}
+    private fun refreshFeed(a:Activity,account:String){
+        val app=a.applicationContext
+        val cookie=SessionStore.verifiedCookie(app)?:return
+        if(SessionStore.accountFromCookie(cookie)!=account||!AppPower.enabled(app))return
         if(!feedLoading.compareAndSet(false,true))return
-        val cookie=SessionStore.cookie(a)
-        val account=SessionStore.verifiedAccount(a).orEmpty()
-        feedAttempted=true;feedProblem=""
+        feedAttempt=FeedAttempt(account)
         kotlin.concurrent.thread(name="asterion-pixiv-feed-load"){
             val result=runCatching{
-                val api=PixivApi(a.applicationContext,account)
+                val api=PixivApi(app,account)
                 val seen=linkedMapOf<String,PixivApi.ArtworkPreview>()
                 for(page in 1..3){
+                    check(AppPower.enabled(app)&&SessionStore.verifiedCookie(app)==cookie)
                     val feed=api.followingFeedPage(page)
                     for(preview in feed.items){
                         seen.putIfAbsent(preview.id,preview)
@@ -674,19 +716,15 @@ internal object PixivUnifiedFeatures {
                     }
                     if(seen.size>=40||feed.isLastPage||feed.items.isEmpty())break
                 }
-                seen.values.take(40)
+                val encoded=ArtworkPreviewCodec.encode(seen.values.take(40))
+                check(AppPower.enabled(app)&&SessionStore.verifiedCookie(app)==cookie)
+                SessionStore.setFollowingPreviewJson(app,encoded,account)
             }
-            result.onSuccess{
-                if(SessionStore.cookie(a)==cookie&&feedAccount==account){
-                    feedPreview=it
-                    SessionStore.setFollowingPreviewJson(a.applicationContext,ArtworkPreviewCodec.encode(it),account)
-                }
-            }.onFailure{if(SessionStore.verifiedAccount(a)==account&&feedAccount==account)feedProblem=it.message?:"Following artwork unavailable"}
-            feedLoading.set(false)
             a.runOnUiThread{
-                if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                if(SessionStore.verifiedAccount(a)==account)result.onFailure{notice(a,"Pixiv Following: "+it.message)}
-                refresh()
+                feedLoading.set(false)
+                feedAttempt=if(SessionStore.verifiedCookie(app)==cookie&&AppPower.enabled(app))
+                    FeedAttempt(account,result.isFailure) else null
+                AsterionAccountPanels.pixivChanged()
             }
         }
     }
