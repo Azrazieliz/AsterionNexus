@@ -241,8 +241,13 @@ jobs:
         if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
         run: python3 scripts/test_admit_asterion_runtime.py
       - name: Unified production source contract
+        id: unified-contract
         if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
         run: python3 scripts/test_unified_nexus_contract.py
+      - name: Diagnose independent source-contract failures (additional evidence only)
+        if: ${{ !cancelled() && steps.unified-contract.outcome == 'failure' }}
+        run: |
+          python3 scripts/diagnose_unified_nexus_contract.py
       - name: Collection ordering
         if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
         run: python3 scripts/test_nexus_collection_order.py

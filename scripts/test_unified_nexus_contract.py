@@ -391,8 +391,14 @@ def check():
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell
     assert 'case "Assets":' in registry
-    assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell
-    assert 'BookArchive(context,uri,false)' in shell and 'NexusCloudRetention.openRar(context,item,true).use(NexusBookCovers::raster)' in shell
+    reader=(APP/"java/com/asterion/nexus/NexusReaderActivity.java").read_text(encoding="utf-8")
+    pdf_session=(APP/"java/com/asterion/nexus/NexusPdfSession.java").read_text(encoding="utf-8")
+    assert 'startActivity(Intent(this,NexusReaderActivity::class.java)' in shell
+    assert 'NexusPdfSession.open(this,source,password)' in reader and 'pdf.render(index,viewportPixels,horizontal)' in reader
+    assert 'new NexusContinuousReader(this,count,anchor,requestedPage,Math.max(0,offset),relative,horizontal,' in reader
+    assert 'new PdfRenderer(fd)' in pdf_session and 'PdfRenderer(fd)' in shell
+    assert 'BookArchive(context,uri,false)' in shell
+    assert 'NexusRarBook.scopedDocument(context,uri)' in shell and 'NexusCloudRetention.openRar(context,item,true)).use(NexusBookCovers::raster)' in shell
     pane=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt").read_text(encoding="utf-8")
     assert '"Review"->AppDestination.ReviewQueue' in pane
     assert '"Taxonomy"->AppDestination.Tags' in pane
