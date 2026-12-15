@@ -456,49 +456,66 @@ class MediaStoreFiles @JvmOverloads constructor(
                 val digest=prior?.digest?:MessageDigest.getInstance("SHA-256")
                 var bytes=prior?.pin?.offset?:0L
                 val signature=prior?.prefix?:ByteArray(40)
-                var signatureSize=if(prior!=null)signature.size else 0
+                var signatureSize=minOf(bytes,signature.size.toLong()).toInt()
                 val chunks=prior?.chunks?:ArrayList()
-                var chunk=MessageDigest.getInstance("SHA-256")
-                var chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
+                var chunk=prior?.tailDigest?:MessageDigest.getInstance("SHA-256")
+                var chunkRemaining=GalleryTransferJournal.CHUNK_BYTES-(prior?.tailBytes?:0L)
                 var lastProgress=0L
                 var lastLeaseCheck=0L
                 java.io.FileOutputStream(journal.payload,resumed).use{raw->
                     val out=java.io.BufferedOutputStream(raw,128*1024)
                     val buffer=ByteArray(128*1024)
-                    while(true){
-                        if(!checkpoint())throw SyncCancelledException()
-                        val now=android.os.SystemClock.elapsedRealtime()
-                        if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
-                        val read=response.input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
-                        if(read<0)break
-                        if(read==0)continue
-                        if(journal.payload.usableSpace<512L*1024*1024+read)
-                            throw java.io.IOException("Insufficient temporary original storage")
-                        bytes=Math.addExact(bytes,read.toLong())
-                        if(total>0&&bytes>total)throw java.io.IOException("Original exceeds its verified extent")
-                        out.write(buffer,0,read)
-                        if(signatureSize<signature.size){
-                            val amount=minOf(read,signature.size-signatureSize)
-                            buffer.copyInto(signature,signatureSize,0,amount);signatureSize+=amount
-                        }
-                        digest.update(buffer,0,read)
-                        chunk.update(buffer,0,read);chunkRemaining-=read
-                        if(chunkRemaining==0L){
-                            if(pin!=null&&bytes<pin.total){
-                                out.flush();raw.fd.sync()
-                                chunks.add(chunk.digest().joinToString(""){"%02x".format(it)})
-                                journal.checkpoint(pin,chunks)
+                    try{
+                        while(true){
+                            if(!checkpoint())throw SyncCancelledException()
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
+                            val read=response.input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
+                            if(read<0)break
+                            if(read==0)continue
+                            if(journal.payload.usableSpace<512L*1024*1024+read)
+                                throw java.io.IOException("Insufficient temporary original storage")
+                            bytes=Math.addExact(bytes,read.toLong())
+                            if(total>0&&bytes>total)throw java.io.IOException("Original exceeds its verified extent")
+                            out.write(buffer,0,read)
+                            if(signatureSize<signature.size){
+                                val amount=minOf(read,signature.size-signatureSize)
+                                buffer.copyInto(signature,signatureSize,0,amount);signatureSize+=amount
                             }
-                            chunk=MessageDigest.getInstance("SHA-256")
-                            chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
+                            digest.update(buffer,0,read)
+                            chunk.update(buffer,0,read);chunkRemaining-=read
+                            if(chunkRemaining==0L){
+                                if(pin!=null&&bytes<pin.total){
+                                    out.flush();raw.fd.sync()
+                                    chunks.add(chunk.digest().joinToString(""){"%02x".format(it)})
+                                    journal.checkpoint(pin,chunks)
+                                }
+                                chunk=MessageDigest.getInstance("SHA-256")
+                                chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
+                            }
+                            if(onBytes!=null)onBytes.invoke(bytes,total.takeIf{it>0L})
+                            else GalleryTransferActivity.received(media,bytes,total)
+                            if(media.kind!=MediaKind.IMAGE&&now-lastProgress>=2000L){
+                                lastProgress=now
+                                val extent=if(total>0)" / "+(total/1048576L)+" MiB" else ""
+                                report("Original transfer · "+(bytes/1048576L)+" MiB"+extent+" · "+gallery.title.take(60))
+                            }
                         }
-                        if(onBytes!=null)onBytes.invoke(bytes,total.takeIf{it>0L})
-                        else GalleryTransferActivity.received(media,bytes,total)
-                        if(media.kind!=MediaKind.IMAGE&&now-lastProgress>=2000L){
-                            lastProgress=now
-                            val extent=if(total>0)" / "+(total/1048576L)+" MiB" else ""
-                            report("Original transfer · "+(bytes/1048576L)+" MiB"+extent+" · "+gallery.title.take(60))
+                        if(total>0&&bytes<total)throw java.io.IOException("Incomplete or changed original extent")
+                    }catch(interruption:Exception){
+                        // Keep the final partial chunk on a disconnect or
+                        // explicit pause. A failed write, failed sync or
+                        // missing strong validator must never advance it.
+                        val tail=GalleryTransferJournal.CHUNK_BYTES-chunkRemaining
+                        if(pin!=null&&bytes>pin.offset&&bytes<pin.total&&
+                            tail in 1L until GalleryTransferJournal.CHUNK_BYTES&&
+                            bytes==chunks.size.toLong()*GalleryTransferJournal.CHUNK_BYTES+tail){
+                            try{
+                                out.flush();raw.fd.sync()
+                                journal.checkpoint(pin,chunks,tail,chunk.digest().joinToString(""){"%02x".format(it)})
+                            }catch(sync:Exception){if(sync!==interruption)interruption.addSuppressed(sync)}
                         }
+                        throw interruption
                     }
                     out.flush();raw.fd.sync()
                 }

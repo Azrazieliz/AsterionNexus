@@ -40,29 +40,47 @@ object NexusAutomaticOrganization {
     }
     fun configure(c:Context,account:String,id:String,root:String,enable:Boolean)=
         configure(c,account,id,root,enable,false)
+    private val configuration=Any()
     fun configure(c:Context,account:String,id:String,root:String,enable:Boolean,recursive:Boolean){
         require(id in sourceIds)
-        // Pause before waiting on a running cycle. Never change its source root mid-cycle.
-        check(prefs(c).edit().putBoolean(key(account,id)+":enabled",false).commit())
+        val base=key(account,id)
+        val settings=prefs(c)
+        val ticket=java.util.UUID.randomUUID().toString()
+        // Pause immediately even if an earlier enable is waiting on network
+        // validation. Re-enabling the same path does not revive that request.
+        synchronized(configuration){
+            check(settings.edit().putBoolean(base+":enabled",false).putString(base+":ticket",ticket).commit())
+        }
         if(!enable){NexusOrganizationJob.schedule(c);return}
+        check(com.azrael.pixivdumpsync.AppPower.enabled(c)){"Resume Nexus before enabling automatic organization"}
         synchronized(this){scoped(c,account){client,sources->
-            val base=key(account,id)
-            val settings=prefs(c)
-            val changed=sources.root(id)!=root||settings.getBoolean(base+":recursive",false)!=recursive
-            if(enable){
-                require(root.isNotBlank()){"Choose the actual standalone-file ingress folder"}
-                client.listPage(root,1)
-                sources.configure(id,root,false) // legacy automatic worker remains disabled
+            val folder=root.trim()
+            require(folder.isNotBlank()){"Choose the actual standalone-file ingress folder"}
+            val identity=client.directoryIdentity(account,folder)
+            check(identity>0){"A dedicated source folder is required"}
+            client.listPage(folder,1)
+            check(client.directoryIdentity(account,folder)==identity){"Source folder changed while enabling"}
+            synchronized(configuration){
+                check(settings.getString(base+":ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.enabled(c)){
+                    "Organization request was paused or superseded"
+                }
+                val changed=sources.root(id)!=folder||settings.getBoolean(base+":recursive",false)!=recursive||
+                    settings.getLong(base+":source_id",0)!=identity
+                sources.configure(id,folder,false) // legacy automatic worker remains disabled
+                check(sources.root(id)==folder){"Source folder was not retained"}
+                val edit=settings.edit().putBoolean(base+":enabled",true)
+                    .putBoolean(base+":recursive",recursive).putString(base+":source_path",folder)
+                    .putLong(base+":source_id",identity).remove(base+":pass_done")
+                if(changed)edit.remove(base+":page").remove(base+":cursor")
+                check(edit.commit())
             }
-            val edit=settings.edit().putBoolean(base+":enabled",enable)
-                .putBoolean(base+":recursive",recursive).remove(base+":pass_done")
-            if(changed)edit.remove(base+":page").remove(base+":cursor")
-            check(edit.commit())
         }}
-        NexusOrganizationJob.schedule(c,immediate=enable)
+        NexusOrganizationJob.schedule(c,immediate=true)
     }
     fun anyEnabled(c:Context)=prefs(c).all.any{it.key.endsWith(":enabled")&&it.value==true}
-    fun lastStatus(c:Context,account:String):String=prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
+    fun lastStatus(c:Context,account:String):String=if(!com.azrael.pixivdumpsync.AppPower.enabled(c))
+        "Nexus paused · enabled sources and progress retained"
+        else prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
     internal fun standalone(name:String):Boolean{
         return FgRounderSources.classify(name) in sourceKinds
     }
@@ -117,7 +135,10 @@ object NexusAutomaticOrganization {
         check(settings.edit().putString(key,rows.toString()).commit()){"Organization cursor not saved"}
     }
     fun run(c:Context,account:String,stop:()->Boolean):Cycle=run(c,account,false,stop)
-    @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
+    @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle=
+        runChecked(c,account,continuation){stop()||Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.enabled(c)}
+    private fun runChecked(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
+        if(stop())return Cycle(0,0,0,0,"Organization paused · progress retained")
         var scanned=0;var moved=0;var review=0;var deferred=0
         var moreWork=false
         val failures=mutableSetOf<String>()
@@ -146,7 +167,21 @@ object NexusAutomaticOrganization {
                 val folder=frame.folder
                 val page=frame.page
                 try{
-                    fun canProceed()=!stop()&&!Thread.currentThread().isInterrupted&&settings.getBoolean(base+":enabled",false)
+                    val ticket=settings.getString(base+":ticket","").orEmpty()
+                    fun canProceed()=!stop()&&settings.getBoolean(base+":enabled",false)&&settings.getString(base+":ticket","")==ticket
+                    if(!canProceed())continue
+                    // Legacy opt-ins retain their path scope. New grants also
+                    // pin the exact folder object, not just its reusable path.
+                    if(ticket.isNotEmpty()){
+                        val sourceId=settings.getLong(base+":source_id",0)
+                        if(sourceId<=0||settings.getString(base+":source_path","")!=root||
+                            client.directoryIdentity(account,root)!=sourceId){
+                            failures.add("Source folder changed · verify it in Manage sources")
+                            deferred++
+                            check(settings.edit().putBoolean(base+":pass_done",true).commit())
+                            continue
+                        }
+                    }
                     val epoch=client.directoryObservationEpoch(account,folder)
                     val rows=client.listPage(folder,page)
                     check(rows.length()<=FgTeraboxClient.pageSize()&&client.directoryObservationEpoch(account,folder)==epoch){

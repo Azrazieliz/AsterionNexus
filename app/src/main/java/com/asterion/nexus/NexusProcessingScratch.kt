@@ -76,27 +76,53 @@ internal object NexusProcessingScratch {
         }
     }
 
+    private fun <T> creationGate(context:Context,stop:BooleanSupplier,block:()->T):T {
+        // This is not a publication folder lane. Archive adapters may
+        // already hold one of those hashed locks when opening scratch.
+        val path=File(context.filesDir.canonicalFile,"nexus-media-scratch-admission.lock")
+        if(path!=path.canonicalFile)throw IOException("Private media preparation unavailable")
+        return synchronized(monitor){
+            fun active(){
+                if(stop.asBoolean||Thread.currentThread().isInterrupted)
+                    throw java.io.InterruptedIOException("Media preparation stopped")
+            }
+            active()
+            RandomAccessFile(path,"rw").use{handle->
+                var lock:FileLock?=null
+                while(lock==null){
+                    active()
+                    lock=handle.channel.tryLock()
+                    if(lock==null){
+                        try{Thread.sleep(25L)}catch(_:InterruptedException){
+                            Thread.currentThread().interrupt()
+                            active()
+                        }
+                    }
+                }
+                checkNotNull(lock).use{active();block()}
+            }
+        }
+    }
+
     internal fun obtain(context:Context,stop:BooleanSupplier,admit:()->Unit):Lease =
-        NexusPublicationLock.withFolderLock(context.filesDir,"private-processing","/media-scratch",stop){
+        creationGate(context,stop){
             val root=File(context.cacheDir.canonicalFile,"nexus-processing-v2")
             if((!root.mkdir()&&!root.isDirectory)||root!=root.canonicalFile)
                 throw IOException("Private media preparation unavailable")
             reclaim(root,stop::getAsBoolean)
             admit()
-            synchronized(monitor){
-                val dir=File(root,"media-"+UUID.randomUUID().toString().replace("-",""))
-                if(!dir.mkdir())throw IOException("Cannot reserve media scratch")
-                var handle:RandomAccessFile?=null
-                try {
-                    val opened=RandomAccessFile(File(dir,"lease"),"rw")
-                    handle=opened
-                    val lease=opened.channel.tryLock()?:throw IOException("Cannot reserve media scratch")
-                    active.add(dir)
-                    Lease(dir,opened,lease)
-                }catch(error:Throwable){
-                    try{handle?.close()}finally{removeEmpty(dir)}
-                    throw error
-                }
+            val dir=File(root,"media-"+UUID.randomUUID().toString().replace("-",""))
+            if(!dir.mkdir())throw IOException("Cannot reserve media scratch")
+            var handle:RandomAccessFile?=null
+            try {
+                val opened=RandomAccessFile(File(dir,"lease"),"rw")
+                handle=opened
+                val lease=opened.channel.tryLock()?:throw IOException("Cannot reserve media scratch")
+                active.add(dir)
+                Lease(dir,opened,lease)
+            }catch(error:Throwable){
+                try{handle?.close()}finally{removeEmpty(dir)}
+                throw error
             }
         }
 }

@@ -15,7 +15,7 @@ internal object GalleryRangePolicy{
         .joinToString(""){"%02x".format(it)}
     fun newPin(response:GalleryMediaResponse,total:Long):GalleryRangePin?{
         val tag=response.entityTag
-        if(total<=GalleryTransferJournal.CHUNK_BYTES||response.statusCode!=200||response.contentRange!=null||
+        if(total<=1L||response.statusCode!=200||response.contentRange!=null||
             response.contentLength!=total||!strong(tag)||!identityEncoding(response.contentEncoding))return null
         return GalleryRangePin(0,total,checkNotNull(tag),hash(response.finalUrl))
     }

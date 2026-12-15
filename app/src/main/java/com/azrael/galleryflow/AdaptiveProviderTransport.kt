@@ -257,7 +257,9 @@ internal class AdaptiveProviderTransport(
             return object : GalleryMediaResponse {
                 override val input = BufferedInputStream(body.byteStream())
                 override val contentType = response.header("Content-Type")?.substringBefore(';')
-                override val contentLength=if(response.code==206)size else media.expectedOriginalBytes?:size
+                // The selected extent is checked independently by intake.
+                // It cannot manufacture a transport length for a range pin.
+                override val contentLength=size
                 override val statusCode=response.code
                 override val entityTag=response.header("ETag")
                 override val contentRange=response.header("Content-Range")

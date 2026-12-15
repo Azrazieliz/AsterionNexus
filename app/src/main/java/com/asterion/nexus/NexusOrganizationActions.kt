@@ -27,13 +27,15 @@ object NexusOrganizationActions{
         }
     }
     fun show(a:Activity){
-        val accounts=FgTeraboxClient.accounts(a)
-        if(accounts.isEmpty()){
-            AlertDialog.Builder(a).setMessage("Connect a TeraBox account in Library first.").setPositiveButton("Close",null).show();return
+        run(a,"Open cloud organization",{FgTeraboxClient.accounts(a.applicationContext)}){accounts->
+            when(accounts.size){
+                0->AlertDialog.Builder(a).setMessage("Connect a TeraBox account in Library first.").setPositiveButton("Close",null).show()
+                1->account(a,accounts[0].scope,accounts[0].label)
+                else->AlertDialog.Builder(a).setTitle("Automatic cloud organization")
+                    .setItems(accounts.map{it.label}.toTypedArray()){_,i->account(a,accounts[i].scope,accounts[i].label)}
+                    .setNegativeButton("Close",null).show()
+            }
         }
-        AlertDialog.Builder(a).setTitle("Automatic cloud organization")
-            .setItems(accounts.map{it.label}.toTypedArray()){_,i->account(a,accounts[i].scope,accounts[i].label)}
-            .setNegativeButton("Close",null).show()
     }
     private fun account(a:Activity,scope:String,label:String){
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
@@ -42,7 +44,11 @@ object NexusOrganizationActions{
             AlertDialog.Builder(a).setTitle(label)
                 .setItems(options.toTypedArray()){_,i->
                     when(i){
-                        sources.size->cycle(a,scope,label)
+                        sources.size->if(sources.any{it.enabled})cycle(a,scope,label)
+                            else AlertDialog.Builder(a).setTitle("No automatic sources enabled")
+                                .setMessage("Choose an ingress folder and review its destination rules first.")
+                                .setPositiveButton("Manage sources"){_,_->account(a,scope,label)}
+                                .setNegativeButton("Close",null).show()
                         sources.size+1->NexusCloudActions.history(a,scope)
                         sources.size+2->AlertDialog.Builder(a).setTitle("Last organization cycle").setMessage(NexusAutomaticOrganization.lastStatus(a,scope)).setPositiveButton("Close",null).show()
                         sources.size+3->artwork(a,scope,label)
@@ -107,14 +113,25 @@ object NexusOrganizationActions{
     private fun cycle(a:Activity,scope:String,label:String){
         val stop=AtomicBoolean(false)
         val progress=AlertDialog.Builder(a).setTitle("Organizing "+label).setMessage("Checking approved ingress files and remote identities")
-            .setCancelable(false).setNegativeButton("Stop"){_,_->stop.set(true)}.show()
+            .setCancelable(false).setNegativeButton("Stop this run"){_,_->stop.set(true)}.show()
         worker.execute{
-            val result=runCatching{NexusAutomaticOrganization.run(a.applicationContext,scope){stop.get()}}
+            val result=runCatching{
+                val context=a.applicationContext
+                val cycle=NexusAutomaticOrganization.run(context,scope){stop.get()}
+                val note=when{
+                    stop.get()->"\nRun stopped. Automatic source settings are unchanged."
+                    !cycle.moreWork->""
+                    runCatching{NexusOrganizationJob.requestContinuation(context)}.getOrDefault(false)->
+                        "\nMore approved files remain. The next batch is queued."
+                    else->"\nMore files remain. Progress is saved; resume from Run now."
+                }
+                cycle.message+note
+            }
             a.runOnUiThread{
                 if(!active(a))return@runOnUiThread
                 progress.dismiss()
                 AlertDialog.Builder(a).setTitle("Organization cycle")
-                    .setMessage(result.getOrNull()?.message?:("Cycle incomplete: "+result.exceptionOrNull()?.javaClass?.simpleName))
+                    .setMessage(result.getOrNull()?:("Cycle incomplete: "+result.exceptionOrNull()?.javaClass?.simpleName))
                     .setPositiveButton("Close",null).setNeutralButton("Move history"){_,_->NexusCloudActions.history(a,scope)}.show()
             }
         }

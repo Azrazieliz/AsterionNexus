@@ -27,7 +27,8 @@ internal class GalleryTransferJournal private constructor(
     private val partialRecord=AtomicFile(File(dir,"partial.json"))
     private var committed=false
     data class Resume(val pin:GalleryRangePin,val chunks:MutableList<String>,
-                      val digest:MessageDigest,val prefix:ByteArray)
+                      val digest:MessageDigest,val prefix:ByteArray,
+                      val tailBytes:Long,val tailDigest:MessageDigest)
     private fun json(file:AtomicFile):JSONObject?=try{JSONObject(file.readFully().toString(Charsets.UTF_8))}
         catch(_:java.io.FileNotFoundException){null}
         catch(_:org.json.JSONException){null}
@@ -36,37 +37,47 @@ internal class GalleryTransferJournal private constructor(
         try{out.write(data.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
         catch(e:Exception){file.failWrite(out);throw e}
     }
-    /** Every committed chunk was forced to disk and has its own SHA-256.
-     * An interrupted uncommitted tail is truncated, never appended to. */
+    /** Full chunks and, on interruption, at most one short suffix have
+     * individual forced SHA-256 receipts. Bytes beyond them never resume.
+     * Old records without a suffix retain their exact prior meaning. */
     fun partial(check:()->Unit):Resume?{
+        check()
         val saved=json(partialRecord)?:run{complete();return null}
         val hashes=saved.optJSONArray("chunks")
         val tag=saved.optString("etag")
         val url=saved.optString("urlHash")
         val total=saved.optLong("total",-1)
         val count=hashes?.length()?:0
-        val offset=count.toLong()*CHUNK_BYTES
+        val tail=saved.optLong("tailBytes",0L)
+        val tailHash=saved.optString("tailSha")
+        val offset=count.toLong()*CHUNK_BYTES+tail
         if(saved.optString("binding")!=binding||!GalleryRangePolicy.strong(tag)||
-            !url.matches(Regex("[0-9a-f]{64}"))||count !in 1..MAX_CHUNKS||
-            offset>=total||!payload.isFile||payload.length()<offset){
+            !url.matches(Regex("[0-9a-f]{64}"))||hashes==null||count !in 0..MAX_CHUNKS||
+            tail !in 0L until CHUNK_BYTES||
+            (if(tail==0L)tailHash.isNotEmpty() else !tailHash.matches(Regex("[0-9a-f]{64}")))||
+            offset<=0L||offset>=total||!payload.isFile||payload.length()<offset){
             complete();return null
         }
         val chunks=ArrayList<String>(count)
         for(i in 0 until count){
-            val hash=hashes!!.optString(i)
+            val hash=hashes.optString(i)
             if(!hash.matches(Regex("[0-9a-f]{64}"))){complete();return null}
             chunks.add(hash)
         }
         val digest=MessageDigest.getInstance("SHA-256")
+        // MessageDigest.clone is not required on Android. Rebuild only
+        // this last, bounded chunk's continuation while verifying its hash.
+        val tailDigest=MessageDigest.getInstance("SHA-256")
         val prefix=ByteArray(40)
         var prefixSize=0
         val buf=ByteArray(128*1024)
         var valid=true
         RandomAccessFile(payload,"rw").use{input->
             if(input.length()!=offset){input.setLength(offset);input.fd.sync()}
-            for(i in chunks.indices){
+            for(i in 0 until count+(if(tail>0)1 else 0)){
+                val suffix=i==count
                 val chunk=MessageDigest.getInstance("SHA-256")
-                var remaining=CHUNK_BYTES
+                var remaining=if(suffix)tail else CHUNK_BYTES
                 while(remaining>0){
                     check()
                     val n=input.read(buf,0,minOf(remaining,buf.size.toLong()).toInt())
@@ -75,20 +86,24 @@ internal class GalleryTransferJournal private constructor(
                         val copied=minOf(n,prefix.size-prefixSize)
                         buf.copyInto(prefix,prefixSize,0,copied);prefixSize+=copied
                     }
+                    if(suffix)tailDigest.update(buf,0,n)
                     chunk.update(buf,0,n);digest.update(buf,0,n);remaining-=n
                 }
-                if(!valid||hex(chunk.digest())!=chunks[i]){valid=false;break}
+                if(!valid||hex(chunk.digest())!=(if(suffix)tailHash else chunks[i])){valid=false;break}
             }
         }
         if(!valid){complete();return null}
-        return Resume(GalleryRangePin(offset,total,tag,url),chunks,digest,prefix)
+        check()
+        return Resume(GalleryRangePin(offset,total,tag,url),chunks,digest,prefix,tail,tailDigest)
     }
-    fun checkpoint(pin:GalleryRangePin,chunks:List<String>){
-        require(chunks.size in 1..MAX_CHUNKS)
-        val offset=chunks.size.toLong()*CHUNK_BYTES
-        require(offset<pin.total&&payload.length()>=offset&&GalleryRangePolicy.strong(pin.etag))
+    fun checkpoint(pin:GalleryRangePin,chunks:List<String>,tailBytes:Long=0,tailSha:String?=null){
+        require(chunks.size<=MAX_CHUNKS&&tailBytes in 0L until CHUNK_BYTES)
+        require(if(tailBytes==0L)tailSha==null else tailSha?.matches(Regex("[0-9a-f]{64}"))==true)
+        val offset=chunks.size.toLong()*CHUNK_BYTES+tailBytes
+        require(offset>pin.offset&&offset<pin.total&&payload.length()==offset&&GalleryRangePolicy.strong(pin.etag))
         atomic(partialRecord,JSONObject().put("binding",binding).put("total",pin.total)
-            .put("etag",pin.etag).put("urlHash",pin.urlHash).put("chunks",JSONArray(chunks)))
+            .put("etag",pin.etag).put("urlHash",pin.urlHash).put("chunks",JSONArray(chunks))
+            .apply{if(tailBytes>0L){put("tailBytes",tailBytes);put("tailSha",tailSha)}})
     }
     fun recover(check:()->Unit):Receipt?{
         check()

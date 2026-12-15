@@ -12,6 +12,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.BatteryManager
 import android.os.SystemClock
 import com.azrael.galleryflow.SelectedPageTransfer
+import com.azrael.galleryflow.GalleryRangePin
+import com.azrael.galleryflow.GalleryRangePolicy
+import com.azrael.galleryflow.GalleryTransferJournal
 import java.io.File
 import java.util.UUID
 
@@ -60,6 +63,7 @@ internal object AcquisitionRecoverySimulation {
             missingVideoEvidence(context)
             directProjection(context)
             selectedAttemptRecovery(context)
+            galleryShortResume(context)
             comicSelection(context)
             publicationHistory(context)
             publicationIntake(context)
@@ -418,6 +422,39 @@ internal object AcquisitionRecoverySimulation {
             check(switchedOff)
         }
     }
+    private fun galleryShortResume(context:IsolatedContext){
+        val address="https://publisher.example/file.png"
+        val media=com.azrael.galleryflow.MediaRef(com.azrael.galleryflow.SourceId.ADAPTIVE,
+            "original","page",0,address,address,address,"image/png",com.azrael.galleryflow.MediaKind.IMAGE,
+            expectedOriginalBytes=88L,observedTag="\"page-v1\"")
+        val pin=GalleryRangePin(0,88,"\"page-v1\"",GalleryRangePolicy.hash(address))
+        val first="retained".toByteArray()
+        val next=" suffix".toByteArray()
+        fun sha(input:ByteArray)=java.security.MessageDigest.getInstance("SHA-256").digest(input)
+        fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it)}
+        GalleryTransferJournal.open(context,media).use{journal->
+            journal.payload.outputStream().use{it.write(first);it.fd.sync()}
+            journal.checkpoint(pin,emptyList(),first.size.toLong(),hex(sha(first)))
+            journal.payload.appendBytes("unconfirmed".toByteArray())
+        }
+        GalleryTransferJournal.open(context,media).use{journal->
+            val saved=checkNotNull(journal.partial{})
+            check(saved.pin.offset==first.size.toLong()&&saved.tailBytes==saved.pin.offset)
+            check(saved.prefix.copyOf(first.size).contentEquals(first))
+            check(journal.payload.readBytes().contentEquals(first))
+            saved.digest.update(next);saved.tailDigest.update(next)
+            val extended=saved.tailDigest.digest()
+            check(extended.contentEquals(sha(first+next))&&extended.contentEquals(saved.digest.digest()))
+            java.io.FileOutputStream(journal.payload,true).use{it.write(next);it.fd.sync()}
+            journal.checkpoint(saved.pin,saved.chunks,(first.size+next.size).toLong(),hex(extended))
+        }
+        GalleryTransferJournal.open(context,media).use{journal->
+            check(checkNotNull(journal.partial{}).pin.offset==(first.size+next.size).toLong())
+            java.io.RandomAccessFile(journal.payload,"rw").use{it.write(0)}
+            check(journal.partial{}==null&&!journal.payload.exists())
+        }
+    }
+
     private fun selectedAttemptRecovery(context:IsolatedContext){
         val ticket=UUID.randomUUID()
         val target=File(context.noBackupFilesDir,"nexus-selected-originals/$ticket.selection")

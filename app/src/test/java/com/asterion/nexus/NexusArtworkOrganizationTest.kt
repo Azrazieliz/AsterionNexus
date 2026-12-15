@@ -4,6 +4,14 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class NexusArtworkOrganizationTest {
+    @Test fun anOldRunCannotResumeFromTheSamePathOrAReplacementFolder(){
+        val original=NexusArtworkOrganization.Settings("/Inbox","/Art",true,"approved",71,73)
+        assertTrue(original.admits(original,71,73))
+        assertFalse(original.admits(original.copy(ticket="reapproved"),71,73))
+        assertFalse(original.admits(original,71,75))
+        assertFalse(original.admits(original,79,73))
+        assertFalse(original.admits(original.copy(enabled=false),71,73))
+    }
     @Test fun exactIngressBoundary(){
         assertTrue(NexusArtworkOrganization.inside("/Art/Incoming/Example.jpg","/Art/Incoming"))
         assertFalse(NexusArtworkOrganization.inside("/Art/Incoming-old/Example.jpg","/Art/Incoming"))

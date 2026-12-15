@@ -13,12 +13,22 @@ import java.util.Locale
 /** Host adapter for the retained Core artwork pipeline, not a second
  * classifier. Only independently verified Core decisions can reach it. */
 object NexusArtworkOrganization{
-    data class Settings(val source:String,val destination:String,val enabled:Boolean)
+    data class Settings(val source:String,val destination:String,val enabled:Boolean,
+                        val ticket:String="",val sourceId:Long=0,val destinationId:Long=0){
+        internal fun admits(current:Settings,sourceObject:Long,destinationObject:Long)=
+            enabled&&this==current&&ticket.isNotEmpty()&&sourceId>0&&destinationId>0&&
+                sourceId!=destinationId&&sourceId==sourceObject&&destinationId==destinationObject
+    }
+    private val configuration=Any()
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_artwork_organization_v1",Context.MODE_PRIVATE)
-    fun settings(c:Context,account:String)=Settings(
-        prefs(c).getString("$account:source","").orEmpty(),
-        prefs(c).getString("$account:destination","").orEmpty(),
-        prefs(c).getBoolean("$account:enabled",false))
+    fun settings(c:Context,account:String)=synchronized(configuration){
+        val saved=prefs(c)
+        Settings(saved.getString("$account:source","").orEmpty(),
+            saved.getString("$account:destination","").orEmpty(),
+            saved.getBoolean("$account:enabled",false),
+            saved.getString("$account:ticket","").orEmpty(),saved.getLong("$account:source_id",0),
+            saved.getLong("$account:destination_id",0))
+    }
     internal fun inside(path:String,root:String)=root.isNotBlank()&&root!="/"&&path.startsWith(root+"/")
     internal fun validateRoots(source:String,destination:String){
         fun checkPath(p:String){
@@ -29,15 +39,29 @@ object NexusArtworkOrganization{
     }
     fun configure(c:Context,account:String,source:String,destination:String,enabled:Boolean){
         val p=prefs(c)
-        check(p.edit().putBoolean("$account:enabled",false).commit())
+        val ticket=java.util.UUID.randomUUID().toString()
+        synchronized(configuration){
+            check(p.edit().putBoolean("$account:enabled",false).putString("$account:ticket",ticket).commit())
+        }
         if(!enabled)return
+        check(com.azrael.pixivdumpsync.AppPower.enabled(c)){"Resume Nexus before enabling artwork organization"}
         validateRoots(source,destination)
         val cloud=FgTeraboxClient.forScope(c,account)
-        cloud.requireScope(account)
+        val sourceId=cloud.directoryIdentity(account,source)
+        val destinationId=cloud.directoryIdentity(account,destination)
+        check(sourceId>0&&destinationId>0&&sourceId!=destinationId){"Select distinct, verified folders"}
         cloud.listPage(source,1);cloud.listPage(destination,1)
-        cloud.requireScope(account)
-        check(p.edit().putString("$account:source",source).putString("$account:destination",destination)
-            .putBoolean("$account:enabled",true).commit())
+        check(cloud.directoryIdentity(account,source)==sourceId&&cloud.directoryIdentity(account,destination)==destinationId){
+            "Artwork folders changed while enabling"
+        }
+        synchronized(configuration){
+            check(p.getString("$account:ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.enabled(c)){
+                "Artwork routing was paused or superseded"
+            }
+            check(p.edit().putString("$account:source",source).putString("$account:destination",destination)
+                .putLong("$account:source_id",sourceId).putLong("$account:destination_id",destinationId)
+                .putBoolean("$account:enabled",true).commit())
+        }
     }
     fun install(c:Context){
         val app=c.applicationContext
@@ -82,7 +106,7 @@ object NexusArtworkOrganization{
         if(!config.enabled)return blocked("Cloud artwork organization is not enabled")
         val inSource=inside(selected.path,config.source)
         if(!inSource&&!inside(selected.path,config.destination))return blocked("Artwork outside the configured source and destination")
-        fun stop()=Thread.currentThread().isInterrupted||
+        fun stop()=Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.enabled(c)||
             (r.automationGeneration?.let{!StandaloneRuntime.automationRunIsCurrent(it)} ?: false)||
             settings(c,selected.scope)!=config
         return try{
@@ -91,6 +115,17 @@ object NexusArtworkOrganization{
             check(r.extension.isNotBlank()&&selected.path.substringAfterLast('.').equals(r.extension,true)){"Source extension changed"}
             check(r.folders.isNotEmpty()&&r.folders.size<=8&&r.prefix.isNotBlank()){"Incomplete canonical route"}
             val cloud=FgTeraboxClient.forScope(c,selected.scope)
+            fun checkRoots(){
+                check(!stop()){"Artwork organization paused"}
+                if(config.ticket.isNotEmpty()){
+                    val sourceObject=cloud.directoryIdentity(selected.scope,config.source)
+                    val destinationObject=cloud.directoryIdentity(selected.scope,config.destination)
+                    check(config.admits(settings(c,selected.scope),sourceObject,destinationObject)){
+                        "Artwork folder changed. Verify both folders before enabling routing again."
+                    }
+                }
+            }
+            checkRoots()
             val remote=NexusCloudOperations.inspect(c,selected.scope,selected.path)
             check(remote.bytes==r.bytes&&remote.md5.isNotEmpty()){"Remote identity or checksum unavailable"}
             if(inSource)check(remote.fsId !in NexusCloudOperations.priorMoves(c,selected.scope,setOf(remote.fsId),::stop)){"Prior move requires review"}
@@ -136,6 +171,7 @@ object NexusArtworkOrganization{
             check(!stop()){"Artwork organization paused"}
             val binding=NexusCloudOperations.ArtworkBinding(r.imageId,r.sourceUri,r.sha,r.sourceFolder,r.sourceRelative,
                 targetPath.removePrefix(config.destination+"/"))
+            checkRoots()
             val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding,canProceed={ !stop() })
             if(receipt.state!="MOVED")blocked("Remote move requires reconciliation: "+receipt.state)
             else mapOf("ok" to true,"status" to "organized","move_id" to receipt.id,"uri" to FgTeraboxDocumentsProvider.uriForAccount(selected.scope,targetPath,r.bytes).toString(),

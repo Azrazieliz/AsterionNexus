@@ -41,6 +41,7 @@ object AppPower {
                 runCatching{CreatorArchiveScheduler.ensure(app)}
                 runCatching{KoikatsuFollowing.ensure(app)}
                 runCatching{RounderDispatch.ensure(app)}
+                runCatching{com.asterion.nexus.NexusOrganizationJob.schedule(app,immediate=true)}
                 runCatching{Mp4SeriesSync.ensure(app)}
                 runCatching{TorrentSourceBackfill.ensure(app)}
                 runCatching{DirectDownloadRetry.ensure(app)}
