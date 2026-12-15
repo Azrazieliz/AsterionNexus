@@ -919,11 +919,12 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
     }
     if(reviewVideo&&ctx is NexusPremiumHomeActivity){
         NexusAcquireDialog(
-            initialAddress=term.trim(),
-            onCancel={reviewVideo=false},
-            onDownloads={id->reviewVideo=false;term="";ctx.openDirectDownload(id)},
-            onWebsite={site->reviewVideo=false;term="";ctx.openAcceptedWebsite(site)},
-            onRetained={site->reviewVideo=false;term="";ctx.openRegisteredWebsite(site)})
+            initialAddress=term.trim().let(ctx.searchLinkDraft::prefill).takeIf{it.length<=4096}.orEmpty(),
+            draft=ctx.searchLinkDraft,
+            onCancel={ctx.searchLinkDraft.discard();reviewVideo=false},
+            onDownloads={id->ctx.searchLinkDraft.discard();reviewVideo=false;term="";ctx.openDirectDownload(id)},
+            onWebsite={site->ctx.searchLinkDraft.discard();reviewVideo=false;term="";ctx.openAcceptedWebsite(site)},
+            onRetained={site->ctx.searchLinkDraft.discard();reviewVideo=false;term="";ctx.openRegisteredWebsite(site)})
     }
     if(openedSource!=null){
         val source=openedSource!!

@@ -1,0 +1,123 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import com.azrael.pixivdumpsync.NduSettings
+
+/** Read-only admission for the existing reviewed TeraBox picker. This is
+ * not an upload grant. The publisher must also hash the selected local
+ * original under its intake lock and rejoin this decision before enqueue. */
+internal object NexusMediaEditionUpload {
+    internal fun indexedVideo(db:SQLiteDatabase,item:NexusRegistry.Item):Boolean{
+        val operation=when(item.sourceKind){
+            "nexus-assembly"->"exact-packet-assembly"
+            "nexus-video-edit"->"timeline-export"
+            else->return false
+        }
+        if(item.mime!="video/mp4" || !item.displayName.endsWith(".mp4",true))return false
+        // Both renderers write INDEXED only after byte verification and
+        // derivative linkage. Reject an ambiguous re-render of a project.
+        return db.rawQuery("""SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256
+            JOIN jobs j ON j.job_key=l.origin_key
+            WHERE l.id=? AND l.sha256=? AND l.source_kind=? AND l.account_key='device'
+            AND l.display_name=? AND o.mime='video/mp4' AND o.byte_length=?
+            AND j.stage='INDEXED' AND j.received=o.byte_length AND COALESCE(j.error_code,'')=''
+            AND NOT EXISTS(SELECT 1 FROM locations other WHERE other.origin_key=l.origin_key
+                AND other.source_kind=l.source_kind AND other.id<>l.id)
+            AND EXISTS(SELECT 1 FROM content_relations c WHERE c.output_sha=l.sha256
+                AND c.source_sha<>l.sha256 AND c.operation=? AND (c.kind='assembled_from'
+                    OR (l.source_kind='nexus-video-edit' AND c.kind='derived_from')))""",
+            arrayOf(item.locationId.toString(),item.sha256,item.sourceKind,item.displayName,
+                item.length.toString(),NexusOriginalStore.sourceKey(operation))).use{it.moveToFirst()}
+    }
+
+    private fun acceptedBook(context:Context,registry:NexusRegistry,item:NexusRegistry.Item){
+        // A CBZ lettering draft carries review JSON and original dialogue.
+        // Never send that container through the final prose action.
+        val ext=when(item.mime){
+            "text/plain"->".txt"
+            "application/epub+zip"->".epub"
+            NexusDocxEdition.MIME->".docx"
+            else->error("Not a finished English book")
+        }
+        check(item.displayName.endsWith(ext,true))
+        val edition=NexusTranslationQueue.DB(context).use{helper->
+            val db=helper.readableDatabase
+            db.rawQuery("""SELECT e.source_sha,e.revision,e.policy,e.language,t.source_location,e.run,e.mime
+                FROM translation_locations t JOIN jobs j ON j.sha=t.source_sha
+                    AND j.output=t.draft AND j.model=t.revision AND j.source_location=t.source_location
+                JOIN prose_editions e ON e.source_sha=t.source_sha AND e.revision=t.revision
+                    AND e.draft=t.draft AND e.language=j.language AND e.mime=j.mime
+                WHERE t.draft=? AND t.draft_location=? AND j.language IN ('ja','ko')
+                    AND j.run_token IS NULL AND e.passages>0 AND e.parts=j.total
+                    AND (${NexusTranslationQueue.REVIEW_DECISION})='wording'
+                    AND (SELECT d.address='' AND d.decision='accepted' FROM prose_decisions d
+                         WHERE d.run=e.run AND d.draft=e.draft ORDER BY d.id DESC LIMIT 1)
+                LIMIT 2""",arrayOf(item.sha256,item.locationId.toString())).use{row->
+                check(row.moveToFirst()){"Review and accept this exact edition first."}
+                val source=row.getString(0)
+                val revision=row.getString(1)
+                val language=row.getString(3)
+                val receipt=Book(source,revision,row.getString(2),row.getLong(4),row.getString(6))
+                check(row.getString(5)==NexusProseReview.run(source,revision) && !row.moveToNext())
+                check(revision.endsWith(":passages-v1:$language:"+NexusProseReview.epoch(db,source,language)))
+                receipt
+            }
+        }
+        val original=checkNotNull(registry.findLocation(edition.location,edition.source))
+        val expected=if(original.mime=="application/pdf")"application/epub+zip" else original.mime
+        check(original.mime==edition.mime && expected==item.mime && original.sha256!=item.sha256)
+        check(NexusLoreStore(context).snapshot(edition.source).policy==edition.policy)
+        check(registry.translationSourceMatches(item.sha256,edition.source,edition.revision))
+        check(registry.findSourceIdentity("nexus-translation","device",
+            edition.source+":"+edition.revision+":draft-v2")?.locationId==item.locationId)
+    }
+
+    private data class Book(val source:String,val revision:String,val policy:String,val location:Long,val mime:String)
+
+    /** Visibility is not approval. Re-open on the command and again in
+     * the reviewed upload flow, never relying on this display-time result. */
+    fun available(context:Context,item:NexusRegistry.Item):Boolean=try{
+        val current=resolve(context,NexusLibraryProvider.uriForItem(context,item))
+        current.displayName==item.displayName && current.length==item.length &&
+            current.mime==item.mime && current.accountKey==item.accountKey && current.sourceKind==item.sourceKind
+    }catch(_:Exception){false}
+
+    fun resolve(context:Context,uri:Uri):NexusRegistry.Item {
+        val registry=NexusRegistry(context)
+        val item=NexusLibraryProvider.selectedOriginal(context,uri)
+        check(uri==NexusLibraryProvider.uriForItem(context,item) && item.accountKey=="device" && item.length>0)
+        // No network fallback, no pin, no other same-digest location.
+        registry.original(item)
+        when(item.sourceKind){
+            "nexus-assembly","nexus-video-edit"->registry.retainedResultIndex().use{
+                check(indexedVideo(it.readableDatabase,item)){"Reopen the completed MP4."}
+            }
+            "nexus-translation"->acceptedBook(context,registry,item)
+            else->error("Not an independently issued edition")
+        }
+        return item
+    }
+
+    /** Browser and upload scopes are distinct IDs. Preserve prior source
+     * account restrictions as well as any already recorded output binding. */
+    fun requireDestination(context:Context,item:NexusRegistry.Item,browserScope:String){
+        val account=checkNotNull(NduSettings.uploadAccount(context,browserScope))
+        check(account.browserScope==browserScope && NduSettings.stillAuthorized(context,account))
+        val registry=NexusRegistry(context)
+        registry.retainedResultIndex().use{helper->
+            helper.readableDatabase.rawQuery("""WITH lineage(sha) AS (
+                SELECT ? UNION SELECT source_sha FROM content_relations
+                  WHERE output_sha=? AND kind IN ('translated_from','assembled_from','derived_from'))
+                SELECT 1 FROM remote_locations WHERE sha256 IN (SELECT sha FROM lineage) AND account<>?
+                UNION ALL SELECT 1 FROM locations WHERE sha256 IN (SELECT sha FROM lineage)
+                    AND ((source_kind='cloud-verified' AND account_key<>?) OR
+                        ((source_kind LIKE 'downloader/%' OR source_kind='downloader-direct')
+                            AND account_key<>'device' AND account_key<>?)) LIMIT 1""",
+                arrayOf(item.sha256,item.sha256,browserScope,browserScope,account.scope)).use{
+                check(!it.moveToFirst()){"This edition belongs to a different TeraBox account."}
+            }
+        }
+    }
+}

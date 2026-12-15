@@ -12,6 +12,32 @@ import java.util.concurrent.TimeUnit
 
 /** Real Android filesystem interruption/recovery and simultaneous admission. */
 object NexusArtworkStorageSimulation {
+    /** Called with the acquisition fixture's isolated database and files,
+     * never the device owner's account or actual upload scheduler. */
+    internal fun phoneStageOwnership(context:android.content.Context){
+        val registry=NexusRegistry(context)
+        val browser=UUID.randomUUID().toString()
+        val upload=UUID.randomUUID().toString()
+        val text="Phone intake "+UUID.randomUUID()
+        val bytes=text.toByteArray()
+        val sha=NexusOriginalStore.sourceKey(text)
+        val source=NexusPhoneUpload.source(browser,upload,"/Drafts",19L,"Note.txt",bytes.size.toLong(),sha)
+        registry.reservePhoneUpload(source,browser,upload,"/Drafts",19L)
+        val item=registry.ingestForPublication(bytes.inputStream(),"Note.txt","text/plain",
+            NexusPhoneUpload.KIND,upload,source,bytes.size.toLong(),sha)
+        check(!registry.phoneOwnedStage(sha,browser,upload))
+        val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
+        check(registry.phoneUploadFolder(route,browser)==19L)
+        registry.markGalleryRouteQueued(route,item.locationId)
+        check(registry.phoneOwnedStage(sha,browser,upload))
+        check(!registry.phoneOwnedStage(sha,upload,browser))
+        // A separate edition holding the same bytes is not a second
+        // phone file. Its staging cannot be released by a phone receipt.
+        registry.ingestForPublication(bytes.inputStream(),"Edition.txt","text/plain",
+            "nexus-derivative","device",UUID.randomUUID().toString(),bytes.size.toLong(),sha)
+        check(registry.isPublicationStaging(sha)&&!registry.phoneOwnedStage(sha,browser,upload))
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val root=File(instrumentation.targetContext.cacheDir,"staging-acceptance-"+UUID.randomUUID())
         check(root.mkdirs())

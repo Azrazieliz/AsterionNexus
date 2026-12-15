@@ -85,5 +85,29 @@ internal object NexusTranslationLocationFixture {
             db.execSQL("UPDATE jobs SET model='rev',next=0")
             check(!exact())
         }
+        SQLiteDatabase.create(null).use{db->
+            db.execSQL("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER,mime TEXT)")
+            db.execSQL("CREATE TABLE locations(id INTEGER,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,origin_key TEXT)")
+            db.execSQL("CREATE TABLE jobs(job_key TEXT,stage TEXT,received INTEGER,error_code TEXT)")
+            db.execSQL("CREATE TABLE content_relations(output_sha TEXT,source_sha TEXT,kind TEXT,operation TEXT)")
+            val item=NexusRegistry.Item(41L,"a".repeat(64),"Series.mp4","video/mp4","nexus-assembly","device",512L)
+            fun allowed()=NexusMediaEditionUpload.indexedVideo(db,item)
+            db.execSQL("INSERT INTO originals VALUES(?,512,'video/mp4')",arrayOf(item.sha256))
+            db.execSQL("INSERT INTO locations VALUES(41,?,'Series.mp4','nexus-assembly','device','project')",arrayOf(item.sha256))
+            db.execSQL("INSERT INTO jobs VALUES('project','VERIFIED',512,'')")
+            db.execSQL("INSERT INTO content_relations VALUES(?,?,'assembled_from',?)",
+                arrayOf(item.sha256,"b".repeat(64),NexusOriginalStore.sourceKey("exact-packet-assembly")))
+            check(!allowed())
+            db.execSQL("UPDATE jobs SET stage='INDEXED'")
+            check(allowed())
+            db.execSQL("UPDATE jobs SET received=511")
+            check(!allowed())
+            db.execSQL("UPDATE jobs SET received=512")
+            db.execSQL("INSERT INTO locations VALUES(42,?,'Series.mp4','nexus-assembly','device','project')",
+                arrayOf("c".repeat(64)))
+            check(!allowed())
+            db.execSQL("DELETE FROM locations WHERE id=41")
+            check(!allowed())
+        }
     }
 }

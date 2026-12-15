@@ -118,6 +118,13 @@ internal object NexusPhoneUploadActions {
         }){item->chooseName(a,item)}
     }
 
+    fun offerEdition(a:Activity,uri:Uri){
+        task(a,"Upload to TeraBox","Checking the finished edition…",
+            "Reopen the completed local MP4 or the accepted English book. Drafts cannot be uploaded here.",{_,_->
+            NexusPhoneUpload.edition(a.applicationContext,uri)
+        }){item->chooseName(a,item)}
+    }
+
     /** Name edits affect only the reviewed remote copy, never the source,
      * extension, byte commitment, or filename of a prior request. */
     private fun chooseName(a:Activity,item:NexusPhoneUpload.Original){
@@ -159,6 +166,8 @@ internal object NexusPhoneUploadActions {
             for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
+            if(files.any{it.edition&&it.mime in setOf("application/epub+zip",NexusDocxEdition.MIME)})
+                append("Sends the whole document, including embedded resources, comments and metadata. ")
             append("Only these files may be sent and retried in the background. Automatic saving settings stay unchanged. ")
             append("No overwrites. Saved means the remote bytes were verified.")
         }

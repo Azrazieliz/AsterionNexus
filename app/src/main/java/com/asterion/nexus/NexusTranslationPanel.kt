@@ -40,7 +40,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     private fun target(item:NexusRegistry.Item)=Target(item.locationId,item.sha256,item.displayName,
         item.mime,item.accountKey,item.sourceKind,item.length)
     private data class Display(val book:Target,val derivative:Boolean,val job:NexusTranslationQueue.CursorState?,
-                               val status:String,val output:Target?,val missingWake:Boolean=false)
+                               val status:String,val output:Target?,val missingWake:Boolean=false,
+                               val upload:Target?=null)
     private fun active()=!closed.get() && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing
     private fun later(){
         main.removeCallbacks(tick)
@@ -55,7 +56,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         val sha=book.sha
         val derivative=registry.hasTranslationSource(sha)
         if(derivative)return Display(book,true,null,
-            "Independent English edition. Change language or terminology on the original.",null)
+            "Independent English edition. Change language or terminology on the original.",null,
+            upload=book.takeIf{NexusMediaEditionUpload.available(app,item)})
         val job=queue.cursorState(sha)
         val status=if(job==null)NexusBookIndex(app).status(sha) else queue.status(sha)
         // The exact published Registry origin, never another location with
@@ -65,11 +67,12 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             val receipt=queue.issued(sha,job.model,job.output)
             val saved=if(receipt!=null)registry.findLocation(receipt.draft,job.output)
                 else registry.findSourceIdentity("nexus-translation","device",sha+":"+job.model+":draft-v2")
-            saved?.takeIf{it.sha256==job.output && (receipt==null || receipt.source==job.location)}?.let(::target)
+            saved?.takeIf{it.sha256==job.output && (receipt==null || receipt.source==job.location)}
         }else null
         val missingWake=(job?.state=="queued" || job?.state=="running") &&
             !NexusBookWake.TRANSLATION.scheduled(app)
-        return Display(book,false,job,status,output,missingWake)
+        val upload=output?.takeIf{job?.location==book.id && NexusMediaEditionUpload.available(app,it)}
+        return Display(book,false,job,status,output?.let(::target),missingWake,upload?.let(::target))
     }
 
     fun show(){
@@ -96,7 +99,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
                         live.job?.language==expected.job?.language &&
                         live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
-                        live.output==expected.output){"Translation changed. Check its current state and try again."}
+                        live.output==expected.output && live.upload==expected.upload){"Translation changed. Check its current state and try again."}
                 }
                 if(closed.get())throw InterruptedException()
                 if(operation!=null){operation(live);read()} else live
@@ -177,6 +180,17 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 })
             }
         }else if(state=="draft_verified")label("Direct edition link unavailable. Check linked editions or restore the saved copy.")
+        if(value.upload!=null){
+            action("Upload accepted edition to TeraBox"){
+                observe(value,after={live->
+                    val edition=checkNotNull(live.upload)
+                    val exact=NexusLibraryProvider.uriForCollection(activity,edition.sha,edition.id,false)
+                    NexusPhoneUploadActions.offerEdition(activity,exact)
+                })
+            }
+            if(value.upload.mime!="text/plain")
+                label("This sends the complete book file, including its original resources, notes and document metadata.")
+        }
         if(comic && (value.output!=null || value.derivative)){
             action("Review lettering"){
                 observe(value,after={live->

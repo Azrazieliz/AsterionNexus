@@ -61,6 +61,7 @@ internal object AcquisitionRecoverySimulation {
             publicationHistory(context)
             publicationIntake(context)
             confirmedPhoneOnly(context)
+            com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
@@ -209,6 +210,13 @@ internal object AcquisitionRecoverySimulation {
             check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
             queue.approvePhoneUpload(scope,uri,name,"/Films",40L,epoch)
             check(NduSettings.allowsPass(context,epoch)&&!NduSettings.enabled(context))
+            val approved=queue.nextBatchScoped(scope,10,true,epoch).single()
+            val first=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))
+            check(queue.observeTransfer(approved,epoch,NduCloudQueue.TransferPhase.PARTS,3L,7L))
+            // Observation writes must not invalidate a displayed control
+            // or certify a receipt, even at the last byte.
+            check(first==queue.publication(first.ledgerId)&&!first.receiptValid)
+            check(!queue.observeTransfer(approved.copy(destinationFolderId=41L),epoch,NduCloudQueue.TransferPhase.PARTS,7L,7L))
         }
         NduCloudQueue(context).use{queue->
             val permitted=queue.nextBatchScoped(scope,10,true,epoch).single()
@@ -217,12 +225,21 @@ internal object AcquisitionRecoverySimulation {
             check(queue.pendingScoped(scope,true,epoch)==1&&queue.pendingScoped(scope,true)==2)
             fun shown()=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))
             val first=shown()
+            val siblingBefore=checkNotNull(queue.phonePublication(uri.toString(),scope,name,41L))
+            val position=queue.transferPositions(listOf(first,siblingBefore))
+            check(position.keys==setOf(first.ledgerId)&&position.getValue(first.ledgerId).bytes==3L)
             check(first.oneOffEpoch==epoch&&queue.command(first,NduCloudQueue.PublicationAction.PAUSE))
+            check(!queue.observeTransfer(permitted,epoch,NduCloudQueue.TransferPhase.FINAL,7L,7L))
+            check(queue.transferPositions(listOf(first)).isEmpty())
+            check(queue.transferPositions(listOf(shown()))==position)
             check(!queue.isRunnable(permitted,epoch)&&queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
             check(queue.command(shown(),NduCloudQueue.PublicationAction.RESUME,epoch))
             check(!queue.isRunnable(permitted,epoch))
             val restarted=queue.nextBatchScoped(scope,10,true,epoch).single()
             check(queue.isRunnable(restarted,epoch))
+            check(!queue.observeTransfer(permitted,epoch,NduCloudQueue.TransferPhase.PARTS,7L,7L))
+            check(queue.observeTransfer(restarted,epoch,NduCloudQueue.TransferPhase.FINAL,7L,7L))
+            check(!shown().receiptValid&&shown().state=="PENDING")
             // Model a settings revocation locally, never touch JobScheduler.
             check(context.getSharedPreferences("nocturne_ndus_cloud",0).edit()
                 .putLong("publication-epoch",epoch+1).remove("confirmed-phone-wake").commit())
@@ -259,6 +276,7 @@ internal object AcquisitionRecoverySimulation {
             check(queue.reverified(verify,checkNotNull(queue.retainedPublication(verify)),proof))
             val verified=shown()
             check(verified.state=="VERIFIED"&&verified.receiptValid)
+            check(queue.transferPositions(listOf(verified)).isEmpty())
             check(prefs.edit().putLong("publication-epoch",epoch+4).remove("confirmed-phone-wake").commit())
             check(!queue.renewPhoneCleanup(verified,epoch+3))
             check(queue.renewPhoneCleanup(verified,epoch+4))

@@ -27,13 +27,16 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
 private data class SavingWindow(
     val page:NduCloudQueue.PublicationPage,
     val visible:List<Pair<NduCloudQueue.NexusPublication,UnifiedDownloadsUi.NexusQueueEntry>>,
-    val enabled:Boolean
+    val positions:Map<Long,NduCloudQueue.TransferPosition>,
+    val automatic:Boolean,
+    val powered:Boolean
 )
 
 /** This view is the account-bound Nexus Library outbox only, not an
@@ -52,7 +55,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     val scope=rememberCoroutineScope()
     val list=rememberLazyListState()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
-    var present by remember{mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    var present by remember{mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     var generation by remember{mutableLongStateOf(0L)}
     var epoch by remember{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf<String?>(null)}
@@ -67,7 +70,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     val date=remember{DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT)}
     DisposableEffect(lifecycle){
         val observer=LifecycleEventObserver{_,event->
-            present=lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            present=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             if(event==Lifecycle.Event.ON_PAUSE){generation++;pending=null}
             if(event==Lifecycle.Event.ON_RESUME)epoch++
         }
@@ -78,14 +81,26 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         if(!present)return@LaunchedEffect
         val state=group.takeUnless{it=="ALL"}
         val term=search
-        try{
-            window=runInterruptible(Dispatchers.IO){
-                val page=NduCloudQueue(activity).use{it.publicationPage(state,edge,term)}
-                val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)
-                SavingWindow(page,page.rows.zip(entries),AppPower.enabled(activity)&&NduSettings.enabled(activity))
-            }
-        }catch(cancel:CancellationException){throw cancel}
-        catch(_:Exception){failed=true}
+        // Refresh this bounded page in place. Never replace a dialog's
+        // selected command or consult the provider during a history poll.
+        while(true){
+            if(busy==null&&pending==null&&renewRequest==null)try{
+                val next=runInterruptible(Dispatchers.IO){
+                    val (page,positions)=NduCloudQueue(activity).use{queue->
+                        val page=queue.publicationPage(state,edge,term)
+                        page to queue.transferPositions(page.rows)
+                    }
+                    val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)
+                    SavingWindow(page,page.rows.zip(entries),positions,NduSettings.enabled(activity),AppPower.enabled(activity))
+                }
+                if(busy==null&&pending==null&&renewRequest==null){
+                    window=next
+                    if(!next.powered||next.page.rows.none{it.state=="PENDING"||it.state=="VERIFY_PENDING"})break
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){failed=true;break}
+            delay(3000L)
+        }
     }
     fun move(to:NduCloudQueue.PublicationEdge?){
         anchor=to?.id?:0L;newer=to?.newer==true
@@ -145,7 +160,9 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                     TextButton(enabled=canAct,onClick={move(before)}){Text("Newer requests")}
                 }
             }
-            if(observed?.enabled==false)Text("Automatic saving is off. Approved one-time uploads can run while Nexus is on. Other requests stay held.",
+            if(observed?.powered==false)Text("Nexus is off. Upload requests are retained.",
+                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+            else if(observed?.automatic==false)Text("Automatic saving is off. Approved one-time uploads can run while Nexus is on. Other requests stay held.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             problem?.let{Text(it,color=NexusVisual.error)}
             when{
@@ -165,6 +182,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                     saved.state=="PAUSED"->"Paused"
                     entry.state=="HELD"->"On hold"
                     saved.state=="VERIFY_PENDING"->"Check pending"
+                    observed.positions.containsKey(saved.ledgerId)->"Awaiting verification"
                     else->"Waiting to save"
                 }
                 Text(entry.source+" · "+label,style=MaterialTheme.typography.labelMedium,
@@ -172,6 +190,20 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 Text(entry.title,style=MaterialTheme.typography.titleMedium)
                 entry.destination?.let{Text("To "+it,style=MaterialTheme.typography.bodyMedium)}
                 Text(entry.detail,style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                observed.positions[saved.ledgerId]?.let{position->
+                    val phase=when(position.phase){
+                        NduCloudQueue.TransferPhase.SOURCE->"Phone file check"
+                        NduCloudQueue.TransferPhase.PARTS->"Upload position"
+                        NduCloudQueue.TransferPhase.STAGE->"Temporary copy check"
+                        NduCloudQueue.TransferPhase.FINAL->"Final copy check"
+                    }
+                    Text(phase+" · "+NexusDownloadMeter.size(position.bytes)+" / "+NexusDownloadMeter.size(position.extent),
+                        style=MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(progress={position.bytes.toFloat()/position.extent.toFloat()},
+                        modifier=Modifier.fillMaxWidth())
+                    Text("Last report "+date.format(Date(position.at))+" · not yet verified",
+                        style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                }
                 val time=when{
                     saved.receiptValid&&saved.verifiedAt>0L->"Last checked "+date.format(Date(saved.verifiedAt))
                     saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->

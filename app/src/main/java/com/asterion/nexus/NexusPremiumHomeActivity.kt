@@ -125,7 +125,17 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
     private var directDialog by mutableStateOf(false)
     private val linkDraft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLinkDraft::class.java]}
-    private fun closeLinkDraft(){linkDraft.address="";directDialog=false}
+    internal val searchLinkDraft by lazy{
+        androidx.lifecycle.ViewModelProvider(this)["search-link",NexusLinkDraft::class.java]
+    }
+    private fun closeLinkDraft(){linkDraft.discard();directDialog=false}
+    internal fun inspectNativeAdmission(marker:String){
+        when(marker){
+            "PIXIV"->navigate(AcquisitionModule.Pixiv.route)
+            "X"->navigate(AcquisitionModule.Social.route)
+            "DOWNLOADS"->{navigate("Transfers");selectDownload(null,history=true)}
+        }
+    }
     internal fun reviewLink(selected:String){
         if(directDialog)return
         homeHandoff.cancel()
@@ -456,7 +466,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusAcquireDialog(
                     initialAddress=linkDraft.address,
-                    onAddressChange={linkDraft.address=it},
+                    draft=linkDraft,
                     onCancel=::closeLinkDraft,
                     onDownloads=::openDirectDownload,
                     onWebsite=::openAcceptedWebsite,
@@ -1585,10 +1595,11 @@ internal object NexusWebsiteOpen {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                                onWebsite:(IndexedSource)->Unit,onRetained:(IndexedSource)->Unit,
-                               initialAddress:String="",onAddressChange:(String)->Unit={}){
+                               initialAddress:String="",draft:NexusLinkDraft){
     val activity=LocalContext.current as android.app.Activity
     val app=activity.applicationContext
     val jobScope=androidx.compose.runtime.rememberCoroutineScope()
@@ -1600,7 +1611,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     // proposed UUID and its separately confirmed admission survive.
     var url by remember{mutableStateOf(initialAddress)}
     var attempted by remember{mutableStateOf(false)}
-    val selected=url.trim()
+    var refusedPaste by rememberSaveable{mutableStateOf(false)}
+    val selected=if(refusedPaste)"" else url.trim()
     var accessNeeded by remember(selected){mutableStateOf(false)}
     var accessSheet by remember(selected){mutableStateOf(false)}
     var accessReady by remember(selected){mutableStateOf(false)}
@@ -1611,10 +1623,16 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     if(accessSheet)NexusDownloadAccess({accessSheet=false}){
         accessSheet=false;accessReady=true;accessNeeded=false;submitProblem=null
     }
-    var module by remember(selected){mutableStateOf<String?>(null)}
+    var module by remember(selected){mutableStateOf(draft.selection(selected)?.area)}
     var choosing by remember(selected){mutableStateOf(false)}
-    val registerable=remember(selected){NexusWebsiteOpen.website(selected)}
-    val route=remember(selected){NexusSelectedLink.plan(selected)}
+    val registerable=remember(selected){
+        try{NexusWebsiteOpen.website(selected)}catch(_:Exception){null}
+    }
+    val route=remember(selected){
+        try{NexusSelectedLink.plan(selected)}catch(_:Exception){
+            NexusSelectedLink.Plan(NexusSelectedLink.Route.UNSUPPORTED,issue="Check the original address.")
+        }
+    }
     val profile=remember(selected){NexusSharedLink.profile(selected)}
     var owner by remember(profile){mutableStateOf<String?>(null)}
     LaunchedEffect(profile){
@@ -1622,14 +1640,22 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
             runCatching{NexusSharedLink.owner(app)}.getOrNull()
         }
     }
-    var index by remember(selected){mutableStateOf(registerable!=null&&route.route==NexusSelectedLink.Route.UNSUPPORTED)}
+    var index by remember(selected){mutableStateOf(registerable!=null&&
+        (route.route==NexusSelectedLink.Route.UNSUPPORTED||draft.selection(selected)?.website==true))}
     val website=registerable?.takeIf{index}
-    var nativeResult by rememberSaveable{mutableStateOf<String?>(null)}
+    // A donor may have accepted work before a rotation or process loss.
+    // Store only its view selector in Android state. Never replay a native
+    // submission, or serialize an arbitrary provider response or locator.
+    var nativeAction by rememberSaveable{mutableStateOf<String?>(null)}
+    var nativeResult by remember{mutableStateOf(draft.response)}
+    val nativeReview=nativeAction?.takeUnless{submitting}
     val needsModule=website!=null||route.area==null&&route.route in
         setOf(NexusSelectedLink.Route.ONE_OFF,NexusSelectedLink.Route.NATIVE)
     val moduleChoices=if(website!=null)AdaptiveProviderRouting.modules else
         NexusSelectedLink.modules(route)
-    val selectedArea=route.area?:module
+    val selectedModule=module?.takeIf{it in moduleChoices}
+    val selectedArea=if(website!=null)selectedModule else route.area?:selectedModule
+    SideEffect{draft.store(url,index,selectedModule);draft.response=nativeResult}
     // Capture only the one-way identity before an interruptible write. A
     // recreated dialog can check a committed row, never repeat a submission.
     var checkingKey by rememberSaveable{mutableStateOf<String?>(null)}
@@ -1653,13 +1679,14 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         if(site!=null)onRetained(site)
         else submitProblem="Website registration not confirmed. Check again or close and inspect the module."
     }
-    val problem=if(attempted&&website==null)route.issue else null
+    val problem=if(refusedPaste)"Paste one complete address up to 4,096 characters. The previous address was not selected."
+        else if(attempted&&website==null)route.issue else null
     AlertDialog(
         onDismissRequest={if(!submitting)onCancel()},
-        title={Text(if(receipt!=null||nativeResult!=null)"Selected item" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
+        title={Text(if(receipt!=null||nativeReview!=null)"Selected item" else if(website!=null||checkingKey!=null)"Index a website" else "Add a link")},
         text={
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())){
-                if(receipt==null&&nativeResult==null)Text(when{
+                if(receipt==null&&nativeReview==null)Text(when{
                     checkingKey!=null->"Checking the selected website in "+(checkingArea?.let{AdaptiveProviderRouting.modules[it]}?:"its module")+"…"
                     website!=null->"Choose a module to inspect this website and index verified results. This does not start a download or enable sync."
                     route.route==NexusSelectedLink.Route.ONE_OFF->"Check the selected item and retrieve its verified originals once. No website or automatic sync will be added. Requires TeraBox and an authorized Android VPN."
@@ -1671,9 +1698,16 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     (if(submitting)"Confirming job " else if(confirmed)"Accepted job " else "Could not confirm admission for job ")+receipt+
                         ". Open Downloads to see this job and its outcome.",
                     modifier=Modifier.padding(top=10.dp)
-                ) else if(nativeResult!=null)Text(nativeResult.orEmpty()) else if(checkingKey==null){
+                ) else if(nativeReview!=null){
+                    Text(nativeResult?:submitProblem?:
+                        "The previous request could not be confirmed after reopening. Check its status before trying again. Nexus did not submit it again.")
+                }else if(checkingKey==null){
                     OutlinedTextField(
-                        value=url,onValueChange={url=it;onAddressChange(it);submitProblem=null;attempted=false},enabled=!submitting,
+                        value=url,onValueChange={
+                            refusedPaste=it.length>4096
+                            if(!refusedPaste){url=it;draft.address=it}
+                            submitProblem=null;attempted=false
+                        },enabled=!submitting,
                         singleLine=true,label={Text("Item or website link")},isError=problem!=null,
                         modifier=Modifier.fillMaxWidth().padding(top=14.dp),
                         shape=RoundedCornerShape(12.dp)
@@ -1684,7 +1718,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                             else profile.title+" · saving adds no new automatic checks or downloads.",
                             style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=!submitting&&(!profile.pixiv||pin!=null),onClick={
-                            submitting=true;submitProblem=null
+                            submitting=true;submitProblem=null;nativeAction=if(profile.pixiv)"PIXIV" else "X"
                             jobScope.launch{
                                 try{
                                     nativeResult=withContext(Dispatchers.IO){
@@ -1697,21 +1731,30 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         }){Text("Save profile without syncing")}
                     }
                     if(registerable!=null&&route.route!=NexusSelectedLink.Route.UNSUPPORTED){
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            FilterChip(selected=!index,enabled=!submitting,onClick={index=false;module=null;submitProblem=null},
+                        FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            FilterChip(selected=!index,enabled=!submitting,onClick={
+                                if(index){index=false;module=null;choosing=false;submitProblem=null}
+                            },
                                 label={Text("This item")})
-                            FilterChip(selected=index,enabled=!submitting,onClick={index=true;module=null;submitProblem=null},
+                            FilterChip(selected=index,enabled=!submitting,onClick={
+                                if(!index){index=true;module=null;choosing=false;submitProblem=null}
+                            },
                                 label={Text("Index website")})
                         }
                     }
                     if(!index&&route.area!=null)Text("Module: "+(AdaptiveProviderRouting.modules[route.area]?:route.area),
                         fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
                     if(needsModule){
+                        if(!index&&route.name?.endsWith(".pdf",true)==true&&
+                            "BOOKS" in moduleChoices&&"COMICS" in moduleChoices){
+                            Text("For this PDF, choose Books for a text EPUB or Comics for an illustrated ZIP.",
+                                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=8.dp))
+                        }
                         if(website?.endsWith(".")==true)Text("The address ends in a period. Check that the page path is correct.",
                             color=MutedColor,fontSize=12.sp,modifier=Modifier.padding(top=6.dp))
                         Box(Modifier.fillMaxWidth().padding(top=8.dp)){
                             OutlinedButton(enabled=!submitting,onClick={choosing=true},modifier=Modifier.fillMaxWidth()){
-                                Text(module?.let{AdaptiveProviderRouting.modules[it]}?:"Choose a module")
+                                Text(selectedModule?.let{moduleChoices[it]}?:"Choose a module")
                             }
                             DropdownMenu(expanded=choosing,onDismissRequest={choosing=false}){
                                 moduleChoices.forEach{(area,label)->
@@ -1724,10 +1767,10 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     }
                 }
                 if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
-                submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                if(accessNeeded&&receipt==null&&nativeResult==null&&!index)
+                if(nativeReview==null)submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                if(accessNeeded&&receipt==null&&nativeReview==null&&!index)
                     TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
-                if(accessReady&&receipt==null&&nativeResult==null&&!index&&!submitting)
+                if(accessReady&&receipt==null&&nativeReview==null&&!index&&!submitting)
                     Text("Review your selection and tap Acquire when ready.",style=MaterialTheme.typography.bodySmall)
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
                     modifier=Modifier.padding(top=6.dp),fontSize=12.sp)
@@ -1735,12 +1778,17 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
         },
         confirmButton={
             if(receipt!=null)TextButton(enabled=!submitting,onClick={receipt?.let(onDownloads)}){Text("Open Downloads")}
-            else if(nativeResult!=null)TextButton(onClick=onCancel){Text("Done")}
+            else if(nativeReview!=null)TextButton(onClick={
+                val host=activity as? NexusPremiumHomeActivity
+                onCancel()
+                host?.inspectNativeAdmission(nativeReview)
+            }){Text(when(nativeReview){"PIXIV"->"Open Pixiv";"X"->"Open X";else->"Open Downloads"})}
             else if(checkingKey!=null)TextButton(enabled=restoring&&submitProblem!=null,onClick={
                 submitProblem=null;reread++
             }){Text(if(submitting)"Saving…" else "Check again")}
-            else if(website!=null)TextButton(enabled=!submitting&&module!=null,onClick={
+            else if(website!=null)TextButton(enabled=!submitting&&selectedModule!=null,onClick={
                 val area=module?:return@TextButton
+                if(area !in moduleChoices)return@TextButton
                 val seed=website?:return@TextButton
                 submitting=true;submitProblem=null
                 checkingArea=area;checkingKey=NexusWebsiteOpen.key(seed)
@@ -1767,14 +1815,14 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 attempted=true;submitProblem=null;accessReady=false;accessNeeded=false
                 if(route.route==NexusSelectedLink.Route.NATIVE){
                     val area=selectedArea?:return@TextButton
-                    submitting=true
+                    submitting=true;nativeAction="DOWNLOADS"
                     jobScope.launch{
                         try{
                             nativeResult=withContext(Dispatchers.IO){
                                 acquireNexusEntry(activity,NexusSelectedLink.nativeEntry(selected,area))
                             }
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(_:GalleryDestinationDeferred){requireDestination()}
+                        catch(_:GalleryDestinationDeferred){nativeAction=null;requireDestination()}
                         catch(_:Exception){submitProblem="Couldn’t confirm this original. Check access and Downloads before retrying."}
                         finally{submitting=false}
                     }
@@ -1800,7 +1848,9 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
             }){Text(if(submitting)"Submitting…" else if(route.kind=="torrent")"Choose files" else "Acquire")}
         },
-        dismissButton={if(nativeResult==null)TextButton(enabled=!submitting,onClick=onCancel){Text(if(receipt==null)"Cancel" else "Close")}}
+        dismissButton={TextButton(enabled=!submitting,onClick=onCancel){
+            Text(if(receipt==null&&nativeReview==null)"Cancel" else "Close")
+        }}
     )
 }
 

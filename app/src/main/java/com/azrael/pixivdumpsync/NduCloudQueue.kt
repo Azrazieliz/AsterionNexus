@@ -14,7 +14,7 @@ import com.azrael.galleryflow.GalleryDb
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,10) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,11) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
@@ -27,6 +27,7 @@ class NduCloudQueue(context: Context) :
         createBase(db)
         installHistory(db)
         installPhoneApprovals(db)
+        installTransferObservations(db)
     }
     private fun createBase(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE jobs(
@@ -49,10 +50,28 @@ class NduCloudQueue(context: Context) :
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..9&&newVersion==10){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..10&&newVersion==11){"Unsupported upload ledger migration"}
         if(oldVersion<8)upgradeToEight(db,oldVersion)
         if(oldVersion<9)installHistory(db)
-        installPhoneApprovals(db)
+        if(oldVersion<10)installPhoneApprovals(db)
+        installTransferObservations(db)
+    }
+    /** These fields are deliberately absent from jobs_change. An observed
+     * byte count is neither a receipt nor a new command revision. Clear
+     * observations when the actual route moves, not on pause or restart. */
+    private fun installTransferObservations(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE jobs ADD COLUMN observed_phase TEXT")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN observed_bytes INTEGER")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN observed_extent INTEGER")
+        db.execSQL("ALTER TABLE jobs ADD COLUMN observed_at INTEGER")
+        db.execSQL("""CREATE TRIGGER jobs_observation_reset AFTER UPDATE OF category,name,content_uri,
+            account_scope,destination_folder,destination_folder_id,obligation_key ON jobs
+            WHEN OLD.observed_phase IS NOT NULL AND (
+                OLD.category<>NEW.category OR OLD.name<>NEW.name OR OLD.content_uri<>NEW.content_uri OR
+                OLD.account_scope<>NEW.account_scope OR OLD.obligation_key<>NEW.obligation_key OR
+                OLD.destination_folder IS NOT NEW.destination_folder OR OLD.destination_folder_id IS NOT NEW.destination_folder_id)
+            BEGIN UPDATE jobs SET observed_phase=NULL,observed_bytes=NULL,observed_extent=NULL,observed_at=NULL
+                WHERE rowid=NEW.rowid; END""")
     }
     private fun installPhoneApprovals(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE confirmed_phone_uploads(
@@ -394,6 +413,39 @@ class NduCloudQueue(context: Context) :
         it.moveToFirst()&&(job.destination==null||job.destination==it.getString(0))&&
             (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
     }
+    internal enum class TransferPhase{SOURCE,PARTS,STAGE,FINAL}
+    internal data class TransferPosition(val phase:TransferPhase,val bytes:Long,val extent:Long,val at:Long)
+    /** History only. Resume decisions always come from NduBoundUpload and
+     * fresh provider checks, never these display counters. */
+    internal fun observeTransfer(job:Job,oneOff:Long,phase:TransferPhase,bytes:Long,extent:Long):Boolean{
+        require(extent>0L&&bytes in 0L..extent)
+        val folder=job.destination?:return false
+        val id=job.destinationFolderId?:return false
+        if(!phoneLeaseCurrent(job)||!job.uri.startsWith(originalPrefix.removeSuffix("%")))return false
+        return writableDatabase.update("jobs",ContentValues().apply{
+            put("observed_phase",phase.name);put("observed_bytes",bytes);put("observed_extent",extent)
+            put("observed_at",System.currentTimeMillis())
+        },runnable+" AND name=? AND destination_folder=? AND destination_folder_id=?"+phoneFilter(oneOff),
+            worker(job)+arrayOf(job.name,folder,id.toString()))==1
+    }
+    internal fun transferPositions(rows:List<NexusPublication>):Map<Long,TransferPosition>{
+        require(rows.size<=48)
+        val shown=rows.filter{it.state in setOf("PENDING","VERIFY_PENDING","PAUSED")}.associateBy{it.ledgerId}
+        if(shown.isEmpty())return emptyMap()
+        val result=mutableMapOf<Long,TransferPosition>()
+        readableDatabase.rawQuery("SELECT ledger_id,row_revision,observed_phase,observed_bytes,observed_extent,observed_at "+
+            "FROM jobs WHERE observed_phase IS NOT NULL AND ledger_id IN ("+shown.keys.joinToString(","){"?"}+")",
+            shown.keys.map{it.toString()}.toTypedArray()).use{c->
+            while(c.moveToNext()){
+                val id=c.getLong(0)
+                if(shown[id]?.revision!=c.getLong(1)||c.isNull(3)||c.isNull(4)||c.isNull(5))continue
+                val phase=TransferPhase.values().firstOrNull{it.name==c.getString(2)}?:continue
+                val bytes=c.getLong(3);val total=c.getLong(4);val at=c.getLong(5)
+                if(total>0&&bytes in 0L..total&&at>0)result[id]=TransferPosition(phase,bytes,total,at)
+            }
+        }
+        return result
+    }
     /** Acquire a real folder identity before the first provider mutation.
      * The caller resolves the actual directory and holds its publication lane.
      * Old receipt bindings are never rewritten to a new path. */
@@ -659,9 +711,12 @@ class NduCloudQueue(context: Context) :
     internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,oneOff:Long=0L):Boolean{
         if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
             uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
+        val phoneOwned=com.asterion.nexus.NexusRegistry(app).phoneOwnedStage(remote.sha256,remote.account,scope)
+        if(oneOff!=0L&&!phoneOwned)return false
+        val owner=if(phoneOwned)" AND category='phone-upload'" else " AND category<>'phone-upload'"
         return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
             " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
-            " AND NOT ("+invalidReceipt("")+")"+phoneFilter(oneOff)+" LIMIT 1",
+            " AND NOT ("+invalidReceipt("")+")"+owner+phoneFilter(oneOff)+" LIMIT 1",
             arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
     }
     /** A manual selection is never silently reported as a new transfer if

@@ -1444,6 +1444,24 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }
     }
+    /** A manual upload of an existing edition is an extra copy, not a
+     * cleanup grant over its original staging record. Restrict phone-ledger
+     * cleanup to temporary bytes owned exclusively by phone intake. */
+    public boolean phoneOwnedStage(String sha,String browser,String upload){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM publication_staging s JOIN locations l ON l.sha256=s.sha256 "+
+            "JOIN gallery_routes r ON r.origin_key=l.origin_key AND r.account_scope=l.account_key "+
+            "JOIN phone_upload_folders f ON f.origin_key=r.origin_key "+
+            "JOIN gallery_route_outbox q ON q.location_id=l.id AND q.queued_at>0 "+
+            "WHERE s.sha256=? AND l.source_kind='downloader/phone-upload' AND r.category='phone-upload' "+
+            "AND f.browser_scope=? AND r.account_scope=? AND NOT EXISTS (SELECT 1 FROM locations other "+
+            "WHERE other.sha256=s.sha256 AND other.source_kind NOT IN ('cloud-verified','downloader/phone-upload')) LIMIT 1",
+            new String[]{sha,browser,upload})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
     /** Publication account bindings are independent of byte deduplication. */
     public Set<String> recordedPublicationAccounts(String sha){
         Set<String> out=new java.util.HashSet<>();

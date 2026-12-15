@@ -59,7 +59,8 @@ internal object NduBoundUpload {
         return c.contentResolver.openInputStream(uri)?.buffered()?.use{scan(it,size,NduTeraboxClient.chunkSizeFor(size),stop,expectedSha)}
             ?:throw IOException("Original stream unavailable")
     }
-    internal fun scan(input:InputStream,size:Long,chunk:Int,stop:()->Boolean,expectedSha:String?=null):Plan{
+    internal fun scan(input:InputStream,size:Long,chunk:Int,stop:()->Boolean,expectedSha:String?=null,
+                      observed:(Long)->Unit={}):Plan{
         require(size>0&&chunk>0&&(size-1)/chunk<1024)
         val wholeMd5=MessageDigest.getInstance("MD5");val wholeSha=MessageDigest.getInstance("SHA-256")
         val parts=ArrayList<Part>();val buffer=ByteArray(128*1024);var received=0L
@@ -76,6 +77,7 @@ internal object NduBoundUpload {
                 md5.update(buffer,0,n);sha.update(buffer,0,n);left-=n
             }
             parts.add(Part(extent,hex(md5.digest()),hex(sha.digest())));received+=extent
+            observed(received)
         }
         active(stop)
         if(input.read()!=-1)throw IOException("Original grew during manifest preparation")
@@ -94,8 +96,14 @@ internal object NduBoundUpload {
         }
         require(hex(sha.digest())==part.sha256&&hex(md5.digest())==part.md5){"Original changed after exact upload manifest"}
     }
-    fun verifyStream(input:InputStream,plan:Plan,stop:()->Boolean){
-        for(part in plan.parts)copyPart(input,null,part,stop)
+    fun verifyStream(input:InputStream,plan:Plan,stop:()->Boolean)=verifyMeasured(input,plan,stop){}
+    internal fun verifyMeasured(input:InputStream,plan:Plan,stop:()->Boolean,observed:(Long)->Unit){
+        var checked=0L
+        for(part in plan.parts){
+            copyPart(input,null,part,stop)
+            checked+=part.bytes
+            observed(checked)
+        }
         active(stop)
         require(input.read()==-1){"Original grew after exact upload manifest"}
     }

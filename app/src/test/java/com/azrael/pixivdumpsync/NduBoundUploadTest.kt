@@ -62,6 +62,23 @@ class NduBoundUploadTest {
         assertArrayEquals(bytes.copyOf(4096),differentTail.copyOf(4096))
         assertTrue(runCatching{NduBoundUpload.verifyStream(ByteArrayInputStream(differentTail),plan){false}}.isFailure)
     }
+    @Test fun readPositionsAreNotReceiptsAndNeverAdvanceAcrossABadPart(){
+        val bytes="abcdefghijkl".toByteArray()
+        val measured=mutableListOf<Long>()
+        val plan=NduBoundUpload.scan(ByteArrayInputStream(bytes),12,5,{false}){measured.add(it)}
+        assertEquals(listOf(5L,10L,12L),measured)
+        measured.clear()
+        val changed=bytes.clone().also{it[6]=0}
+        assertTrue(runCatching{
+            NduBoundUpload.verifyMeasured(ByteArrayInputStream(changed),plan,{false}){measured.add(it)}
+        }.isFailure)
+        assertEquals(listOf(5L),measured)
+        measured.clear()
+        assertTrue(runCatching{
+            NduBoundUpload.verifyMeasured(ByteArrayInputStream(bytes+1.toByte()),plan,{false}){measured.add(it)}
+        }.isFailure)
+        assertEquals(listOf(5L,10L,12L),measured)
+    }
     @Test fun mutationShortReadExcessAndCancellationCannotReceiveProof(){
         val bytes="abcdef".toByteArray()
         val p=NduBoundUpload.scan(ByteArrayInputStream(bytes),6,3,{false})

@@ -24,7 +24,8 @@ internal object NexusPhoneUpload {
     const val KIND="downloader/phone-upload"
     class Refused(val reason:String):Exception(reason)
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long)
-    data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,val libraryId:Long?=null)
+    data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
+                        val libraryId:Long?=null,val edition:Boolean=false)
     data class Request(val folder:Folder,val originals:List<Original>)
 
     private fun active(stopped:()->Boolean){
@@ -106,6 +107,28 @@ internal object NexusPhoneUpload {
             throw Refused("Reopen the original from this phone’s Library. Cloud-only and temporary copies are not eligible.")
         return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId)
     }
+    fun edition(c:Context,uri:Uri):Original{
+        val selected=NexusMediaEditionUpload.resolve(c,uri)
+        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId,true)
+    }
+
+    /** In-place sharing never registers another local location or changes
+     * a prior edition's publication/retention status. Reopen this exact
+     * edition and its restrictions on both sides of the full byte check. */
+    private fun selectedLocal(c:Context,item:Original,folder:Folder):NexusRegistry.Item{
+        val selected=if(item.edition){
+            val saved=NexusMediaEditionUpload.resolve(c,item.uri)
+            try{NexusMediaEditionUpload.requireDestination(c,saved,folder.browser)}
+            catch(_:Exception){throw Refused("Choose the original TeraBox account for this edition.")}
+            saved
+        }else{
+            val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)
+            check(item.uri==NexusLibraryProvider.uriForItem(c,saved)&&NexusRegistry(c).phoneUploadSource(saved))
+            saved
+        }
+        check(selected.locationId==item.libraryId&&selected.length==item.bytes&&selected.sha256==item.sha&&selected.mime==item.mime)
+        return selected
+    }
 
     fun review(c:Context,folder:Folder,originals:List<Original>):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
@@ -113,6 +136,7 @@ internal object NexusPhoneUpload {
         var total=0L
         for(item in originals){
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
+            if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder)
             if(!names.add(NexusCloudTreeOrganization.fold(item.name)))throw Refused("Two selections use the same filename. Choose one or rename one first.")
             if(item.libraryId==null)total=Math.addExact(total,item.bytes)
         }
@@ -151,16 +175,15 @@ internal object NexusPhoneUpload {
         try{
             return NexusCloudPublication.withArtworkIntakeLock(c){
                 checkGrant()
-                if(item.libraryId!=null){
+                if(item.libraryId!=null||item.edition){
                     // Local bytes already exist. Never duplicate a large original
                     // or convert a separately retained item to temporary storage.
-                    val selected=NexusLibraryProvider.selectedOriginal(c,item.uri)
-                    check(library(c,item.uri).copy(name=item.name)==item)
+                    val selected=selectedLocal(c,item,folder)
                     check(NexusOriginalStore.matches(registry.original(selected),item.bytes,item.sha){read->
                         active(stopped);progress(read)
                     })
                     checkGrant()
-                    check(library(c,item.uri).copy(name=item.name)==item)
+                    selectedLocal(c,item,folder)
                     val uri=NexusLibraryProvider.uriFor(c,item.sha)
                     return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
                         queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)

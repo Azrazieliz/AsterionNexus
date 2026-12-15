@@ -278,8 +278,13 @@ internal object NexusAdaptiveProviderSimulation {
             check(settings.edit().putBoolean("sync:$host",true).putBoolean("backfill:$host",true).commit())
             SourceIndexDb(context).use{db->
                 db.registerPendingAdaptive(first,"One","ARTWORK")
+                check(AdaptiveProviderActions.registeredWebsite(context,"https://$host/")==null)
+                check(AdaptiveProviderActions.registeredWebsite(context,first)?.url==first)
+                check(AdaptiveProviderActions.registeredWebsite(context,first+"/")==null)
                 SiteControls.setSync(context,first,true)
                 db.registerPendingAdaptive(second,"Two","ARTWORK")
+                check(AdaptiveProviderActions.registeredWebsite(context,"https://$host/")==null)
+                check(AdaptiveProviderActions.registeredWebsite(context,second)?.url==second)
                 check(SiteControls.sync(context,first))
                 check(!SiteControls.sync(context,second,true)&&!SiteControls.backfill(context,second,true))
                 SiteControls.setBackfill(context,second,true)

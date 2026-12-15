@@ -393,18 +393,19 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                 val activity=LocalContext.current as Activity
                 var checkAgain by remember{mutableIntStateOf(0)}
                 var checking by remember{mutableStateOf(true)}
-                var issued by remember{mutableStateOf<NexusRegistry.Item?>(null)}
+                var issued by remember{mutableStateOf<Pair<NexusRegistry.Item,Boolean>?>(null)}
                 LaunchedEffect(checkAgain){
                     checking=true
                     try{
                         issued=runInterruptible(Dispatchers.IO){
-                            NexusEpisodeOutput.resolve(NexusRegistry(app),job)
+                            val result=NexusEpisodeOutput.resolve(NexusRegistry(app),job)
+                            result to NexusMediaEditionUpload.available(app,result)
                         }
                     }catch(e:CancellationException){throw e}
                     catch(_:Exception){issued=null}
                     finally{checking=false}
                 }
-                val item=issued
+                val item=issued?.first
                 val selected=retained
                 val journal=job.outputData.getString("assembly_journal")
                 when {
@@ -420,6 +421,9 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                         TextButton(onClick={
                             NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,item),"video/mp4",item.displayName)
                         }) { Text("Open assembled video") }
+                        if(issued?.second==true)TextButton(onClick={
+                            NexusPhoneUploadActions.offerEdition(activity,NexusLibraryProvider.uriForItem(activity,item))
+                        }) { Text("Upload this MP4 to TeraBox") }
                     }
                 }
             }

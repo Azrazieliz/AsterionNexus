@@ -211,8 +211,23 @@ object NduUploadEngine {
                         val path=retained?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"
+                        var lastPhase:NduCloudQueue.TransferPhase?=null
+                        var lastBytes=-1L
+                        var lastAt=0L
+                        fun observe(phase:NduCloudQueue.TransferPhase,bytes:Long,total:Long){
+                            if(!nexus||bytes<0||bytes>total||total<=0)return
+                            val now=SystemClock.elapsedRealtime()
+                            if(phase==lastPhase&&(bytes==lastBytes||bytes!=total&&now-lastAt<2000L))return
+                            lastPhase=phase;lastAt=now;lastBytes=bytes
+                            // History is best effort. A display write cannot
+                            // cancel or authorize the real multipart journal.
+                            try{queue.observeTransfer(job,oneOff,phase,bytes,total)}
+                            catch(_:android.database.SQLException){}
+                        }
                         val progress:(Long,Long)->Unit={done,total->
-                            report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
+                            observe(NduCloudQueue.TransferPhase.PARTS,done,total)
+                            report(if(total>0&&done==total)"Checking TeraBox copy / "+job.name
+                                else "TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
                         var accepted=false
                         fun bind():Long?{
@@ -238,9 +253,10 @@ object NduUploadEngine {
                             }
                         }
                         if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped,::record,oneOff)
+                            context,uri,account,retained,::stopped,::record,oneOff,::observe)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
-                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,oneOff,job.category=="phone-upload")
+                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
+                            oneOff,job.category=="phone-upload",::observe)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,::bind,::record)
                         if(!accepted)continue

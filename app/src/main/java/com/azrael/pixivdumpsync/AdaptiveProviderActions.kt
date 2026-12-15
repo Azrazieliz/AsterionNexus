@@ -94,26 +94,18 @@ internal object AdaptiveProviderActions {
                 com.azrael.galleryflow.AdaptiveFileFormat.fromName(url.encodedPath)!=null) || isMediaDescription(address))
     }
 
-    /** Resolve an existing registration without treating individual
-     * media/detail URLs as a website root. Exact registered paths take
-     * precedence; only a root URL may select an existing host registration. */
+    /** A root pasted into Search may be a new registration even if a single
+     * feed already exists under that host. Only actual registration aliases
+     * may redirect the owner to an existing catalogue. */
     internal const val AMBIGUOUS_REGISTRATION="This host has several registrations. Enter the exact registered site URL."
     fun registeredWebsite(context:Context,address:String):IndexedSource? =
         registeredChoices(context,address).singleOrNull()
 
     private fun registeredChoices(context:Context,address:String):List<IndexedSource>{
         val candidate=websiteAddress(address)?:return emptyList()
-        val normalized=candidate.toString().trimEnd('/')
-        val host=SiteControls.key(normalized)
-        val sites=SourceIndex.status(context,"ALL").filter{SiteControls.key(it.url)==host}
-        sites.singleOrNull{it.url==candidate.toString()}?.let{return listOf(it)}
-        val exact=sites.filter{
-            AdaptiveProviderUrl.parse(it.url)?.toString()?.trimEnd('/')==normalized
-        }
-        val choices=if(exact.isNotEmpty())exact
-            else if(candidate.encodedPath=="/"||candidate.encodedPath.isEmpty())sites
-            else emptyList()
-        return choices
+        val normalized=candidate.toString()
+        if(ProviderRetirement.isRetired(normalized))return emptyList()
+        return SourceIndexDb(context).use{it.matchingRegistrations(normalized)}
     }
 
     /** Adding and repairing are deliberately different owner commands. */
@@ -206,7 +198,7 @@ internal object AdaptiveProviderActions {
         val attempt=claim(site)
         val active={checkpoint()&&!attempt.cancelled&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)}
         try {
-            val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+            val current=SourceIndexDb(context).use{db->db.exactSource(site.url)}
                 ?:error("The website is no longer registered")
             check(current.area==site.area && current.adapter==site.adapter &&
                 current.historyEpoch==site.historyEpoch){"Website registration changed; reopen its controls"}
@@ -256,7 +248,6 @@ internal object AdaptiveProviderActions {
         val choices=registeredChoices(context,seed)
         check(choices.size<=1){AMBIGUOUS_REGISTRATION}
         val existing=choices.singleOrNull()
-            ?:SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==seed}}
         val site=if(existing!=null){
             check(isRegistration(existing.adapter)){"Website already registered; use its existing provider controls"}
             check(existing.moduleArea==area){"Website is already registered in another module"}
@@ -277,7 +268,7 @@ internal object AdaptiveProviderActions {
      * the selected module. A changed assignment cannot reuse this receipt. */
     fun resumeWebsite(context:Context,site:IndexedSource,progress:(String)->Unit={}):Enrollment? {
         require(isRegistration(site.adapter))
-        val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+        val current=SourceIndexDb(context).use{db->db.exactSource(site.url)}
             ?:error("The registered website is no longer available")
         check(current.moduleArea==site.moduleArea&&current.area==site.area&&
             !ProviderRetirement.isRetired(current.url)){"Website assignment changed; reopen its controls"}
@@ -309,7 +300,7 @@ internal object AdaptiveProviderActions {
         fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&!attempt.cancelled
         try{
             check(active()){"Website registered; resume downloads to continue adaptation"}
-            val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+            val current=SourceIndexDb(context).use{db->db.exactSource(site.url)}
                 ?:error("The website is no longer registered")
             check(current.adapter==PENDING&&!PendingAdaptation.stopped(current)&&
                 current.area==site.area&&current.historyEpoch==site.historyEpoch){
@@ -348,7 +339,7 @@ internal object AdaptiveProviderActions {
 
     fun continueCatalogue(context:Context,source:String):Enrollment {
         val site=SourceIndexDb(context).use{db->
-            db.sources().firstOrNull{it.url==source&&it.adapter==ADAPTER}
+            db.exactSource(source)?.takeIf{it.adapter==ADAPTER}
         } ?: error("The provider is no longer registered")
         check(!site.historyComplete){"The discovered catalogue has already been indexed"}
         return nextPage(context,site,site.cursor?:site.url)
@@ -356,7 +347,7 @@ internal object AdaptiveProviderActions {
 
     fun next(context: Context, source: String, address: String): Enrollment {
         val site = SourceIndexDb(context).use { db ->
-            db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
+            db.exactSource(source)?.takeIf{it.adapter==ADAPTER}
         } ?: error("The provider is no longer registered")
         return nextPage(context,site,address)
     }
@@ -476,9 +467,8 @@ internal object AdaptiveProviderActions {
             "The item belongs to a different provider"
         }
         val registration=SourceIndexDb(context).use{db->
-            val sources=db.sources().filter{it.adapter==ADAPTER}
-            val site=sources.singleOrNull{it.url==source}
-                ?:sources.singleOrNull{it.url==normalized}
+            val site=(db.exactSource(source)?:db.exactSource(normalized))
+                ?.takeIf{it.adapter==ADAPTER&&!ProviderRetirement.isRetired(it.url)}
                 ?:error("The provider is no longer registered")
             if(target!=null)check(db.admittedAdaptiveItems(site.url,listOf(target)).singleOrNull()?.area==site.area){
                 "The selected original is not registered in this provider's module"

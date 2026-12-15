@@ -932,24 +932,36 @@ class NexusVideoEditActivity:ComponentActivity(){
         worker.execute{
             val result=runCatching{
                 val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,ownerEdit=true,locations=selectedLocations){percent->runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}}
-                NexusCloudPublication.enqueueIfConnected(applicationContext,item)
-                item
+                // A failed cloud reservation does not undo a finished,
+                // readback-verified local export. Keep the two outcomes
+                // distinct and never query provider state on the UI thread.
+                val publication=runCatching{
+                    NexusCloudPublication.enqueueIfConnected(applicationContext,item)
+                    NexusCloudPublication.status(applicationContext,item)
+                }.getOrDefault("MP4 saved in Library. TeraBox status is unavailable.")
+                Triple(item,publication,NexusMediaEditionUpload.available(applicationContext,item))
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
                 running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.map{it.source.item.sha256}.distinct().size in 2..100;cancelButton.isEnabled=false
                 for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
-                result.onSuccess{item->
-                    status.text=NexusCloudPublication.status(applicationContext,item)
-                    showOutput(item)
+                result.onSuccess{(item,publication,canUpload)->
+                    status.text=publication
+                    showOutput(item,publication,canUpload)
                 }.onFailure{status.text="Export incomplete: "+it.message}
             }
         }
     }
-    private fun showOutput(item:NexusRegistry.Item){
-        android.app.AlertDialog.Builder(this).setTitle("Video output").setMessage(item.displayName+"\nOriginals retained.")
-            .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,NexusLibraryProvider.uriFor(this,item.sha256),item.mime,item.displayName)}
-            .setNegativeButton("Close",null).show()
+    private fun showOutput(item:NexusRegistry.Item,publication:String,canUpload:Boolean){
+        val uri=NexusLibraryProvider.uriForItem(this,item)
+        val output=android.app.AlertDialog.Builder(this).setTitle("Video output")
+            .setMessage(item.displayName+"\nOriginals retained.\n"+publication)
+            .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,uri,item.mime,item.displayName)}
+            .setNegativeButton("Close",null)
+        if(canUpload)output.setNeutralButton("Upload to TeraBox"){_,_->
+            NexusPhoneUploadActions.offerEdition(this,uri)
+        }
+        output.show()
     }
     override fun onDestroy(){cancel.set(true);initialTask?.cancel(true);sceneTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
 }

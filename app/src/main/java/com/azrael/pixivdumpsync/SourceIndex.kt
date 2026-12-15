@@ -416,7 +416,7 @@ class SourceIndexDb(context:Context):
                 put("error","Adaptation pending")
             },SQLiteDatabase.CONFLICT_IGNORE)
             if(inserted!=-1L)SiteControls.startDisabled(signalContext,url)
-            site=sources().single{it.url==url}
+            site=checkNotNull(exactSource(url))
             check(site.adapter==AdaptiveProviderActions.PENDING&&site.area==area){
                 "Website already registered; existing provider and module retained"
             }
@@ -946,7 +946,7 @@ class SourceIndexDb(context:Context):
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val site=sources().singleOrNull{it.url==address&&!ProviderRetirement.isRetired(it.url)}
+            val site=exactSource(address)?.takeUnless{ProviderRetirement.isRetired(it.url)}
                 ?:error("The selected registration changed. Open Sources and choose it again.")
             val pending=site.adapter==AdaptiveProviderActions.PENDING
             if(pending)require(module in AdaptiveProviderRouting.areas)
@@ -974,6 +974,25 @@ class SourceIndexDb(context:Context):
     }
     fun sources():List<IndexedSource> = readSources(null)
     internal fun exactSource(address:String):IndexedSource?=readSources(address).singleOrNull()
+    /** Exact URLs use the primary index. The fallback covers only legacy
+     * URL spellings and approved native aliases, never another feed on the
+     * same host. Two matches suffice to report ambiguity without choosing. */
+    internal fun matchingRegistrations(address:String):List<IndexedSource>{
+        exactSource(address)?.let{return listOf(it)}
+        val host=SiteControls.key(address)
+        val key=SiteControls.registrationKey(address)
+        if(host.isBlank()||key.isBlank())return emptyList()
+        val matches=ArrayList<String>(2)
+        readableDatabase.rawQuery("SELECT url FROM sources",null).use{c->
+            while(matches.size<2&&c.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                val url=c.getString(0)
+                if(SiteControls.key(url)==host&&!ProviderRetirement.isRetired(url)&&
+                    SiteControls.registrationKey(url)==key)matches.add(url)
+            }
+        }
+        return matches.mapNotNull(::exactSource)
+    }
     private fun readSources(address:String?):List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
         readableDatabase.rawQuery("SELECT url,name,area,enabled,cursor,last_check,error,"+
@@ -2221,7 +2240,7 @@ object SourceIndex {
     fun scanSourceNow(context:Context,address:String,manual:Boolean=false):Boolean {
         val app=context.applicationContext
         if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return false
-        val source=SourceIndexDb(app).use{db->db.sources().firstOrNull{it.url==address}}
+        val source=SourceIndexDb(app).use{db->db.exactSource(address)}
             ?:return false
         if(source.adapter==AdaptiveProviderActions.PENDING)return false
         if(!manual && (!source.enabled || source.adapter !in catalogAdapters))return false
@@ -2271,7 +2290,7 @@ object SourceIndex {
         if(native||!AppPower.enabled(context))return
         thread(name="asterion-new-source-index"){
             val source=SourceIndexDb(context).use{db->
-                db.sources().firstOrNull{it.url==address}
+                db.exactSource(address)
             }?:return@thread
             runCatching{scanOne(context,source,previewOnly=true)}.onFailure{
                 SourceIndexDb(context).use{db->
@@ -2289,7 +2308,7 @@ object SourceIndex {
                 NameCrawler.due(context,stop)
                 for((address,stamp) in pendingChecks(context).take(4)){
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
-                    val source=SourceIndexDb(context).use{db->db.sources().firstOrNull{it.url==address}}
+                    val source=SourceIndexDb(context).use{db->db.exactSource(address)}
                     if(source==null||ProviderRetirement.isRetired(address)){
                         finishCheck(context,address,stamp);continue
                     }
@@ -2316,7 +2335,7 @@ object SourceIndex {
                         continue
                     }
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
-                    val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==address}}
+                    val current=SourceIndexDb(context).use{db->db.exactSource(address)}
                     if(current==null||current.historyComplete)finishCheck(context,address,stamp)
                     else deferCheck(context,address,stamp,failed=false)
                 }

@@ -79,6 +79,24 @@ internal object NexusSharedLink {
 
 /** Survives rotation, never written to Android saved state or preferences. */
 internal class NexusLinkDraft:ViewModel(){
-    var address=""
-    override fun onCleared(){address=""}
+    private var held:String?=null
+    data class Choice(val website:Boolean,val area:String?)
+    private var choice:Choice?=null
+    var response:String?=null
+    var address:String
+        get()=held.orEmpty()
+        set(value){
+            if(held?.trim()!=value.trim()){choice=null;response=null}
+            held=value
+        }
+
+    fun prefill(initial:String)=held?:initial
+    fun selection(selected:String)=choice?.takeIf{held?.trim()==selected}
+    fun store(url:String,website:Boolean,area:String?){
+        address=url
+        choice=Choice(website,area)
+    }
+
+    fun discard(){held=null;choice=null;response=null}
+    override fun onCleared(){discard()}
 }

@@ -64,7 +64,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val id = entityId(canonical)
         val snapshot = AdaptiveRecipeHistory.read(context, id)
         val registered=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
-            db.sources().firstOrNull{it.url==canonical&&it.adapter=="adaptive"}?.area
+            db.exactSource(canonical)?.takeIf{it.adapter=="adaptive"}?.area
         }
         val area=requestedArea?:registered
         val engine=engine(canonical,checkpoint,area)
@@ -112,7 +112,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val snapshot = AdaptiveRecipeHistory.read(context, gallery.entityStableId)
             ?: throw AdapterException("Provider discovery has not been verified")
         val (registration,admitted,pinned)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
-            val registered=db.sources().firstOrNull{it.url==snapshot.seed&&it.adapter=="adaptive"}
+            val registered=db.exactSource(snapshot.seed)?.takeIf{it.adapter=="adaptive"}
                 ?:throw AdapterException("Provider module is not registered")
             Triple(registered,db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull(),
                 db.adaptiveSelectionRecipe(registered,gallery.canonicalUrl))
