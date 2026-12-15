@@ -29,9 +29,9 @@ jobs:
         run: |
           set -euxo pipefail
           git rev-parse HEAD HEAD^{tree}
-          test "$(git rev-parse HEAD:vendor/asterion-format)" = b517b7bcefc1e427ed5c1dd099a4625d7b58ee4a
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = b517b7bcefc1e427ed5c1dd099a4625d7b58ee4a
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 03b2a37acf515deb4fe53b29ba23863691c7ffc0
+          test "$(git rev-parse HEAD:vendor/asterion-format)" = c4875d5b5da0441ff63887ee6b4b5108ffabcfdc
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = c4875d5b5da0441ff63887ee6b4b5108ffabcfdc
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 90d70e9bc6a077391219c30bb6ca56beeb705f97
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
       - name: Compile and link Files host runtime
         id: host-link
@@ -94,14 +94,21 @@ jobs:
         run: |
           set -euxo pipefail
           python3 scripts/admit_asterion_runtime.py check-source "$PWD"
-          test "$(git -C vendor/asterion-format rev-parse HEAD)" = b517b7bcefc1e427ed5c1dd099a4625d7b58ee4a
-          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 03b2a37acf515deb4fe53b29ba23863691c7ffc0
+          test "$(git -C vendor/asterion-format rev-parse HEAD)" = c4875d5b5da0441ff63887ee6b4b5108ffabcfdc
+          test "$(git -C vendor/asterion-format rev-parse HEAD^{tree})" = 90d70e9bc6a077391219c30bb6ca56beeb705f97
       - name: Registered native receipt and serialization regression
         working-directory: vendor/asterion-format
         run: |
           set -euxo pipefail
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --test checkpoint19_nexus_receipt --test checkpoint19_sqlite_heap --test checkpoint19_budget --test checkpoint19_taxonomy --test checkpoint19_transport --test checkpoint19_transactions --test checkpoint19_leases -j 1
+      - name: Targeted native repeat and independent matrix unit regressions
+        if: success()
+        working-directory: vendor/asterion-format
+        run: |
+          set -euxo pipefail
+          cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --lib -j 1 premultiplication_endpoints_and_phase
+          cargo +1.100.1 test --manifest-path native/Cargo.toml --locked --lib -j 1 an_overrepresented_family_does_not_outvote_another
   android-native:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -250,6 +257,10 @@ jobs:
           set -euxo pipefail
           python3 scripts/test_admit_asterion_runtime.py
           python3 scripts/test_unified_nexus_contract.py
+          python3 scripts/test_nexus_collection_order.py
+          python3 scripts/test_nexus_continuation_order.py
+          python3 scripts/test_nexus_federated_sql.py
+          python3 scripts/test_nexus_retained_order.py
       - name: Targeted JVM bridge and admission regressions
         if: ${{ !cancelled() }}
         run: |
@@ -293,6 +304,28 @@ jobs:
                       includeTestsMatching '*NexusMeasuredProductionTest'
                       includeTestsMatching '*NexusEditionEstimateTest'
                       includeTestsMatching '*NexusEditionPackTest'
+                      includeTestsMatching '*DirectRangeJournalTest'
+                      includeTestsMatching '*BencodedTorrentManifestTest'
+                      includeTestsMatching '*TorrentExportIntegrityTest'
+                      includeTestsMatching '*TorrentSelectionReceiptTest'
+                      includeTestsMatching '*DownloadQueueRecoveryPolicyTest'
+                      includeTestsMatching '*NexusTranslationCheckpointTest'
+                      includeTestsMatching '*NexusTrackMappingTest'
+                      includeTestsMatching '*NexusIdentificationSimilarityTest'
+                      includeTestsMatching '*NexusFirstTransportTest'
+                      includeTestsMatching '*NexusNativeCollectionContinuationTest'
+                      includeTestsMatching '*NexusOriginalRangeTest'
+                      includeTestsMatching '*ComicPrivateAdoptionTest'
+                      includeTestsMatching '*NexusComic*Test'
+                      includeTestsMatching '*NexusMediaOutputProofTest'
+                      includeTestsMatching '*NexusMediaCaptionTest'
+                      includeTestsMatching '*NexusArchiveFolderExtractionPolicyTest'
+                      includeTestsMatching '*NexusMixedStorageCopyTest'
+                      includeTestsMatching '*NexusNativeResearchContinuationTest'
+                      includeTestsMatching '*NexusNativeReviewEvidenceTest'
+                      includeTestsMatching '*NexusPrivateReviewSourceTest'
+                      includeTestsMatching '*NexusReviewDispatchTest'
+                      includeTestsMatching '*NexusAstraRevisionTest'
                       failOnNoMatchingTests = true
                   }
               }
@@ -302,6 +335,28 @@ jobs:
           gradle "${args[@]}" --dry-run > "$RUNNER_TEMP/test-plan.txt"
           cat "$RUNNER_TEMP/test-plan.txt"
           if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/test-plan.txt"; then exit 2; fi
+          gradle "${args[@]}" --stacktrace
+      - name: Targeted Fusion taxonomy, duplicate and similarity regressions
+        if: ${{ !cancelled() }}
+        run: |
+          set -euxo pipefail
+          cat > "$RUNNER_TEMP/nexus-fusion-tests.gradle" <<'GROOVY'
+          gradle.projectsEvaluated {
+              rootProject.project(':fusion').tasks.named('testDebugUnitTest', org.gradle.api.tasks.testing.Test).configure {
+                  filter {
+                      includeTestsMatching '*FusionDuplicateConsolidationTest'
+                      includeTestsMatching '*FusionTaxonomyLookupTest'
+                      includeTestsMatching '*FusionVisualSimilarityTest'
+                      includeTestsMatching '*FusionOrganizationReceiptTest'
+                      failOnNoMatchingTests = true
+                  }
+              }
+          }
+          GROOVY
+          args=(--no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true --init-script "$RUNNER_TEMP/nexus-fusion-tests.gradle" :fusion:testDebugUnitTest)
+          gradle "${args[@]}" --dry-run > "$RUNNER_TEMP/fusion-plan.txt"
+          cat "$RUNNER_TEMP/fusion-plan.txt"
+          if grep -E ':(app|fusion|rounder):(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/fusion-plan.txt"; then exit 2; fi
           gradle "${args[@]}" --stacktrace
       - name: Confirm no installable application output
         if: always()
