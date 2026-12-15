@@ -298,9 +298,12 @@ def check():
     assert '.putString("website_focus",websiteFocus.takeIf' in shell
     assert 'val focused=host?.websiteFocus' in modules
     assert modules.index('renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)') < modules.index('when (module) {')
-    off_board=shell.split('if(activeSection!="Transfers"){',1)[1].split('}',1)[0]
-    assert 'focusedDirectDownload=null' in off_board and 'downloadHistoryRequested=false' in off_board
-    assert 'downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n            if(activeSection=="Transfers")' in shell
+    restore=shell.split('private fun restore(target:NexusNavigationFrame){',1)[1].split('private val destinationContext',1)[0]
+    assert 'NexusNavigationFrame.checkedFocus(target.section,target.focus)' in restore
+    assert 'downloadFocus=if(target.section=="Transfers")checked?:"Board" else "Board"' in restore
+    assert 'internal val focusedDirectDownload:String? get()=NexusNavigationFrame.selectedJob(downloadFocus)' in shell
+    assert 'outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})' in shell
+    assert 'if(savedInstanceState!=null){\n            // Never replay an old launch Intent over a later filter or retry.\n            downloadOpenVersion=savedInstanceState.getLong("nexus_download_open",0L)\n        }else if(intent?.action==NexusDownloadNotice.ACTION_OPEN)' in shell
     assert 'downloadOpenVersion=0L' not in shell, "Leaving Transfers must not reuse a consumed open version"
     for action in ('com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION',
                    'NexusResearchReviewNotice.ACTION_OPEN_REVIEW', 'NexusReferenceInbox.ACTION_OPEN_REVIEW'):
