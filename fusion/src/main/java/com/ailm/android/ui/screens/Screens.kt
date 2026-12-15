@@ -1990,8 +1990,10 @@ private fun LegacyLibraryBrowserScreen(
                         val options = listOf(
                             "filename_asc" to "Filename A→Z",
                             "filename_desc" to "Filename Z→A",
-                            "date_added" to "Date Added",
-                            "date_modified" to "Date Modified",
+                            "date_added" to "Added order",
+                            "source" to "Source folder",
+                            "date_modified" to "Modified",
+                            "date_captured" to "Captured (camera clock)",
                             "resolution" to "Resolution",
                             "size" to "File Size",
                             "random" to "Random",
@@ -5771,11 +5773,17 @@ private fun SearchScreen(
                 if(!semantic){
                     Text("Order",style=MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        listOf("import_order","filename","date","size","resolution","random").forEach{key->
-                            AssistChip(onClick={sort=key},label={Text((if(key==sort)"✓ " else "")+key.replace('_',' '))})
+                        listOf("import_order" to "Added order","source" to "Source folder",
+                            "filename" to "Filename","date" to "Modified","date_captured" to "Captured",
+                            "size" to "Size","resolution" to "Resolution","random" to "Shuffle").forEach{(key,title)->
+                            AssistChip(onClick={sort=key},label={Text((if(key==sort)"✓ " else "")+title)})
                         }
                         if(sort!="random")AssistChip(onClick={descending=!descending},label={Text(if(descending)"Descending" else "Ascending")})
                     }
+                    if(sort=="date_captured")Text("EXIF camera clock from inspected originals, without a time zone conversion. Unknown dates come last.",
+                        style=MaterialTheme.typography.bodySmall)
+                    else if(sort in setOf("source","date","size","resolution"))
+                        Text("Unknown values come last.",style=MaterialTheme.typography.bodySmall)
                 }
                 AssistChip(onClick={inactive=!inactive},label={Text(if(inactive)"Include inactive records ✓" else "Active artwork only")})
                 TextButton(onClick={more=!more}){Text(if(more)"Hide exact filters" else "Full text and image ID")}
@@ -5891,6 +5899,10 @@ private fun SearchScreen(
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if(!semantic)artworkOrderDetail(applied["sort_by"]?.toString(),item)?.let{fact->
+                                    Text(fact,maxLines=2,overflow=TextOverflow.Ellipsis,
+                                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 val medium = item["visual_medium"]?.toString().orEmpty()
                                 if (medium.isNotBlank() && medium != "unknown") {
                                     Text(medium.replaceFirstChar(Char::uppercaseChar),
@@ -6042,18 +6054,17 @@ private fun StatisticsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Health: ${state.health["status"] ?: state.health["healthy"] ?: "unknown"}")
-                Text("Total images: ${state.stats["total_images"] ?: state.images.size}")
-                Text("Total folders: ${state.stats["total_folders"] ?: state.libraryFolders.size}")
-                Text("Tagged images: ${imageStats.taggedImages}")
+                Text("Indexed images: ${state.stats["total_images"] ?: "unknown"}")
+                Text("Folders: ${state.stats["total_folders"] ?: "unknown"}")
+                Text("Loaded images: ${state.images.size} · tagged: ${imageStats.taggedImages}")
                 Text("Average resolution: ${imageStats.avgResolution}")
-                Text("Storage used: ${imageStats.storageUsedMb} MB")
+                Text("Known original sizes: ${imageStats.storageUsedMb}")
                 Text("Largest image: ${imageStats.largestImage}")
                 Text("Smallest image: ${imageStats.smallestImage}")
                 Text("Scan duration: ${scanStats.lastDuration}")
                 Text("Last scan: ${scanStats.lastScan}")
-                Text("Indexed images: ${state.stats["total_images"] ?: state.images.size}")
-                Text("Permanent previews: ${state.stats["thumbnail_committed"] ?: 0}")
-                Text("Previews remaining: ${state.stats["thumbnail_pending"] ?: 0}")
+                Text("Permanent previews: ${state.stats["thumbnail_committed"] ?: "unknown"}")
+                Text("Previews remaining: ${state.stats["thumbnail_pending"] ?: "unknown"}")
                 Text("Current scan status: ${state.scanStatus}")
                 Text("Current scan discovered images: ${state.scanDiscoveredImages}")
             }
@@ -6113,13 +6124,14 @@ private data class ScanAggregateStats(
 
 private fun computeImageStats(images: List<Map<String, Any>>): ImageAggregateStats {
     if (images.isEmpty()) {
-        return ImageAggregateStats(0, "n/a", "0.00", "n/a", "n/a")
+        return ImageAggregateStats(0, "n/a", "n/a", "n/a", "n/a")
     }
 
     var tagged = 0
-    var totalArea = 0L
+    var totalArea = 0.0
     var areaCount = 0
-    var totalSize = 0L
+    var knownSizes = 0
+    var totalSize = 0.0
     var largest: Pair<String, Long>? = null
     var smallest: Pair<String, Long>? = null
 
@@ -6137,9 +6149,10 @@ private fun computeImageStats(images: List<Map<String, Any>>): ImageAggregateSta
             areaCount += 1
         }
 
-        val size = metadata["size_bytes"].asLongNullable() ?: 0L
+        val size = (metadata["observed_bytes"]?:metadata["size_bytes"]).asLongNullable()?.takeIf{it>0} ?: continue
         totalSize += size
-        val name = image["filename"]?.toString().orEmpty().ifBlank { image["path"]?.toString().orEmpty() }
+        knownSizes++
+        val name = image["filename"]?.toString().orEmpty().ifBlank { "Unnamed artwork" }
         if (largest == null || size > largest!!.second) {
             largest = name to size
         }
@@ -6151,14 +6164,13 @@ private fun computeImageStats(images: List<Map<String, Any>>): ImageAggregateSta
     val avgResolution = if (areaCount == 0) {
         "n/a"
     } else {
-        val avgArea = totalArea / max(areaCount, 1)
-        "${avgArea} px^2"
+        "%.2f MP · %d measured".format(totalArea / areaCount / 1_000_000.0,areaCount)
     }
 
     return ImageAggregateStats(
         taggedImages = tagged,
         avgResolution = avgResolution,
-        storageUsedMb = "%.2f".format(totalSize.toDouble() / (1024.0 * 1024.0)),
+        storageUsedMb = if(knownSizes==0)"unknown" else "%.2f MiB · %d measured".format(totalSize / (1024.0 * 1024.0),knownSizes),
         largestImage = largest?.let { "${it.first} (${humanBytes(it.second)})" } ?: "n/a",
         smallestImage = smallest?.let { "${it.first} (${humanBytes(it.second)})" } ?: "n/a",
     )
@@ -6181,52 +6193,17 @@ private fun computeScanStats(scanRuns: List<Map<String, Any>>): ScanAggregateSta
     )
 }
 
-private fun sortComparator(sortBy: String, sortDirection: String): Comparator<Map<String, Any>> {
-    val direction = if (sortDirection.equals("asc", ignoreCase = true)) 1 else -1
-    return Comparator { a, b ->
-        fun cmpLong(left: Long?, right: Long?): Int {
-            return when {
-                left == null && right == null -> 0
-                left == null -> -1 * direction
-                right == null -> 1 * direction
-                left < right -> -1 * direction
-                left > right -> 1 * direction
-                else -> 0
-            }
-        }
-
-        fun cmpInt(left: Int?, right: Int?): Int {
-            return when {
-                left == null && right == null -> 0
-                left == null -> -1 * direction
-                right == null -> 1 * direction
-                left < right -> -1 * direction
-                left > right -> 1 * direction
-                else -> 0
-            }
-        }
-
-        val result = when (sortBy) {
-            "filename" -> a["filename"]?.toString().orEmpty().compareTo(b["filename"]?.toString().orEmpty()) * direction
-            "date_added" -> cmpLong(a["date_indexed_ms"].asLongNullable(), b["date_indexed_ms"].asLongNullable())
-            "date_modified" -> cmpLong((a["metadata"] as? Map<*, *>)?.get("modified_at_ms").asLongNullable(), (b["metadata"] as? Map<*, *>)?.get("modified_at_ms").asLongNullable())
-            "size" -> cmpLong((a["metadata"] as? Map<*, *>)?.get("size_bytes").asLongNullable(), (b["metadata"] as? Map<*, *>)?.get("size_bytes").asLongNullable())
-            "resolution" -> {
-                val aMeta = a["metadata"] as? Map<*, *>
-                val bMeta = b["metadata"] as? Map<*, *>
-                val aArea = ((aMeta?.get("width").asIntNullable() ?: 0) * (aMeta?.get("height").asIntNullable() ?: 0)).toLong()
-                val bArea = ((bMeta?.get("width").asIntNullable() ?: 0) * (bMeta?.get("height").asIntNullable() ?: 0)).toLong()
-                cmpLong(aArea, bArea)
-            }
-            "random" -> if (Math.random() < 0.5) -1 else 1
-            else -> 0
-        }
-
-        if (result != 0) {
-            result
-        } else {
-            a["filename"]?.toString().orEmpty().compareTo(b["filename"]?.toString().orEmpty())
-        }
+private fun artworkOrderDetail(sort:String?,item:Map<String,Any>):String?{
+    val metadata=item["metadata"] as? Map<*,*>
+    return when(sort){
+        "date","date_modified"->(metadata?.get("modified_at_ms")?:metadata?.get("last_modified_ms"))
+            .asLongNullable()?.takeIf{it>0}?.let{"Modified "+formatTimestamp(it)}?:"Modified date unknown"
+        "date_captured"->metadata?.get("captured_local")?.let{"Camera clock $it"}?:"Capture date unknown"
+        "resolution"->metadata?.get("resolution")?.let{"$it px"}?:"Dimensions unknown"
+        "size"->(metadata?.get("observed_bytes")?:metadata?.get("size_bytes")).asLongNullable()
+            ?.takeIf{it>0}?.let(::humanBytes)?:"Size unknown"
+        "source"->metadata?.get("folder_name")?.toString()?.trim()?.takeIf{it.isNotEmpty()}?:"Folder unknown"
+        else->null
     }
 }
 
@@ -7405,7 +7382,8 @@ private fun metadataRows(selected: Map<String, Any>): List<String> {
     lines += "Aspect ratio: ${metadata["aspect_ratio"] ?: "n/a"}"
     lines += "Orientation: ${metadata["orientation"] ?: "n/a"}"
     lines += "Extension: ${selected["format"] ?: metadata["format"] ?: "n/a"}"
-    lines += "File size: ${humanBytes(metadata["size_bytes"].asLongNullable() ?: 0L)}"
+    lines += "File size: "+artworkOrderDetail("size",selected)
+    lines += "Captured (camera clock): ${metadata["captured_local"]?:"unknown"}"
     lines += "Modified date: ${formatTimestamp(metadata["modified_at_ms"] ?: metadata["last_modified_ms"])}"
     lines += "Indexed date: ${formatTimestamp(metadata["date_indexed_ms"])}"
     lines += "Folder: " + FolderUriUtils.artworkFolder(selected["uri"]?.toString().orEmpty(),
@@ -7416,7 +7394,7 @@ private fun metadataRows(selected: Map<String, Any>): List<String> {
 }
 
 private fun formatTimestamp(value: Any?): String {
-    val raw = value.asLongNullable() ?: return "n/a"
+    val raw = value.asLongNullable()?.takeIf{it>0} ?: return "unknown"
     return try {
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         sdf.format(Date(raw))

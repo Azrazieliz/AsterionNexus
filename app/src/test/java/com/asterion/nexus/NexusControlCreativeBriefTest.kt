@@ -60,6 +60,37 @@ class NexusControlCreativeBriefTest {
         assertTrue(runCatching{revise(a,b)}.isFailure)
         assertTrue(runCatching{revise(a,fixed.copy(frames=12))}.isFailure)
     }
+    @Test fun directRigIsNotAnAliasForStereoOrOneSetSkinning(){
+        val service=NexusControlAssets
+        val shape=NexusCreativeMedia.format("E03",JSONObject().put("skin",true)
+            .put("joints",5).put("textureWidth",128).put("textureHeight",64))
+        assertEquals(2,shape.getInt("weightSets"))
+        val asset=body().apply{
+            for(key in listOf("sequence","seed","fps","recall","shots","knowledge"))remove(key)
+            put("schema",service.REQUEST);put("authorization","request-owner-selected-export-only")
+            put("action","deliver");put("profile","E03");put("slot","15b8def4-3711-41f4-aa98-a41893f33706")
+            put("name","prop");put("direction","A jointed leaf");put("license","owner approved");put("provenance","owner")
+            put("constraints",shape)
+        }
+        assertEquals("E03",service.parse(who,sign(asset,service.SIGN)).profile)
+        for(bad in listOf("skin" to false,"weightSets" to 1,"joints" to 65537,"retarget" to "auto",
+            "material" to "baked-display-baseColor","textureWidth" to -1)){
+            val changed=p.copy(asset)
+            changed.getJSONObject("constraints").put(bad.first,bad.second)
+            assertTrue(runCatching{service.parse(who,sign(changed,service.SIGN))}.isFailure)
+        }
+        val surface=JSONObject().put("vertices",3).put("triangles",1).put("weightedJoints",5)
+            .put("positionOffset",32).put("uvOffset",104).put("paletteOffset",128).put("indexOffset",272)
+            .put("inverseBindOffset",284).put("pngOffset",604).put("pngBytes",37)
+        for(name in listOf("skeleton","position","normal","uv","influence","index","inverseBind","png")){
+            surface.put(name+"Sha256",p.digest(name))
+        }
+        NexusCreativeRig.bounds(644,shape,surface)
+        assertTrue(runCatching{NexusCreativeRig.bounds(648,shape,surface)}.isFailure)
+        assertTrue(runCatching{NexusCreativeRig.bounds(644,shape,p.copy(surface).put("paletteOffset",124))}.isFailure)
+        assertTrue(runCatching{NexusCreativeRig.bounds(644,shape,p.copy(surface).put("weightedJoints",6))}.isFailure)
+        assertTrue(runCatching{NexusCreativeRig.bounds(644,shape,p.copy(surface).put("pngBytes",Long.MAX_VALUE))}.isFailure)
+    }
     @Test fun projectExportIsDomainSeparatedFromGeneration(){
         val service=NexusControlAssets
         val asset=body().apply{

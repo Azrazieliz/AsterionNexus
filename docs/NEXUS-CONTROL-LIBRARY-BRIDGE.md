@@ -252,6 +252,28 @@ single-line strings, `name` a logical token matching
   digests of the interleaved vertices, index stream and texture. Preserve
   winding and UVs. These are open observed patches, not guaranteed solids,
   canonical Characters, independent materials, skeletons or collision hulls.
+- E03 direct pivot rig: the same `model/gltf-binary` 2.0, unit, axes,
+  topology, lod, UV, texture dimensions, morph false and collision false,
+  but **skin true**, material `metallic-roughness+baseColor`, color
+  `sRGB-rgba8`, rig `e03.pivot-skin/1`, `joints` (positive integer),
+  `weightSets` (ceil(joints/4)), `retarget: "preserve-palette"`. Neither
+  profile may satisfy the other. The owner explicitly prepares a project
+  rig with direct Geometry and chooses the saved model separately on the
+  consent screen. A request by itself neither creates nor shares an asset.
+  The general producer cannot select a measured edition. The separate
+  reviewed operation preserves its exact permit, input contract and seed.
+  Files observes actual GLB bytes including one open learned triangle
+  strip, normalized normals, ordered pivot hierarchy, translation binds,
+  every JOINTS_n/WEIGHTS_n set, material values and embedded PNG. No
+  foreign extras, URI, prompt or animation track is accepted. The private
+  attestation requires local, export **and** share at production, including
+  any narrower earlier retained grant. The full texture and complete rig
+  still require owner review and a fresh scoped read. The signed public
+  receipt identifies the producer, Knowledge revisions, operation digest,
+  exact offsets and stream hashes. The read returns the original validated
+  GLB, not a stereo projection. Do not discard influence sets, assume
+  anatomical roles for `pivot-{ordinal}`, infer a solid volume, or claim a
+  compatible engine import, correct scale or quality without observation.
 - E04 timed Director output: format `video/quicktime`, width, height, fps,
   codec `png+sowt`, channels 2 and sampleRate. Choose the retained picture
   belonging to the timed movie. The output is the actual multiplexed movie

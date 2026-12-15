@@ -49,8 +49,16 @@ internal object NexusReviewEnvelope {
             transientFields.none{request.has(it)})
     }
 
-    /** Stream the page exactly once. Final creation is exclusive and precedes
-     * the signed pointer. A partial or orphaned file can never authorize work. */
+    private fun staged(file:AtomicFile)=File(file.baseFile.path+".staging").also{require(it.canonicalFile==it)}
+    private fun durable(root:File){
+        val fd=Os.open(root.path,OsConstants.O_RDONLY,0)
+        try{Os.fsync(fd)}finally{Os.close(fd)}
+    }
+
+    /** Stream once into one exclusively created unpublished slot. Before a
+     * signed pointer exists, an interrupted write has no authority and is
+     * replaceable by a new explicit approval for this exact trial. Once
+     * signed, only that pointer can publish or consume its exact bytes. */
     fun freeze(file:AtomicFile,state:JSONObject,signal:CancellationSignal){
         require(state.getString("schema")==BODY&&!state.has("sealedRequest"))
         val q=state.getJSONObject("request")
@@ -60,7 +68,20 @@ internal object NexusReviewEnvelope {
         val budget=minOf(window(memory).toLong(),(NexusPhoneBudget.spendable(root)-(48L shl 20)).coerceAtLeast(0L))
         val descriptor=JSONObject().put("schema",SCHEMA).put("candidate",q.getJSONObject("target").getString("candidateSha256"))
             .put("generation",q.getString("generation")).put("workingBytes",memory)
-        val page=location(file,descriptor.getString("candidate"),descriptor.getString("generation"))
+        val destination=location(file,descriptor.getString("candidate"),descriptor.getString("generation"))
+        require(!destination.exists())
+        val page=staged(file)
+        // The caller holds the profile learning lease. Recheck here before
+        // replacing an interrupted, uncommitted staging file; never remove a
+        // pending grant if the signed pointer cannot be verified.
+        val prior=NexusPhoneReview.load(file)
+        if(prior!=null){
+            require(prior.getString("schema")==BODY&&prior.getString("phase")=="withdrawn"&&
+                p.sha.matches(prior.getString("withdrawal"))){"Resume the previously signed independent review."}
+            if(prior.has("sealedRequest"))release(file,prior)
+        }
+        signal.throwIfCanceled()
+        if(page.exists())require(page.isFile&&page.delete())
         val digest=MessageDigest.getInstance("SHA-256")
         var written=0L
         signal.throwIfCanceled()
@@ -84,8 +105,7 @@ internal object NexusReviewEnvelope {
                 out.fd.sync()
             }
             signal.throwIfCanceled()
-            val fd=Os.open(root.path,OsConstants.O_RDONLY,0)
-            try{Os.fsync(fd)}finally{Os.close(fd)}
+            durable(root)
             descriptor.put("bytes",written).put("sha256",p.hex(digest.digest()))
             state.put("reviewProfile",q.getString("profile")).put("sealedRequest",descriptor)
         }catch(failure:Throwable){
@@ -95,6 +115,37 @@ internal object NexusReviewEnvelope {
         }
     }
 
+    /** Called only after signature verification, including on interrupted
+     * recovery. No native reader ever opens a .staging path. */
+    fun publish(file:AtomicFile,signed:JSONObject,signal:CancellationSignal?){
+        require(signed.getString("schema")==BODY&&!signed.has("request"))
+        val descriptor=signed.getJSONObject("sealedRequest")
+        val destination=location(file,descriptor)
+        if(destination.isFile)return
+        require(!destination.exists()&&signed.getString("phase")=="approved"&&!signed.has("allocation"))
+        val length=p.integer(descriptor,"bytes",1,window(descriptor.getLong("workingBytes")).toLong())
+        val source=staged(file)
+        val hash=MessageDigest.getInstance("SHA-256")
+        require(source.isFile&&source.length()==length){"The private review page is missing. No evaluation was started."}
+        source.inputStream().use{input->
+            val block=ByteArray(65536)
+            var left=length
+            while(left>0){
+                signal?.throwIfCanceled()
+                val n=input.read(block,0,minOf(left,block.size.toLong()).toInt())
+                require(n>0)
+                hash.update(block,0,n)
+                left-=n
+            }
+            require(input.read()==-1&&p.hex(hash.digest())==descriptor.getString("sha256")){
+                "The private review page changed before publication."
+            }
+        }
+        signal?.throwIfCanceled()
+        Os.rename(source.path,destination.path)
+        durable(checkNotNull(destination.parentFile))
+    }
+
     /** The mutable journal contains only the authenticated descriptor and
      * progress. Old inline jobs keep the exact historical representation. */
     fun checkpoint(file:AtomicFile,state:JSONObject):JSONObject{
@@ -102,7 +153,8 @@ internal object NexusReviewEnvelope {
         val page=state.getJSONObject("sealedRequest")
         val q=state.getJSONObject("request")
         checkBody(file,q)
-        val path=location(file,page)
+        val destination=location(file,page)
+        val path=if(!destination.exists()&&state.getString("phase")=="approved"&&!state.has("allocation"))staged(file)else destination
         require(state.getString("schema")==BODY&&state.getString("reviewProfile")==q.getString("profile")&&path.isFile&&path.length()==page.getLong("bytes")&&
             page.getString("candidate")==q.getJSONObject("target").getString("candidateSha256")&&
             page.getString("generation")==q.getString("generation")&&
@@ -116,6 +168,7 @@ internal object NexusReviewEnvelope {
     fun reopen(file:AtomicFile,state:JSONObject,signal:CancellationSignal?):JSONObject{
         if(!state.has("sealedRequest"))return state
         require(state.getString("schema")==BODY&&!state.has("request"))
+        publish(file,state,signal)
         val page=state.getJSONObject("sealedRequest")
         val holder=location(file,page)
         val maximum=window(page.getLong("workingBytes"))
@@ -150,7 +203,10 @@ internal object NexusReviewEnvelope {
         require(signed.getString("schema")==BODY&&signed.getString("phase")=="withdrawn"&&
             p.sha.matches(signed.getString("withdrawal"))&&!signed.has("request"))
         val path=location(file,signed.getJSONObject("sealedRequest"))
-        if(path.exists())require(path.isFile&&path.delete()){"Unused evidence was released but private cleanup is pending."}
+        if(path.exists()){
+            require(path.isFile&&path.delete()){"Unused evidence was released but private cleanup is pending."}
+            durable(checkNotNull(path.parentFile))
+        }
     }
 
     /** No caller-controlled substitutions: either the entire historical

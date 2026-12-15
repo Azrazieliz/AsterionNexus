@@ -52,8 +52,45 @@ internal object AcquisitionRecoverySimulation {
             monitoredSources(context)
             creatorTransfers(context)
             attachmentClaims(context)
+            selectedQueues(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun selectedQueues(context:IsolatedContext){
+        val paused="https://example.org/gallery/first"
+        val active="https://example.org/gallery/second"
+        SourceIndexDb(context).use{db->
+            for(source in listOf(paused,active))db.add(source,"Neutral","ARTWORK")
+            SiteControls.recurring(context,active,true,false)
+            SiteControls.recurring(context,paused,false,false)
+            val sql=db.writableDatabase
+            sql.beginTransaction()
+            try{
+                repeat(140){i->
+                    for(kind in listOf("original","post"))
+                        sql.execSQL("""INSERT INTO entries(url,source,title,area,kind,discovered_at)
+                            VALUES(?,?,'Neutral','ARTWORK',?,?)""",
+                            arrayOf("$paused/$kind/$i",paused,kind,i))
+                }
+                sql.setTransactionSuccessful()
+            }finally{sql.endTransaction()}
+            val original=IndexedItem("$active/art.png","Neutral",null,active,"ARTWORK","original",200L,false)
+            val detail=original.copy(url="$active/details",kind="post")
+            db.upsert(original);db.upsert(detail)
+            check(db.pendingDirect(1).single().url==original.url)
+            check(db.pendingDetails(1).single().url==detail.url)
+            val old=checkNotNull(db.claimDirect(original))
+            check(db.pendingDirect(1).isEmpty()&&db.nextDirectRetryMs()!=null)
+            check(db.releaseDirect(old))
+            val current=checkNotNull(db.claimDirect(original))
+            check(!db.releaseDirect(old)&&!db.markQueued(old)&&db.owns(current,false))
+            db.defer(current)
+            check(db.pendingDirect(1).isEmpty()&&db.pendingForSource(active,false,1).isEmpty())
+            SiteControls.recurring(context,active,false,true)
+            check(db.hasPendingDetails()&&db.nextDirectRetryMs()==null)
+            SiteControls.recurring(context,active,false,false)
+            check(!db.hasPendingDetails())
+        }
     }
     private fun attachmentClaims(context:IsolatedContext){
         val address="https://example.org/data/neutral.png"

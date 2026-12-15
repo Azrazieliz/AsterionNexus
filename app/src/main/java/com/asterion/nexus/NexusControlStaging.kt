@@ -79,6 +79,7 @@ internal class NexusControlStaging private constructor(
                     shot.copy(layers=shot.layers+layer)
                 }
                 "surface"->{
+                    require(binding.technical.opt("skin")!=true){"Rigged assets cannot be placed as rigid stereo surfaces"}
                     require(shot.surface==null)
                     val row=p.copy(checkNotNull(params)).put("profile","E03").put("result",pin.id)
                         .put("file",pin.file).put("namespace",pin.namespace).put("sha256",pin.sha).put("bytes",pin.bytes)

@@ -310,15 +310,22 @@ internal object NexusPhoneReview {
     private fun loadGrant(file:AtomicFile,signal:CancellationSignal?=null):JSONObject?=
         load(file)?.let{state->
             // An authenticated, unused withdrawal needs no reconstruction.
-            if(state.getString("phase")=="withdrawn")state else NexusReviewEnvelope.reopen(file,state,signal)
+            if(state.getString("phase")=="withdrawn"){
+                if(state.has("sealedRequest"))NexusReviewEnvelope.release(file,state)
+                state
+            }else NexusReviewEnvelope.reopen(file,state,signal)
         }
-    private fun saveGrant(file:AtomicFile,state:JSONObject){
+    private fun saveGrant(file:AtomicFile,state:JSONObject,initial:CancellationSignal?=null,onFrozen:()->Unit={}){
         val control=NexusReviewEnvelope.checkpoint(file,state)
         save(file,control)
         if(control.has("sealedRequest")){
             val signed=checkNotNull(load(file))
             check(p.same(signed,control)){"Review progress could not be saved. Reopen this exact trial."}
             if(signed.getString("phase")=="withdrawn")NexusReviewEnvelope.release(file,signed)
+            else if(initial!=null){
+                onFrozen()
+                NexusReviewEnvelope.publish(file,signed,initial)
+            }
         }
     }
     private fun observe(c:Context,state:JSONObject,signal:CancellationSignal,action:String?=null,value:Any?=null):JSONObject{
@@ -791,7 +798,7 @@ internal object NexusPhoneReview {
                             grant.put("reservedOnly",true)
                         }
                         NexusReviewEnvelope.freeze(file,grant,signal)
-                        saveGrant(file,grant);onFrozen()
+                        saveGrant(file,grant,signal,onFrozen)
                     }
             }
             val q=state.getJSONObject("request")

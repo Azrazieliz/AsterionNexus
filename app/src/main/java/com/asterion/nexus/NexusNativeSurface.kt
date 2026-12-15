@@ -493,6 +493,12 @@ internal class NexusNativeSurface(
         }
         if(integratedExecutable&&privateReview?.profile in setOf("E02","E03")){
             val sourcePin=checkNotNull(privateReview)
+            if(sourcePin.profile=="E03")panel.addView(Button(activity).apply{
+                text="Build a rigged model · general edition"
+                isAllCaps=false
+                setOnClickListener{activity.startActivity(Intent(activity,NexusMeasuredGeometryActivity::class.java)
+                    .setData(NexusPrivateReviewSource.uri(activity,sourcePin)).putExtra("project",productionProject))}
+            })
             panel.addView(Button(activity).apply{
                 text=if(sourcePin.profile=="E02")"New view from calibrated cameras" else "Reconstruct from a calibrated stereo pair"
                 setOnClickListener{activity.startActivity(Intent(activity,NexusStereoActivity::class.java)

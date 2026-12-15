@@ -38,7 +38,14 @@ internal object NexusCreativeMedia {
             "E03"->row.put("version","2.0").put("unit","meter").put("axes","RH +X right +Y up -Z view")
                 .put("topology","triangles").put("lod",0).put("skin",false).put("morph",false).put("collision",false)
                 .put("textureWidth",valid("textureWidth")).put("textureHeight",valid("textureHeight")).put("uv","TEXCOORD_0")
-                .put("material","baked-display-baseColor").put("color","unprofiled-rgba8")
+                .apply{
+                    if(values.opt("skin")==true){
+                        val joints=valid("joints").also{require(it<=65536)}
+                        put("skin",true).put("material","metallic-roughness+baseColor").put("color","sRGB-rgba8")
+                            .put("rig","e03.pivot-skin/1").put("joints",joints).put("weightSets",(joints+3)/4)
+                            .put("retarget","preserve-palette")
+                    }else put("material","baked-display-baseColor").put("color","unprofiled-rgba8")
+                }
             "E04"->row.put("width",valid("width")).put("height",valid("height")).put("fps",valid("fps"))
                 .put("codec","png+sowt").put("channels",2).put("sampleRate",valid("sampleRate"))
             "E05","E06"->row.put("sampleRate",valid("sampleRate")).put("channels",valid("channels").also{require(it<=2)})
@@ -97,7 +104,7 @@ internal object NexusCreativeMedia {
             }
         }finally{inflater.end()}
     }
-    private fun dependencies(array:JSONArray)=JSONArray().apply{
+    internal fun dependencies(array:JSONArray)=JSONArray().apply{
         for(i in 0 until array.length()){
             val item=array.getJSONObject(i)
             require(p.uuid.matches(item.getString("namespace"))&&item.getString("profile").matches(Regex("K0[1-7]")))
@@ -169,6 +176,10 @@ internal object NexusCreativeMedia {
                 if(native.has("source"))detail.put("editedSource",native.getString("source").also{require(p.sha.matches(it))})
             }
             "E03"->{
+                if(native.has("geometryExchange")){
+                    val rig=NexusCreativeRig.approve(native,saved)
+                    return Asset(file,rig.sha,mime,rig.format,rig.detail)
+                }
                 require(native.getString("revision")==saved.revision&&native.getString("executable")==saved.producer)
                 val view=NexusCreativeSurface.inspect(file,saved.sha,native){signal.throwIfCanceled()}
                 for(k in view.format.keys())measured.put(k,view.format.get(k))

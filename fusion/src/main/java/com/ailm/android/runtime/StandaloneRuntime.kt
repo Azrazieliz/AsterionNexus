@@ -2845,6 +2845,7 @@ object StandaloneRuntime {
                 perceptualHash = fingerprint.perceptualHash,
                 width = fingerprint.width, height = fingerprint.height,
                 sizeBytes = fingerprint.sizeBytes,
+                sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
             )
             val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
             val second=nexusRatingSource(duplicate.imageId) ?: return automationFingerprintSourceChanged()
@@ -2895,6 +2896,7 @@ object StandaloneRuntime {
             width = fingerprint.width,
             height = fingerprint.height,
             sizeBytes = fingerprint.sizeBytes,
+            sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
         )
         return null
     }
@@ -7278,7 +7280,6 @@ object StandaloneRuntime {
     private fun extractMetadata(node: StorageNode): ScanMetadata {
         val size = node.sizeBytes
         val modified = node.lastModifiedMs
-        val created = modified
         val extension = node.name.substringAfterLast('.', "").lowercase()
         val mimeType = mimeTypeFromExtension(extension)
         // A repeat scan must not reopen unchanged cloud files just to decode
@@ -7327,7 +7328,7 @@ object StandaloneRuntime {
         return ScanMetadata(
             width = width,
             height = height,
-            createdAtMs = created,
+            createdAtMs = null, // A DocumentsProvider mtime is not a creation or capture date.
             modifiedAtMs = modified,
             sizeBytes = size,
             extension = extension,

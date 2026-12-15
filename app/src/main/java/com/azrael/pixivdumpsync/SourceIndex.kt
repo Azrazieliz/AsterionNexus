@@ -18,8 +18,6 @@ import android.util.Log
 import com.azrael.galleryflow.SiteSession
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.GalleryAccessGate
-import com.asterion.videoflow.VideoDb
-import com.asterion.videoflow.VideoEngine
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -39,7 +37,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,14) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,15) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -55,7 +53,7 @@ class SourceIndexDb(context:Context):
             queued INTEGER NOT NULL DEFAULT 0,
             attempts INTEGER NOT NULL DEFAULT 0,
             retry_after INTEGER NOT NULL DEFAULT 0,
-            dispatch_until INTEGER NOT NULL DEFAULT 0,
+            dispatch_until INTEGER NOT NULL DEFAULT 0,dispatch_claim TEXT,
             detail_checked INTEGER NOT NULL DEFAULT 0,
             detail_attempts INTEGER NOT NULL DEFAULT 0,
             detail_retry_after INTEGER NOT NULL DEFAULT 0,
@@ -67,6 +65,7 @@ class SourceIndexDb(context:Context):
         createDiscoverySeeds(db)
         createAdaptiveHistory(db)
         createAdaptiveAcquisition(db)
+        createDispatchIndexes(db)
         db.execSQL("CREATE INDEX entries_source ON entries(source,discovered_at)")
         db.execSQL("CREATE INDEX entries_area ON entries(area,discovered_at)")
         db.execSQL("CREATE INDEX entries_detail_queue ON entries(detail_checked,detail_retry_after,discovered_at)")
@@ -143,6 +142,16 @@ class SourceIndexDb(context:Context):
             db.execSQL("ALTER TABLE discovery_seeds ADD COLUMN external_only INTEGER NOT NULL DEFAULT 0")
             createWatchMatches(db)
         }
+        if(a<15){
+            db.execSQL("ALTER TABLE entries ADD COLUMN dispatch_claim TEXT")
+            createDispatchIndexes(db)
+        }
+    }
+    private fun createDispatchIndexes(db:SQLiteDatabase){
+        db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_detail ON entries(source,detail_retry_after,discovered_at,url)
+            WHERE discovery_only=0 AND detail_checked=0""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_original ON entries(source,retry_after,dispatch_until,discovered_at,url)
+            WHERE discovery_only=0 AND queued=0 AND kind='original' AND area='ARTWORK'""")
     }
 
     private fun createAdaptiveAcquisition(db:SQLiteDatabase){
@@ -1016,20 +1025,32 @@ class SourceIndexDb(context:Context):
         return true
     }
 
-    internal fun commitResolvedDetails(item:IndexedItem,files:List<IndexedItem>){
+    internal fun commitResolvedDetails(item:IndexedItem,files:List<IndexedItem>,source:IndexedSource,
+                                      selectedVideo:Boolean,active:()->Boolean):Boolean{
+        require(item.source==source.url&&item.area==source.area&&source.adapter=="generic")
         require(files.all{it.source==item.source&&it.area==item.area})
+        require(!selectedVideo||files.isEmpty()&&item.area in setOf("VIDEOS","ADULT","HENTAI","CREATORS"))
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            check(db.rawQuery("SELECT 1 FROM entries WHERE url=? AND source=? AND area=? AND discovery_only=0",
-                arrayOf(item.url,item.source,item.area)).use{it.moveToFirst()}){"Registered detail identity changed"}
+            if(!active())return false
+            val args=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString(),
+                source.historyEpoch.toString())
+            val changed=db.update("entries",ContentValues().apply{
+                put("detail_checked",1);putNull("detail_error");put("detail_retry_after",0L)
+                // Recognize a selectable provider page without applying
+                // ambient website permission as an individual file request.
+                if(selectedVideo)put("kind","video")
+            },"""url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0
+                AND detail_checked=0 AND EXISTS(SELECT 1 FROM sources s WHERE s.url=entries.source
+                AND s.area=entries.area AND s.adapter='generic' AND s.history_epoch=?)""",args)
+            if(changed!=1)return false
             for(file in files)upsertRow(db,file)
-            db.update("entries",ContentValues().apply{
-                put("detail_checked",1);putNull("detail_error");put("detail_retry_after",0)
-            },"url=? AND source=?",arrayOf(item.url,item.source))
+            if(!active())return false
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         DownloadStateSignals.changed(signalContext);DownloadStateSignals.catalogChanged(signalContext)
+        return true
     }
     fun markQueued(url:String){
         val v=ContentValues().apply{
@@ -1037,171 +1058,138 @@ class SourceIndexDb(context:Context):
         }
         writableDatabase.update("entries",v,"url=?",arrayOf(url))
     }
-    /** Track detail pages separately from direct originals. Network or provider
-     * failures do not advance the detail cursor or silently discard attachments.
-     * Scans remain bounded even for collections with hundreds of thousands of posts.
-     */
-    fun pendingDetails(limit:Int=12):List<IndexedItem>{
-        val out=ArrayList<IndexedItem>()
-        readableDatabase.rawQuery(
-            """SELECT e.url,e.title,e.preview,e.source,e.area,e.kind,e.discovered_at,e.queued
-               FROM entries e JOIN sources s ON e.source=s.url
-               WHERE e.discovery_only=0 AND e.detail_checked=0 AND e.detail_retry_after<=?
-                 AND s.enabled=1 AND s.adapter='generic'
-                 AND e.area IN ('BOOKS','COMICS','GAMES','ASSETS',
-                     'VIDEOS','ADULT','HENTAI','CREATORS','COSPLAY','ARTWORK',
-                     'STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE')
-                 AND e.kind NOT IN ('epub','archive','apk','model','video',
-                     'image','torrent','original','creative','mod','audio')
-               ORDER BY e.discovered_at ASC LIMIT ?""",
-            arrayOf(System.currentTimeMillis().toString(),
-                limit.coerceIn(1,40).toString())).use{c->
-            while(c.moveToNext())out+=IndexedItem(c.getString(0),c.getString(1),
-                c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getLong(6),c.getInt(7)==1)
+    /** Permission is per source, not per result. Apply it before taking
+     * the queue window. An arbitrarily long disabled/live-off history
+     * cannot starve a later registration or keep catch-up awake. */
+    private val detailEligible="""discovery_only=0 AND detail_checked=0
+        AND area IN ('BOOKS','COMICS','GAMES','ASSETS','VIDEOS','ADULT','HENTAI','CREATORS',
+            'COSPLAY','ARTWORK','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE')
+        AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')"""
+    // Generic artwork originals are the only automatic file route. The
+    // gallery engine owns Cosplay, other modules require explicit selection.
+    // Manual Backfill retains its native adapters and separate pending ledger.
+    private val directEligible="""discovery_only=0 AND queued=0 AND area='ARTWORK' AND kind='original'"""
+    private fun sourceWindows(details:Boolean,area:String?,visit:(List<String>)->Unit){
+        if(!details&&area!=null&&area!="ARTWORK")return
+        val query="SELECT url FROM sources WHERE enabled=1 AND "+
+            (if(details)"adapter='generic'" else "area='ARTWORK' AND adapter IN ('generic','native')")+
+            (if(area!=null)" AND area=?" else "")+" ORDER BY url"
+        val batch=ArrayList<String>(48)
+        readableDatabase.rawQuery(query,area?.let{arrayOf(it)}).use{c->
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Queue read interrupted")
+                val source=c.getString(0)
+                if(!SiteControls.explicitlyEnabled(signalContext,source)&&
+                    !(details&&SiteControls.backfill(signalContext,source)))continue
+                batch.add(source)
+                if(batch.size==48){visit(batch);batch.clear()}
+            }
         }
-        return out
+        if(batch.isNotEmpty())visit(batch)
     }
-    fun detailsFinished(url:String){
-        writableDatabase.update("entries",ContentValues().apply{
-            put("detail_checked",1);putNull("detail_error")
-            put("detail_retry_after",0)
-        },"url=?",arrayOf(url))
+    private fun pendingWindow(details:Boolean,area:String?,limit:Int):List<IndexedItem>{
+        val bound=limit.coerceIn(1,120)
+        val best=ArrayList<IndexedItem>(bound*2)
+        val now=System.currentTimeMillis().toString()
+        val due=if(details)"detail_retry_after" else "MAX(retry_after,dispatch_until)"
+        val eligible=if(details)detailEligible else directEligible
+        val order=compareBy<IndexedItem>{it.discoveredAt}.thenBy{it.url}
+        sourceWindows(details,area){batch->
+            val sql="""SELECT url,title,preview,source,area,kind,discovered_at,queued
+                FROM entries WHERE $eligible AND $due<=CAST(? AS INTEGER)
+                AND EXISTS(SELECT 1 FROM sources s WHERE s.url=entries.source AND s.area=entries.area)
+                AND source IN (${batch.joinToString(","){"?"}})
+                ORDER BY discovered_at,url LIMIT ?"""
+            val args=(listOf(now)+batch+bound.toString()).toTypedArray()
+            readableDatabase.rawQuery(sql,args).use{c->
+                while(c.moveToNext())best.add(IndexedItem(c.getString(0),c.getString(1),c.getString(2),
+                    c.getString(3),c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1))
+            }
+            best.sortWith(order)
+            if(best.size>bound)best.subList(bound,best.size).clear()
+        }
+        return best
     }
-    fun detailsFailed(url:String,reason:String){
-        readableDatabase.rawQuery("SELECT detail_attempts FROM entries WHERE url=?",
-            arrayOf(url)).use{c->
+    fun pendingDetails(limit:Int=12,area:String?=null):List<IndexedItem> = pendingWindow(true,area,limit)
+    fun pendingDirect(limit:Int=30,area:String?=null):List<IndexedItem> = pendingWindow(false,area,limit)
+        .filter{SourceIndex.originalRequested(signalContext,it)}
+    fun hasPendingDetails()=pendingDetails(1).isNotEmpty()
+    fun hasPendingDirect()=pendingDirect(1).isNotEmpty()
+    private fun later(details:Boolean):Long?{
+        val now=System.currentTimeMillis()
+        val due=if(details)"detail_retry_after" else "MAX(retry_after,dispatch_until)"
+        val eligible=if(details)detailEligible else directEligible
+        var next:Long?=null
+        sourceWindows(details,null){batch->
+            val sql="SELECT MIN($due) FROM entries WHERE $eligible AND $due>CAST(? AS INTEGER) "+
+                "AND EXISTS(SELECT 1 FROM sources s WHERE s.url=entries.source AND s.area=entries.area) AND source IN ("+
+                batch.joinToString(","){"?"}+")"
+            readableDatabase.rawQuery(sql,(listOf(now.toString())+batch).toTypedArray()).use{c->
+                if(c.moveToFirst()&&!c.isNull(0))next=minOf(next?:Long.MAX_VALUE,c.getLong(0))
+            }
+        }
+        return next?.let{(it-now).coerceAtLeast(1_000L)}
+    }
+    fun nextDetailRetryMs():Long?=later(true)
+    fun nextDirectRetryMs():Long?=later(false)
+
+    fun detailsFailed(item:IndexedItem,reason:String){
+        val where="url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND detail_checked=0"
+        val args=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString())
+        readableDatabase.rawQuery("SELECT detail_attempts FROM entries WHERE "+where,args).use{c->
             if(!c.moveToFirst())return
             val n=c.getInt(0).coerceIn(0,12)
-            val wait=(60_000L shl n.coerceAtMost(8))
-                .coerceAtMost(12L*60L*60_000L)
+            val wait=(60_000L shl n.coerceAtMost(8)).coerceAtMost(12L*60L*60_000L)
             writableDatabase.update("entries",ContentValues().apply{
-                put("detail_attempts",n+1)
-                put("detail_retry_after",System.currentTimeMillis()+wait)
+                put("detail_attempts",n+1);put("detail_retry_after",System.currentTimeMillis()+wait)
                 put("detail_error",reason.take(280))
-            },"url=?",arrayOf(url))
+            },where,args)
         }
-    }
-    /** A delayed failed detail is not immediately runnable. Repeatedly
-     * scheduling it before the retry deadline wastes battery and network.
-     */
-    fun hasPendingDetails():Boolean=
-        readableDatabase.rawQuery(
-            "SELECT 1 FROM entries e JOIN sources s ON e.source=s.url "+
-                "WHERE e.discovery_only=0 AND e.detail_checked=0 AND e.detail_retry_after<=? "+
-                "AND s.enabled=1 AND s.adapter='generic' AND " +
-                "e.area IN ('BOOKS','COMICS','GAMES','ASSETS','VIDEOS','ADULT','HENTAI','CREATORS','COSPLAY','ARTWORK','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE') "+
-                "AND e.kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio') LIMIT 1",
-            arrayOf(System.currentTimeMillis().toString())).use{it.moveToFirst()}
-
-    fun nextDetailRetryMs():Long?{
-        val now=System.currentTimeMillis()
-        val first=readableDatabase.rawQuery(
-            "SELECT MIN(e.detail_retry_after) FROM entries e "+
-                "JOIN sources s ON e.source=s.url "+
-                "WHERE e.discovery_only=0 AND e.detail_checked=0 AND e.detail_retry_after>? "+
-                "AND s.enabled=1 AND s.adapter='generic' AND "+
-                "e.area IN ('BOOKS','COMICS','GAMES','ASSETS','VIDEOS','ADULT','HENTAI','CREATORS','COSPLAY','ARTWORK','STUDIO','MMD','LIVE2D','ANIMATION','MODS','VOICE') "+
-                "AND e.kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')",
-            arrayOf(now.toString())).use{cursor->
-            if(cursor.moveToFirst() && !cursor.isNull(0))cursor.getLong(0) else null
-        }
-        return first?.let{(it-now).coerceAtLeast(1000L)}
     }
 
-    /** A deferred original should wake at its recorded deadline, not wait up
-     * to six hours for the next provider-wide index scan.
-     */
-    fun nextDirectRetryMs():Long?{
+    /** Two module agents may race a one-shot manual pass. A stale
+     * callback can neither release a newer lease nor mark a replacement
+     * source, item, or discovery as queued after a process interruption. */
+    internal data class Dispatch(val item:IndexedItem,val token:String)
+    private fun identity(item:IndexedItem)=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString())
+    private val directIdentity="url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0"
+    internal fun claimDirect(item:IndexedItem):Dispatch?{
         val now=System.currentTimeMillis()
-        val first=readableDatabase.rawQuery(
-            "SELECT MIN(e.retry_after) FROM entries e "+
-                "JOIN sources s ON e.source=s.url "+
-                "WHERE e.discovery_only=0 AND e.queued=0 AND e.retry_after>? AND s.enabled=1 "+
-                "AND e.kind IN ('video','epub','original','model','archive','apk','books','comics','creative','mod','audio')",
-            arrayOf(now.toString())).use{cursor->
-            if(cursor.moveToFirst() && !cursor.isNull(0))cursor.getLong(0) else null
+        val claim=Dispatch(item,java.util.UUID.randomUUID().toString())
+        val row=ContentValues().apply{
+            put("dispatch_until",now+120_000L);put("dispatch_claim",claim.token)
         }
-        return first?.let{(it-now).coerceAtLeast(1000L)}
+        val changed=writableDatabase.update("entries",row,
+            "$directIdentity AND queued=0 AND retry_after<=? AND dispatch_until<=?",
+            identity(item)+arrayOf(now.toString(),now.toString()))
+        return claim.takeIf{changed==1}
     }
-    /** Retry only direct originals not yet accepted by their native download
-     * engine. Historical pages do not have to be revisited just to retry a URL.
-     */
-    fun pendingDirect(limit:Int=30,area:String?=null,offset:Int=0):List<IndexedItem>{
-        val rows=ArrayList<IndexedItem>()
-        readableDatabase.rawQuery(
-            """SELECT url,title,preview,source,area,kind,discovered_at,queued
-                FROM entries WHERE discovery_only=0 AND queued=0 AND retry_after<=? AND dispatch_until<=? AND
-                    (?='' OR area=?) AND EXISTS (SELECT 1 FROM sources src WHERE src.url=entries.source
-                        AND src.enabled=1) AND (
-                    (kind='video' AND area IN ('VIDEOS','ADULT','HENTAI','CREATORS'))
-                    OR (kind='epub' AND area='BOOKS')
-                    OR (kind='books' AND area='BOOKS' AND
-                        (url LIKE 'https://freewebnovel.com/%' OR
-                         url LIKE 'https://www.freewebnovel.com/%' OR
-                         url LIKE 'https://novelbuddy.com/%' OR
-                         url LIKE 'https://www.novelbuddy.com/%' OR
-                         url LIKE 'https://novelbuddy.me/%' OR
-                         url LIKE 'https://www.novelbuddy.me/%' OR
-                         url LIKE 'https://readnovelfull.com/%' OR
-                         url LIKE 'https://www.readnovelfull.com/%') AND
-                        (url LIKE '%/novel/%' OR url LIKE '%/book/%') AND
-                        url NOT LIKE '%/chapter-%' AND url NOT LIKE '%/chapitre-%')
-                    OR (kind='original' AND area IN ('CREATORS','COSPLAY','ARTWORK'))
-                    OR (kind IN ('model','creative','archive','original') AND
-                        area IN ('STUDIO','MMD','LIVE2D','ANIMATION'))
-                    OR (kind IN ('mod','archive','apk','original') AND area='MODS')
-                    OR (kind IN ('audio','archive','original') AND area='VOICE')
-                    OR (kind='model' AND area='ASSETS')
-                    OR (kind='comics' AND area='COMICS' AND
-                        (url LIKE 'https://nhentai.net/g/%' OR
-                         url LIKE 'https://nhentai.xxx/g/%' OR
-                         url LIKE 'https://mangadex.org/title/%'))
-                    OR (kind='archive' AND area='COMICS' AND
-                        (url LIKE '%.zip' OR url LIKE '%.zip?%'))
-                    OR (kind='archive' AND area IN ('GAMES','ASSETS'))
-                    OR (kind='apk' AND area='GAMES')
-                )
-                ORDER BY discovered_at ASC LIMIT ? OFFSET ?""",
-            arrayOf(System.currentTimeMillis().toString(),
-                System.currentTimeMillis().toString(),area.orEmpty(),area.orEmpty(),
-                limit.coerceIn(1,120).toString(),offset.coerceAtLeast(0).toString())).use{c->
-            while(c.moveToNext())rows+=IndexedItem(c.getString(0),c.getString(1),
-                c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getLong(6),c.getInt(7)==1)
-        }
-        return rows
+    internal fun owns(claim:Dispatch,manual:Boolean):Boolean{
+        if(!manual&&!SourceIndex.originalRequested(signalContext,claim.item))return false
+        val check=if(manual)"" else " AND s.enabled=1"
+        return readableDatabase.rawQuery("""SELECT 1 FROM entries WHERE $directIdentity AND dispatch_claim=?
+            AND queued=0 AND dispatch_until>? AND EXISTS (SELECT 1 FROM sources s
+                WHERE s.url=entries.source AND s.area=entries.area $check)""",
+            identity(claim.item)+arrayOf(claim.token,System.currentTimeMillis().toString())).use{it.moveToFirst()}
     }
-    /** Acquire exclusive enqueue ownership before either module agent
-     * submits a direct original. SQLite conditional UPDATE prevents duplicate
-     * requests across threads; expired claims recover after worker crashes.
-     */
-    fun claimDirect(url:String):Boolean{
-        val now=System.currentTimeMillis()
-        val v=ContentValues().apply{put("dispatch_until",now+120_000L)}
-        return writableDatabase.update("entries",v,
-            "url=? AND discovery_only=0 AND queued=0 AND retry_after<=? AND dispatch_until<=?",
-            arrayOf(url,now.toString(),now.toString()))==1
+    private fun finish(claim:Dispatch,values:ContentValues):Boolean{
+        values.put("dispatch_until",0L);values.putNull("dispatch_claim")
+        return writableDatabase.update("entries",values,"$directIdentity AND dispatch_claim=? AND queued=0",
+            identity(claim.item)+claim.token)==1
     }
-    fun releaseDirect(url:String){
-        writableDatabase.update("entries",ContentValues().apply{
-            put("dispatch_until",0L)
-        },"url=?",arrayOf(url))
-    }
-    /** Only retry items whose persisted backoff has expired. */
-    fun hasPendingDirect():Boolean=pendingDirect(1).isNotEmpty()
-    fun defer(url:String){
-        readableDatabase.rawQuery("SELECT attempts FROM entries WHERE url=?",
-            arrayOf(url)).use{c->
+    internal fun markQueued(claim:Dispatch)=finish(claim,ContentValues().apply{
+        put("queued",1);put("attempts",0);put("retry_after",0L)
+    })
+    internal fun releaseDirect(claim:Dispatch)=finish(claim,ContentValues())
+    internal fun defer(claim:Dispatch){
+        readableDatabase.rawQuery("SELECT attempts FROM entries WHERE $directIdentity AND dispatch_claim=?",
+            identity(claim.item)+claim.token).use{c->
             if(!c.moveToFirst())return
             val n=c.getInt(0).coerceIn(0,10)
-            val backoff=(60_000L shl n.coerceAtMost(7))
-                .coerceAtMost(6L*60*60_000L)
-            val cv=ContentValues().apply{
-                put("attempts",n+1)
-                put("retry_after",System.currentTimeMillis()+backoff)
-            }
-            writableDatabase.update("entries",cv,"url=?",arrayOf(url))
+            val backoff=(60_000L shl n.coerceAtMost(7)).coerceAtMost(6L*60*60_000L)
+            finish(claim,ContentValues().apply{
+                put("attempts",n+1);put("retry_after",System.currentTimeMillis()+backoff)
+            })
         }
     }
     fun forSource(source:String,limit:Int=48):List<IndexedItem>{
@@ -1227,7 +1215,7 @@ class SourceIndexDb(context:Context):
         val condition=if(details)
             "detail_checked=0 AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')"
         else "queued=0 AND kind IN ('epub','archive','apk','model','torrent','original','creative','mod','audio','books','comics')"
-        val where="source=? AND discovery_only=0 AND "+condition+(if(dueOnly)" AND $due<=?" else "")
+        val where="source=? AND discovery_only=0 AND "+condition+(if(dueOnly)" AND $due<=CAST(? AS INTEGER)" else "")
         val args=if(dueOnly)arrayOf(source,System.currentTimeMillis().toString())else arrayOf(source)
         val out=ArrayList<Pair<IndexedItem,Long>>()
         readableDatabase.rawQuery("SELECT url,title,preview,source,area,kind,discovered_at,queued,$due FROM entries WHERE $where "+
@@ -1945,11 +1933,7 @@ object SourceIndex {
             (checkDue(context,address,stamp)-now).coerceAtLeast(1000L)
         }
         val detail=SourceIndexDb(context).use{db->
-            val sourceDelay=if(db.sources().none{
-                    it.adapter=="generic" &&
-                        SiteControls.explicitlyEnabled(context,it.url)
-                })null else db.nextDetailRetryMs()
-            listOfNotNull(sourceDelay,db.watchDelay(now)).minOrNull()
+            listOfNotNull(db.nextDetailRetryMs(),db.nextDirectRetryMs(),db.watchDelay(now)).minOrNull()
         }
         val profile=NameWatchDb(context).use{it.nextScheduled()?.second}
             ?.let{(it-now).coerceAtLeast(1000L)}
@@ -1962,16 +1946,10 @@ object SourceIndex {
         // permission to reschedule an infinite catch-up loop.
         return SourceIndexDb(context).use{db->
             val sources=db.sources()
-            val selected=sources.any{it.enabled && it.adapter=="generic" &&
-                    SiteControls.explicitlyEnabled(context,it.url)}
             sources.any{it.enabled&&it.adapter in catalogAdapters &&
                 !it.historyComplete&&!it.cursor.isNullOrBlank() && it.error.isNullOrBlank() &&
                 SiteControls.backfill(context,it.url)} ||
-                (selected &&
-                    db.pendingDetails(50).any{item->
-                        SiteControls.explicitlyEnabled(context,item.source)
-                    }) ||
-                db.pendingDirect(100).any{originalRequested(context,it)}
+                db.hasPendingDetails()||db.hasPendingDirect()
         }
     }
     fun scheduleCatchup(context:Context,force:Boolean=false,delayMs:Long=30_000L){
@@ -2249,15 +2227,17 @@ object SourceIndex {
             // module. Discovery must not occupy those download lanes.
             // Visit each discovered detail page independently of listing
             // pagination; retries are persisted and bounded to protect the phone.
-            for(item in SourceIndexDb(context).use{it.pendingDetails(50)}){
+            for(item in SourceIndexDb(context).use{it.pendingDetails(50,area)}){
                 if(stop() || !AppPower.enabled(context))break
                 if(area!=null && item.area!=area)continue
-                if(!SiteControls.explicitlyEnabled(context,item.source))continue
+                fun authorized()=!stop()&&AppPower.enabled(context)&&
+                    (SiteControls.explicitlyEnabled(context,item.source)||SiteControls.backfill(context,item.source))
+                if(!authorized())continue
                 runCatching{
                     val source=SourceIndexDb(context).use{db->
-                        db.sources().firstOrNull{x->x.url==item.source}
+                        db.exactSource(item.source)
                     }?:error("Original provider is no longer enrolled")
-                    require(source.enabled &&
+                    require(source.enabled&&source.adapter=="generic"&&source.area==item.area&&
                         SourceIndexParser.sameSite(source.url,item.url)){
                         "Detail is outside its approved source"
                     }
@@ -2269,22 +2249,19 @@ object SourceIndex {
                         .distinctBy{it.url}
                     val videoPage=item.area in setOf("VIDEOS","ADULT","HENTAI","CREATORS") &&
                         com.asterion.videoflow.WebDiscovery.isVideoPage(item.url)
-                    // Native VideoFlow resolves compatible HTML video pages,
-                    // including embedded streams that have no direct MP4 anchor.
-                    // A request accepted by VideoFlow is NOT counted as a
-                    // confirmed complete original file.
-                    val routed=if(files.isEmpty() && videoPage){
-                        val added=VideoDb(context).use{it.addVideo(item.url,item.title,origin="website")}
-                        if(added)VideoEngine.launch(context,false)
-                        added || VideoDb(context).use{it.hasVideo(item.url)}
-                    }else false
-                    require(files.isNotEmpty() || routed){
+                    // Site discovery is not an individual video request.
+                    // Keep the genuine page selectable; never create a
+                    // generic VideoFlow job (or an unexplained legacy hold).
+                    require(files.isNotEmpty()||videoPage){
                         "No accessible original found in this post; provider-specific adapter needed"
                     }
-                    SourceIndexDb(context).use{db->db.commitResolvedDetails(item,files)}
+                    SourceIndexDb(context).use{db->
+                        db.commitResolvedDetails(item,files,source,files.isEmpty()&&videoPage,::authorized)
+                    }
                 }.onFailure{failure->
-                    if(!stop())SourceIndexDb(context).use{db->db.detailsFailed(item.url,
-                        failure.message?:"Post detail unavailable")}
+                    if(authorized())SourceIndexDb(context).use{db->
+                        db.detailsFailed(item,detailProblem(failure))
+                    }
                 }
             }
             // Dispatch up to two asynchronous original queues per module,
@@ -2408,6 +2385,13 @@ object SourceIndex {
             return renderedCatalog(address)
         }
     }
+    private fun detailProblem(problem:Throwable):String=when{
+        problem is com.azrael.galleryflow.HttpStatusException->
+            "Provider detail unavailable (HTTP "+problem.code+"). Check access and retry."
+        problem.message.orEmpty().contains("VPN",true)->"Reconnect the configured VPN before checking this post."
+        problem.message.orEmpty().contains("No accessible original")->"No accessible original. Check provider access or adapter support."
+        else->"Could not verify the original post. Check provider access and retry."
+    }
     /** A real synchronous single-site scan, owned by a cancellable site job. */
     fun scanSingle(context:Context,address:String,stop:()->Boolean){
         require(!ProviderRetirement.isRetired(address)){"Retired provider"}
@@ -2423,7 +2407,6 @@ object SourceIndex {
             if(stop())return
             // Follow the source's actual detail links and queue originals,
             // rather than treating a count of HTML pages as a completed backfill.
-            var enqueued=0
             val details=SourceIndexDb(context).use{
                 it.pendingForSource(address,true,24)
             }
@@ -2456,13 +2439,13 @@ object SourceIndex {
                     }
                     if(stop()||!AppPower.enabled(context))return
                     SourceIndexDb(context).use{db->
-                        if(originals.isNotEmpty()||acceptedVideoPage)db.commitResolvedDetails(item,originals)
-                        else db.detailsFailed(item.url,"No accessible original; provider parser or sign-in required")
+                        if(originals.isNotEmpty()||acceptedVideoPage)
+                            db.commitResolvedDetails(item,originals,source,acceptedVideoPage){!stop()&&AppPower.enabled(context)}
+                        else db.detailsFailed(item,"No accessible original; provider parser or sign-in required")
                     }
                 }catch(t:Exception){
                     if(stop()||Thread.currentThread().isInterrupted)return
-                    SourceIndexDb(context).use{it.detailsFailed(item.url,
-                        t.message?:"Unable to inspect original")}
+                    SourceIndexDb(context).use{it.detailsFailed(item,detailProblem(t))}
                 }
             }
             // Direct-file originals do not need another detail fetch.
@@ -2471,16 +2454,14 @@ object SourceIndex {
             }){
                 if(stop() || !AppPower.enabled(context))return
                 if(!SourceIndexParser.autoOriginal(item)||item.kind=="video")continue
-                if(!SourceIndexDb(context).use{it.claimDirect(item.url)})continue
+                val claim=SourceIndexDb(context).use{it.claimDirect(item)}?:continue
                 try{
                     if(stop()||!AppPower.enabled(context))return
-                    if(submitOriginal(context,item)){
-                        SourceIndexDb(context).use{it.markQueued(item.url)}
-                        enqueued++
-                    }else SourceIndexDb(context).use{it.defer(item.url)}
-                }finally{SourceIndexDb(context).use{it.releaseDirect(item.url)}}
+                    if(!SourceIndexDb(context).use{it.owns(claim,manual=true)})continue
+                    if(submitOriginal(context,item))SourceIndexDb(context).use{it.markQueued(claim)}
+                    else SourceIndexDb(context).use{it.defer(claim)}
+                }finally{SourceIndexDb(context).use{it.releaseDirect(claim)}}
             }
-            if(enqueued>0)VideoEngine.launch(context,false)
         }catch(e:Exception){
             if(!stop())SourceIndexDb(context).use{it.failure(address,
                 e.message?:"Site check failed")}

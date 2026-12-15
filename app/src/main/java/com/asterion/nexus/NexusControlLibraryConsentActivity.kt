@@ -183,7 +183,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
                 }
-                if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
+                if (q.profile == "E03" && body.getJSONObject("constraints").opt("skin") == true)
+                    Text("This delivers the generated texture, material, pivot hierarchy, inverse binds and all skin weights. Check the license and preserve the joint order on import. No motion or engine compatibility is implied.")
+                else if (q.profile == "E03") Text("The mesh shares the full left reference image as a texture, including any visible background. Camera calibration and private receipt fields are removed. Check image rights before continuing.")
                 Text("Check the local project and your rights to deliver the content. Only results saved under that project are eligible. This request is read-only. Creating a result in Nexus is a separate choice.")
                 for ((id, label) in offer.local) OutlinedButton(enabled = !busy, onClick = {
                     local = id; selected = null; error = ""
@@ -790,7 +792,9 @@ private fun TextureDisclosure(output: NexusCreativeMedia.Asset, enabled: Boolean
             modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp))
         Row {
             androidx.compose.material3.Checkbox(accepted, { accepted = it }, enabled = enabled)
-            Text("Allow the full-resolution left reference image to travel with this mesh, including the background.")
+            Text(if (output.format.opt("skin")==true)
+                "Allow this full-resolution generated texture, material and complete pivot rig to travel with the mesh."
+            else "Allow the full-resolution left reference image to travel with this mesh, including the background.")
         }
     }
     return accepted && sample != null

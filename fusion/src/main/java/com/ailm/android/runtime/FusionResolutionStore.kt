@@ -190,6 +190,8 @@ internal class FusionResolutionStore(
         width: Int,
         height: Int,
         sizeBytes: Long,
+        sourceModifiedMs: Long? = null,
+        capturedLocal: String? = null,
     ) {
         database.writableDatabase.insertWithOnConflict(
             FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS,
@@ -201,6 +203,9 @@ internal class FusionResolutionStore(
                 put("pixel_width", width.coerceAtLeast(0))
                 put("pixel_height", height.coerceAtLeast(0))
                 put("source_size_bytes", sizeBytes.coerceAtLeast(0L))
+                // Null (legacy) is distinct from a checked unknown timestamp.
+                put("source_modified_ms", sourceModifiedMs?.takeIf{it>0}?:0L)
+                put("captured_local",capturedLocal)
                 put("updated_at_ms", System.currentTimeMillis())
             },
             SQLiteDatabase.CONFLICT_REPLACE,

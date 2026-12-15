@@ -430,11 +430,11 @@ class LocalRepository(
             args += filter.args
         }
         options.minWidth?.let {
-            whereClauses += "COALESCE(i.width, 0) >= ?"
+            whereClauses += "${FusionArtworkOrder.width} >= CAST(? AS INTEGER)"
             args += it.toString()
         }
         options.minHeight?.let {
-            whereClauses += "COALESCE(i.height, 0) >= ?"
+            whereClauses += "${FusionArtworkOrder.height} >= CAST(? AS INTEGER)"
             args += it.toString()
         }
         options.fileFormat?.takeIf { it.isNotBlank() }?.let {
@@ -442,7 +442,7 @@ class LocalRepository(
             args += it.trim().lowercase()
         }
         options.orientation?.takeIf { it.isNotBlank() && !it.equals("any", ignoreCase = true) }?.let {
-            whereClauses += "LOWER(COALESCE(i.orientation, '')) = ?"
+            whereClauses += "${FusionArtworkOrder.orientation} = ?"
             args += it.trim().lowercase()
         }
         if (!options.includeHidden) {
@@ -502,47 +502,20 @@ class LocalRepository(
     fun searchImages(options: LibraryQueryOptions): List<Map<String, Any>> {
         val normalizedPage = if (options.page < 1) 1 else options.page
         val normalizedSize = if (options.pageSize < 0) 0 else options.pageSize
-        val offset = (normalizedPage - 1) * normalizedSize
+        val offset = (normalizedPage - 1L) * normalizedSize
         val (where,args,joinFts)=imageCriteria(options)
-        val orderBy = if (options.semanticAfterId != null) "i.image_id ASC" else when (options.sortBy.lowercase()) {
-            "filename", "filename_asc", "filename_desc" -> {
-                val dir = when (options.sortBy.lowercase()) {
-                    "filename_asc" -> "ASC"
-                    "filename_desc" -> "DESC"
-                    else -> direction(options.sortDirection)
-                }
-                "i.filename COLLATE NOCASE $dir"
-            }
-            "date" -> "COALESCE(i.modified_at_ms, i.created_at_ms, i.last_modified_ms, 0) ${direction(options.sortDirection)}"
-            "date_added" -> "COALESCE(i.imported_order, i.scanned_at_ms, 0) ${direction(options.sortDirection)}"
-            "date_modified" -> "COALESCE(i.modified_at_ms, i.last_modified_ms, i.created_at_ms, 0) ${direction(options.sortDirection)}"
-            "size" -> "COALESCE(i.size_bytes, 0) ${direction(options.sortDirection)}"
-            "resolution" -> "(COALESCE(i.width, 0) * COALESCE(i.height, 0)) ${direction(options.sortDirection)}"
-            "import_order" -> "i.imported_order ${direction(options.sortDirection)}"
-            "random" -> "RANDOM()"
-            else -> "i.imported_order DESC"
-        }
-
-        // Source fingerprints preserve decoded dimensions even when a cloud
-        // DocumentsProvider omits them during SAF discovery.
-        val dimensionJoin = " LEFT JOIN " +
-            FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS +
-            " dimensions ON dimensions.image_id = i.image_id"
-        val from = if (joinFts) {
-            "FROM images i JOIN image_fts ON image_fts.rowid = i.image_id" + dimensionJoin
-        } else {
-            "FROM images i" + dimensionJoin
-        }
+        val orderBy=FusionArtworkOrder.clause(options)
+        val from=if(joinFts)"FROM images i JOIN image_fts ON image_fts.rowid=i.image_id" else "FROM images i"
 
         val sql = """
-            SELECT i.image_id, i.uri, i.filename, i.parent_uri, i.folder_uri, i.size_bytes, i.modified_at_ms,
-                     i.created_at_ms,
-                     COALESCE(NULLIF(i.width,0), NULLIF(dimensions.pixel_width,0)) AS width,
-                     COALESCE(NULLIF(i.height,0), NULLIF(dimensions.pixel_height,0)) AS height,
+            SELECT i.image_id, i.uri, i.filename, i.parent_uri, i.folder_uri, i.size_bytes,
+                     ${FusionArtworkOrder.modified} AS modified_at_ms, i.created_at_ms,
+                     ${FusionArtworkOrder.width} AS width, ${FusionArtworkOrder.height} AS height,
+                     ${FusionArtworkOrder.size} AS observed_bytes, dimensions.captured_local,
                      i.tags_text, i.taxonomy_text,
                      i.metadata_text, i.imported_order, i.active, i.scanned_at_ms, i.last_modified_ms,
                      i.extension, i.mime_type, i.resolution_text, i.aspect_ratio, i.orientation, i.folder_name, i.relative_path
-            $from
+            $from ${FusionArtworkOrder.join}
             $where
             ORDER BY $orderBy, i.image_id ASC
         """.trimIndent()
@@ -1282,7 +1255,10 @@ class LocalRepository(
     fun countImages(options: LibraryQueryOptions): Int {
         val (where,args,joinFts)=imageCriteria(options)
         val from=if(joinFts)"FROM images i JOIN image_fts ON image_fts.rowid = i.image_id" else "FROM images i"
-        val sql = "SELECT COUNT(*) $from $where"
+        val geometryFilter=options.minWidth!=null||options.minHeight!=null||
+            options.orientation?.let{it.isNotBlank()&&!it.equals("any",true)}==true
+        val extra=if(geometryFilter)FusionArtworkOrder.join else ""
+        val sql = "SELECT COUNT(*) $from $extra $where"
         database.readableDatabase.rawQuery(sql, args.toTypedArray()).use { cursor ->
             if (!cursor.moveToFirst()) {
                 return 0
@@ -1736,10 +1712,6 @@ class LocalRepository(
         return fusionRepository.validateDatabase(persistRun = persistRun)
     }
 
-    private fun direction(sortDirection: String): String {
-        return if (sortDirection.equals("asc", ignoreCase = true)) "ASC" else "DESC"
-    }
-
     private fun cursorToImage(cursor: Cursor): Map<String, Any> {
         val imageId = cursor.getLong(cursor.getColumnIndexOrThrow("image_id")).toInt()
         val uri = cursor.getString(cursor.getColumnIndexOrThrow("uri"))
@@ -1747,9 +1719,6 @@ class LocalRepository(
         val folderUri = cursor.getString(cursor.getColumnIndexOrThrow("folder_uri")) ?: ""
         val extensionCol = cursor.getColumnIndexOrThrow("extension")
         val mimeTypeCol = cursor.getColumnIndexOrThrow("mime_type")
-        val resolutionTextCol = cursor.getColumnIndexOrThrow("resolution_text")
-        val aspectRatioCol = cursor.getColumnIndexOrThrow("aspect_ratio")
-        val orientationCol = cursor.getColumnIndexOrThrow("orientation")
         val folderNameCol = cursor.getColumnIndexOrThrow("folder_name")
         val relativePathCol = cursor.getColumnIndexOrThrow("relative_path")
         val widthCol = cursor.getColumnIndexOrThrow("width")
@@ -1788,9 +1757,13 @@ class LocalRepository(
         }
 
         val sizeCol = cursor.getColumnIndexOrThrow("size_bytes")
-        if (!cursor.isNull(sizeCol)) {
+        if (!cursor.isNull(sizeCol)&&cursor.getLong(sizeCol)>0) {
             metadata["size_bytes"] = cursor.getLong(sizeCol)
         }
+        val observed=cursor.getColumnIndexOrThrow("observed_bytes")
+        if(!cursor.isNull(observed))metadata["observed_bytes"]=cursor.getLong(observed)
+        val captured=cursor.getColumnIndexOrThrow("captured_local")
+        if(!cursor.isNull(captured))metadata["captured_local"]=cursor.getString(captured)
         val createdCol = cursor.getColumnIndexOrThrow("created_at_ms")
         if (!cursor.isNull(createdCol)) {
             metadata["created_at_ms"] = cursor.getLong(createdCol)
@@ -1807,33 +1780,18 @@ class LocalRepository(
         if (!cursor.isNull(scannedAtCol)) {
             metadata["date_indexed_ms"] = cursor.getLong(scannedAtCol)
         }
-        if (!cursor.isNull(resolutionTextCol)) {
-            metadata["resolution"] = cursor.getString(resolutionTextCol)
-        }
-        if (!cursor.isNull(aspectRatioCol)) {
-            metadata["aspect_ratio"] = cursor.getDouble(aspectRatioCol)
-        }
-        if (!cursor.isNull(orientationCol)) {
-            metadata["orientation"] = cursor.getString(orientationCol)
-        }
         if (!cursor.isNull(widthCol) && !cursor.isNull(heightCol)) {
             val width = cursor.getInt(widthCol)
             val height = cursor.getInt(heightCol)
-            metadata["width"] = width
-            metadata["height"] = height
-            if (width > 0 && height > 0) {
-                if (!metadata.containsKey("resolution")) {
-                    metadata["resolution"] = "${width}×${height}"
-                }
-                if (!metadata.containsKey("aspect_ratio")) {
-                    metadata["aspect_ratio"] = width.toDouble() / height
-                }
-                if (!metadata.containsKey("orientation")) {
-                    metadata["orientation"] = when {
-                        width > height -> "landscape"
-                        height > width -> "portrait"
-                        else -> "square"
-                    }
+            if(width>0 && height>0){
+                metadata["width"]=width
+                metadata["height"]=height
+                metadata["resolution"]="${width}×${height}"
+                metadata["aspect_ratio"]=width.toDouble()/height
+                metadata["orientation"]=when{
+                    width>height->"landscape"
+                    height>width->"portrait"
+                    else->"square"
                 }
             }
         }

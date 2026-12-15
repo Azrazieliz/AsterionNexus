@@ -781,6 +781,8 @@ object FusionDatabaseSchema {
                 pixel_width INTEGER NOT NULL DEFAULT 0,
                 pixel_height INTEGER NOT NULL DEFAULT 0,
                 source_size_bytes INTEGER NOT NULL DEFAULT 0,
+                source_modified_ms INTEGER,
+                captured_local TEXT,
                 updated_at_ms INTEGER NOT NULL,
                 FOREIGN KEY(image_id) REFERENCES images(image_id)
                     ON UPDATE RESTRICT ON DELETE CASCADE
@@ -790,6 +792,17 @@ object FusionDatabaseSchema {
     }
 
     private fun createFusionIndexes(db: SQLiteDatabase, ifNotExists: Boolean) {
+        // In-place, additive recovery for existing fingerprint stores.
+        // Never derive capture time from a provider mtime or scan timestamp.
+        val columns=db.rawQuery("PRAGMA table_info($TABLE_IMAGE_FINGERPRINTS)",null).use{rows->
+            buildSet { while(rows.moveToNext())add(rows.getString(1)) }
+        }
+        if(!db.isReadOnly){
+            if("source_modified_ms" !in columns)
+                db.execSQL("ALTER TABLE $TABLE_IMAGE_FINGERPRINTS ADD COLUMN source_modified_ms INTEGER")
+            if("captured_local" !in columns)
+                db.execSQL("ALTER TABLE $TABLE_IMAGE_FINGERPRINTS ADD COLUMN captured_local TEXT")
+        }
         val ifNotExistsSql = if (ifNotExists) "IF NOT EXISTS " else ""
 
         db.execSQL("CREATE INDEX ${ifNotExistsSql}idx_fusion_integrity_checked ON $TABLE_INTEGRITY_RUNS(checked_at_ms DESC)")

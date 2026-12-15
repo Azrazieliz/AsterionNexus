@@ -33,10 +33,13 @@ internal object NexusControlAssetWork {
     }
     private fun verify(c:Context,offer:NexusControlAssets.Offer,local:String):NexusPrivateReviewSource.Binding{
         require(offer.fixed==null&&offer.local.count{it.first==local}==1)
+        return general(c,offer.request.profile)
+    }
+    fun general(c:Context,profile:String):NexusPrivateReviewSource.Binding{
         // Read the existing routing decision, never install, roll back or
         // acquire an edition merely because an external brief was opened.
         val store=NexusIntegratedExecutables
-        val head=checkNotNull(store.preparationHead(c,offer.request.profile))
+        val head=checkNotNull(store.preparationHead(c,profile))
         val split=store.measuredRoute(c,head.profile)
         val pin=if(split==null)head else{
             require(split.pin==head)
@@ -52,7 +55,8 @@ internal object NexusControlAssetWork {
         val pin=verify(c,offer,local)
         val target=when(pin.profile){
             "E01","E02"->NexusCanvasActivity::class.java
-            "E03"->NexusStereoActivity::class.java
+            "E03"->if(offer.request.body.getJSONObject("constraints").opt("skin")==true)
+                NexusMeasuredGeometryActivity::class.java else NexusStereoActivity::class.java
             "E04"->NexusAnimationSequenceActivity::class.java
             "E05","E06"->NexusArrangementActivity::class.java
             "E07"->NexusWritingSequenceActivity::class.java

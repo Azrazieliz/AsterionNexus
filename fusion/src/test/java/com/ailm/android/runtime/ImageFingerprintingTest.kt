@@ -29,8 +29,32 @@ class ImageFingerprintingTest {
                 return super.read(b, off, len)
             }
         }
-        assertEquals(expected, ImageFingerprinting.sha256Stream({ stream }))
+        val header=FusionCaptureHeader()
+        assertEquals(expected, ImageFingerprinting.sha256Stream({ stream },header))
+        assertEquals(content.size.toLong(),header.bytesRead)
         assertEquals(null, ImageFingerprinting.sha256Stream({ java.io.ByteArrayInputStream(byteArrayOf()) }))
+    }
+
+    @Test
+    fun `camera dates are strict local clock values with no fabricated instant`() {
+        assertEquals("2024-02-29 13:07:05",FusionCaptureHeader.parse("2024:02:29 13:07:05"))
+        for(invalid in listOf(null,"","2025:02:29 00:00:00","0000:01:01 00:00:00",
+            "2024:01:01 24:00:00","2026-01-01 00:00:00","2010:01:01 12:00:00Z"))
+            assertEquals(null,FusionCaptureHeader.parse(invalid))
+    }
+
+    @Test
+    fun `artwork order uses paired observations and keeps unknowns last`() {
+        fun sort(key:String,dir:String="asc")=FusionArtworkOrder.clause(LibraryQueryOptions(sortBy=key,sortDirection=dir))
+        for(key in listOf("source","date","date_captured","size","resolution")){
+            assertTrue(sort(key).contains("IS NULL"))
+            assertTrue(sort(key,"desc").contains("DESC"))
+        }
+        assertFalse(sort("date").contains("created_at_ms"))
+        assertFalse(sort("date_captured").contains("modified_at_ms"))
+        assertFalse(sort("date_added").contains("scanned_at_ms"))
+        assertTrue(sort("resolution").contains("dimensions.pixel_width*dimensions.pixel_height"))
+        assertFalse(sort("resolution").contains("i.width*dimensions"))
     }
 
     @Test

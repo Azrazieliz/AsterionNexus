@@ -219,27 +219,15 @@ internal object ModuleOriginalAgents {
                     var handled=0
                     while(AppPower.enabled(app) && handled<40 &&
                         !Thread.currentThread().isInterrupted){
-                        val due=SourceIndexDb(app).use{db->
-                            val selected=ArrayList<IndexedItem>()
-                            var offset=0
-                            while(selected.size<60 && offset<24_000){
-                                val page=db.pendingDirect(60,area,offset)
-                                if(page.isEmpty())break
-                                selected.addAll(page.filter{
-                                    SourceIndex.originalRequested(app,it)
-                                })
-                                offset+=page.size
-                            }
-                            selected
-                        }
+                        // The indexed reader applies source and item
+                        // permission before limiting. Never advance by a
+                        // changing offset or stop after 24,000 ineligible rows.
+                        val due=SourceIndexDb(app).use{db->db.pendingDirect(60,area)}
                         if(due.isEmpty())break
                         var acquired=false
                         for(item in due){
                             if(!AppPower.enabled(app))break
-                            val claimed=SourceIndexDb(app).use{
-                                it.claimDirect(item.url)
-                            }
-                            if(!claimed)continue
+                            val claim=SourceIndexDb(app).use{it.claimDirect(item)}?:continue
                             acquired=true
                             handled++
                             var downloadId:Long?=null
@@ -253,26 +241,26 @@ internal object ModuleOriginalAgents {
                                 // VideoFlow has its own two process-isolated
                                 // original agents and is not a DownloadManager job.
                                 synchronized(globalDirectAdmission){
-                                    val isVideo=item.kind=="video"
-                                    if(isVideo || (activeDirect(app,area)<AGENTS_PER_MODULE
-                                         && activeDirectGlobal(app)<
-                                            MAX_GLOBAL_DIRECT_DOWNLOADS)){
+                                    if(!AppPower.enabled(app)||Thread.currentThread().isInterrupted||
+                                        !SourceIndexDb(app).use{it.owns(claim,manual=false)})return@synchronized
+                                    if(activeDirect(app,area)<AGENTS_PER_MODULE&&
+                                         activeDirectGlobal(app)<MAX_GLOBAL_DIRECT_DOWNLOADS){
                                         accepted=SourceIndex.submitOriginal(app,item){id->
                                             downloadId=id
                                         }
                                         if(accepted)SourceIndexDb(app).use{
-                                            it.markQueued(item.url)
+                                            it.markQueued(claim)
                                         }else SourceIndexDb(app).use{
-                                            it.defer(item.url)
+                                            it.defer(claim)
                                         }
-                                    }else{
-                                        SourceIndexDb(app).use{it.defer(item.url)}
                                     }
+                                    // A full slot is not a failed transfer.
+                                    // Release this claim for the observer wake.
                                 }
                             }catch(_:Exception){
-                                SourceIndexDb(app).use{it.defer(item.url)}
+                                SourceIndexDb(app).use{it.defer(claim)}
                             }finally{
-                                SourceIndexDb(app).use{it.releaseDirect(item.url)}
+                                SourceIndexDb(app).use{it.releaseDirect(claim)}
                             }
                             if(accepted && downloadId!=null){
                                 // HTTP work already runs inside DownloadManager.
@@ -298,6 +286,7 @@ internal object ModuleOriginalAgents {
                                 (activeDirect(app,area)>=AGENTS_PER_MODULE ||
                                     activeDirectGlobal(app)>=MAX_GLOBAL_DIRECT_DOWNLOADS)){
                                 status(app,area,slot,"GLOBAL_DIRECT_LIMIT_REACHED")
+                                SourceIndex.scheduleCatchup(app,delayMs=30_000L)
                                 break
                             }
                             if(handled>=40)break
@@ -308,6 +297,11 @@ internal object ModuleOriginalAgents {
                     status(app,area,slot,"IDLE")
                     if(lane.remaining.decrementAndGet()==0){
                         lane.active.set(false)
+                        if(AppPower.enabled(app))runCatching{
+                            SourceIndexDb(app).use{it.nextDirectRetryMs()}?.let{
+                                SourceIndex.scheduleCatchup(app,delayMs=it)
+                            }
+                        }
                         if(lane.requested.getAndSet(false) &&
                             AppPower.enabled(app))start(app,area)
                     }

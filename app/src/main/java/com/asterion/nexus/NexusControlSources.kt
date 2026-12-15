@@ -372,12 +372,18 @@ internal object NexusControlSources {
             }
 
             internal fun open(stream: FileInputStream, pin: Pin, check: () -> Unit, current: () -> Unit): Session =
-                sealAsset(stream, pin, check, null, current)
+                sealAsset(stream, pin, check, null, current = current)
 
             internal fun sealAsset(stream: FileInputStream, pin: Pin, check: () -> Unit,
-                                projection: NexusCreativeSurface.Projection?, current: () -> Unit): Session {
+                                projection: NexusCreativeSurface.Projection?, rig: NexusCreativeRig? = null,
+                                current: () -> Unit): Session {
                 try {
-                    if ((projection != null) != (pin.type == "asset.E03")) throw Failure("OUT_OF_SCOPE")
+                    // Stereo always needs JSON replacement. Only an exact,
+                    // separately attested direct rig admits unchanged bytes.
+                    if (rig != null) {
+                        if (pin.type != "asset.E03" || projection != null || rig.sha != pin.sha256 ||
+                            rig.bytes != pin.bytes) throw Failure("OUT_OF_SCOPE")
+                    } else if ((projection != null) != (pin.type == "asset.E03")) throw Failure("OUT_OF_SCOPE")
                     val chunks = ((pin.bytes + MAX_READ - 1) / MAX_READ).toInt()
                     return Session(stream, pin, Array(chunks) { byteArrayOf() }, check, current, projection).also { it.seal() }
                 } catch (e: Throwable) {

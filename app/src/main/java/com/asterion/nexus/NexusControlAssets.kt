@@ -280,14 +280,20 @@ internal object NexusControlAssets {
         }
         require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes)
         check()
-        val projection=if(pin.type=="asset.E03"){
+        val rig=if(pin.type=="asset.E03"&&body.getJSONObject("technical").opt("skin")==true){
+            NexusCreativeRig.reopen(file,item).also{
+                require(p.same(body.getJSONObject("technical"),it.format)&&
+                    p.same(body.getJSONObject("dependencies"),it.detail))
+            }
+        }else null
+        val projection=if(pin.type=="asset.E03"&&rig==null){
             require(item.profile=="E03")
             NexusCreativeSurface.inspect(file,item.sha,null,check=check).also{
                 require(p.same(body.getJSONObject("technical"),it.format)&&
                     p.same(body.getJSONObject("dependencies").getJSONObject("surface"),it.detail))
             }
         }else null
-        return NexusControlSources.Session.sealAsset(source.inputStream(),pin,check,projection){
+        return NexusControlSources.Session.sealAsset(source.inputStream(),pin,check,projection,rig){
             require(source.isFile&&source.canonicalFile==source&&source.length()==pin.bytes&&
                 file.isFile&&file.canonicalFile==file&&file.length()==item.bytes)
         }

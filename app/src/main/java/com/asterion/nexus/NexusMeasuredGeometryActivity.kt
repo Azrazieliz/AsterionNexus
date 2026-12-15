@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** No selection, stereo reconstruction, user-modified rules or custom seed
@@ -23,42 +24,63 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         val pin=intent.data?.let{runCatching{NexusPrivateReviewSource.parse(this,it)}.getOrNull()}
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
-        if(pin==null||permit==null||pin.kind!="integrated"||pin.profile!="E03"){finish();return}
+        if(pin==null||pin.kind!="integrated"||pin.profile!="E03"){finish();return}
         setContent{NexusSkin{Editor(pin,permit)}}
     }
 
-    private fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String,brief:String,
-                        construction:String,project:String?,signal:CancellationSignal){
+    private fun produce(c:Context,pin:NexusPrivateReviewSource.Binding,permit:String?,brief:String,
+                        construction:String,project:String?,prepare:Boolean,signal:CancellationSignal){
         val protocol=NexusCorpusProtocol
         NexusIntegratedExecutables.learningLease(c,pin.profile){
-            val route=checkNotNull(NexusMeasuredProduction.current(c,pin,permit))
+            val route=NexusMeasuredProduction.current(c,pin,permit)
+            fun general():JSONObject?{
+                require(NexusControlAssetWork.general(c,"E03")==pin){"The general edition changed. Reopen Geometry."}
+                return NexusIntegratedExecutables.productionKnowledge(c,pin)
+            }
+            val approved=if(route==null)general() else null
+            require(!prepare||!project.isNullOrBlank()){"Open a project to prepare a model for delivery."}
             fun bounded(text:String)=text.trim().also{
                 require(it.isNotBlank()&&protocol.utf8(it).size<=1048576){"Enter the instruction and construction in at most 1 MiB each."}
             }
             val input=JSONObject().put("brief",bounded(brief)).put("argument",bounded(construction))
-            val controls=route.operators(c,signal)
+            val controls=route?.operators(c,signal)?:approved?.let{NexusJointActivation.production(c,pin,it,signal)}?:JSONArray()
             val body=JSONObject().put("method","nativeMeasuredGeometry").put("case",input).put("profile","E03")
                 .put("producerSha256",pin.sha).put("namespace",pin.namespace).put("expected",pin.revision).put("rules",controls)
+                .apply{if(prepare)put("prepareInterchange",true)}
             NexusPhoneBudget.ready(c,signal)
             NexusVisualKnowledge.read(c,pin,signal){native->
                 val answer=JSONObject(native.request(body.toString()))
                 signal.throwIfCanceled()
                 require(answer.getString("sourceRevision")==pin.revision&&protocol.sha.matches(answer.getString("operationDigest"))&&
                     answer.getJSONArray("artifacts").length()==1){"The signed producer did not deliver one complete GLB."}
-                route.check(c)
-                route.mark(answer)
-                answer.put("geometryRequest",JSONObject().put("schema","nexus.measured-geometry/1")
+                if(route!=null){
+                    route.check(c)
+                    route.mark(answer)
+                }else{
+                    val latest=general()
+                    require((latest==null)==(approved==null)&&protocol.same(latest?:JSONObject(),approved?:JSONObject())){
+                        "The approved project combination changed. Reopen Geometry."
+                    }
+                    answer.remove("measuredProduction")
+                }
+                answer.put("geometryRequest",JSONObject()
+                    .put("schema",if(route==null)"nexus.direct-geometry/1" else "nexus.measured-geometry/1")
                     .put("instructionDigest",protocol.digest(input)).put("knowledgeDigest",protocol.digest(controls.toString()))
                     .put("zeroSeed",true).put("producer",pin.sha).put("revision",pin.revision))
-                NexusIntegratedResults.retain(c,pin,native,answer.toString(),signal,NexusIntegratedResults.Delivery(pin,project))
+                val delivery=NexusIntegratedResults.Delivery(pin,project)
+                if(prepare)NexusCreativeRig.seal(answer,pin,delivery,controls)
+                else answer.remove("geometryExchange")
+                signal.throwIfCanceled()
+                NexusIntegratedResults.retain(c,pin,native,answer.toString(),signal,delivery)
             }
         }
     }
 
-    @Composable private fun Editor(pin:NexusPrivateReviewSource.Binding,permit:String){
+    @Composable private fun Editor(pin:NexusPrivateReviewSource.Binding,permit:String?){
         val scope=rememberCoroutineScope()
         val project=intent.getStringExtra("project")
         var brief by remember{mutableStateOf("")}
+        var prepare by remember{mutableStateOf(false)}
         var construction by remember{mutableStateOf("")}
         var active by remember{mutableStateOf<CancellationSignal?>(null)}
         var feedback by remember{mutableStateOf("")}
@@ -67,19 +89,31 @@ class NexusMeasuredGeometryActivity:ComponentActivity(){
             verticalArrangement=Arrangement.spacedBy(14.dp)){
             TextButton(onClick={active?.cancel();finish()}){Text("‹  Geometry")}
             Text("Build a rigged model",style=MaterialTheme.typography.headlineMedium)
-            Text("Direct Geometry · "+pin.revision.take(12)+" · seed 0 and approved Knowledge only. For stereo reconstruction or other controls, use the general edition.")
+            Text((if(permit==null)"General edition · " else "Reviewed operation · ")+pin.revision.take(12)+
+                " · fixed seed and approved Knowledge. Generated proportions and movement still need your review.")
+            NexusAssetBriefPanel(this@NexusMeasuredGeometryActivity,pin,active==null,
+                useDirection=if(brief.isBlank())({text:String->brief=text})else null)
             OutlinedTextField(brief,{brief=it},label={Text("What to create")},enabled=active==null,minLines=3,modifier=Modifier.fillMaxWidth())
             OutlinedTextField(construction,{construction=it},label={Text("Construction, structure and proportions")},enabled=active==null,minLines=3,modifier=Modifier.fillMaxWidth())
+            if(!project.isNullOrBlank()){
+                Row(Modifier.fillMaxWidth()){
+                    Checkbox(checked=prepare,onCheckedChange={prepare=it},enabled=active==null)
+                    Text("Prepare this rig for project use and possible Control delivery",modifier=Modifier.padding(top=10.dp))
+                }
+                if(prepare)Text("Checks the full texture, joint hierarchy and weights. Requires local, export and sharing rights. Nothing leaves Nexus here. Uncheck to save locally if the stricter check fails.")
+            }else Text("Open Geometry from a project to prepare an interchange rig.")
             if(active==null)Button(enabled=brief.isNotBlank()&&construction.isNotBlank(),onClick={
                 val signal=CancellationSignal()
                 active=signal
                 feedback="Preparing the signed geometry and textures…"
                 val request=brief
                 val structure=construction
+                val transfer=prepare
                 scope.launch{
                     try{
-                        withContext(Dispatchers.IO){produce(applicationContext,pin,permit,request,structure,project,signal)}
-                        feedback="Model saved to Results. Inspect the surface and movement before using it."
+                        withContext(Dispatchers.IO){produce(applicationContext,pin,permit,request,structure,project,transfer,signal)}
+                        feedback=if(transfer)"Rig saved to Results. Review the model before any separate delivery."
+                            else "Model saved to Results. Inspect the surface and movement before using it."
                     }catch(e:CancellationException){throw e}
                     catch(e:Exception){feedback=if(signal.isCanceled)"Stopped. Check Results for any completed output." else e.message?:"Model unavailable"}
                     finally{active=null}

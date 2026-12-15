@@ -14,6 +14,7 @@ internal data class ImageFingerprint(
     val width: Int,
     val height: Int,
     val sizeBytes: Long,
+    val capturedLocal: String? = null,
 )
 
 internal data class ImageFingerprintInspection(
@@ -41,7 +42,8 @@ internal object ImageFingerprinting {
         if (reportedSizeBytes > 0L && length != reportedSizeBytes)
             return ImageFingerprintInspection("unreadable", failureCode = "source_size_mismatch")
         val modified = file.lastModified()
-        val primary = inspectStream({ FileInputStream(file) }, length, precomputedSha256)
+        val header=FusionCaptureHeader()
+        val primary = inspectStream({ FileInputStream(file) }, length, precomputedSha256,header)
         if (Thread.currentThread().isInterrupted)
             return ImageFingerprintInspection("unreadable", failureCode = "interrupted")
         if (file.length() != length || file.lastModified() != modified)
@@ -72,7 +74,7 @@ internal object ImageFingerprinting {
                 if (file.length() != length || file.lastModified() != modified)
                     return ImageFingerprintInspection("unreadable", failureCode = "source_changed_during_decode")
                 ImageFingerprintInspection("ready",ImageFingerprint(exact,perceptual,
-                    width,height,length))
+                    width,height,length,header.localDate()))
             }finally{bitmap.recycle()}
         }catch(error:Exception){
             Log.w("AsterionFingerprint","image_decoder_fallback_failed type=${error.javaClass.simpleName}")
@@ -94,6 +96,7 @@ internal object ImageFingerprinting {
         open: () -> InputStream?,
         reportedSizeBytes: Long,
         precomputedSha256: String? = null,
+        header:FusionCaptureHeader=FusionCaptureHeader(),
     ): ImageFingerprintInspection {
         var failureCode = "stream_read_failed"
         val checkedOpen: () -> InputStream? = {
@@ -114,7 +117,9 @@ internal object ImageFingerprinting {
         // streaming copy. Never re-open cloud bytes to hash a second time.
         val exactHash = precomputedSha256
             ?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-            ?: sha256Stream(checkedOpen) { cause ->
+            // Only inspectLocal supplies a precomputed digest.
+            ?.also { header.readLocal(checkedOpen) }
+            ?: sha256Stream(checkedOpen,header) { cause ->
                 failureCode = when (cause) {
                     is SecurityException -> "sha256_permission_denied"
                     is java.io.IOException -> "sha256_stream_io_failure"
@@ -126,6 +131,8 @@ internal object ImageFingerprinting {
             }
             ?: return ImageFingerprintInspection(status = "unreadable", failureCode = failureCode)
 
+        if(header.bytesRead>0 && reportedSizeBytes>0 && reportedSizeBytes!=header.bytesRead)
+            return ImageFingerprintInspection("unreadable",failureCode="source_size_mismatch")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         val boundsOpened = try {
             checkedOpen()?.use { input ->
@@ -182,7 +189,8 @@ internal object ImageFingerprinting {
                 perceptualHash = perceptualHash,
                 width = bounds.outWidth,
                 height = bounds.outHeight,
-                sizeBytes = reportedSizeBytes.coerceAtLeast(0L),
+                sizeBytes = header.bytesRead.takeIf{it>0} ?: reportedSizeBytes.coerceAtLeast(0L),
+                capturedLocal = header.localDate(),
             ),
         )
     }
@@ -216,6 +224,7 @@ internal object ImageFingerprinting {
 
     internal fun sha256Stream(
         open: () -> InputStream?,
+        header:FusionCaptureHeader?=null,
         onFailure: ((Throwable) -> Unit)? = null,
     ): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -232,9 +241,11 @@ internal object ImageFingerprinting {
                     val next = input.read()
                     if (next < 0) break
                     digest.update(next.toByte())
+                    if(header!=null){buffer[0]=next.toByte();header.observe(buffer,1)}
                     bytes++
                 } else {
                     digest.update(buffer, 0, read)
+                    header?.observe(buffer,read)
                     bytes += read
                 }
             }
