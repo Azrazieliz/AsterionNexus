@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.*
 
@@ -18,8 +19,10 @@ import kotlinx.coroutines.*
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val service=NexusAnimationRigClip
-    var chosen by remember(pin,plan,shot){mutableStateOf<String?>(null)}
-    var pending by remember(pin,plan,shot){mutableStateOf<String?>(null)}
+    var chosen by rememberSaveable(pin.sha,plan,shot){mutableStateOf<String?>(null)}
+    var pending by rememberSaveable(pin.sha,plan,shot){mutableStateOf<String?>(null)}
+    fun selection(sha:String)=NexusCorpusProtocol.digest(
+        "rig/1:"+pin.namespace+":"+pin.revision+":"+pin.sha+":"+plan+":"+shot+":"+sha)
     var job by remember(pin,plan,shot){mutableStateOf<CancellationSignal?>(null)}
     var message by remember(pin,plan,shot){mutableStateOf("")}
     DisposableEffect(pin,plan,shot){onDispose{job?.cancel()}}
@@ -31,6 +34,8 @@ import kotlinx.coroutines.*
                 val report:(String)->Unit={step->scope.launch{if(job===signal)message=step}}
                 message=withContext(Dispatchers.IO){action(signal,report)}
             }catch(e:CancellationException){throw e}
+            catch(_:OutOfMemoryError){message="Free memory before continuing this rig export. The saved shot is unchanged."}
+            catch(_:LinkageError){message="The matching native runtime is unavailable."}
             catch(e:Exception){message=if(signal.isCanceled)"Stopped. A destination you selected may be incomplete." else
                 e.message?:"Rig export unavailable. The saved shot is unchanged."}
             finally{job=null}
@@ -40,7 +45,8 @@ import kotlinx.coroutines.*
         val exact=pending;pending=null
         val destination=reply.data?.data
         if(reply.resultCode==Activity.RESULT_OK&&destination!=null){
-            if(!enabled||job!=null||exact==null||exact!=chosen)message="The shot changed. Choose a new document from the exact revision."
+            val accepted=chosen
+            if(!enabled||job!=null||accepted==null||exact!=selection(accepted))message="The shot changed. Choose a new document from the exact revision."
             else run{signal,report->
                 val flags=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 val grant=NexusNativeOutputGrant
@@ -48,7 +54,7 @@ import kotlinx.coroutines.*
                     app.contentResolver.getType(destination)==service.MIME){"Choose a new readable, writable binary glTF document."}
                 report("Rechecking the exact project and rig clip…")
                 val clip=service.open(app,pin,plan,shot,signal)
-                require(clip.sha==exact)
+                require(clip.sha==accepted&&selection(clip.sha)==exact)
                 NexusPhoneBudget.ready(app,signal)
                 grant.export(app,clip.file,clip.bytes,clip.sha,destination,signal,report)
                 require(app.contentResolver.getType(destination)==service.MIME){"The destination changed its reported file type."}
@@ -71,9 +77,10 @@ import kotlinx.coroutines.*
         }
     }){Text("Prepare or resume rig clip")}
     else OutlinedButton(enabled=idle,onClick={
-        pending=chosen
+        pending=selection(checkNotNull(chosen))
         try{
             target.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(service.MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 .putExtra(Intent.EXTRA_TITLE,"joint-"+plan.take(10)+"-"+shot.take(8)+".glb"))
         }catch(_:Exception){pending=null;message="No GLB document destination available."}
     }){Text("Export rig animation · GLB")}

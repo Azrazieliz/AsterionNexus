@@ -21,16 +21,34 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
+/** Holds only an in-progress selection through rotation or a resized picker.
+ * No document bytes, grants, consent, checkpoint status or running job. A
+ * recreated screen must independently reopen and verify before approval. */
+internal class NexusCreatorIntakeDraft : androidx.lifecycle.ViewModel() {
+    val owner = mutableStateOf("")
+    val selected = mutableStateOf(List<Uri?>(4) { null })
+    val picking = mutableIntStateOf(-1)
+    val matchMedia = mutableStateOf(false)
+}
+
 @Composable
 internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit = {}) {
     val host = LocalContext.current
     val app = host.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    var owner by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(List<Uri?>(4) { null }) }
-    var picking by remember { mutableStateOf(-1) }
-    var matchMedia by remember { mutableStateOf(false) }
+    // Legacy issuance can switch roles in place. Do not retain a draft
+    // between such forms; only integrated E09 has its own learning activity.
+    val draft = remember(host) {
+        if (host is NexusExecutableLearningActivity)
+            androidx.lifecycle.ViewModelProvider(host)[NexusCreatorIntakeDraft::class.java]
+        else NexusCreatorIntakeDraft()
+    }
+    var owner by draft.owner
+    var selected by draft.selected
+    var picking by draft.picking
+    var matchMedia by draft.matchMedia
+    LaunchedEffect(draft) { selected.filterNotNull().forEach(protect) }
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -94,6 +112,19 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 matchMedia = true
                 message = "Three files selected. Review will match each original to the signed sheet."
             }
+        }
+    }
+
+    fun choose(index: Int) {
+        if (index !in 0..selected.size || active != null || review != null || picking != -1 ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        picking = index
+        try {
+            if (index == selected.size) originals.launch(arrayOf("*/*"))
+            else picker.launch(if (index == 0) arrayOf("application/json", "text/plain") else arrayOf("*/*"))
+        } catch (_: Exception) {
+            picking = -1
+            message = "The local document picker is unavailable. Your selection has not changed."
         }
     }
 
@@ -227,15 +258,13 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             for ((index, name) in listOf("signed Creator sheet", "image · 4 × 8 × 8",
                 "audio · 2 × 256", "video · 4 × 4 × 8 × 8").withIndex()) {
                 if (index != 0 && matchMedia) continue
-                OutlinedButton(enabled = free, onClick = {
-                    picking = index
-                    picker.launch(if (index == 0) arrayOf("application/json", "text/plain") else arrayOf("*/*"))
-                }) { Text((if (selected[index] == null) "Choose " else "Change ") + name) }
+                OutlinedButton(enabled = free, onClick = { choose(index) }) {
+                    Text((if (selected[index] == null) "Choose " else "Change ") + name)
+                }
                 if (index == 0) {
-                    OutlinedButton(enabled = free && selected.first() != null, onClick = {
-                        picking = selected.size
-                        originals.launch(arrayOf("*/*"))
-                    }) { Text(if (matchMedia) "Change all three originals" else "Choose all three originals in any order") }
+                    OutlinedButton(enabled = free && selected.first() != null, onClick = { choose(selected.size) }) {
+                        Text(if (matchMedia) "Change all three originals" else "Choose all three originals in any order")
+                    }
                     if (matchMedia) Text("Image, audio and video will be matched by exact signed content, not filenames.")
                 }
             }
@@ -246,6 +275,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             }) { Text("Choose files individually instead") }
             Button(enabled = free && NexusCorpusProtocol.sha.matches(owner) && selected.none { it == null },
                 onClick = { run(null) }) { Text("Review signed lessons") }
+            if (owner.isNotEmpty() || selected.any { it != null }) OutlinedButton(enabled = free, onClick = {
+                owner = ""
+                selected = List<Uri?>(4) { null }
+                matchMedia = false
+                message = "Selection cleared. Saved checkpoints and file permissions are unchanged."
+            }) { Text("Clear draft") }
         } else {
             Text("Construction · " + current.pin.derivative + " · 13 original sources")
             Text("Limits: " + current.approval.limits)

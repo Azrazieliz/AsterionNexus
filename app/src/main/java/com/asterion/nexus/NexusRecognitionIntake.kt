@@ -129,6 +129,13 @@ internal object NexusRecognitionIntake {
         }
     }
 
+    internal fun observations(image: String, raw: ByteArray): List<JSONObject> {
+        require(raw.size in 1..LABEL_LIMIT && p.sha.matches(image))
+        val sheet = document(raw).exact(setOf("schema", "source", "construction") + roles)
+        require(sheet.get("schema") == "nexus.initial-recognition-observations/1" && sheet.get("source") == image)
+        return fields(sheet)
+    }
+
     private fun study(refs: List<String>, raw: List<ByteArray>, limits: String, maximum:Long): Study {
         NexusCreatorSpans.range(maximum)
         require(refs.size == 2 && refs.distinct().size == 2 && raw.size == 2)
@@ -138,9 +145,7 @@ internal object NexusRecognitionIntake {
         val codec = codec(raw[0])
         val image = hash(raw[0])
         val labels = hash(raw[1])
-        val sheet = document(raw[1]).exact(setOf("schema", "source", "construction") + roles)
-        require(sheet.get("schema") == "nexus.initial-recognition-observations/1" && sheet.get("source") == image)
-        val observed = fields(sheet)
+        val observed = observations(image, raw[1])
         val binding = p.digest(JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
             .put("source", image).put("annotation", labels).put("references", JSONArray(refs.map { p.digest(it) }))
             .put("template", TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)

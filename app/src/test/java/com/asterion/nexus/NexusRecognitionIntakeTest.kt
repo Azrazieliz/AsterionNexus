@@ -38,6 +38,74 @@ class NexusRecognitionIntakeTest {
     }
 
     private fun raw(labels: JSONObject = sheet()) = listOf(image, labels.toString().toByteArray())
+
+    private fun marked(): NexusRecognitionDrawing.Draft {
+        fun region(p: Int, absent: Int, category: Int) = NexusRecognitionDrawing.Region()
+            .mark(p, NexusRecognitionDrawing.Tool.POINT)
+            .mark(absent, NexusRecognitionDrawing.Tool.OUTSIDE)
+            .copy(category = category, known = category == 0, variance = "0,125",
+                depth = "0.5", depthVariance = "0.01")
+        return NexusRecognitionDrawing.Draft(listOf(region(9, 18, 0), region(54, 45, 1)),
+            listOf("Regions?", "Which?", "Two blocks", "Left?", "Color", "Red", "Right?", "Red", "Blue"))
+    }
+
+    @Test fun localDrawingKeepsAbsentSeparateFromUnobservedAndUsesProductionQuerySlots() {
+        val text = NexusRecognitionDrawing.encode(source, marked())
+        val bytes = text.toByteArray()
+        val pair = listOf(image, bytes)
+        val pin = NexusRecognitionIntake.inspect(refs, pair, scope)
+        assertEquals(source, pin.original)
+        assertEquals(NexusCorpusProtocol.digest(text), pin.labels)
+        val sheet = JSONObject(text)
+        val truth = sheet.getJSONObject("perception")
+        fun count(name: String): Int {
+            val array = truth.getJSONArray(name)
+            return (0 until array.length()).count { array.getInt(it) == 1 }
+        }
+        assertEquals(2, count("masks"))
+        assertEquals(4, count("mask_valid"))
+        assertEquals(1, truth.getJSONArray("mask_valid").getInt(18))
+        assertEquals(0, truth.getJSONArray("masks").getInt(18))
+        assertEquals(0, truth.getJSONArray("mask_valid").getInt(19))
+        assertEquals(2, count("depth_valid"))
+        assertEquals(2, count("visibility_valid"))
+        assertEquals(4, count("positions_valid"))
+        val graph = sheet.getJSONObject("construction")
+        assertEquals("0", graph.getJSONArray("labels").getString(0))
+        assertEquals("1", graph.getJSONArray("labels").getString(1))
+        val fields = graph.getJSONArray("fields")
+        assertEquals(32, fields.length())
+        for (i in 0..1) {
+            for (edge in 0..3) {
+                assertEquals(truth.getJSONArray("boxes").getDouble(i * 4 + edge), fields.getDouble(16 * i + edge), 0.0)
+                assertEquals(0.125, fields.getDouble(16 * i + 4 + edge), 0.0)
+            }
+            assertEquals(1 - i, fields.getInt(16 * i + 8))
+            for (reserved in 9..15) assertEquals(0, fields.getInt(16 * i + reserved))
+        }
+        val request = NexusRecognitionIntake.request(asset, refs, pair, scope, pin)
+        assertEquals(4, request.getJSONArray("samples").length())
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusRecognitionIntake.observations("0".repeat(64), bytes)
+        }
+    }
+
+    @Test fun movingLandmarksOrBoundsInvalidatesMeasurementsAndMissingEvidenceIsNotInvented() {
+        val example = marked()
+        val first = example.regions.first()
+        val moved = first.mark(5, NexusRecognitionDrawing.Tool.POINT)
+        assertTrue(moved.variance.isEmpty() && moved.depth.isEmpty() && moved.depthVariance.isEmpty())
+        for (bad in listOf(moved, first.mark(9, NexusRecognitionDrawing.Tool.CLEAR),
+            first.copy(known = null), first.copy(category = null), first.copy(variance = ""),
+            first.copy(depth = "-1"), first.copy(depthVariance = "NaN"), first.copy(depth = "1e-500"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                NexusRecognitionDrawing.encode(source, example.copy(regions = listOf(bad, example.regions[1])))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NexusRecognitionDrawing.encode(source, example.copy(regions = listOf(first, first)))
+        }
+    }
     private val asset get() = File("src/main/assets/" + NexusRecognitionIntake.ASSET).readBytes()
     internal fun request(): JSONObject {
         val labels = raw()

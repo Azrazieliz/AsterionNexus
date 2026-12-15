@@ -63,27 +63,35 @@ internal object NexusCanvasCapacity {
             require(band<available/4){"Not enough free app memory for this scanline band"}
             require(Math.addExact(peakFor(singleCopy),additional)<=NexusPhoneBudget.spendable(dir)){"Insufficient space for the canvas, review and recovery reserve"}
         }
-        /** Called only while holding the dedicated development-workspace
-         * lock. Never discount forecasts for sparse holes, shared inodes,
-         * a gallery file or a different arm. Journal entries are hash-checked
-         * individually by the reader, including an interrupted final entry. */
+        /** Called only under the exact locked draft. Discount allocated
+         * journal bytes, never estimated holes, output aliases or other jobs.
+         * Recovery still rehashes each record before using any samples. */
+        private fun journalAllocated(dir:File):Long{
+            require(dir.canonicalFile==dir.absoluteFile)
+            val journal=File(dir,"windows")
+            require(journal.canonicalFile==journal.absoluteFile)
+            if(!journal.exists())return 0L
+            val stat=android.system.Os.lstat(journal.path)
+            val capacity=Math.multiplyExact(windows,grid.w*grid.h*4L+32)
+            require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink.toLong()==1L&&
+                stat.st_size in 0L..capacity&&stat.st_blocks>=0)
+            return minOf(stat.st_size,Math.multiplyExact(stat.st_blocks,512L))
+        }
         fun admitComparison(dir:File){
-            require(!edit&&dir.canonicalFile==dir.absoluteFile)
+            require(!edit)
             val vm=Runtime.getRuntime()
             if(band>=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4)
                 throw NexusResidentBudget.MemoryPressure()
-            val journal=File(dir,"windows")
-            require(journal.canonicalFile==journal.absoluteFile)
-            val reserved=if(journal.exists()){
-                val stat=android.system.Os.lstat(journal.path)
-                val capacity=Math.multiplyExact(windows,grid.w*grid.h*4L+32)
-                require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink.toLong()==1L&&
-                    stat.st_size in 0L..capacity&&stat.st_blocks>=0)
-                minOf(stat.st_size,Math.multiplyExact(stat.st_blocks,512L))
-            }else 0L
-            // No gallery publication. Reopen the single temporary PNG.
-            check(peakFor(true)-reserved<=NexusPhoneBudget.spendable(dir)){
+            check(peakFor(true)-journalAllocated(dir)<=NexusPhoneBudget.spendable(dir)){
                 "E_STORAGE: free space for the booked comparison canvas and resume."
+            }
+        }
+        fun admitProduction(dir:File,singleCopy:Boolean){
+            val vm=Runtime.getRuntime()
+            if(band>=(vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/4)
+                throw NexusResidentBudget.MemoryPressure()
+            check(peakFor(singleCopy)-journalAllocated(dir)<=NexusPhoneBudget.spendable(dir)){
+                "E_STORAGE: free space for the remaining canvas and publication. Existing progress was kept."
             }
         }
         fun wire()=JSONObject().put("schema","asterion.progressive-frame/1").put("window",JSONArray(listOf(grid.w,grid.h)))

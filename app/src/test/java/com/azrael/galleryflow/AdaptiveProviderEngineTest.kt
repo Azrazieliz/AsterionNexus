@@ -13,6 +13,26 @@ class AdaptiveProviderEngineTest {
     private val evidence = Publisher()
     private val engine = AdaptiveProviderEngine(evidence) { AdaptiveProviderUrl.sameProvider(root, it) }
 
+    @Test fun adaptiveRegistrationPreservesPublicQueryIdentityButNotTemporaryAccess(){
+        val stable=first+"?asset=1&asset=2"
+        val signed=second+"?X-Amz-Signature=private"
+        val source=AdaptiveCatalog("Catalog",AdaptiveRecipe("main a","article img",MediaKind.IMAGE),
+            listOf(AdaptiveCard(stable,"First",signed),AdaptiveCard(signed,"Second")),
+            root+"?after=abc",2,verifiedRoutes=setOf(stable,signed))
+        val kept=AdaptiveGalleryAdapter.retainedCatalog(source)
+        assertEquals(listOf(AdaptiveCard(stable,"First")),kept.entries)
+        assertEquals(setOf(stable),kept.verifiedRoutes)
+        assertEquals(setOf(stable),kept.routes.keys)
+        assertTrue(kept.continuationBlocked)
+        assertNull(kept.next)
+        assertThrows(AdapterException::class.java){
+            AdaptiveGalleryAdapter.retainedCatalog(source.copy(verifiedRoutes=setOf(signed)))
+        }
+        val clean=source.copy(entries=source.entries.take(1),verifiedRoutes=setOf(stable))
+        assertEquals(root+"?after=abc",AdaptiveGalleryAdapter.retainedCatalog(clean).next)
+        assertNull(AdaptiveGalleryAdapter.retainedCatalog(clean.copy(next=root+"?%74oken=private")).next)
+    }
+
     @Test fun onePublisherCannotSubstituteASiblingOrReorderSignedSelections(){
         val chosen=first+"?asset=1&asset=2"
         assertTrue(AdaptiveProviderUrl.sameSelection(first,first+"/"))

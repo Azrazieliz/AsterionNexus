@@ -26,10 +26,17 @@ import kotlinx.coroutines.*
     var onlyShot by remember(plan){mutableStateOf<Int?>(null)}
     var picture by remember(plan){mutableStateOf<Bitmap?>(null)}
     var message by remember(plan){mutableStateOf("")}
+    // Hashing an APNG or MOV can outlive a composition for minutes. Stop
+    // its actual IO loop, not just the coroutine waiting for the result.
+    val signal=remember(plan,playback,enabled){CancellationSignal()}
+    val liveSignal by rememberUpdatedState(signal)
+    DisposableEffect(signal){onDispose{signal.cancel()}}
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,plan){
         val observer=LifecycleEventObserver{_,event->
-            if(event==Lifecycle.Event.ON_PAUSE&&running){running=false;playback++;message="Preview stopped"}
+            if(event==Lifecycle.Event.ON_PAUSE&&running){
+                liveSignal.cancel();running=false;playback++;message="Preview stopped"
+            }
         }
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
@@ -37,7 +44,6 @@ import kotlinx.coroutines.*
     LaunchedEffect(plan,playback,enabled){
         if(!enabled){running=false;return@LaunchedEffect}
         if(!running)return@LaunchedEffect
-        val signal=CancellationSignal()
         try{
             message="Verifying the retained animation…"
             val loop=repeatCut?.let{selected->withContext(Dispatchers.IO){
@@ -51,7 +57,7 @@ import kotlinx.coroutines.*
                     result
                 }else{
                     require(draft.plan==plan)
-                    draft.verify{ensureActive()}
+                    draft.verify{ensureActive();signal.throwIfCanceled()}
                     null
                 }
             }
@@ -81,6 +87,7 @@ import kotlinx.coroutines.*
                     for(pass in 0 until passes)clock.open(file,proof).use{reader->
                     repeat(clock.count){n->
                         ensureActive()
+                        signal.throwIfCanceled()
                         val rgba=reader.next()
                         if(n<start||n>=end)return@repeat
                         if(n==start&&pass==0){
@@ -114,6 +121,7 @@ import kotlinx.coroutines.*
                   }
                 }
             }
+            signal.throwIfCanceled()
             if(saved!=null&&target!=null&&shown>0)onVerifiedShot?.invoke(NexusAnimationEditorial.View(
                 target,end-start,Math.toIntExact(shown),saved.saved.sha,movie!=null))
             message=buildString{
@@ -167,11 +175,15 @@ import kotlinx.coroutines.*
                 }
             }
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){message=e.message?:"Saved animation unavailable";picture=null}
-        finally{signal.cancel();if(playback>0&&currentCoroutineContext().isActive)running=false}
+        catch(e:Exception){if(!signal.isCanceled){message=e.message?:"Saved animation unavailable";picture=null}}
+        catch(_:OutOfMemoryError){picture=null;message="Free working memory before replaying this take. The saved files are unchanged."}
+        finally{
+            if(liveSignal===signal&&currentCoroutineContext().isActive)running=false
+            signal.cancel()
+        }
     }
     Row{
-        if(running)TextButton(onClick={running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
+        if(running)TextButton(onClick={signal.cancel();running=false;playback++;message="Preview stopped"}){Text("Stop preview")}
         else if(repeatCut!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play two loops")}
         else if(draft!=null)TextButton(enabled=enabled,onClick={running=true;playback++}){Text("Play picture draft")}
         else {

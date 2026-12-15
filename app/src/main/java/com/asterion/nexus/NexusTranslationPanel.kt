@@ -57,7 +57,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         if(derivative)return Display(book,true,null,
             "Independent English edition. Change language or terminology on the original.",null)
         val job=queue.cursorState(sha)
-        val status=queue.status(sha)
+        val status=if(job==null)NexusBookIndex(app).status(sha) else queue.status(sha)
         // The exact published Registry origin, never another location with
         // identical bytes. Historic drafts remain available via linked review.
         val output=if(job?.state=="draft_verified" && job.output!=null && job.model!=null &&
@@ -185,7 +185,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                     NexusComicReviewDialog.show(activity,source,0)
                 })
             }
-        }else if(!comic && NexusTranslationQueue.supportsEdition(value.book.mime)){
+        }else if(!comic && (value.derivative||job!=null) && NexusTranslationQueue.supportsEdition(value.book.mime)){
             action(if(state=="wording_review")"Supply missing English wording" else "Review translated passages",
                 state=="wording_review"){
                 observe(value,after={NexusProseReviewDialog(activity,uri).show()})
@@ -208,11 +208,17 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                     action(if(state=="paused")"Resume translation" else "Retry translation",true){
                         observe(value,{queue.retry(sha,it.book.id)})
                     }
-                action("Confirm source language",state=="language_review"){
+                if(job==null || state=="language_review")
+                    label("Choose the source language to start now. English drafts follow your TeraBox publication settings.")
+                action(if(job==null || state=="language_review")"Translate / choose language" else "Confirm source language",
+                    job==null || state=="language_review"){
                     AlertDialog.Builder(activity).setTitle("Source language")
-                        .setItems(arrayOf("Japanese","Korean","Chinese · index only")){_,index->
+                        .setItems(arrayOf("Japanese → English draft","Korean → English draft","Chinese · index only")){_,index->
                             val language=listOf("ja","ko","zh")[index]
-                            observe(value,{queue.confirmLanguage(sha,language,it.book.id)})
+                            observe(value,{
+                                queue.confirmLanguage(sha,language,it.book.id)
+                                if(language=="zh")NexusBookIndex(app).retry(sha,it.book.id)
+                            })
                         }.setNegativeButton("Cancel",null).show()
                 }
             }

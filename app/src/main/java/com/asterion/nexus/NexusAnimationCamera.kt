@@ -44,6 +44,17 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
     return request
 }
 
+/** An explicit edit to ordinary endpoints, not a second camera renderer.
+ * Offer it only on an empty centered path; never erase an authored key. */
+internal fun E04Shot.canSetZoom()=frames>1&&from==E04Shot.neutral&&to==E04Shot.neutral&&
+    cameraKeys.isEmpty()&&focus==null&&surface?.followVertex==null
+internal fun E04Shot.zoomIn(inward:Boolean):E04Shot{
+    require(canSetZoom())
+    val wide=E04Shot.neutral.dropLast(1)+80.0
+    val close=E04Shot.neutral.dropLast(1)+60.0
+    return if(inward)copy(from=wide,to=close)else copy(from=close,to=wide)
+}
+
 @Composable internal fun AnimationCameraEditor(shot:E04Shot,enabled:Boolean,custom:Boolean,update:(E04Shot)->Unit){
     var selected by remember{mutableStateOf(0)}
     var destination by remember(shot.frames){mutableStateOf((shot.frames/2).toString())}
@@ -53,6 +64,12 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
     val aimed=shot.focus!=null||shot.surface?.followVertex!=null
     Text("Camera · frame 0 opens the shot",style=MaterialTheme.typography.titleMedium)
     Text("Eye and aim use half-image heights. The camera looks toward the backdrop. Unseen edges are transparent.")
+    if(shot.canSetZoom()){
+        Row(Modifier.horizontalScroll(rememberScrollState())){
+            TextButton(enabled=enabled,onClick={update(shot.zoomIn(true));selected=-1}){Text("Zoom in · 80° to 60°")}
+            TextButton(enabled=enabled,onClick={update(shot.zoomIn(false));selected=-1}){Text("Zoom out · 60° to 80°")}
+        }
+    }
     LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
         item { FilterChip(!last&&key==null,{selected=0},label={Text("In")},enabled=enabled) }
         if(custom)items(shot.cameraKeys,key={it.frame}){entry->

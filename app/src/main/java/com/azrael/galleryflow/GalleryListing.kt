@@ -28,7 +28,7 @@ interface PagedGallerySource : SourceAdapter {
 }
 
 internal object GalleryListing {
-    private val restricted=Regex("(?i)^(?:auth|authorization|cookies?|token|access_token|refresh_token|secret|key|api_key|api-key|signature|sig|policy|session|sessionid|sid|expires|password|x-amz-.*|x-goog-.*)$")
+    private val restricted=Regex("(?i)^(?:auth|authorization|cookies?|ndus|token|(?:access|refresh|auth)[_-]token|secret|key|api[_-]?key|signature|sig|policy|session|session[_-]?id|sid|expires|password|passcode|credential|hmac|signed|awsaccesskeyid|key[_-]pair[_-]id|x[_-]amz[_-].*|x[_-]goog[_-].*)$")
 
     fun retainable(address:String):Boolean{
         val parsed=AdaptiveProviderUrl.parse(address)?:return false

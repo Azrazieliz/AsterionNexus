@@ -444,7 +444,7 @@ internal object NexusProgressiveCanvas {
             require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null||retainedEdit!=null))
             // Retained inputs were admitted at selection and already count
             // against free space. A fresh import still reserves the full copy.
-            if(measurement==null)it.admit(c.noBackupFilesDir,if(retainedEdit==null)it.original else 0L,oneCopy)
+            if(measurement==null&&uri!=null)it.admit(c.noBackupFilesDir,it.original,oneCopy)
             NexusPhoneBudget.ready(c,signal)
         }
         // Development measurements use their own explicitly paired arms.
@@ -529,7 +529,9 @@ internal object NexusProgressiveCanvas {
                         if(stale.exists())require(stale.isFile&&android.system.Os.lstat(stale.path).st_nlink.toLong()==1L&&stale.delete())
                     }
                     approved.admitComparison(dir)
-                }else if(approved!=null)approved.admit(dir,0L,oneCopy) else require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){"Insufficient working space for the canvas and its journal"}
+                }else if(measurement!=null)require(dir.usableSpace>width.toLong()*height*32+(64L shl 20)){
+                    "Insufficient working space for the canvas and its journal"
+                }
                 NexusVisualKnowledge.read(c,pin,signal){native->
                     fun request(mode:String)=JSONObject().put("method","nativeCanvas").put("mode",mode).put("expected",pin.revision)
                     val spec=JSONObject(native.request(request("inspect").toString()))
@@ -546,6 +548,9 @@ internal object NexusProgressiveCanvas {
                     }
                     require(tw in 8..4096&&th in 8..4096&&tw*th<=65536)
                     require(width.toLong()*th<=Int.MAX_VALUE/4&&width.toLong()*th*24<Runtime.getRuntime().maxMemory()/4){"Insufficient memory for this scanline band"}
+                    val livePlan=approved?:if(measurement!=null)null else NexusCanvasCapacity.Plan(
+                        NexusCanvasCapacity.Grid(pin.revision,tw,th),width,height,source!=null)
+                    if(measurement==null)checkNotNull(livePlan).admitProduction(dir,oneCopy)
                     val base=File(dir,"base.rgba")
                     val resources=ReviewResources(spec.getJSONObject("reviewResources"))
                     val reference=source?.let{Layer(base,width,height)}
@@ -603,12 +608,12 @@ internal object NexusProgressiveCanvas {
                     }
                     RandomAccessFile(windows,"rw").use{f->
                         val journal=Journal(f,tw*th*4,signal){index->
-                            if(approved!=null){
-                                require(index<approved.windows){"Canvas window allowance exhausted"}
+                            if(livePlan!=null){
+                                require(index<livePlan.windows){"Canvas window allowance exhausted"}
                                 if(index%32L==0L){
                                     NexusPhoneBudget.ready(c,signal)
-                                    val copies=if(measurement!=null)1L else 2L
-                                    check(NexusPhoneBudget.spendable(dir)>=copies*approved.output){
+                                    val copies=if(oneCopy)1L else 2L
+                                    check(NexusPhoneBudget.spendable(dir)>=copies*livePlan.output){
                                         "E_STORAGE: low storage. Resume when space is available."
                                     }
                                 }

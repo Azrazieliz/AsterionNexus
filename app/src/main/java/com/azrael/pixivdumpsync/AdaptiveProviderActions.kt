@@ -129,7 +129,8 @@ internal object AdaptiveProviderActions {
     fun statusLabel(message:String?):String {
         val reason=message.orEmpty().trim()
         return when {
-            reason=="Provider route saved; sync update unavailable"->reason
+            reason=="Provider route saved; sync update unavailable"||
+                reason==AdaptiveGalleryAdapter.PRIVATE_SELECTION->reason
             reason==CONTINUATION_BLOCKED || reason.contains("continuation unsupported",true)->CONTINUATION_BLOCKED
             reason.contains("pagination",true)||reason.contains("continuation",true)->
                 "Website page could not be verified · retry indexing"

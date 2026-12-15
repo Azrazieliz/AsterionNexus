@@ -630,6 +630,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         menu.setOnDismissListener(dismissed->{if(activeReaderMenu==dismissed)activeReaderMenu=null;});
         if(renderFailed)menu.getMenu().add(ready?"Retry selected page":"Retry original")
             .setOnMenuItemClickListener(item->{if(ready)display(Math.max(0,requestedPage));else startInitialization();return true;});
+        // The large-text recovery path needs the index even before the
+        // first page is available. Device intake always requires confirmation.
+        if((ready||renderFailed)&&NexusBookIndex.supported(getIntent().getType()))
+            menu.getMenu().add("Offline translation").setOnMenuItemClickListener(item->{
+                NexusReaderBooks.open(this,source,heading.getText().toString(),getIntent().getType(),
+                    deviceRevision,cloudRevision,deviceGate,work);
+                return true;
+            });
         if(ready){
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
             if(supportsContinuous()){
@@ -653,10 +661,6 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             if(canonicalSha!=null&&mode!=7&&current>=0)
                 menu.getMenu().add("Bookmark").setOnMenuItemClickListener(item->{bookmarkDialog();return true;});
-            if(canonicalSha!=null&&NexusBookIndex.supported(getIntent().getType()))
-                menu.getMenu().add("Offline translation").setOnMenuItemClickListener(item->{
-                    new NexusTranslationPanel(this,source).show();return true;
-                });
             // Review may require the paired remote edition. An explicitly
             // offline pin must first go through the registered-original choice.
             if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==0||mode==1||mode==3||

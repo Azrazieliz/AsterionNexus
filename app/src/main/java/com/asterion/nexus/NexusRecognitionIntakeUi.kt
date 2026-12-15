@@ -18,18 +18,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Entry by deliberate foreground action only. Leaving cancels the current
- * authorization; no URI, consent or model is reconstructed from saved UI. */
+/** Entry by deliberate foreground action only. The draft stays in memory
+ * across rotation, never in saved UI. Leaving revokes an inspection. */
 @Composable
 internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) {
-    val app = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val app = context.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    var image by remember { mutableStateOf<Uri?>(null) }
-    var sheet by remember { mutableStateOf<Uri?>(null) }
-    var choosing by remember { mutableStateOf<String?>(null) }
-    var limits by remember { mutableStateOf("") }
-    var storageMiB by remember { mutableStateOf((NexusCreatorSpans.LEGACY_BYTES/(1L shl 20)).toString()) }
+    val draft = remember(context) {
+        if (context is NexusExecutableLearningActivity)
+            androidx.lifecycle.ViewModelProvider(context)[NexusRecognitionForm::class.java]
+        else NexusRecognitionForm()
+    }
+    var image by draft.image
+    var sheet by draft.sheet
+    var choosing by draft.choosing
+    var expected by draft.expected
+    var drawing by draft.drawing
+    var limits by draft.limits
+    var storageMiB by draft.storageMiB
     var review by remember { mutableStateOf<NexusRecognitionForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -50,10 +58,41 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 uri == (if (role == "image") sheet else image)) {
                 message = "Choose two different files from device storage."
             } else {
-                if (role == "image") image = uri else sheet = uri
+                if (role == "image") {
+                    if (image != uri && expected != null) {
+                        sheet = null
+                        expected = null
+                    }
+                    image = uri
+                } else {
+                    sheet = uri
+                    expected = null
+                }
                 protect(uri)
                 message = ""
             }
+        }
+    }
+
+    fun mark() {
+        val selected = image ?: return
+        if (active != null || drawing != null || choosing != null || review != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        message = "Checking the local picture and opening a grid preview…"
+        scope.launch {
+            try {
+                val editor = withContext(Dispatchers.IO) { NexusRecognitionForm.open(app, selected, signal) }
+                signal.throwIfCanceled()
+                if (active === signal && image == selected) {
+                    drawing = editor
+                    message = ""
+                }
+            } catch (cancelled: CancellationException) { signal.cancel(); throw cancelled }
+            catch (_: Exception) {
+                message = "Choose an accessible local still image up to 480 KiB and 16,777,216 pixels. You can also use an existing observation sheet."
+            } finally { if (active === signal) active = null }
         }
     }
 
@@ -62,7 +101,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
         val annotations = sheet ?: return
         val boundary = limits
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
-        if (approved !== review || active != null || choosing != null ||
+        if (approved !== review || active != null || choosing != null || drawing != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
@@ -75,6 +114,10 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                         NexusRecognitionForeground.inspect(app, original, annotations, boundary, signal,maximum)
                     }
                     signal.throwIfCanceled()
+                    if (expected != null && expected != (checked.pin.original to checked.pin.labels)) {
+                        message = "The marked picture or saved sheet changed. Reopen the original and mark it again, or explicitly select the new sheet."
+                        return@launch
+                    }
                     review = checked
                     message = ""
                 } else {
@@ -98,6 +141,8 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: LinkageError) {
+                message = "A compatible Nexus build with the local learning runtime is required."
             } catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same pair to resume from a verified checkpoint."
@@ -113,21 +158,39 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     }
 
     val current = review
-    val free = active == null && choosing == null
+    val free = active == null && choosing == null && drawing == null
+    drawing?.let { editor ->
+        NexusRecognitionEditor(editor, sheet, cancel = { drawing = null }) { document, digest ->
+            if (drawing === editor && image == editor.original) {
+                sheet = document
+                expected = editor.source to digest
+                protect(document)
+                drawing = null
+                message = "Saved observations verified. Enter retention limits and review both files before learning."
+            }
+        }
+    }
     Column {
         Text("Identification · One original and its measured observations")
         if (active != null) {
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
-            Text("Select a local PNG, JPEG or WebP up to 480 KiB and its nexus.initial-recognition-observations/1 JSON up to 32 KiB. No held-out material.")
+            Text("Select a local PNG, JPEG or WebP up to 480 KiB. Mark two observed regions here or select a corresponding observation sheet up to 32 KiB. No held-out material.")
             OutlinedButton(enabled = free, onClick = {
                 choosing = "image"
-                picker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                try { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
+                catch (_: Exception) { choosing = null; message = "The system picker is unavailable." }
             }) { Text(if (image == null) "Choose original" else "Change original") }
+            if (image != null) {
+                OutlinedButton(enabled = free, onClick = ::mark) { Text("Open picture and mark regions") }
+                Text("Use recorded depth and uncertainty values. This opens a local preview only; it does not start learning.")
+            }
             OutlinedButton(enabled = free, onClick = {
                 choosing = "sheet"
-                picker.launch(arrayOf("application/json", "text/plain"))
+                try { picker.launch(arrayOf("application/json", "text/plain")) }
+                catch (_: Exception) { choosing = null; message = "The system picker is unavailable." }
             }) { Text(if (sheet == null) "Choose observations" else "Change observations") }
+            if (expected != null) Text("Saved from the image grid · exact pair rechecked on inspection")
             OutlinedTextField(value = limits, onValueChange = { limits = it }, enabled = free, singleLine = true,
                 label = { Text("Permission and retention limits") })
             NexusLearningStorageUi(storageMiB,{storageMiB=it},free)

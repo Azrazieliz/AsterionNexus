@@ -13,6 +13,20 @@ class NexusAnimationDraftTest{
     private val later=E04Shot(instruction="Look up",frames=6)
     private val take=E04Take("local",name="Light",shots=listOf(shot,later))
 
+    @Test fun inProcessEditsCannotReplaceAnotherProjectOrReleaseProtectedFrames(){
+        val edit=NexusDirectorEditMemory.Edit(take.copy(name="Changed"),p.digest(take.json()),true,1,null,null,true)
+        assertTrue(edit.applies(take,p.digest(take.json()),true))
+        assertFalse(edit.applies(take.copy(project="other"),p.digest(take.json()),true))
+        assertFalse(edit.applies(take,p.digest(take.json()),false))
+        assertFalse(edit.applies(take,null,true))
+        val lock=take.copy(reviseOnly=shot.id,parent=p.digest(take.json()))
+        val pointer=p.digest(lock.json())
+        val target=edit.copy(take=lock,retained=false,base=pointer,target=shot.id)
+        assertTrue(target.applies(lock,pointer,false))
+        assertFalse(target.copy(target=null).applies(lock,pointer,false))
+        assertFalse(target.copy(target=later.id).applies(lock,pointer,false))
+    }
+
     @Test fun repeatedPlateComparisonRejectsDifferentBytesAtEachChunkBoundary(){
         val file=File.createTempFile("e04-plate-",".rgba").canonicalFile
         val data=ByteArray(131073){(it*37).toByte()}

@@ -57,6 +57,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         // retain their exact durable key, even if URL normalization differs.
         val canonical = seed.takeIf{AdaptiveProviderUrl.parse(it)!=null}
             ?: throw AdapterException("Enter a public HTTPS provider URL")
+        if(!GalleryListing.retainable(canonical)||page?.let(GalleryListing::retainable)==false)
+            throw AdapterException(PRIVATE_SELECTION)
         val id = entityId(canonical)
         val snapshot = AdaptiveRecipeHistory.read(context, id)
         val registered=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
@@ -67,7 +69,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
         val result = engine.catalog(address, if(forceRepair)emptyList() else snapshot.candidates(), progress,
-            continuation=address!=canonical)
+            continuation=address!=canonical).let(::retainedCatalog)
         if(address!=canonical)checkNotNull(snapshot){"Verify the provider's first page before pagination"}
         // Forced repair learns with no saved procedures. The engine now
         // verifies every representative complete selection before returning
@@ -162,6 +164,23 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     ) { AdaptiveProviderUrl.sameProvider(seed, it) }
 
     companion object {
+        internal const val PRIVATE_SELECTION="Temporary item link · use Add a link for this item instead"
+        /** Never persist a signed card URL to SourceIndex or GalleryHistory.
+         * A page with gaps is not exhausted; its authorized cursor remains
+         * repairable. Filtering must not promote an unsampled card. */
+        internal fun retainedCatalog(catalog:AdaptiveCatalog):AdaptiveCatalog{
+            val entries=catalog.entries.filter{GalleryListing.retainable(it.url)}.map{card->
+                card.copy(preview=card.preview?.takeIf(GalleryListing::retainable))
+            }
+            val verified=entries.mapNotNull{it.url.takeIf(catalog.verifiedRoutes::contains)}.toSet()
+            if(verified.isEmpty())throw AdapterException(PRIVATE_SELECTION)
+            val blocked=catalog.continuationBlocked||entries.size!=catalog.entries.size||
+                catalog.next?.let(GalleryListing::retainable)==false
+            val primary=catalog.routes.getValue(verified.first())
+            return catalog.copy(entries=entries,recipe=primary,verifiedRoutes=verified,samples=verified.size,
+                routes=entries.associate{it.url to if(it.url in verified)catalog.routes.getValue(it.url) else primary},
+                continuationBlocked=blocked,next=catalog.next.takeUnless{blocked})
+        }
         private const val MAX_PAGES = 80
         fun entityId(seed: String): String = "discovered:" + digest(seed)
         private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")

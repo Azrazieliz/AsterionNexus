@@ -1,13 +1,9 @@
 package com.asterion.nexus
 
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,19 +26,6 @@ import kotlinx.coroutines.withContext
  * state, and access is not retained here. The ordinary inspection step will
  * re-open all four actual documents and check these exact digests. */
 internal data class NexusWrittenOriginal(val uri: Uri, val sha: String)
-
-private class NewWritingDocument : ActivityResultContract<String, Uri?>() {
-    override fun createIntent(context: Context, input: String): Intent =
-        Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("text/plain").putExtra(Intent.EXTRA_TITLE, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-
-    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
-        val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-        return if (resultCode == Activity.RESULT_OK && intent != null && (intent.flags and grants) == grants)
-            intent.data else null
-    }
-}
 
 private val writingFields = listOf(
     "Brief", "Finished text",
@@ -98,7 +81,7 @@ internal fun NexusWritingComposer(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); active?.cancel() }
     }
-    val save = rememberLauncherForActivityResult(remember { NewWritingDocument() }) { destination ->
+    val save = rememberLauncherForActivityResult(remember { NexusNewStudyDocument("text/plain") }) { destination ->
         val role = picking
         val files = reviewed
         picking = null

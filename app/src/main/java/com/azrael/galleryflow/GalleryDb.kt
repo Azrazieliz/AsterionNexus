@@ -17,6 +17,25 @@ internal object GalleryRetryBackoff {
         (BASE_MS shl (attempt.coerceIn(1,12)-1)).coerceAtMost(MAX_MS)
 }
 
+/** The transfer engine rediscovers the selected detail on retry. Gallery
+ * history never needs a signed payload or a private Referer. Opaque keys
+ * preserve exact archive membership without changing owner hold IDs. */
+internal object AdaptiveMediaHistory{
+    private fun key(value:String)="adaptive-sha256:"+java.security.MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)}
+    fun archivePrefix(address:String)="archive:"+key(address)+"#"
+    fun reference(value:String):String{
+        if(value.startsWith("archive:")&&'#' in value){
+            val parent=value.removePrefix("archive:").substringBefore('#')
+            return archivePrefix(parent)+key(value.substringAfter('#'))
+        }
+        return if('?' in value||'#' in value)key(value) else value
+    }
+    fun preview(source:SourceId,value:String?):String?=value?.takeIf{
+        source!=SourceId.ADAPTIVE||it.startsWith("https://")&&'?' !in it&&'#' !in it
+    }
+}
+
 class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 9) {
     private companion object {
         const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
@@ -403,7 +422,8 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             while(c.moveToNext()){
                 cards+=c.getString(0) to GalleryCard(
                     SourceId.fromWire(c.getString(1)),c.getString(2),
-                    c.getString(3),c.getInt(4),c.getString(5),c.getString(6),c.getString(7))
+                    c.getString(3),c.getInt(4),c.getString(5),c.getString(6),
+                    AdaptiveMediaHistory.preview(SourceId.fromWire(c.getString(1)),c.getString(7)))
             }
         }
         return cards
@@ -444,7 +464,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             while (cursor.moveToNext()) result.add(GalleryCard(
                 SourceId.fromWire(cursor.getString(0)), cursor.getString(1),
                 cursor.getString(2), cursor.getInt(3), cursor.getString(4),
-                cursor.getString(5), cursor.getString(6),cursor.getLong(7)
+                cursor.getString(5), AdaptiveMediaHistory.preview(source,cursor.getString(6)),cursor.getLong(7)
             ))
         }
         return result
@@ -710,9 +730,15 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             // Neither a signed bridge URL nor extracted member's private
             // referrer belongs in a plaintext history row.
             val official=media.provider.equals("4KHD",true)
-            put("url",if(official&&media.kind==MediaKind.ARCHIVE)media.normalizedUrl else media.url)
-            put("normalized_url", media.normalizedUrl)
-            put("referer",if(official)media.referer.substringBefore('?') else media.referer)
+            if(media.source==SourceId.ADAPTIVE){
+                put("url",AdaptiveMediaHistory.reference(media.url))
+                put("normalized_url",AdaptiveMediaHistory.reference(media.normalizedUrl))
+                putNull("referer")
+            }else{
+                put("url",if(official&&media.kind==MediaKind.ARCHIVE)media.normalizedUrl else media.url)
+                put("normalized_url", media.normalizedUrl)
+                put("referer",if(official)media.referer.substringBefore('?') else media.referer)
+            }
             put("updated_at", System.currentTimeMillis())
         }
         val updated = writableDatabase.update(

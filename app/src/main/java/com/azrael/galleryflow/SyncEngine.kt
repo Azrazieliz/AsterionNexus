@@ -27,13 +27,16 @@ internal object GalleryOriginalSetPolicy {
     fun complete(requested:Set<String>,valid:Set<String>,verifiedIndependentMember:Boolean=false):Boolean =
         (requested.isNotEmpty()||verifiedIndependentMember)&&requested.all{it in valid}
 
-    fun archiveMemberIds(archive:MediaRef,records:List<MediaRecord>):Set<String> {
-        val prefix="archive:"+archive.normalizedUrl+"#"
+    private fun archiveMembers(archive:MediaRef,records:List<MediaRecord>):Sequence<MediaRecord>{
+        val legacy="archive:"+archive.normalizedUrl+"#"
+        val opaque=if(archive.source==SourceId.ADAPTIVE)AdaptiveMediaHistory.archivePrefix(archive.normalizedUrl) else null
         return records.asSequence().filter{
-            it.source==archive.source && it.galleryId==archive.galleryStableId &&
-                it.url.startsWith(prefix)
-        }.map{it.mediaId}.toSet()
+            it.source==archive.source&&it.galleryId==archive.galleryStableId&&
+                (it.url.startsWith(legacy)||opaque!=null&&it.url.startsWith(opaque))
+        }
     }
+    fun archiveMemberIds(archive:MediaRef,records:List<MediaRecord>):Set<String> =
+        archiveMembers(archive,records).map{it.mediaId}.toSet()
 
     fun retainedIds(selected:List<MediaRef>,records:List<MediaRecord>):Set<String> =
         selected.map{it.stableId}.toSet()+selected.filter{
@@ -43,8 +46,7 @@ internal object GalleryOriginalSetPolicy {
     fun archiveReceiptComplete(archive:MediaRef,manifest:Map<String,String>?,
                                records:List<MediaRecord>,valid:Set<String>):Boolean{
         if(manifest==null)return false
-        val members=records.filter{it.source==archive.source&&it.galleryId==archive.galleryStableId&&
-            it.url.startsWith("archive:"+archive.normalizedUrl+"#")}.associateBy{it.mediaId}
+        val members=archiveMembers(archive,records).associateBy{it.mediaId}
         if((archive.provider=="4KHD"||archive.expectedArchivePhotos!=null||archive.archiveVideosOnly) &&
             archiveNeedsRecovery(archive,members.values.filter{it.mediaId in manifest},valid))return false
         return manifest.all{(id,sha)->

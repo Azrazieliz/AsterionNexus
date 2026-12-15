@@ -6,6 +6,16 @@ import org.junit.Test
 class NexusAnimationReviewTest {
     private val camera="48 ease 0 0 1 0 0 0 80 > 0 0 1 0 0 0 60"
 
+    @Test fun firstCameraEditUsesTheOrdinaryShotContractAndCannotOverwriteKeys(){
+        val expected=NexusAnimationReview.shots("lean closer",camera).single()
+        val original=expected.copy(from=E04Shot.neutral,to=E04Shot.neutral)
+        assertEquals(expected,original.zoomIn(true))
+        assertEquals(expected.copy(from=expected.to,to=expected.from),original.zoomIn(false))
+        assertFalse(expected.canSetZoom())
+        assertFalse(original.copy(cameraKeys=listOf(E04CameraKey(3,original.from))).canSetZoom())
+        assertFalse(original.copy(frames=1).canSetZoom())
+    }
+
     @Test fun directMotionAndCutsHaveSeparateScopes() {
         assertTrue(NexusAnimationReview.shots("single","window").isEmpty())
         val shots=NexusAnimationReview.shots("turn / return","$camera; $camera")

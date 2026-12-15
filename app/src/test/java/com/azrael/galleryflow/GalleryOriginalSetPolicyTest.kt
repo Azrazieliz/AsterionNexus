@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryOriginalSetPolicyTest {
+    @Test fun signedAdaptiveHistoryUsesOpaqueReferencesWithoutForgettingPriorMembers(){
+        val source=SourceId.ADAPTIVE
+        val url="https://example.test/album.zip?signature=private"
+        val archive=MediaRef(source,"archive","album",0,url,url,url,kind=MediaKind.ARCHIVE)
+        val marker="archive:"+url+"#photo.jpg"
+        val safe=AdaptiveMediaHistory.reference(marker)
+        assertFalse(safe.contains("private"))
+        assertFalse(AdaptiveMediaHistory.reference(url).contains("private"))
+        assertNull(AdaptiveMediaHistory.preview(source,url))
+        assertNotEquals(safe,AdaptiveMediaHistory.reference(marker.replace("private","other")))
+        val held=MediaRecord(source,"m","album","site",0,safe,null,null,TransferState.CANCELLED,null,null,null)
+        assertTrue(GalleryOriginalSetPolicy.archiveRecoveryHeld(archive,listOf(held)))
+        assertTrue(GalleryOriginalSetPolicy.archiveRecoveryHeld(archive,listOf(held.copy(url=marker))))
+        assertFalse(GalleryOriginalSetPolicy.archiveRecoveryHeld(archive,listOf(held.copy(galleryId="another"))))
+    }
+
     @Test fun selectedArchivesKeepTheirOwnMembersAcrossRescans(){
         val source=SourceId.COSPLAYTELE
         val url="https://example.test/archive.zip"
