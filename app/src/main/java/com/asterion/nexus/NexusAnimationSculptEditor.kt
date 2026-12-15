@@ -67,15 +67,23 @@ import kotlin.math.roundToInt
 /** No engine scene or inferred facial labels. A tap selects a real
  * rest point. The ring is a guide to a spherical, not a screen mask. */
 @Composable internal fun E04SculptEditor(
-    mesh:E04Surface,take:E04Take,selected:Int,rig:E04Rig,frame:Int,frames:Int,enabled:Boolean,change:(E04Rig)->Unit
+    mesh:E04Surface,take:E04Take,selected:Int,rig:E04Rig,frame:Int,frames:Int,enabled:Boolean,
+    track:(Int?)->Unit,change:(E04Rig)->Unit
 ){
     val target=rig.morph
     val project=take.project
     var open by remember(mesh.id){mutableStateOf(false)}
     TextButton(enabled=enabled,onClick={open=!open}){
-        Text(if(open)"Hide local shape" else if(target==null)"Sculpt a blend shape" else "Blend shape · "+target.keys.size+" keys")
+        Text(when{
+            open->"Hide vertex tools"
+            mesh.followVertex!=null->"Camera follows vertex "+mesh.followVertex+" · Edit"
+            target!=null->"Blend shape · "+target.keys.size+" keys · Track"
+            else->"Track a vertex or sculpt a shape"
+        })
     }
     if(!open)return
+    if(mesh.followVertex!=null)TextButton(enabled=enabled,onClick={track(null)}){Text("Stop camera tracking")}
+    Text("Pick a rest point to follow its movement or sculpt a soft shape. The camera follows its position after posing and planting, even if it is hidden. Use zero lead in Camera to center it.")
     val app=LocalContext.current.applicationContext
     var study by remember(mesh.sha,project){mutableStateOf<E04Landmarks?>(null)}
     var status by remember(mesh.sha,project){mutableStateOf("Checking the retained rest mesh…")}
@@ -93,8 +101,9 @@ import kotlin.math.roundToInt
     val points=study
     if(points==null){Text(status);return}
     var plane by remember(mesh.id){mutableIntStateOf(0)}
-    var typed by remember(mesh.id,target?.vertex){mutableStateOf((target?.vertex?:0).toString())}
-    var index by remember(mesh.id,target?.vertex){mutableIntStateOf(target?.vertex?:0)}
+    val initial=target?.vertex?:mesh.followVertex?:0
+    var typed by remember(mesh.id,target?.vertex){mutableStateOf(initial.toString())}
+    var index by remember(mesh.id,target?.vertex){mutableIntStateOf(initial)}
     var point by remember(points,index){mutableStateOf(points.shown.firstOrNull{it.index==index})}
     LaunchedEffect(points,index){
         if(point==null&&index in 0 until points.count)try{
@@ -154,6 +163,13 @@ import kotlin.math.roundToInt
         return
     }
     Text("Vertex "+chosen.index+" · "+chosen.xyz.joinToString(", "){"%.4g".format(it)}+" m")
+    OutlinedButton(enabled=enabled&&mesh.followVertex!=chosen.index,onClick={track(chosen.index)}){
+        Text(when{
+            mesh.followVertex==chosen.index->"Camera follows this point"
+            take.shots[selected].focus!=null->"Replace layer tracking with this point"
+            else->"Follow this point with the camera"
+        })
+    }
     if(target==null||target.vertex!=chosen.index){
         OutlinedButton(enabled=enabled,onClick={
             change(rig.copy(morph=target?.copy(vertex=chosen.index)?:E04Sculpt(chosen.index,0.25,

@@ -56,8 +56,37 @@ internal object AcquisitionRecoverySimulation {
             episodeQueue(context)
             missingVideoEvidence(context)
             directProjection(context)
+            comicSelection(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
+    }
+    private fun comicSelection(context:IsolatedContext){
+        ChapterQueue(context).use{queue->
+            val address="https://toonily.com/serie/isolated-neutral-title/"
+            check(queue.enqueue(address,"Example"))
+            check(!checkNotNull(queue.next()).syncEnabled)
+            val initial=checkNotNull(queue.claimNext())
+            queue.setSync(initial.id,false)
+            // A manual archive is not a grant for recurring acquisition,
+            // and revoking a watch does not steal this manual request.
+            check(queue.stillWorking(initial))
+            queue.writableDatabase.execSQL("""UPDATE tasks SET state='done',last_check=0,
+                saved_uri='content://example.invalid/retained' WHERE id=?""",arrayOf(initial.id))
+            check(queue.refreshDue()==0)
+            queue.setSync(initial.id,true)
+            check(queue.refreshDue()==1)
+            val automatic=checkNotNull(queue.claimNext())
+            queue.setSync(automatic.id,false)
+            check(!queue.stillWorking(automatic)&&!queue.setProgress(automatic,88))
+            check(queue.next()==null&&queue.refreshDue()==0)
+            queue.retry(automatic.id)
+            val manual=checkNotNull(queue.claimNext())
+            check(manual.lease!=automatic.lease&&queue.stillWorking(manual))
+            queue.pause(manual.id)
+            check(queue.dismiss(manual.id))
+            queue.retry(manual.id)
+            check(queue.next()==null&&queue.refreshDue()==0)
+        }
     }
     private fun directProjection(context:IsolatedContext){
         val root=java.util.UUID.randomUUID()

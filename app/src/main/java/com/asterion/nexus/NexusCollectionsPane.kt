@@ -284,7 +284,13 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var saved by remember{mutableStateOf<List<FusionSmartCollections.Collection>>(emptyList())}
     var selected by remember{mutableStateOf<FusionSmartCollections.Collection?>(null)}
     var create by remember{mutableStateOf(false)}
-    var madeCollection by remember{mutableStateOf(false)}
+    var finding by remember{mutableStateOf("")}
+    var definitionAnchor by remember{mutableStateOf<FusionSmartCollections.Collection?>(null)}
+    var earlierDefinitions by remember{mutableStateOf(false)}
+    var previousDefs by remember{mutableStateOf(false)}
+    var readingDefinitions by remember{mutableStateOf(false)}
+    var definitionsEpoch by remember{mutableIntStateOf(0)}
+    val definitionsScroll=rememberLazyListState()
     var folders by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
     var retryRead by remember{mutableStateOf(false)}
@@ -313,20 +319,31 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         selected=c;entries=emptyList();window.clear();moreBefore=false;moreAfter=false;firstPosition=0
         viewGeneration++;coreStamp="";localStamp="";status="";retryRead=false
     }
-    fun refresh(reset:Boolean=true){
-        if(busy)return
-        busy=true;retryRead=false
-        scope.launch{
-            try{
-                val offset=if(reset)0 else saved.size
-                val rows=collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).list(60,offset)}
-                saved=if(reset)rows else saved+rows
-                moreDefs=rows.size==60;status=""
-                if(reset)previewEpoch++
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(e:Exception){status=collectionReadMessage(e);retryRead=true}
-            finally{busy=false}
-        }
+    fun refresh(anchor:FusionSmartCollections.Collection?=null,backwards:Boolean=false){
+        definitionAnchor=anchor;earlierDefinitions=backwards;definitionsEpoch++
+        saved=emptyList();previousDefs=false;moreDefs=false;retryRead=false;status=""
+    }
+    LaunchedEffect(definitionsEpoch,selected?.id,folders){
+        if(selected!=null||folders)return@LaunchedEffect
+        val term=finding;val anchor=definitionAnchor;val previous=earlierDefinitions
+        val reposition=saved.isEmpty()
+        readingDefinitions=true
+        try{
+            if(term.isNotBlank()&&anchor==null)kotlinx.coroutines.delay(180)
+            val page=collectionQuery{
+                StandaloneRuntime.nexusSmartCollections(ctx).definitionPage(term,anchor,previous)
+            }
+            if(page.rows.isEmpty()&&anchor!=null){refresh();return@LaunchedEffect}
+            saved=page.rows;previousDefs=page.previous;moreDefs=page.next;status="";retryRead=false
+            previewEpoch++
+            if(reposition)definitionsScroll.requestScrollToItem(0)
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(e:Exception){
+            saved=emptyList();previousDefs=false;moreDefs=false
+            status=if(e is IllegalStateException&&e.message?.startsWith("Collection")==true)
+                "The list changed. Refresh collections." else collectionReadMessage(e)
+            retryRead=true
+        }finally{readingDefinitions=false}
     }
     fun expireSelection(){
         viewGeneration++;entries=emptyList();window.clear()
@@ -422,7 +439,6 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
-    LaunchedEffect(Unit){refresh()}
     BackHandler(enabled=selected!=null||folders){
         if(selected!=null){selected=null;entries=emptyList();status=""}else folders=false
     }
@@ -436,9 +452,6 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         return
     }
     val chosen=selected
-    LaunchedEffect(chosen?.id,busy,madeCollection){
-        if(chosen==null&&madeCollection&&!busy){madeCollection=false;refresh()}
-    }
     var collectionOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
@@ -448,11 +461,35 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             if(retryRead)TextButton(enabled=!busy,onClick={if(chosen==null)refresh() else load(true)}){Text("Refresh collections")}
         }
         if(chosen==null){
-            LazyColumn(contentPadding=PaddingValues(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                items(builtins+saved,key={it.id}){c->
-                    CollectionRow(c,enabled=!busy,revision=previewEpoch){select(c)}
+            val ready=!busy&&!readingDefinitions
+            val defaults=if(previousDefs)emptyList()else builtins.filter{it.name.contains(finding.trim(),ignoreCase=true)}
+            val showNavigation=previousDefs||moreDefs
+            val navigation:@Composable ()->Unit={
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    TextButton(enabled=ready&&previousDefs&&saved.isNotEmpty(),onClick={refresh(saved.first(),true)}){Text("Previous")}
+                    TextButton(enabled=ready&&moreDefs&&saved.isNotEmpty(),onClick={refresh(saved.last())}){Text("Next")}
                 }
-                if(moreDefs)item{TextButton(onClick={refresh(false)},enabled=!busy){Text("More collections")}}
+            }
+            OutlinedTextField(finding,{text->
+                if(text.length<=100&&text.none{it.isISOControl()}){finding=text;refresh()}
+            },modifier=Modifier.fillMaxWidth().statusBarsPadding().padding(
+                start=if(LocalNexusChromeVisible.current)72.dp else 8.dp,end=8.dp),
+                singleLine=true,label={Text("Find collections")},trailingIcon={
+                    if(finding.isNotEmpty())TextButton(onClick={finding="";refresh()}){Text("Clear")}
+                })
+            if(readingDefinitions)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(state=definitionsScroll,contentPadding=PaddingValues(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                if(showNavigation)item{navigation()}
+                items(defaults,key={"preset:"+it.id}){c->
+                    CollectionRow(c,enabled=ready,revision=previewEpoch){select(c)}
+                }
+                items(saved,key={"saved:"+it.id}){c->
+                    CollectionRow(c,enabled=ready,revision=previewEpoch){select(c)}
+                }
+                if(ready&&status.isEmpty()&&saved.isEmpty()&&defaults.isEmpty())item{
+                    Text("No matching collections",modifier=Modifier.padding(12.dp))
+                }
+                if(showNavigation)item{navigation()}
             }
         }else if(!chosen.supported){
             Text("This imported collection has an unsupported rule format. Existing records are preserved.",modifier=Modifier.padding(12.dp))
@@ -617,7 +654,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     }
 
     if(create)CreateCollectionDialog(onClose={create=false},onCreated={created->
-        create=false;madeCollection=true;select(created)
+        create=false;finding="";refresh();select(created)
     })
     if(orderMenu)AlertDialog(onDismissRequest={orderMenu=false},title={Text("Sort collection")},text={
         Column{FusionCollectionOrder.ORDERS.forEach{value->TextButton(enabled=!busy,onClick={orderMenu=false;order=value;entries=emptyList();load(true)}){
@@ -894,27 +931,47 @@ object NexusCollectionActions{
                 }
             }
         }
-        fun page(member:Member?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false){
+        fun page(member:Member?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false,term:String=""){
             worker.execute{
                 val result=runCatching{
                     val selected=member?:resolve(ctx,uri,mime)
-                    selected to StandaloneRuntime.nexusSmartCollections(ctx).manualPage(anchor,back)
+                    selected to StandaloneRuntime.nexusSmartCollections(ctx).definitionPage(term,anchor,back,manualOnly=true)
                 }
                 activity.runOnUiThread{
                     if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
                     result.onFailure{feedback(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable")}
                     result.onSuccess{(selected,current)->
                         val rows=current.rows
-                        if(rows.isEmpty()){
-                            if(anchor==null)feedback("Create a manual collection in Library / Collections first.")
-                            else page(selected)
-                        }else{
-                            val dialog=NativeAlertDialog.Builder(activity).setTitle("Add to collection")
-                                .setItems(rows.map{it.name}.toTypedArray()){_,index->save(rows[index],selected)}
+                        fun search(){
+                            val name=android.widget.EditText(activity).apply{
+                                isSingleLine=true;setText(term);hint="Collection name"
+                                filters=arrayOf(android.text.InputFilter.LengthFilter(100))
+                            }
+                            NativeAlertDialog.Builder(activity).setTitle("Find a manual collection").setView(name)
                                 .setNegativeButton("Cancel",null)
-                            if(current.previous)dialog.setNeutralButton("Previous"){_,_->page(selected,rows.first(),true)}
-                            if(current.next)dialog.setPositiveButton("Next"){_,_->page(selected,rows.last())}
-                            dialog.show()
+                                .setNeutralButton("Show all"){_,_->page(selected)}
+                                .setPositiveButton("Search"){_,_->page(selected,term=name.text.toString().trim())}.show()
+                        }
+                        when{
+                            rows.isEmpty()&&anchor!=null->page(selected,term=term)
+                            rows.isEmpty()&&term.isBlank()->feedback("Create a manual collection in Library / Collections first.")
+                            rows.isEmpty()->NativeAlertDialog.Builder(activity).setMessage("No manual collections matched.")
+                                .setNegativeButton("Cancel",null).setNeutralButton("Show all"){_,_->page(selected)}
+                                .setPositiveButton("Search again"){_,_->search()}.show()
+                            else->{
+                                val names=rows.groupingBy{it.name.lowercase(java.util.Locale.ROOT)}.eachCount()
+                                val labels=rows.map{row->
+                                    if((names[row.name.lowercase(java.util.Locale.ROOT)]?:0)>1)row.name+" · "+row.id.takeLast(8)
+                                    else row.name
+                                }
+                                val dialog=NativeAlertDialog.Builder(activity).setTitle(if(term.isBlank())"Add to collection" else "Matches for “"+term+"”")
+                                    .setItems((listOf("Find by name…")+labels).toTypedArray()){_,index->
+                                        if(index==0)search()else save(rows[index-1],selected)
+                                    }.setNegativeButton("Cancel",null)
+                                if(current.previous)dialog.setNeutralButton("Previous"){_,_->page(selected,rows.first(),true,term)}
+                                if(current.next)dialog.setPositiveButton("Next"){_,_->page(selected,rows.last(),false,term)}
+                                dialog.show()
+                            }
                         }
                     }
                 }

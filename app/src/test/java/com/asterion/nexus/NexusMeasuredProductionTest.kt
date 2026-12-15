@@ -29,6 +29,21 @@ class NexusMeasuredProductionTest {
         }
     }
 
+    @Test fun aCameraContractMustNotAcquireDrawingAuthorityByReshapingItsConditions(){
+        val c=contract("E04")
+        assertFalse(NexusMeasuredProduction.drawnInterval(c))
+        val cap=c.getJSONObject("capabilities").getJSONObject("produce/animation")
+        cap.getJSONArray("conditions").put(NexusAnimationReview.BRACKET)
+        assertFalse(NexusMeasuredProduction.drawnInterval(c))
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E04",c)}.isFailure)
+        cap.getJSONArray("exactChecks").put(NexusAnimationReview.CHECK)
+        assertTrue(NexusMeasuredProduction.drawnInterval(c))
+        assertTrue(NexusMeasuredProduction.restricted("E04",c))
+        cap.getJSONArray("conditions").put("staged")
+        assertFalse(NexusMeasuredProduction.drawnInterval(c))
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E04",c)}.isFailure)
+    }
+
     @Test fun carriedWritingRequiresAnIndependentlyCheckedThirdCondition(){
         val c=contract("E07")
         assertFalse(NexusMeasuredProduction.carriedWriting(c))

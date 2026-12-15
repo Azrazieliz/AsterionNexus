@@ -48,6 +48,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         var target by remember{mutableStateOf<String?>(null)}
         var lens by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(true)}
+        var drawingRoute by remember(permit,pin){mutableStateOf(false)}
         val idle=job==null&&!busy
         val initialRepair=if(!ready&&target!=null)take.repair else null
         var repair by remember(original,target){mutableStateOf(initialRepair)}
@@ -74,6 +75,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
         LaunchedEffect(version,after){
             busy=true
             try{
+                if(permit!=null)drawingRoute=withContext(Dispatchers.IO){
+                    NexusMeasuredProduction.current(account,pin,permit)?.drawnInterval==true
+                }
                 val cursor=after
                 val page=withContext(Dispatchers.IO){store.history(store.base(account,pin),project,cursor){ensureActive()}}
                 history=page.rows;more=page.more;damaged=page.damaged
@@ -105,7 +109,9 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                 Text("Direct a sequence",style=MaterialTheme.typography.headlineSmall)
                 if(permit==null)NexusAssetBriefPanel(this@NexusAnimationSequenceActivity,pin,idle,
                     usePrevious={prior->open(prior.output.detail.getString("plan"))})
-                if(permit!=null)Text("Reviewed route · silent cuts at seed 0. Move the camera in each shot. Only the opening frame, 25% recall and pinned Knowledge are used. Open the general Director for keys, staging, protected edits or sound.")
+                if(permit!=null)Text(if(drawingRoute)
+                    "Reviewed route · silent at seed 0. Move the camera in each shot, or use two drawings in a single shot with a fixed neutral camera. Only the reviewed Knowledge and 25% recall are used."
+                    else "Reviewed route · silent cuts at seed 0. Move the camera in each shot. Only the opening frame, 25% recall and pinned Knowledge are used. Open the general Director for keys, staging, protected edits or sound.")
                 Text("Animation · ${pin.revision.take(10)}   /   "+if(project.isBlank())"Independent" else "Selected project",
                     color=MaterialTheme.colorScheme.onSurfaceVariant)
                 if(history.isNotEmpty()){
@@ -152,7 +158,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     take.shots.forEachIndexed{i,row->
                         FilterChip(selected==i,{selected=i},label={Text("${i+1}    ${row.frames} fr")},enabled=idle)
                     }
-                    TextButton(enabled=global,onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
+                    TextButton(enabled=global&&(!drawingRoute||shot.keyIn==null),onClick={take=take.copy(shots=take.shots+E04Shot());selected=take.shots.lastIndex}){Text("+ Cut")}
                 }
                 OutlinedTextField(shot.instruction,{update(shot.copy(instruction=it))},Modifier.fillMaxWidth(),enabled=canChange,
                     minLines=2,label={Text("Shot ${selected+1} · subject and movement")})
@@ -171,20 +177,26 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     TextButton(enabled=global&&take.shots.size>1,onClick={
                         val next=take.shots.filterNot{it.id==shot.id};selected=minOf(selected,next.lastIndex);take=take.copy(shots=next)
                     }){Text("Remove shot")}
-                    TextButton(enabled=canChange,onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
+                    TextButton(enabled=canChange&&(!drawingRoute||shot.keyIn==null),onClick={lens=!lens}){Text(if(lens)"Hide camera" else "Camera path")}
                 }
-                if(permit==null)key(shot.id,original){
+                if(permit==null||drawingRoute&&take.shots.size==1)key(shot.id,original){
                     var keyframes by remember{mutableStateOf(false)}
                     TextButton(onClick={keyframes=!keyframes},enabled=canChange){
                         Text(if(keyframes)"Hide artwork" else if(shot.keyIn==null)"Set keyframes" else "Edit keyframes")
                     }
                     if(keyframes){
-                        Text("Fit drawings from this project to the learned grid, keeping their proportions. E04 uses its acquired motion model between them, without training. The camera moves after these frames are pinned.")
+                        Text(if(drawingRoute)
+                            "Choose two visibly different project drawings to pin the opening and ending. The interval must exceed one learned window. No added cuts, camera motion, extra keys, sound or training."
+                            else "Fit drawings from this project to the learned grid, keeping their proportions. E04 uses its acquired motion model between them, without training. The camera moves after these frames are pinned.")
+                        val neutral=shot.from==E04Shot.neutral&&shot.to==E04Shot.neutral&&shot.ease
+                        if(drawingRoute&&!neutral)TextButton(enabled=canChange,onClick={
+                            update(shot.copy(from=E04Shot.neutral,to=E04Shot.neutral,ease=true));lens=false
+                        }){Text("Reset this camera to neutral")}
                         for(end in listOf(false,true))key(end){
                             if(!end||shot.keyIn!=null){
                                 val image=if(end)shot.keyOut else shot.keyIn
                                 Text((if(end)"Closing · " else "Opening · ")+(image?.label()?:"Unpinned"))
-                                AnimationArtPicker(canChange&&(!end||shot.frames>1),project.takeIf{it.isNotBlank()}){art->
+                                AnimationArtPicker(canChange&&(!end||shot.frames>1)&&(!drawingRoute||neutral),project.takeIf{it.isNotBlank()}){art->
                                     update(if(end)shot.copy(keyOut=art) else shot.copy(keyIn=art))
                                 }
                                 if(image!=null) TextButton(enabled=canChange,onClick={
@@ -192,14 +204,14 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                                 }){Text(if(end)"Remove closing drawing" else "Remove all shot drawings")}
                             }
                         }
-                        AnimationDrawingEditor(shot,project,canChange,::update)
+                        if(permit==null)AnimationDrawingEditor(shot,project,canChange,::update)
                     }
                 }
                 if(permit==null)key(shot.id,original){
                     AnimationWritingEditor(take,selected,canChange,::update)
                     AnimationStageEditor(take,selected,canChange,::update)
                 }
-                if(lens)key(shot.id,original){AnimationCameraEditor(shot,canChange,permit==null,::update)}
+                if(lens&&(!drawingRoute||shot.keyIn==null))key(shot.id,original){AnimationCameraEditor(shot,canChange,permit==null,::update)}
                 HorizontalDivider()
                 if(permit==null){
                 Text("Continuity",style=MaterialTheme.typography.titleMedium)
@@ -262,14 +274,18 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     take.copy(parent=if(!saved&&target!=null)take.parent else prior,reviseOnly=target,brief=null,
                         repair=if(target==null)null else repair)
                 }else take
-                val gate=remember(edit,pin){NexusDirectorReview.gate(pin,edit)}
+                val bracket=remember(edit,pin,drawingRoute){drawingRoute&&NexusDirectorReview.bracket(pin,edit)}
+                val gate=remember(edit,pin,bracket){if(bracket)null else NexusDirectorReview.gate(pin,edit)}
                 var consent by remember(gate){mutableStateOf<String?>(null)}
-                if(permit!=null&&gate!=null)Text("For this custom take use the general Director.")
+                if(permit!=null&&gate!=null)Text(if(drawingRoute&&shot.keyIn!=null&&shot.keyOut==null)
+                    "Select the closing drawing, or remove the opening drawing to return to moving cameras."
+                    else "For this custom take use the general Director.")
                 if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
                     Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
                 }
-                val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}
+                val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}&&
+                    (permit==null||bracket||edit.seed=="0"&&edit.shots.all{it.from!=it.to&&'/' !in it.instruction})
                 val plan=remember(edit){NexusCorpusProtocol.digest(edit.json())}
                 val mayDraft=permit==null&&edit.reviseOnly==null&&target==null&&(!ready||plan!=original)
                 var retainedPrefix by remember(plan,selected,version){mutableStateOf<NexusAnimationDraft.Saved?>(null)}

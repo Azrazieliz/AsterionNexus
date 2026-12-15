@@ -301,8 +301,10 @@ internal object NexusSealedCases {
                     input.put("argument", rate)
                     if (whole) {
                         val shots=NexusAnimationReview.shots(brief,f[3])
-                        row.put("direction",JSONObject().put("shots",JSONArray(shots.map{it.json()})))
-                        row.put("target",NexusAnimationReview.condition(shots.size))
+                        val direction=JSONObject().put("shots",JSONArray(shots.map{it.json()}))
+                        if(f[3].startsWith(NexusAnimationReview.PAIR_PREFIX))
+                            direction.put("boundaryInputs",NexusAnimationReview.DISCLOSE)
+                        row.put("direction",direction).put("target",NexusAnimationReview.condition(direction))
                     } else if (f[3].startsWith("path ")) {
                         val samples = JSONArray()
                         f[3].removePrefix("path ").split('/').forEach { samples.put(JSONArray(numbers(it.trim(), 2))) }

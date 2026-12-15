@@ -51,6 +51,10 @@ internal object NexusMeasuredProduction {
         val checks=values(cap.getJSONArray("exactChecks"))
         val metrics=values(cap.getJSONArray("metrics"))
         val conditions=values(cap.getJSONArray("conditions"))
+        if(profile=="E04"&&(NexusAnimationReview.BRACKET in conditions||NexusAnimationReview.CHECK in checks)){
+            require(drawnInterval(contract)){"Drawing production needs the complete independent inbetween contract."}
+            return true
+        }
         if(profile=="E07"&&(NexusWritingConsequences.CONDITION in conditions||NexusWritingConsequences.CHECK in checks)){
             require(carriedWriting(contract)){"A carried revision needs the complete independent consequence contract."}
             return true
@@ -75,12 +79,27 @@ internal object NexusMeasuredProduction {
             values(cap.getJSONArray("metrics"))==setOf(expected.metric)
     }
 
+    /** A camera certificate cannot be used with even a single drawing. */
+    fun drawnInterval(contract:JSONObject):Boolean{
+        if(contract.optString("profile")!="E04"||contract.optString("activation")!="whole_revision")return false
+        val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E04"))?:return false
+        val expected=checkNotNull(domain("E04"))
+        return values(cap.getJSONArray("conditions"))==expected.conditions+NexusAnimationReview.BRACKET&&
+            values(cap.getJSONArray("exactChecks"))==setOf(expected.check,NexusAnimationReview.CHECK)&&
+            values(cap.getJSONArray("metrics"))==setOf(expected.metric)
+    }
+
     data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?,
-                     val carriedWriting:Boolean=false){
-        val title get()=checkNotNull(domain(pin.profile)).title+if(carriedWriting)" with controlled consequences" else ""
+                     val carriedWriting:Boolean=false,val drawnInterval:Boolean=false){
+        val title get()=checkNotNull(domain(pin.profile)).title+when{
+            carriedWriting->" with controlled consequences"
+            drawnInterval->" or a two-drawing interval"
+            else->""
+        }
         fun check(c:Context){
             val actual=checkNotNull(current(c,pin,certificate))
-            require(actual.general==general&&actual.carriedWriting==carriedWriting&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
+            require(actual.general==general&&actual.carriedWriting==carriedWriting&&
+                actual.drawnInterval==drawnInterval&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
                 "The reviewed combination changed. Reopen this workspace."
             }
         }

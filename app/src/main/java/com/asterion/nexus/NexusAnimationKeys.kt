@@ -27,6 +27,7 @@ internal data class E04Drawing(val frame:Int,val art:E04Artwork){
  * it has already crossed the key and is not part of the actual sequence. */
 internal class NexusAnimationKeys(
     private val shot:E04Shot,private val stride:Int,
+    private val independentlyBracketed:Boolean=false,
     private val sample:(E04Artwork)->ByteArray
 ){
     private var cursor=0
@@ -57,6 +58,13 @@ internal class NexusAnimationKeys(
             until=if(next==null)shot.frames else next.frame+1
             require(until>offset)
             closing=(next?.art?:shot.keyOut)?.let(::read)
+            if(independentlyBracketed){
+                require(offset==0&&next==null&&stride%4==0)
+                val a=checkNotNull(opening);val z=checkNotNull(closing)
+                require((0 until stride step 4).any{k->
+                    a[k+3]!=z[k+3]||a[k+3].toInt()!=0&&(a[k]!=z[k]||a[k+1]!=z[k+1]||a[k+2]!=z[k+2])
+                }){"Use visibly different drawings at the native frame size."}
+            }
             interval=JSONObject().put("from",NexusAnimationSequence.hex(checkNotNull(opening)))
                 .put("to",closing?.let{NexusAnimationSequence.hex(it)}).put("duration",until-start)
         }

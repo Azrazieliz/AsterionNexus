@@ -344,6 +344,21 @@ Projection is `perspective-pivot-skin/1` for a sequence containing any
 such placement. The same project, control key, issuer, usage and actual GLB
 SHA must agree; a Stereo approval cannot be reused for a rig or vice versa.
 
+An optional zero-based integer `followVertex` on that same surface,
+not inside `skin`, selects a **single** camera subject instead of 2D
+`focus`. The owner can choose it from three rest views or by ordinal.
+The original vertex's exact position, UV and full weights must occur in
+a submitted face. The camera follows the point after the blend shape,
+all pivot weights, object motion and planting. Eye, roll and lens
+retain their meaning; the two aim coordinates become lead in backdrop
+half-heights (zero centers the point). A point behind the eye or beyond
+the backdrop fails rather than inventing a direction. Occlusion does
+not stop tracking and does not establish that the point is visible.
+Depth pages and final layer/background projection use the exact same
+observed trajectory. Only the ordinal, count and SHA-256 of all ordered
+world XYZ triples (little-endian binary64, shot order) enter the public
+tracking receipt. No world path or camera is baked into a joint GLB.
+
 E04 rotates around actual glTF pivots, in local X→Y→Z order, then applies
 the parent pose. The weighted vertex uses every retained set and exact
 inverse bind **before** the object transform. A curve starts at rest unless

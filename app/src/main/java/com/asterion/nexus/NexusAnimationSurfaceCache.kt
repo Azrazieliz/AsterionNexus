@@ -19,7 +19,13 @@ internal object NexusAnimationSurfaceCache{
     private const val PAGE=65536
     private val p=NexusCorpusProtocol
     private val alphabet="0123456789abcdef"
-    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked","skinPose","weightDigest")
+    private val metadataFields=setOf("camera","geometry","consumed","total","sha256","anchorObserved","anchorWorld","supportPlaneChecked","skinPose","weightDigest","tracking")
+    // At most one binary64 XYZ per displayed 8-byte/pixel depth frame,
+    // encoded as hex. Cap even a corrupt source by the live memory grant.
+    private fun maxHeader(extent:Int):Int{
+        val available=Runtime.getRuntime().let{it.maxMemory()-it.totalMemory()+it.freeMemory()}
+        return minOf(HEADER+6L*extent,maxOf(HEADER.toLong(),available/24),Int.MAX_VALUE.toLong()).toInt()
+    }
 
     private fun metadata(row:JSONObject):JSONObject=JSONObject().apply{
         for(key in row.keys()){
@@ -61,7 +67,7 @@ internal object NexusAnimationSurfaceCache{
         val witness=metadata(row)
         val header=JSONObject().put("scope",scope).put("surface",witness).put("checksum",p.digest(scope+":"+p.canonical(witness)))
         val bytes=p.utf8(header.toString())
-        require(bytes.size in 1..HEADER&&NexusPhoneBudget.spendable(directory)>extent.toLong()+bytes.size+8)
+        require(bytes.size in 1..maxHeader(extent)&&NexusPhoneBudget.spendable(directory)>extent.toLong()+bytes.size+8)
         val file=out.startWrite()
         try{
             val sink=DataOutputStream(BufferedOutputStream(file,PAGE))
@@ -95,8 +101,9 @@ internal object NexusAnimationSurfaceCache{
                 return@use legacy
             }
             val bytes=input.readInt()
-            require(bytes in 1..HEADER&&length==8L+bytes+extent)
-            val header=JSONObject(NexusGenesisInput.exact(ByteArray(bytes).also(input::readFully),HEADER))
+            val limit=maxHeader(extent)
+            require(bytes in 1..limit&&length==8L+bytes+extent)
+            val header=JSONObject(NexusGenesisInput.exact(ByteArray(bytes).also(input::readFully),limit))
             val row=header.getJSONObject("surface")
             require(header.getString("scope")==scope&&row.keys().asSequence().all{it in metadataFields}&&
                 header.getString("checksum")==p.digest(scope+":"+p.canonical(row)))

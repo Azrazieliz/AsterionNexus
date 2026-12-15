@@ -223,7 +223,7 @@ internal object NexusControlAnimation {
                     if(mesh.skin==null){
                         for(field in listOf("vertexSha256","indexSha256","pngSha256"))
                             stat.put(field,digest(sample.getJSONObject("geometry"),field))
-                    }else stat.put("skinEvidence",mesh.skin.publication(sample)).put("sha256",mesh.sha)
+                    }else stat.put("skinEvidence",mesh.skin.publication(sample,mesh.followVertex,shot.frames)).put("sha256",mesh.sha)
                     facts.put("surface",stat)
                 }
                 put(facts)

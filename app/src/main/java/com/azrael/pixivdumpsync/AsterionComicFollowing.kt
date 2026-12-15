@@ -13,7 +13,7 @@ object AsterionComicFollowing {
     private fun allowed(link:String):Boolean=BookEntryPolicy.series(link.trim())
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         val tasks=ChapterQueue(a).use{it.list().filterNot{job->
-            NhentaiChapters.isGallery(job.url)
+            !BookEntryPolicy.series(job.url)
         }}
         parent.addView(ui.text(a,"Comics · ZIP archives",21f,ui.white,true),ui.lp(a,13))
         val inputCard=ui.card(a)
@@ -24,7 +24,7 @@ object AsterionComicFollowing {
         }
         inputCard.addView(ui.text(a,"Toonily · MangaRead · Sushi-Scan · MangaDex",12f,ui.secondary))
         inputCard.addView(input,ui.lp(a,6))
-        inputCard.addView(ui.action(a,"ADD SERIES · BACKFILL",true){
+        inputCard.addView(ui.action(a,"FOLLOW SERIES & BACKFILL",true){
             val address=input.text.toString().trim()
             if(!allowed(address)) {
                 Toast.makeText(a,"Choose a complete supported series, not a single chapter or listing",
@@ -33,8 +33,8 @@ object AsterionComicFollowing {
             }
             val title=Uri.parse(address).pathSegments.lastOrNull().orEmpty()
                 .replace('-', ' ').replace('_',' ').ifBlank{"Comic series"}
-            val added=ChapterQueue(a).use{it.enqueue(address,title)}
-            if(added){ChapterArchives.start(a);refresh()}
+            val added=ChapterQueue(a).use{it.enqueue(address,title,follow=true)}
+            if(added){ChapterRecovery.ensure(a);ChapterArchives.start(a);refresh()}
             else Toast.makeText(a,"Already in your comics archive",Toast.LENGTH_SHORT).show()
         },ui.lp(a,8))
         parent.addView(inputCard,ui.lp(a,8))
@@ -66,8 +66,13 @@ object AsterionComicFollowing {
                 setTextColor(ui.white)
                 isChecked=task.syncEnabled
                 setOnCheckedChangeListener{_,enabled->
-                    ChapterQueue(a).use{it.setSync(task.id,enabled)}
-                    if(enabled)ChapterRecovery.ensure(a)
+                    runCatching{
+                        ChapterQueue(a).use{it.setSync(task.id,enabled)}
+                        if(enabled)ChapterRecovery.ensure(a)
+                    }.onFailure{
+                        Toast.makeText(a,"The series changed. Check Downloads before retrying.",Toast.LENGTH_LONG).show()
+                        refresh()
+                    }
                 }
             }
             card.addView(live,ui.lp(a,5))
@@ -78,9 +83,8 @@ object AsterionComicFollowing {
                 11f,ui.secondary),ui.lp(a,3))
             val left=ui.action(a,if(task.state=="done")"BACKFILL AGAIN"
                 else if(task.state=="error")"RETRY ZIP" else "CHECK / RESUME",false){
-                if(task.state=="done"||task.state=="error")
-                    ChapterQueue(a).use{it.retry(task.id)}
-                ChapterArchives.start(a)
+                if(task.state in setOf("done","paused","error"))ChapterArchives.resume(a,task.id)
+                else ChapterArchives.start(a)
                 refresh()
             }
             val host=BookEntryPolicy.host(task.url)

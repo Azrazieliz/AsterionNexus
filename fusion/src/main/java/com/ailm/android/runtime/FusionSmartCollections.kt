@@ -120,20 +120,40 @@ class FusionSmartCollections(private val database:LocalDatabase){
         }
     }
     data class ManualPage(val rows:List<Collection>,val previous:Boolean,val next:Boolean)
-    /** Filter before keyset pagination. The stable ID breaks name ties and
-     * lets the owner go either direction without caching prior pages. */
-    fun manualPage(anchor:Collection?=null,backwards:Boolean=false,limit:Int=40):ManualPage{
+    /** Search and filter before keyset paging. Compare ID as well as
+     * title so colliding names are neither skipped nor silently combined. */
+    fun manualPage(anchor:Collection?=null,backwards:Boolean=false,limit:Int=40):ManualPage=
+        definitionPage("",anchor,backwards,limit,true)
+    fun definitionPage(query:String,anchor:Collection?=null,backwards:Boolean=false,limit:Int=40,
+                       manualOnly:Boolean=false):ManualPage{
         require(limit in 1..100&&(!backwards||anchor!=null))
+        val term=foldOption(query.trim())
+        require(term.length<=512&&term.none{it.isISOControl()}){"Use a shorter collection name."}
         val cmp=if(backwards)"<" else ">"
         val order=if(backwards)"DESC" else "ASC"
-        val after=if(anchor==null)"" else
+        val args=mutableListOf<String>()
+        val filter=if(manualOnly)"collection_kind='manual'" else "1"
+        val match=if(term.isEmpty())"" else{
+            args.add(term)
+            " AND instr(nexus_collection_fold(collection_name),?)>0"
+        }
+        val db=database.readableDatabase
+        val after=if(anchor==null)"" else{
+            check(get(db,anchor.id)==anchor&&(!manualOnly||anchor.kind=="manual")&&foldOption(anchor.name).contains(term)){
+                "Collection changed. Refresh the list."
+            }
+            args.addAll(listOf(anchor.name,anchor.name,anchor.id))
             " AND (collection_name COLLATE NOCASE $cmp ? OR (collection_name COLLATE NOCASE = ? AND collection_id $cmp ?))"
-        val args=if(anchor==null)emptyList() else listOf(anchor.name,anchor.name,anchor.id)
-        val rows=database.readableDatabase.rawQuery(
-            "SELECT collection_id,collection_name FROM fusion_collections WHERE collection_kind='manual'"+after+
+        }
+        val rows=db.rawQuery(
+            "SELECT collection_id,collection_name,collection_kind,smart_filter_json FROM fusion_collections WHERE "+filter+match+after+
                 " ORDER BY collection_name COLLATE NOCASE $order,collection_id $order LIMIT ?",
             (args+(limit+1).toString()).toTypedArray()
-        ).use{c->buildList{while(c.moveToNext())add(Collection(c.getString(0),c.getString(1),"manual",null,true))}}
+        ).use{c->buildList{while(c.moveToNext()){
+            val kind=c.getString(2)
+            val rule=Rule.parse(c.getString(3))
+            add(Collection(c.getString(0),c.getString(1),kind,rule,kind=="manual"||rule!=null))
+        }}}
         val page=rows.take(limit)
         return if(backwards)ManualPage(page.reversed(),rows.size>limit,true)
             else ManualPage(page,anchor!=null,rows.size>limit)

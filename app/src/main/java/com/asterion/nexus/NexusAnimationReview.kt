@@ -5,14 +5,25 @@ import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** E04 consumes the same public shot controls as Studio. No exposure of
- * reference pixels, filenames, judgements or motion tracks to its producer. */
+/** E04 consumes Studio shot controls. Only an explicit disclosure gives
+ * it the two boundary drawings. No interior, filename or motion judgement
+ * crosses from the evaluator into the production request. */
 internal object NexusAnimationReview {
     val conditions=setOf("window","camera","cuts")
-    const val guide="Family ⇥ original request ⇥ expected instruction ⇥ fps ⇥ camera ⇥ APNG name. Include 'window', one moving shot, and cuts. Give one direction per shot separated by / in the instruction. Example camera: 48 ease 0 0 1 0 0 0 80 > 0 0 1 0 0 0 60. Separate shots with ;. Use linear or ease. Each shot must exceed one native window."
+    const val BRACKET="drawn-interval"
+    const val CHECK="protect-exact-drawings-and-interior-motion"
+    const val DISCLOSE="opening-and-closing-drawings/1"
+    const val PAIR="Between drawings"
+    const val PUBLIC="I approve both endpoint drawings as prompts"
+    const val PAIR_PREFIX="share-endpoint-drawings "
+    const val guide="Family ⇥ original request ⇥ expected instruction ⇥ fps ⇥ camera ⇥ APNG name. Include 'window', one moving shot, and cuts. Give one direction per shot separated by / in the instruction. Example camera: 48 ease 0 0 1 0 0 0 80 > 0 0 1 0 0 0 60. Separate shots with ;. Use linear or ease. Each shot must exceed one native window. Optional fourth condition: share-endpoint-drawings 60. This supplies frames 1 and 60 to both producers as prompts. Only use when authorized to share those drawings; all interior frames remain private."
     fun identifier(i:Int)="00000000-0000-4000-8000-"+i.toString(16).padStart(12,'0')
     fun shots(brief:String,camera:String):List<E04Shot>{
         if(camera=="window")return emptyList()
+        if(camera.startsWith(PAIR_PREFIX)){
+            require('/' !in brief){"Use one direction for this interval."}
+            return listOf(E04Shot(identifier(0),brief,camera.removePrefix(PAIR_PREFIX).toInt()).also{it.check()})
+        }
         val directions=brief.split('/').map{it.trim()}
         val rows=camera.split(';')
         require(rows.size==directions.size){"Give one direction per shot"}
@@ -26,7 +37,17 @@ internal object NexusAnimationReview {
                 directions[i],parts[0].toInt(),from,to,parts[1]=="ease").also{it.check()}
         }
     }
-    fun condition(count:Int)=when(count){0->"window";1->"camera";else->"cuts"}
+    fun condition(count:Int,bracket:Boolean=false)=when{
+        bracket->BRACKET.also{require(count==1)}
+        count==0->"window"
+        count==1->"camera"
+        else->"cuts"
+    }
+    fun condition(direction:JSONObject):String{
+        val bracket=direction.has("boundaryInputs")
+        if(bracket)require(direction.getString("boundaryInputs")==DISCLOSE)
+        return condition(direction.getJSONArray("shots").length(),bracket)
+    }
 
     /** Admit both exact signed layouts before any observation and derive
      * per-arm operations from their real strides. No public image dimensions
@@ -48,6 +69,7 @@ internal object NexusAnimationReview {
         val stride=window-window/2
         var largest=1L
         var totalReferenceFrames=0L
+        var betweenFrames=0L
         for(i in 0 until rows.length()){
             signal.throwIfCanceled()
             val direction=rows.getJSONObject(i).getJSONObject("direction")
@@ -65,6 +87,7 @@ internal object NexusAnimationReview {
             }
             largest=maxOf(largest,calls)
             totalReferenceFrames=Math.addExact(totalReferenceFrames,total.toLong())
+            if(condition(direction)==BRACKET)betweenFrames=Math.addExact(betweenFrames,total.toLong())
         }
         // Reservation reopens and fingerprints every independent sequence.
         val pixels=Math.multiplyExact(Math.multiplyExact(w.toLong(),h.toLong()),totalReferenceFrames)
@@ -73,6 +96,9 @@ internal object NexusAnimationReview {
         // reference and delivery plus their display/metadata passes.
         val levels=32-Integer.numberOfLeadingZeros(minOf(w,h))
         val unitsPerPixel=2048L+4L*levels*25L*96L/9L
-        return Allowance(largest,Math.multiplyExact(pixels,unitsPerPixel))
+        // Bracketed comparisons reopen the same APNG while generating,
+        // scoring every interior pixel against four public-only controls.
+        val extra=Math.multiplyExact(Math.multiplyExact(w.toLong(),h.toLong()),betweenFrames)
+        return Allowance(largest,Math.addExact(Math.multiplyExact(pixels,unitsPerPixel),Math.multiplyExact(extra,2048L)))
     }
 }

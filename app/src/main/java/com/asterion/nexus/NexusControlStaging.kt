@@ -151,7 +151,7 @@ internal class NexusControlStaging private constructor(
                         "layer"->params.fields("id","role","origin","blend","ease","path","matte",
                             *listOf("joint","pulse").filter{params.has(it)}.toTypedArray())
                         "surface"->params.fields("id","from","to","ease",
-                            *listOf("keys","plantLowPoint","checkSupport","skin").filter{params.has(it)}.toTypedArray())
+                            *listOf("keys","plantLowPoint","checkSupport","skin","followVertex").filter{params.has(it)}.toTypedArray())
                         "cue"->params.fields("id","role","frame","start","end","gain",
                             *listOf("fadeInSamples","fadeOutSamples").filter{params.has(it)}.toTypedArray())
                     }

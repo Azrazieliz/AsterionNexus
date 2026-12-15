@@ -37,13 +37,15 @@ internal object NexusScopedCoexistence {
         if(set(cap.getJSONArray("metrics"))!=setOf(expected.metric))return false
         val extended=when(profile){
             "E03"->"independent-multiview-and-articulation"
+            "E04"->if(NexusMeasuredProduction.drawnInterval(contract))NexusAnimationReview.CHECK else null
             "E06"->"independent-minimal-pair-and-clock"
             "E07"->if(NexusMeasuredProduction.carriedWriting(contract))NexusWritingConsequences.CHECK else null
             else->null
         }
         if(checks!=setOf(expected.check)&&
             (extended==null||checks!=setOf(expected.check,extended)))return false
-        if(conditions!=expected.conditions&&!(profile=="E07"&&NexusMeasuredProduction.carriedWriting(contract)))return false
+        if(conditions!=expected.conditions&&!(profile=="E07"&&NexusMeasuredProduction.carriedWriting(contract))&&
+            !(profile=="E04"&&NexusMeasuredProduction.drawnInterval(contract)))return false
         val before=p.copy(contract.getJSONObject("dependenciesBefore"))
         val after=p.copy(contract.getJSONObject("dependenciesAfter"))
         if(!before.has("E07")||!after.has("E07"))return false

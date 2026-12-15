@@ -320,16 +320,34 @@ object AsterionSmartAdd {
                     return
                 }
                 val path=Uri.parse(address).path.orEmpty().trim('/')
-                if(path.isNotEmpty() && path !in listOf("","manga","serie","series","home")){
+                if(BookEntryPolicy.series(address)||NhentaiChapters.isGallery(address)){
                     val title=path.substringAfterLast('/').ifBlank{"Series"}
-                    ChapterQueue(a).use{it.enqueue(address,title)}
-                    ChapterArchives.start(a)
-                    record(a,kind,address,"Comic series ZIP queued")
-                    report("Comic series added to chapter ZIP queue");done()
-                }else{
+                    fun queue(follow:Boolean){
+                        thread(name="nexus-comic-selection"){
+                            val accepted=runCatching{ChapterQueue(a.applicationContext).use{it.enqueue(address,title,follow)}}
+                            if(accepted.getOrDefault(false)){
+                                if(follow)ChapterRecovery.ensure(a.applicationContext)
+                                ChapterArchives.start(a.applicationContext)
+                            }
+                            a.runOnUiThread{
+                                if(a.isFinishing||a.isDestroyed)return@runOnUiThread
+                                if(accepted.getOrDefault(false)){
+                                    report(if(follow)"Series followed. Complete archive requested." else "Complete archive requested once.")
+                                    done()
+                                }else report("Could not add this title. Check Downloads for an existing archive.")
+                            }
+                        }
+                    }
+                    if(NhentaiChapters.isGallery(address))queue(false)
+                    else AlertDialog.Builder(a).setTitle("Download complete series")
+                        .setMessage("Save this title once, or also check for new chapters automatically.")
+                        .setPositiveButton("Download once"){_,_->queue(false)}
+                        .setNeutralButton("Follow & download"){_,_->queue(true)}
+                        .setNegativeButton("Cancel",null).show()
+                }else if(path.isEmpty()||path in setOf("manga","serie","series","home")){
                     record(a,kind,address,"Catalogued · a series URL is needed for backfill")
-                    report("Saved as Comics. Provide a series URL to start a ZIP archive");done()
-                }
+                    report("Saved as Comics. Provide a series URL to start an archive");done()
+                }else report("Choose the complete comic title, not a chapter or a listing.")
             }
             Kind.BOOKS->{
                 if(address.substringBefore('?').endsWith(".epub",true)){

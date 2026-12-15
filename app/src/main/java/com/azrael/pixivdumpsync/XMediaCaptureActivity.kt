@@ -34,6 +34,7 @@ class XMediaCaptureActivity:Activity() {
     private val pending=linkedMapOf<String,XCaptureSelection.Observation>()
     private var captureOwner:String?=null
     private var capturing=false
+    private var pageGeneration=0L
     private fun selectedRoute()=if(feed)"https://x.com/home" else if(listUrl.isBlank())"https://x.com/"+handle+"/media" else listUrl
     private var queued=0
     private var auto=false
@@ -48,7 +49,11 @@ class XMediaCaptureActivity:Activity() {
             else if(passes>20)idlePasses++
             if(idlePasses>=40){auto=false;queueObserved();XPhotoEngine.start(this@XMediaCaptureActivity,selection=XPhotoRun.TRANSFERS);update();return}
             capture()
-            browser.evaluateJavascript("window.scrollBy(0,Math.floor(window.innerHeight*0.8));",null)
+            if(!auto||XCaptureSelection.route(browser.url.orEmpty())!=selectedRoute()||
+                XCaptureSelection.currentOwner()!=captureOwner)return
+            browser.evaluateJavascript("""if(location.origin==='https://x.com'){
+                window.scrollBy(0,Math.floor(window.innerHeight*0.8));
+            }""",null)
             passes++
             handler.postDelayed(this,950L)
         }
@@ -85,10 +90,21 @@ class XMediaCaptureActivity:Activity() {
             settings.allowContentAccess=false
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
             webViewClient=object:WebViewClient(){
+                override fun onPageStarted(view:WebView?,url:String?,favicon:android.graphics.Bitmap?){
+                    super.onPageStarted(view,url,favicon)
+                    pageGeneration++
+                    capturing=false
+                    if(auto){
+                        auto=false;handler.removeCallbacks(runner)
+                        if(::stop.isInitialized)update()
+                    }
+                }
                 override fun onPageFinished(view:WebView?,url:String?){
                     super.onPageFinished(view,url)
+                    val generation=pageGeneration
                     if(feed)view?.let{browser->browser.postDelayed(following@{
-                        if(isFinishing||isDestroyed||XCaptureSelection.route(browser.url.orEmpty())!=selectedRoute())return@following
+                        if(isFinishing||isDestroyed||generation!=pageGeneration||
+                            XCaptureSelection.route(browser.url.orEmpty())!=selectedRoute())return@following
                         browser.evaluateJavascript("""(function(){
                           const tabs=Array.from(document.querySelectorAll('[role="tab"]'));
                           const following=tabs.find(x=>x.textContent.trim().toLowerCase()==='following');
@@ -148,6 +164,7 @@ class XMediaCaptureActivity:Activity() {
             return
         }
         captureOwner=owner
+        val generation=pageGeneration
         capturing=true
         browser.evaluateJavascript("""(function(){
           const rows=[];
@@ -157,6 +174,9 @@ class XMediaCaptureActivity:Activity() {
             if(!following)return JSON.stringify(rows);
           }
           document.querySelectorAll('article').forEach(article=>{
+            if(rows.length>=128)return;
+            const visible=article.getBoundingClientRect();
+            if(visible.bottom<=0||visible.top>=window.innerHeight||visible.right<=0||visible.left>=window.innerWidth)return;
             const posts=new Set();
             article.querySelectorAll('time').forEach(t=>{
               const link=t.closest('a[href]');
@@ -169,15 +189,19 @@ class XMediaCaptureActivity:Activity() {
             if(posts.size!==1)return;
             article.querySelectorAll('[data-testid="tweetPhoto"] img').forEach(img=>{
               const u=img.currentSrc||img.src||'';
-              if(u.startsWith('https://pbs.twimg.com/media/'))rows.push({post:Array.from(posts)[0],photo:u});
+              if(rows.length<128&&u.length<=2048&&u.startsWith('https://pbs.twimg.com/media/')){
+                rows.push({post:Array.from(posts)[0],photo:u});
+              }
             });
           });
           return JSON.stringify(rows);
         })()"""){raw->
+            if(generation!=pageGeneration)return@evaluateJavascript
             capturing=false
             if(isDestroyed||isFinishing||XCaptureSelection.currentOwner()!=owner||
-                XCaptureSelection.route(browser.url.orEmpty())!=route)return@evaluateJavascript
+                XCaptureSelection.route(browser.url.orEmpty())!=route||raw==null||raw.length>524288)return@evaluateJavascript
             val rows=runCatching{JSONArray(JSONTokener(raw).nextValue() as String)}.getOrNull()?:return@evaluateJavascript
+            if(rows.length()>128)return@evaluateJavascript
             for(i in 0 until rows.length()){
                 val row=rows.optJSONObject(i)?:continue
                 val post=XCaptureSelection.post(row.optString("post"))?:continue

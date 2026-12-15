@@ -73,7 +73,7 @@ internal class NexusFollowingSources(private val a:Context){
                         NexusFollowRow(id,job.title,job.error?:job.state,provider,job.syncEnabled,
                             {enabled->ChapterQueue(a).use{it.setSync(job.id,enabled)};if(enabled)ChapterRecovery.ensure(a)},
                             {check(AppPower.enabled(a)){"Resume downloads first"}
-                                ChapterQueue(a).use{it.retry(job.id)};ChapterArchives.start(a)})
+                                ChapterArchives.resume(a,job.id)})
                     }
                 }
             }

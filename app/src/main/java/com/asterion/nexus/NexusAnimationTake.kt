@@ -60,7 +60,7 @@ internal data class E04Shot(
         require(cameraKeys.all{it.frame in 1 until frames-1}&&cameraKeys.zipWithNext().all{it.first.frame<it.second.frame}){
             "Camera keys must be in order, inside this shot and unique"
         }
-        require(focus==null||layers.count{it.id==focus}==1){"Select a tracking target from this shot"}
+        require(focus==null||surface?.followVertex==null&&layers.count{it.id==focus}==1){"Choose a single tracking target in this shot"}
         for(camera in listOf(from,to)+cameraKeys.map{it.pose})require(camera.size==7&&camera.all{it.isFinite()}&&camera[2]>0&&camera[6]>0&&camera[6]<180)
         val distance=nearest
         surface?.check(frames,distance)

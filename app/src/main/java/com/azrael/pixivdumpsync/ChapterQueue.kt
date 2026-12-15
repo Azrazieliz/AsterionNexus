@@ -9,7 +9,13 @@ data class ChapterTask(val id:Long,val url:String,val title:String,val state:Str
     val progress:Int,val error:String?,val savedUri:String?,val attempts:Int,val updated:Long=0L,
     val syncEnabled:Boolean=true,val lastCheck:Long=0L,val fingerprint:String?=null,val lease:Long=0L)
 
-class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_queue.sqlite",null,4){
+class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_queue.sqlite",null,5){
+    private val granted="(requested_by='user' OR (requested_by='watch' AND sync_enabled=1 AND followed=1))"
+    private fun followingSchema(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE tasks ADD COLUMN followed INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX chapter_ready ON tasks(state,updated,id)")
+        db.execSQL("CREATE INDEX chapter_periodic ON tasks(followed,sync_enabled,state,id)")
+    }
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE tasks(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -21,11 +27,12 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
           error TEXT,
           saved_uri TEXT,
           updated INTEGER NOT NULL,
-          sync_enabled INTEGER NOT NULL DEFAULT 1,
+          sync_enabled INTEGER NOT NULL DEFAULT 0,
           last_check INTEGER NOT NULL DEFAULT 0,
           fingerprint TEXT,
           lease INTEGER NOT NULL DEFAULT 0,
           requested_by TEXT NOT NULL DEFAULT 'user')""")
+        followingSchema(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<4)db.execSQL("ALTER TABLE tasks ADD COLUMN lease INTEGER NOT NULL DEFAULT 0")
@@ -42,20 +49,36 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
                 error='Older queue held; RETRY to authorize'
                 WHERE requested_by='legacy' AND state IN ('queued','working','error')""")
         }
-    }
-    fun enqueue(url:String,title:String=url):Boolean {
-        val v=ContentValues().apply{
-            put("url",url.trim());put("title",title.take(130));put("state","queued")
-            put("requested_by","user")
-            put("updated",System.currentTimeMillis())
+        if(oldVersion<5){
+            followingSchema(db)
+            // Prior versions enabled sync on every Add, even one-off
+            // downloads. Keep those rows discoverable; require affirmative
+            // series sync before assigning any new background work.
+            db.execSQL("UPDATE tasks SET followed=1,sync_enabled=0 WHERE requested_by!='legacy' AND state!='dismissed'")
         }
-        val inserted=writableDatabase.insertWithOnConflict("tasks",null,v,
-            SQLiteDatabase.CONFLICT_IGNORE)>0L
-        if(inserted)return true
-        return writableDatabase.update("tasks",ContentValues().apply{
-            put("state","queued");put("sync_enabled",1)
-            put("requested_by","user");put("updated",System.currentTimeMillis())
-        },"url=? AND state='dismissed'",arrayOf(url.trim()))>0
+    }
+    fun enqueue(url:String,title:String=url,follow:Boolean=false):Boolean {
+        val address=url.trim()
+        if(!com.azrael.galleryflow.GalleryListing.retainable(address))return false
+        if(follow&&!BookEntryPolicy.series(address))return false
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val values=ContentValues().apply{
+                put("url",address);put("title",title.take(130));put("state","queued")
+                put("requested_by","user");put("followed",if(follow)1 else 0);put("sync_enabled",if(follow)1 else 0)
+                put("updated",System.currentTimeMillis())
+            }
+            val inserted=db.insertWithOnConflict("tasks",null,values,SQLiteDatabase.CONFLICT_IGNORE)>0L
+            val restored=!inserted&&db.update("tasks",values.apply{
+                put("attempts",0);put("progress",0);putNull("error")
+            },"url=? AND state='dismissed'",arrayOf(address))==1
+            val adopted=!inserted&&!restored&&follow&&db.update("tasks",ContentValues().apply{
+                put("followed",1);put("sync_enabled",1)
+            },"url=? AND followed=0 AND requested_by!='legacy' AND state!='dismissed'",arrayOf(address))==1
+            db.setTransactionSuccessful()
+            return inserted||restored||adopted
+        }finally{db.endTransaction()}
     }
     /** Only remove an inactive job from the list. The original ZIP and all
      * cached chapter images remain intact. A worker never claims dismissed.
@@ -68,10 +91,10 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             arrayOf(id.toString()))>0
     internal fun visitSeries(visit:(ChapterTask)->Unit){
         readableDatabase.rawQuery("""SELECT id,url,title,state,progress,error,sync_enabled
-            FROM tasks WHERE state!='dismissed' AND requested_by!='legacy'""",null).use{c->
+            FROM tasks WHERE state!='dismissed' AND requested_by!='legacy' AND followed=1""",null).use{c->
             while(c.moveToNext()){
                 val url=c.getString(1)
-                if(runCatching{NhentaiChapters.isGallery(url)||ChapterScraper.isSingleChapter(url)}.getOrDefault(true))continue
+                if(!BookEntryPolicy.series(url))continue
                 visit(ChapterTask(c.getLong(0),url,c.getString(2),c.getString(3),c.getInt(4),
                     c.getString(5),null,0,syncEnabled=c.getInt(6)==1))
             }
@@ -96,29 +119,48 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
         return result
     }
     fun setSync(id:Long,enabled:Boolean){
-        writableDatabase.update("tasks",ContentValues().apply{
-            put("sync_enabled",if(enabled)1 else 0)
-        },"id=?",arrayOf(id.toString()))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val address=db.rawQuery("SELECT url FROM tasks WHERE id=? AND state!='dismissed' AND requested_by!='legacy'",
+                arrayOf(id.toString())).use{check(it.moveToFirst()){"This series changed. Refresh before following."};it.getString(0)}
+            if(enabled)require(BookEntryPolicy.series(address)){"Sync requires a complete supported series."}
+            db.update("tasks",ContentValues().apply{
+                put("sync_enabled",if(enabled)1 else 0);put("followed",1)
+            },"id=?",arrayOf(id.toString()))
+            if(!enabled){
+                db.execSQL("""UPDATE tasks SET state='paused',lease=lease+1,
+                    error='Automatic refresh stopped. Previous edition retained.',updated=?
+                    WHERE id=? AND requested_by='watch' AND state IN ('queued','working','error')""",
+                    arrayOf(System.currentTimeMillis(),id))
+            }else{
+                db.execSQL("""UPDATE tasks SET state='done',progress=100,error=NULL
+                    WHERE id=? AND requested_by='watch' AND state='paused' AND saved_uri IS NOT NULL
+                    AND error='Automatic refresh stopped. Previous edition retained.'""",arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     fun refreshDue(now:Long=System.currentTimeMillis()):Int{
-        val eligible=readableDatabase.rawQuery(
-            "SELECT id,url FROM tasks WHERE state='done' AND sync_enabled=1 "+
-            "AND last_check<=?",
-            arrayOf((now-6L*60L*60_000L).toString())).use{c->
-            val ids=ArrayList<Long>()
-            while(c.moveToNext()){
-                val url=c.getString(1)
-                if(!NhentaiChapters.isGallery(url) && 
-                    !ChapterScraper.isSingleChapter(url))ids+=c.getLong(0)
+        val due=(now-6L*60L*60_000L).toString()
+        var after=0L
+        var accepted=0
+        while(!Thread.currentThread().isInterrupted){
+            val rows=readableDatabase.rawQuery("""SELECT id,url FROM tasks WHERE state='done' AND followed=1
+                AND sync_enabled=1 AND requested_by!='legacy' AND last_check<=? AND id>? ORDER BY id LIMIT 96""",
+                arrayOf(due,after.toString())).use{c->buildList{while(c.moveToNext())add(c.getLong(0) to c.getString(1))}}
+            if(rows.isEmpty())break
+            for((id,url) in rows){
+                after=id
+                if(!BookEntryPolicy.series(url))continue
+                accepted+=writableDatabase.update("tasks",ContentValues().apply{
+                    put("state","queued");put("progress",0);put("attempts",0)
+                    put("requested_by","watch");put("updated",now)
+                },"id=? AND url=? AND state='done' AND followed=1 AND sync_enabled=1 AND last_check<=?",
+                    arrayOf(id.toString(),url,due))
             }
-            ids
         }
-        for(id in eligible){
-            writableDatabase.update("tasks",ContentValues().apply{
-                put("state","queued");put("progress",0)
-            },"id=? AND state='done'",arrayOf(id.toString()))
-        }
-        return eligible.size
+        return accepted
     }
     fun savedSignature(id:Long):Pair<String,String>?=
         readableDatabase.rawQuery(
@@ -130,10 +172,10 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
     /** A pause/retry can race worker completion. A stale claim cannot
      * replace a newer owner's progress, error, or prior verified URI. */
     private fun changeClaim(task:ChapterTask,values:ContentValues)=writableDatabase.update(
-        "tasks",values,"id=? AND url=? AND state='working' AND lease=?",
+        "tasks",values,"id=? AND url=? AND state='working' AND lease=? AND $granted",
         arrayOf(task.id.toString(),task.url,task.lease.toString()))==1
     fun stillWorking(task:ChapterTask)=readableDatabase.rawQuery(
-        "SELECT 1 FROM tasks WHERE id=? AND url=? AND state='working' AND lease=?",
+        "SELECT 1 FROM tasks WHERE id=? AND url=? AND state='working' AND lease=? AND $granted",
         arrayOf(task.id.toString(),task.url,task.lease.toString())).use{it.moveToFirst()}
     fun setProgress(task:ChapterTask,pct:Int)=changeClaim(task,ContentValues().apply{
         put("progress",pct.coerceIn(0,99))
@@ -152,7 +194,7 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
         putNull("error")
     })
     fun recover(){
-        writableDatabase.execSQL("UPDATE tasks SET state='queued' WHERE state='working'")
+        writableDatabase.execSQL("UPDATE tasks SET state='queued',lease=lease+1 WHERE state='working' AND $granted")
     }
     /** SQL queue lookup has no UI-list limit: even large libraries retain
      * every pending series instead of starving tasks outside the first 1000.
@@ -160,7 +202,7 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
     fun next():ChapterTask?=readableDatabase.rawQuery(
         """SELECT id,url,title,state,progress,error,saved_uri,attempts,updated,
                   sync_enabled,last_check,fingerprint FROM tasks
-           WHERE state='queued' ORDER BY updated ASC LIMIT 1""",null).use{c->
+           WHERE state='queued' AND $granted ORDER BY updated,id LIMIT 1""",null).use{c->
         if(c.moveToFirst())ChapterTask(c.getLong(0),c.getString(1),c.getString(2),
             c.getString(3),c.getInt(4),c.getString(5),c.getString(6),
             c.getInt(7),c.getLong(8),c.getInt(9)==1,c.getLong(10),c.getString(11))
@@ -176,7 +218,7 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             val chosen=db.rawQuery(
                 """SELECT id,url,title,state,progress,error,saved_uri,attempts,
                    updated,sync_enabled,last_check,fingerprint,lease FROM tasks
-                   WHERE state='queued' ORDER BY updated ASC LIMIT 1""",null
+                   WHERE state='queued' AND $granted ORDER BY updated,id LIMIT 1""",null
             ).use{c->
                 if(c.moveToFirst())ChapterTask(
                     c.getLong(0),c.getString(1),c.getString(2),c.getString(3),
@@ -196,49 +238,43 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
         }finally{db.endTransaction()}
     }
 
-    fun update(task:Long,state:String,progress:Int,error:String?=null,savedUri:String?=null){
-        val v=ContentValues().apply{
-            put("state",state);put("progress",progress.coerceIn(0,100))
-            put("updated",System.currentTimeMillis())
-            if(error==null)putNull("error") else put("error",error.take(600))
-            if(savedUri!=null)put("saved_uri",savedUri)
-        }
-        writableDatabase.update("tasks",v,"id=?",arrayOf("$task"))
-    }
-    fun attempt(task:Long){
-        writableDatabase.execSQL("UPDATE tasks SET attempts=attempts+1 WHERE id=$task")
-    }
-    /** Manual retry resets exhausted budget; automatic retries must not. */
     fun pause(task:Long){
-        update(task,"paused",0,error="Paused by user; cached pages retained")
+        writableDatabase.execSQL("""UPDATE tasks SET state='paused',lease=lease+1,
+            error='Paused by user; cached pages retained',updated=? WHERE id=? AND state IN ('queued','working','error')""",
+            arrayOf(System.currentTimeMillis(),task))
     }
-    fun retry(task:Long,manual:Boolean=true){
-        update(task,"queued",0)
-        if(manual)writableDatabase.execSQL(
-            "UPDATE tasks SET attempts=0,requested_by='user' WHERE id=?",arrayOf(task))
+    fun retry(task:Long){
+        // A stale retry cannot reopen dismissed work or take a lease away
+        // from another worker. Only an explicit owner request changes origin.
+        writableDatabase.execSQL("""UPDATE tasks SET state='queued',progress=0,attempts=0,
+            requested_by='user',updated=?,error=NULL WHERE id=? AND state IN ('done','paused','error')""",
+            arrayOf(System.currentTimeMillis(),task))
     }
     fun retryDueFailures():Int{
         val now=System.currentTimeMillis()
         var queued=0
-        readableDatabase.rawQuery(
-            "SELECT id,attempts,updated,error FROM tasks WHERE state='error'",
-            null).use{c->
-            while(c.moveToNext()){
-                val id=c.getLong(0)
-                val attempts=c.getInt(1)
-                val last=c.getLong(2)
-                val error=c.getString(3).orEmpty()
-                // No unbounded retry loops for invalid HTML, access denial,
-                // no image payload, or a missing image on the remote provider.
-                if(attempts>=4 || Regex(
-                    "(?i)\\b(?:401|402|403|404|410)\\b|subscription|"+
-                    "not authorized|non-image|did not return an image|"+
-                    "invalid image|login|required sign-in|captcha"
-                ).containsMatchIn(error))continue
-                val delay=(30_000L shl attempts.coerceIn(0,6))
-                    .coerceAtMost(6L*60L*60L*1000L)
-                if(now-last>=delay){retry(id,false);queued++}
+        var after=0L
+        val blocked=Regex("(?i)\\b(?:401|402|403|404|410)\\b|subscription|not authorized|non-image|"+
+            "did not return an image|invalid image|login|required sign-in|captcha")
+        while(!Thread.currentThread().isInterrupted){
+            val rows=readableDatabase.rawQuery("""SELECT id,attempts,updated,error FROM tasks
+                WHERE state='error' AND attempts<4 AND $granted AND id>? ORDER BY id LIMIT 96""",
+                arrayOf(after.toString())).use{c->buildList{
+                while(c.moveToNext()){
+                    after=c.getLong(0)
+                    val attempts=c.getInt(1)
+                    val last=c.getLong(2)
+                    if(!blocked.containsMatchIn(c.getString(3).orEmpty())&&
+                        now-last>=30_000L.shl(attempts.coerceIn(0,6)))add(Triple(after,last,attempts))
+                }
+            }.let{it to c.count}}
+            for((id,last,attempts) in rows.first){
+                queued+=writableDatabase.update("tasks",ContentValues().apply{
+                    put("state","queued");put("updated",now);putNull("error")
+                },"id=? AND state='error' AND updated=? AND attempts=? AND $granted",
+                    arrayOf(id.toString(),last.toString(),attempts.toString()))
             }
+            if(rows.second<96)break
         }
         return queued
     }

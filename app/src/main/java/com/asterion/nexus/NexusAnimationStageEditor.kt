@@ -41,7 +41,8 @@ import kotlinx.coroutines.*
     if(mesh==null){
         val earlier=take.shots.take(selected).asReversed().mapNotNull{it.surface}.filterNot{it.planted}.distinctBy{it.id}
         for(previous in earlier)TextButton(enabled=enabled,onClick={
-            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry())))
+            update(shot.copy(surface=previous.copy(from=previous.to,keys=emptyList(),skin=previous.skin?.carry(),
+                followVertex=previous.followVertex.takeIf{shot.focus==null})))
         }){Text("Keep ending pose · "+previous.id.take(6))}
         Text("Choose a Stereo surface or a rig prepared in Geometry for this project.",style=MaterialTheme.typography.labelLarge)
         val app=LocalContext.current.applicationContext
@@ -111,7 +112,9 @@ import kotlinx.coroutines.*
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
     mesh.skin?.let{skin->
         E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it}){put(mesh.copy(skin=it))}
-        E04SculptEditor(mesh,take,selected,skin,currentFrame,shot.frames,enabled){put(mesh.copy(skin=it))}
+        E04SculptEditor(mesh,take,selected,skin,currentFrame,shot.frames,enabled,track={vertex->
+            update(shot.copy(surface=mesh.copy(followVertex=vertex),focus=if(vertex!=null)null else shot.focus))
+        }){put(mesh.copy(skin=it))}
     }
     Row(verticalAlignment=Alignment.CenterVertically){
         Checkbox(mesh.planted,{put(mesh.copy(planted=it,supportPlane=it&&mesh.supportPlane))},enabled=enabled)

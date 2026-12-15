@@ -10,7 +10,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
     val variants:List<String> =when(profile){
         "E01","E02"->if(edition)listOf("Create","Protect a rectangle")else listOf("Image")
         "E03"->listOf("Geometry")
-        "E04"->if(edition)listOf("Window","Moving camera","Cuts")else listOf("Total travel","Frame path")
+        "E04"->if(edition)listOf("Window","Moving camera","Cuts",NexusAnimationReview.PAIR)else listOf("Total travel","Frame path")
         "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
         "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
         "E07"->if(edition)listOf("Ordered report","Selected revision",NexusWritingConsequences.VARIANT)else listOf("Statement")
@@ -64,7 +64,9 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                     if(mode=="Frame path")text("path","Cumulative x y offsets · one pair per transition",true)
                     else{text("dx","Total x · fraction of width");text("dy","Total y · fraction of height")}
                 }else{
-                    if(mode!="Window"){
+                    if(mode==NexusAnimationReview.PAIR){
+                        text("frames","Frames in this interval · one shot, neutral camera")
+                    }else if(mode!="Window"){
                         val count=shotCount(mode,data)
                         for(i in if(shot==null)1..count else shot..shot){
                             text("frames"+i,"Shot "+i+" · frames")
@@ -75,6 +77,9 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                         }
                     }
                     media("after","Independent APNG sequence")
+                    if(mode==NexusAnimationReview.PAIR)choice("disclosure",
+                        "Only the first and final drawings go to both Animation editions. Every other frame stays private to the evaluator.",
+                        listOf(NexusAnimationReview.PUBLIC))
                 }
             }
             "E05"->{
@@ -193,14 +198,17 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             "E04"->{
                 row+=v("fps").also{require(it.toInt() in 1..65535)}
                 if(edition){
-                    val controls=if(mode=="Window")"window" else{
+                    val controls=if(mode=="Window")"window" else if(mode==NexusAnimationReview.PAIR){
+                        require(v("disclosure")==NexusAnimationReview.PUBLIC)
+                        NexusAnimationReview.PAIR_PREFIX+v("frames")
+                    }else{
                         val count=if(mode=="Cuts")lines("brief").size.also{require(it>=2){"Give 2 or more shot directions"}}else 1
                         (1..count).joinToString(";"){i->
                             join("frames"+i,"motion"+i,"start"+i)+" > "+v("end"+i)
                         }
                     }
-                    require(NexusAnimationReview.condition(NexusAnimationReview.shots(row[2],controls).size)==
-                        when(mode){"Window"->"window";"Moving camera"->"camera";else->"cuts"})
+                    require(NexusAnimationReview.condition(NexusAnimationReview.shots(row[2],controls).size,controls.startsWith(NexusAnimationReview.PAIR_PREFIX))==
+                        when(mode){"Window"->"window";"Moving camera"->"camera";NexusAnimationReview.PAIR->NexusAnimationReview.BRACKET;else->"cuts"})
                     row+=listOf(controls,v("after"))
                 }else row+=if(mode=="Frame path")"path "+lines("path").joinToString(" / ")else join("dx","dy")
             }

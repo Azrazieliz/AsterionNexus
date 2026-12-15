@@ -22,16 +22,41 @@ object ChapterRecovery {
     }
 }
 class ChapterRecoveryService:JobService(){
+    private var active:Thread?=null
     override fun onStartJob(params:JobParameters?):Boolean {
-        val pending=ChapterQueue(this).use{db->
-            // The archive runner recovers stale claims after acquiring its
-            // process gate. A periodic tick must not requeue live writers.
-            db.retryDueFailures()
-            db.refreshDue()
-            db.next()!=null || (!ChapterArchives.active() && db.count("working")>0)
-        }
-        if(pending)runCatching{ChapterArchives.start(this)}
-        return false
+        val job=params?:return false
+        if(!AppPower.enabled(this))return false
+        val app=applicationContext
+        active?.interrupt()
+        val worker=Thread({
+            val completed=runCatching{
+                val pending=ChapterQueue(app).use{db->
+                    // Only the archive runner may recover old worker claims.
+                    db.retryDueFailures()
+                    db.refreshDue()
+                    db.next()!=null||(!ChapterArchives.active()&&db.count("working")>0)
+                }
+                if(pending&&!Thread.currentThread().isInterrupted&&AppPower.enabled(app))
+                    ChapterArchives.start(app)
+            }.isSuccess
+            val self=Thread.currentThread()
+            android.os.Handler(mainLooper).post{
+                if(active===self){
+                    active=null
+                    jobFinished(job,!completed&&AppPower.enabled(app))
+                }
+            }
+        },"nexus-comic-recovery")
+        active=worker
+        worker.start()
+        return true
     }
-    override fun onStopJob(params:JobParameters?):Boolean=false
+    override fun onStopJob(params:JobParameters?):Boolean{
+        active?.interrupt();active=null
+        return AppPower.enabled(this)
+    }
+    override fun onDestroy(){
+        active?.interrupt();active=null
+        super.onDestroy()
+    }
 }

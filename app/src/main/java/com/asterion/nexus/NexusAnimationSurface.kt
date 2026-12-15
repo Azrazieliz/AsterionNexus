@@ -42,18 +42,21 @@ internal data class E04SurfaceKey(val frame:Int,val pose:List<Double>) {
 internal data class E04Surface(
     val result:String,val file:String,val size:Long,val sha:String,val namespace:String,val producer:String,val revision:String,
     val id:String=UUID.randomUUID().toString(),val from:List<Double> = neutral,val to:List<Double> = from,val ease:Boolean=true,
-    val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null
+    val keys:List<E04SurfaceKey> = emptyList(),val planted:Boolean=false,val supportPlane:Boolean=false,val skin:E04Rig?=null,
+    val followVertex:Int?=null
 ){
     init{
         val p=NexusCorpusProtocol
         require(p.uuid.matches(result)&&p.uuid.matches(namespace)&&p.uuid.matches(id)&&file.matches(Regex("output-[0-9]+\\.glb")))
         require(size in 64..0xffff_ffffL&&listOf(sha,producer,revision).all{p.sha.matches(it)})
         require(!supportPlane||planted)
+        require(followVertex==null||skin!=null&&followVertex>=0){"Tracking a vertex needs the prepared project rig"}
         require(keys.zipWithNext().all{(a,b)->a.frame<b.frame}){"Object keyframes must be unique and ordered"}
     }
     val projection get()=if(skin==null)NexusAnimationSurface.SCHEMA else E04Rig.PROJECTION
     fun sameSource(other:E04Surface)=(skin?.let{a->other.skin?.let{a.matches(it)}==true}?: (other.skin==null))&&
-        copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,supportPlane=other.supportPlane,skin=other.skin)==other
+        copy(from=other.from,to=other.to,ease=other.ease,keys=other.keys,planted=other.planted,
+            supportPlane=other.supportPlane,skin=other.skin,followVertex=other.followVertex)==other
     fun check(frames:Int,distance:Double){
         require(frames>0&&keys.all{it.frame in 1 until frames-1}){"Move or remove object keys outside this shot"}
         require(skin?.keys?.all{it.frame<frames}!=false){"Move or remove joint samples outside this shot"}
@@ -90,6 +93,7 @@ internal data class E04Surface(
             if(planted)put("plantLowPoint",true)
             if(supportPlane)put("checkSupport",true)
             if(skin!=null)put("skin",skin.json())
+            if(followVertex!=null)put("followVertex",followVertex)
             if(!publicView){put("result",result);put("file",file)}
         }
     companion object{
@@ -105,7 +109,8 @@ internal data class E04Surface(
                 pose("from"),pose("to"),row.getBoolean("ease"),
                 row.optJSONArray("keys")?.let{keys->List(keys.length()){E04SurfaceKey.read(keys.getJSONObject(it))}}?:emptyList(),
                 exactFlag(row,"plantLowPoint"),exactFlag(row,"checkSupport"),
-                if(row.has("skin"))E04Rig.read(row.getJSONObject("skin"))else null)
+                if(row.has("skin"))E04Rig.read(row.getJSONObject("skin"))else null,
+                if(row.has("followVertex"))row.get("followVertex") as Int else null)
         }
         private fun exactFlag(row:JSONObject,field:String):Boolean{
             val value=row.opt(field)?:return false
@@ -137,6 +142,10 @@ internal class NexusAnimationSurface private constructor(
     private val vertexOffset=if(mesh.skin==null)indexOffset-vertices*20L else facts.getLong("positionOffset")
     private val stride=20+4*(mesh.skin?.joints?:0)
     private val poseHash=mesh.skin?.let{MessageDigest.getInstance("SHA-256")}
+    private val watch=mesh.followVertex?.let{
+        JSONObject().put("vertex",it).put("source",mesh.sha).put("point",placement.getJSONObject("watch").getString("sha256"))
+    }
+    private val tracking=watch?.let{MessageDigest.getInstance("SHA-256")}
     private val digest=MessageDigest.getInstance("SHA-256")
     private val stamp=file.lastModified()
     private var untilFrame=0
@@ -192,6 +201,12 @@ internal class NexusAnimationSurface private constructor(
         require(camera.getInt("offset")==untilFrame)
         val count=camera.getInt("count")
         val extent=Math.toIntExact(area*8L*count)
+        if(watch!=null){
+            require(!camera.has("focus"))
+            // The actual observed landmark, not the raw rig or tracker,
+            // is carried from each depth window into this same camera.
+            camera.put("watch",watch)
+        }
         val drive=stem?.window(untilFrame,count,checkNotNull(weightDigest))
         val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name).put("shapeWindow",drive)
             .put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
@@ -208,6 +223,14 @@ internal class NexusAnimationSurface private constructor(
             if(mesh.skin!=null)require(p.sha.matches(surface.getString("skinPose")))
             require(surface.has("weightDigest")== (stem!=null))
             if(stem!=null)require(p.sha.matches(surface.getString("weightDigest")))
+            require(surface.has("tracking")== (watch!=null))
+            if(watch!=null){
+                val track=surface.getJSONObject("tracking")
+                require(track.get("vertex")==mesh.followVertex&&p.sha.matches(track.getString("sha256"))&&
+                    track.getString("data").length==Math.multiplyExact(count,48)&&track.get("seen") is Boolean)
+                require(frames.sha(frames.unpack(track.getString("data"),Math.multiplyExact(count,24)))==track.get("sha256"))
+                if(surface.getInt("consumed")==triangles)require(track.get("seen")==true)
+            }
             if(mesh.planted&&surface.getInt("consumed")==triangles)require(surface.getBoolean("anchorObserved"))
             return surface
         }
@@ -276,6 +299,13 @@ internal class NexusAnimationSurface private constructor(
             val witness=surface.getString("skinPose")
             require(actual.get("skinPose")==witness&&p.sha.matches(witness))
             poseHash.update(p.utf8(witness))
+            if(tracking!=null){
+                val row=surface.getJSONObject("tracking")
+                val packed=frames.unpack(row.getString("data"),Math.multiplyExact(count,24))
+                require(p.same(checkNotNull(watch),actual.getJSONObject("watch"))&&
+                    row.get("sha256")==actual.get("trackSha256")&&frames.sha(packed)==row.get("sha256"))
+                tracking.update(packed)
+            }
             if(stem!=null){
                 val next=surface.getString("weightDigest")
                 require(next==actual.get("weightDigest")&&next!=weightDigest&&p.sha.matches(next))
@@ -303,12 +333,14 @@ internal class NexusAnimationSurface private constructor(
         NexusIntegratedResults.verify(file,saved,signal)
         return JSONObject().put("id",mesh.id).put("sha256",mesh.sha)
             .put("geometry",facts).put("placement",if(mesh.skin==null)placement else JSONObject().apply{
-                for(k in placement.keys())if(k!="skin"&&k!="anchor")put(k,placement.get(k))
+                for(k in placement.keys())if(k!="skin"&&k!="anchor"&&k!="watch")put(k,placement.get(k))
                 put("skin",mesh.skin.json())
                 placement.optJSONObject("anchor")?.let{put("anchor",p.copy(it).apply{remove("weights")})}
             }).put("sampled",covered).put("unblocked",visible)
             .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())})
             .put("shapeSound",stem?.proof(total,checkNotNull(weightDigest)))
+            .put("tracking",tracking?.let{JSONObject().put("vertex",mesh.followVertex).put("frames",total)
+                .put("worldSha256",p.hex(it.digest()))})
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))
             .apply{
                 if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))
@@ -441,6 +473,14 @@ internal class NexusAnimationSurface private constructor(
                 .put("from",JSONArray(mesh.from)).put("to",JSONArray(mesh.to)).put("ease",mesh.ease)
                 .apply{if(mesh.keys.isNotEmpty())put("keys",JSONArray(mesh.keys.map{it.json()}))}
             if(mesh.skin!=null)placement.put("skin",mesh.skin.placement(checkNotNull(proof),file))
+            mesh.followVertex?.let{vertex->
+                require(vertex in 0 until geometry.getInt("vertices")){"Restore a valid tracking vertex"}
+                val row=RandomAccessFile(file,"r").use{
+                    E04Rig.page(it,geometry,checkNotNull(mesh.skin).joints,vertex,1,signal)
+                }
+                placement.put("watch",JSONObject().put("vertex",vertex)
+                    .put("sha256",NexusAnimationSequence.sha(row)).put("data",NexusAnimationSequence.hex(row)))
+            }
             if(mesh.planted)placement.put("anchor",lowestVertex(file,geometry,mesh.skin,signal))
             if(mesh.supportPlane)placement.put("checkSupport",true)
             val grant=NexusIntegratedExecutables.retained(c,pin).admission.resources

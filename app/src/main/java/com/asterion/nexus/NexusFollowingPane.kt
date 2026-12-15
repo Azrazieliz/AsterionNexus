@@ -438,7 +438,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     when(provider){
                         "ARTWORK"->{val ids=InputParser.parseUserIds(value);require(ids.isNotEmpty()){"Enter a valid artist ID"};PixivProfileAdmission.save(a,owner,ids)}
                         "X"->{val url=if(value.startsWith("@"))"https://x.com/"+value.drop(1) else if(value.matches(Regex("[A-Za-z0-9_]{1,15}")))"https://x.com/"+value else value;XProfileAdmission.save(a,url,false,false)}
-                        else->{check(AppPower.enabled(a)){"Resume downloads first"};check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};require(SourceIndexParser.safe(value)&&!ChapterScraper.isSingleChapter(value)){"Select the complete series"};val title=android.net.Uri.parse(value).lastPathSegment.orEmpty().replace('-',' ').ifBlank{"Comic"};check(ChapterQueue(a).use{it.enqueue(value,title)}){"Already followed"};ChapterArchives.start(a)}
+                        else->{check(AppPower.enabled(a)){"Resume downloads first"};check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};require(SourceIndexParser.safe(value)&&BookEntryPolicy.series(value)){"Select the complete series"};val title=android.net.Uri.parse(value).lastPathSegment.orEmpty().replace('-',' ').ifBlank{"Comic"};check(ChapterQueue(a).use{it.enqueue(value,title,follow=true)}){"Already followed or unavailable"};ChapterRecovery.ensure(a);ChapterArchives.start(a)}
                     }
                 }
             }){Text(if(addProvider in setOf("ARTWORK","X","COMICS"))"Follow" else "Continue")}},

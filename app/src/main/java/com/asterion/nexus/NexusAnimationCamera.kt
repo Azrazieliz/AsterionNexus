@@ -50,6 +50,7 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
     val key=shot.cameraKeys.firstOrNull{it.frame==selected}
     val last=selected==-1&&shot.frames>1
     val camera=key?.pose?:if(last)shot.to else shot.from
+    val aimed=shot.focus!=null||shot.surface?.followVertex!=null
     Text("Camera · frame 0 opens the shot",style=MaterialTheme.typography.titleMedium)
     Text("Eye and aim use half-image heights. The camera looks toward the backdrop. Unseen edges are transparent.")
     LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -75,19 +76,23 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
         }){Text("Remove frame "+key.frame)}
         if(shot.cameraKeys.any{it.frame>=shot.frames-1})
             Text("A camera key is outside the shot. Remove that key or extend the shot.",color=MaterialTheme.colorScheme.error)
-        if(shot.layers.isNotEmpty()){
+        if(shot.layers.isNotEmpty()||shot.surface?.skin!=null){
             Text("Aim",style=MaterialTheme.typography.labelLarge)
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                item { FilterChip(shot.focus==null,{update(shot.copy(focus=null))},enabled=enabled,label={Text("Fixed points")}) }
+                item { FilterChip(!aimed,{update(shot.copy(focus=null,surface=shot.surface?.copy(followVertex=null)))},
+                    enabled=enabled,label={Text("Fixed points")}) }
                 items(shot.layers,key={it.id}){layer->
-                    FilterChip(shot.focus==layer.id,{update(shot.copy(focus=layer.id))},enabled=enabled,
+                    FilterChip(shot.focus==layer.id,{update(shot.copy(focus=layer.id,surface=shot.surface?.copy(followVertex=null)))},enabled=enabled,
                         label={Text("Track "+layer.role+" · "+layer.id.take(6))})
                 }
             }
             if(shot.focus!=null)Text("Follows the layer’s authored center even behind another subject. Aim becomes lead. Use zero lead to center it.")
+            if(shot.surface?.skin!=null)Text(shot.surface.followVertex?.let{
+                "Tracking vertex "+it+" through the pose. Use zero lead to center it. Change the point under 3D surface."
+            }?:"To follow a moving vertex, open your 3D surface and select a point.")
         }
     }
-    val aim=if(shot.focus==null)"Aim" else "Lead"
+    val aim=if(!aimed)"Aim" else "Lead"
     val labels=listOf("Eye X","Eye Y","Distance",aim+" X",aim+" Y","Roll (°)","Vertical field (°)")
     for(i in labels.indices){
         val range=when(i){2->0.1f..4f;5->-180f..180f;6->5f..155f;else->-2f..2f}
@@ -107,13 +112,14 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
         Text(if(shot.cameraKeys.isEmpty())"Ease in and out" else "Smooth through keys without overshoot")
     }
     Row(Modifier.horizontalScroll(rememberScrollState())){
-        if(shot.focus!=null)TextButton(enabled=enabled,onClick={
+        if(aimed)TextButton(enabled=enabled,onClick={
             fun center(pose:List<Double>)=pose.mapIndexed{i,v->if(i==3||i==4)0.0 else v}
             update(shot.copy(from=center(shot.from),to=center(shot.to),
                 cameraKeys=shot.cameraKeys.map{it.copy(pose=center(it.pose))}))
         }){Text("Center target at all keys")}
         TextButton(enabled=enabled,onClick={
-            update(shot.copy(from=E04Shot.neutral,to=E04Shot.neutral,cameraKeys=emptyList(),focus=null));selected=0
+            update(shot.copy(from=E04Shot.neutral,to=E04Shot.neutral,cameraKeys=emptyList(),focus=null,
+                surface=shot.surface?.copy(followVertex=null)));selected=0
         }){Text("Reset camera path")}
     }
 }

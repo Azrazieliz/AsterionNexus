@@ -135,7 +135,7 @@ internal data class E04Rig(
 
     /** Do not disclose private package IDs, hidden calibration or the
      * retained rig bytes in a movie. The user can grant the GLB separately. */
-    fun publication(facts:JSONObject):JSONObject{
+    fun publication(facts:JSONObject,expectedTrack:Int?,expectedFrames:Int):JSONObject{
         val geometry=facts.getJSONObject("geometry")
         val sample=facts.getJSONObject("placement").getJSONObject("skin")
         require(p.same(sample,json())&&geometry.get("paletteSha256")==palette)
@@ -145,10 +145,22 @@ internal data class E04Rig(
             val name=key+"Sha256"
             receipt.put(name,geometry.getString(name).also{require(p.sha.matches(it))})
         }
+        require(facts.has("tracking")== (expectedTrack!=null))
+        if(expectedTrack!=null)facts.getJSONObject("tracking").let{
+            val vertex=it.getInt("vertex")
+            val count=it.getInt("frames")
+            val digest=it.getString("worldSha256")
+            require(vertex==expectedTrack&&vertex in 0 until geometry.getInt("vertices")&&count==expectedFrames&&count>0&&p.sha.matches(digest))
+            receipt.put("tracking",JSONObject().put("vertex",vertex).put("frames",count).put("worldSha256",digest))
+        }
         require(facts.has("shapeSound")== (morph?.response!=null))
         morph?.let{
             require(it.vertex in 0 until geometry.getInt("vertices"))
-            if(it.response!=null)receipt.put("shapeSound",E04ShapeStem.disclose(it,facts.getJSONObject("shapeSound")))
+            if(it.response!=null){
+                val sound=facts.getJSONObject("shapeSound")
+                require(sound.get("frames")==expectedFrames)
+                receipt.put("shapeSound",E04ShapeStem.disclose(it,sound))
+            }
             receipt.put("shape",it.json()).put("normalSha256",geometry.getString("normalSha256"))
         }
         return receipt

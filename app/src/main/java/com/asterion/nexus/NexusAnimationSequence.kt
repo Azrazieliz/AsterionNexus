@@ -84,11 +84,13 @@ internal object NexusAnimationSequence {
             report:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val total=take.check()
         draft?.check(take)
-        require(consent==NexusDirectorReview.gate(pin,take)){"Confirm this edition and the exact unqualified draft before production"}
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        val bracket=route?.drawnInterval==true&&NexusDirectorReview.bracket(pin,take)
+        val gate=if(bracket)null else NexusDirectorReview.gate(pin,take)
+        require(consent==gate){"Confirm this edition and the exact unqualified draft before production"}
         if(draft!=null)require(route==null){"Open the general Director for picture drafts"}
-        if(route!=null)require(consent==null&&take.seed=="0"&&take.shots.all{it.from!=it.to&&'/' !in it.instruction}){
-            "Use a moving camera for each shot. For keys, audio, stages, custom inputs or protected revisions use the general Director."
+        if(route!=null)require(consent==null&&take.seed=="0"&&(bracket||take.shots.all{it.from!=it.to&&'/' !in it.instruction})){
+            "Use moving cameras, or one neutral shot with two drawings if separately reviewed. Open the general Director for other controls."
         }
         val base=store.base(c,pin)
         val key=store.save(base,take)
@@ -159,6 +161,8 @@ internal object NexusAnimationSequence {
                 .put("layout",layout).put("frames",total).put("fps",take.fps).put("maximumApngBytes",maximum)
                 .put("knowledge",closure).put("scope","learned-scene-plates").put("qualityAccepted",false)
             route?.mark(record)
+            if(route!=null)record.getJSONObject("measuredProduction").put("operation",
+                if(bracket)NexusAnimationReview.BRACKET else NexusAnimationReview.condition(take.shots.size))
             if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
             val work=store.directory(base,"work")
             val animation=File(work,if(draft==null)"$key.apng" else "prefix-$key.apng")
@@ -263,7 +267,7 @@ internal object NexusAnimationSequence {
                         pulses.open(shot,first))
                     val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
                         pulses.stem(shot,first))
-                    val keys=NexusAnimationKeys(shot,stride){art->
+                    val keys=NexusAnimationKeys(shot,stride,bracket){art->
                         NexusPhoneBudget.ready(c,signal)
                         art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})
                     }
@@ -298,6 +302,7 @@ internal object NexusAnimationSequence {
                             .put("surface",surface))
                         val pixels=unpack(projection.getString("orderedRgba"),used.size)
                         require(sha(pixels)==projection.getString("sha256"))
+                        if(bracket)require(pixels.contentEquals(used)){"Neutral projection changed a measured plate."}
                         if(mesh==null){
                             require(!projection.has("surfaceEvidence")&&projection.getString("projection")==
                                 if(stage==null)"perspective-z0-plane/1" else E04Stage.SCHEMA)
@@ -307,6 +312,7 @@ internal object NexusAnimationSequence {
                         repeat(count){j->
                             val missingPixels=missing.getLong(j)
                             require(missingPixels in 0 until stride.toLong()/4)
+                            if(route!=null)require(missingPixels==0L){"Reviewed production requires complete camera coverage. Adjust the framing or open the general Director."}
                             gaps=Math.addExact(gaps,missingPixels)
                             val parentFrame=prior?.next()
                             val frame=pixels.copyOfRange(stride*j,stride*(j+1))

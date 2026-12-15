@@ -55,7 +55,7 @@ internal object NexusAnimationRigClip{
         require(!observed.has("repair")){"A region repair combines takes. Render a whole cut before exporting its motion."}
         val evidence=observed.getJSONObject("surface")
         require(evidence.get("id")==model.id&&evidence.get("sha256")==model.sha)
-        val confirmed=rig.publication(evidence)
+        val confirmed=rig.publication(evidence,model.followVertex,cut.frames)
         val ref=NexusIntegratedResults.Saved(model.result,"E03","",MIME,model.file,model.size,model.sha,0L)
         val (item,file)=files.resolve(c,files.uri(c,ref))
         require(item.profile=="E03"&&item.mime==MIME&&item.id==model.result&&item.file==model.file&&

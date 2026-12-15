@@ -123,7 +123,7 @@ internal object NexusReviewIntake{
                     parts.getOrNull(5)?.trim()=="keep"->NexusWritingReview.report
                     else->NexusWritingReview.revision
                 }
-                "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size)}
+                "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size,parts[4].trim().startsWith(NexusAnimationReview.PAIR_PREFIX))}
                     .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
                 "E08"->if(whole)parts.getOrNull(3)?.trim()?.takeIf{it in NexusIdentificationReview.conditions}?:"check row" else when{
                     parts.getOrNull(2)?.trim()=="absent"->"absent-object"

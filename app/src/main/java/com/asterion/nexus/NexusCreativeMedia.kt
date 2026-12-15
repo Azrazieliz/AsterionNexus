@@ -283,7 +283,7 @@ internal object NexusCreativeMedia {
                                 val hash=geometry.getString(field);require(p.sha.matches(hash))
                                 surface.put(field,hash)
                             }
-                        }else surface.put("skinEvidence",mesh.skin.publication(facts))
+                        }else surface.put("skinEvidence",mesh.skin.publication(facts,mesh.followVertex,shot.frames))
                         for(field in listOf("texturePlate","depthWindowsDigest")){
                             val hash=facts.getString(field);require(p.sha.matches(hash))
                             surface.put(field,hash)

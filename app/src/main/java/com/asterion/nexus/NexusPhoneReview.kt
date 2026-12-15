@@ -199,7 +199,7 @@ internal object NexusPhoneReview {
                     NexusVisualReview.condition(plan).also{require(row.getString("target")==it)}
                 }?:"independent-family"
                 "E04"->if(row.has("direction")){
-                    val label=NexusAnimationReview.condition(row.getJSONObject("direction").getJSONArray("shots").length())
+                    val label=NexusAnimationReview.condition(row.getJSONObject("direction"))
                     require(label==row.getString("target")&&row.getLong("apngBytes")>0)
                     label
                 }else if(row.optJSONObject("target")?.has("path")==true)"tracked-sequence" else "independent-family"
@@ -232,7 +232,8 @@ internal object NexusPhoneReview {
         if(profile in setOf("E01","E02")&&rows.getJSONObject(0).has("canvas"))require(byCondition.keys==NexusVisualReview.conditions){
             "Include complete frame creation and protected edits"
         }
-        if(profile=="E04"&&rows.getJSONObject(0).has("direction"))require(byCondition.keys==NexusAnimationReview.conditions){
+        if(profile=="E04"&&rows.getJSONObject(0).has("direction"))require(
+            byCondition.keys==NexusAnimationReview.conditions||byCondition.keys==NexusAnimationReview.conditions+NexusAnimationReview.BRACKET){
             "Include direct windows, moving shots and multi-shot cuts"
         }
         if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
@@ -422,13 +423,22 @@ internal object NexusPhoneReview {
                 "Keep the previously reviewed consequence condition. Add fresh cases that carry a revision through the conclusion."
             }
         }
+        if(whole&&pin.profile=="E04"&&priorRecord!=null&&NexusMeasuredProduction.drawnInterval(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().any{it.getJSONObject("direction").has("boundaryInputs")}){
+                "Keep the previously reviewed drawing interval. Add new, independently authorized drawing cases."
+            }
+        }
         if(voice!=null)NexusVoiceReview.verify(rows,voice.first,voice.second)
         if(inputMaximum!=null)NexusIdentificationReview.verify(rows,q.getJSONObject("edition"))
         protectCases(pin.profile,rows,history,true)
         val pages=rows.rows().count{it.has("media")}
         val pcmBytes=rows.rows().fold(0L){total,row->Math.addExact(total,
             Math.addExact(row.optLong("pcmBytes",0L),row.optJSONObject("contrast")?.getLong("pcmBytes")?:0L))}
-        val apngBytes=rows.rows().fold(0L){total,row->Math.addExact(total,row.optLong("apngBytes",0L))}
+        val apngBytes=rows.rows().fold(0L){total,row->
+            val bracket=row.optJSONObject("direction")?.has("boundaryInputs")==true
+            Math.addExact(total,Math.multiplyExact(if(bracket)2L else 1L,row.optLong("apngBytes",0L)))
+        }
         val geometry=if(whole&&pin.profile=="E03")NexusGeometryReview.allowance(rows,memory)else null
         val animation=if(whole&&pin.profile=="E04")NexusAnimationReview.allowance(c,base,pin,rows,signal) else null
         // One new signed composition is retained per arm. Do not allocate
@@ -1092,7 +1102,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E01","E02"->if(whole)"Use 12 independent families each for creation and protected edits, opaque frames of at least one megapixel. Both BEFORE and AFTER must come from the untouched holdout roster. The signed PNG and the entire progressive raster are measured. No scene markup, repair or artistic acceptance."
             else "Choose unused references committed in the approved image holdout roster. Checks the 32 × 32 projection and native-resolution contrast, directional edges and chroma throughout the finished PNG."
         "E03"->if(whole)NexusGeometryReview.directions else "Measures mesh proportions, with topology, winding and skinning guards."
-        "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Not identity, contacts or inferred depth."
+        "E04"->if(whole)"Select complete independent APNGs matching the signed frame size, one play at the requested fps. Reviews every frame’s appearance and trajectory, including camera changes. Optional Between drawings cases share the two drawing prompts, not their interiors. Not identity, contacts or inferred depth."
             else "Use total travel or start with ‘path ’ and supply a cumulative x y offset after each transition, separated by /. Use fractions of the frame from the first position. Each format needs 12 independent families. This measures screen motion."
         "E05"->"Compares the exported WAV, pitch-class movement, accents and recurrence. This review includes the priority arrangement policy at seed 0, not global search or subjective musical intent."
         "E06"->if(whole)NexusVoiceReview.directions else "Include both speech and singing. Acoustic checks do not certify words or speaker identity."
@@ -1182,7 +1192,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     if(whole&&profile=="E09")Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")
     if(whole&&profile=="E07")Text("Writing scales those limits by the longest complete plan, including every carried section. Optional carried revisions need 12 more independent families and at least two later sections each. "+NexusWritingConsequences.FORMAT+" Give only the format to Writing, not the held answers. All sections must fit the signed context and private storage allowance.")
     if(whole&&profile in setOf("E01","E02"))Text("Canvas limits scale by the frame area and signed window count. Reserve private space for the original raster pair and streamed refinement.")
-    if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of the sealed APNGs. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
+    if(whole&&profile=="E04")Text("For the silent Animation review, allow eight reads of each sealed APNG and another eight only for Between drawings. That choice discloses the first and last drawings to both producers, never the interior frames. Include 12 or more additional independent families if you use it. File reads, work base, branch and internal output allowances scale by the longest shot plan’s generation and projection passes. Motion work is also metered per actual pixel and pyramid level. The memory limit stays fixed.")
     if(whole&&profile=="E05")Text("For the priority Sound review, the file-read, work base, branch and internal output allowances scale by the longest sequence on either signed layout: one inspection, each alternative, one native pass per minimum output stride and one per section. The memory limit stays fixed.")
     if(!whole){
         Text("Use a qualified result only for "+capability+". Leave off to retain the trial for inspection.")

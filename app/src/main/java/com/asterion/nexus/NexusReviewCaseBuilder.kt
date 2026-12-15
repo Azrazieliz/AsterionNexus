@@ -153,6 +153,10 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
                 try{
                     val choice=NexusReviewDraft.choose(c,uri,signal)
                     if(key==draft.pending){
+                        // Disclosure is per selected sequence. Replacing
+                        // that sequence cannot carry the old consent chip.
+                        if(draft.mode==NexusAnimationReview.PAIR&&key=="after")
+                            draft.answers=draft.answers-"disclosure"
                         draft.sources=draft.sources+(key to choice)
                         draft.notice="Reference selected. Its bytes will be checked again at freeze."
                     }
@@ -259,7 +263,8 @@ internal fun NexusReviewCaseBuilder(profile:String,draft:NexusReviewDraft,idle:B
                         }){Text((if(source==null)"Choose " else "Replace ")+field.title)}
                         if(source!=null)Text(source.name+" · "+source.sha.take(12),style=main.bodySmall)
                     }
-                    field.options.isNotEmpty()->Choices(field.title,field.options,draft.answers[key],enabled){value->
+                    field.options.isNotEmpty()->Choices(field.title,field.options,draft.answers[key],
+                        enabled&&(key!="disclosure"||draft.sources["after"]!=null)){value->
                         draft.answers=draft.answers+(key to value)
                     }
                     else->OutlinedTextField(value=draft.answers[key].orEmpty(),onValueChange={value->
