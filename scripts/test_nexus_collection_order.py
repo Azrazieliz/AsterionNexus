@@ -78,7 +78,9 @@ class CollectionOrderTest(unittest.TestCase):
         code=code.replace("/* REGISTRY_REVISION */",installer(APP/"NexusCollectionRevision.java","installRegistry"))
         registry=(APP/"NexusRegistry.java").read_text();start=registry.index('    public List<Item> collectionPage(String kind,String value,long after,int limit,')
         alias=registry.index("    private static final class CollectionPopulation",start)
-        population_end=registry.index('    long collectionCount(',alias)
+        # The cover route follows the population class and is a distinct
+        # Android query. Compile exactly the shared population builder.
+        population_end=registry.index('    /** An exact cover is an eligible collection row',alias)
         code=code.replace("/* REGISTRY_ALIAS */",registry[alias:population_end])
         tail=registry.index('            String continuation;',population_end)
         tail_end=registry.index('            try(Cursor c=db.rawQuery(',tail)

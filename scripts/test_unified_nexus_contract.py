@@ -224,7 +224,9 @@ def check():
     assert 'onClick={showMore=false;select(target,choice)}' in nav
     assert '"Transfers"->"Downloads"' in nav and '"Activity"->"Automation"' in nav
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private fun NexusCloudContentTile(",1)[0]
-    assert 'var filter by rememberSaveable{mutableStateOf("Board")}' in downloads
+    assert 'var localView by rememberSaveable{mutableStateOf("Board")}' in downloads
+    assert 'val filter=host?.downloadView?:localView' in downloads
+    assert 'if(host!=null)host.showDownloadView(view) else localView=view' in downloads
     board=(APP/"java/com/asterion/nexus/NexusDownloadBoardPolicy.kt").read_text(encoding="utf-8")
     assert 'downloading&&!storageStage' in board and 'isBoardRow(row.downloading,row.storageStage)' in board, "Only genuine downloads appear on the board"
     assert '"ACTIVE" -> {' in board and '"Active"' in board

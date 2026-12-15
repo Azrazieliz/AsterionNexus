@@ -19,6 +19,7 @@ import com.openlocal.office.core.*;
 public class FederatedSqlHarness {
   static class SQLiteDatabase{List<String> statements=new ArrayList<>();void execSQL(String sql){statements.add(sql);}}
   /* MIGRATION */
+  /* BOOK_QUERY_HELPERS */
   static class Query{String sql;List<String> args;Query(String s,List<String>a){sql=s;args=a;}}
   static final int PAGE=96;
   static String decode(String s){return new String(Base64.getDecoder().decode(s),java.nio.charset.StandardCharsets.UTF_8);}
@@ -44,8 +45,8 @@ public class FederatedSqlHarness {
     BufferedReader in=new BufferedReader(new InputStreamReader(System.in));String line;
     while((line=in.readLine())!=null){
       String[] p=line.split("\t",-1);for(int i=1;i<p.length;i++)p[i]=decode(p[i]);
-      if(p[0].equals("migration")){
-        SQLiteDatabase db=new SQLiteDatabase();new FederatedSqlHarness().addV5(db);
+      if(p[0].equals("migration") || p[0].equals("boundary-schema")){
+        SQLiteDatabase db=new SQLiteDatabase();if(p[0].equals("migration"))new FederatedSqlHarness().addV5(db);else NexusPlainBoundary.install(db);
         System.out.println(String.join("\t",db.statements.stream().map(FederatedSqlHarness::encode).toArray(String[]::new)));continue;
       }
       Long minimum=p[4].isEmpty()?null:Long.valueOf(p[4]),maximum=p[5].isEmpty()?null:Long.valueOf(p[5]);
@@ -80,6 +81,20 @@ class FederatedSqlTest(unittest.TestCase):
         code=HARNESS.replace("/* REGISTRY */",registry[start:end]).replace("/* REGISTRY_SQL */",registry[sqlstart:sqlend])
         code=code.replace("/* DEVICE */",device[devstart:devend]).replace("/* BOOK */",book[bookstart:bookend])
         code=code.replace("/* MIGRATION */",book[migrationstart:migrationend])
+        # Include the exact current reader SQL helpers and boundary schema;
+        # do not reimplement or stub the production predicates.
+        helpers_start=book.index('    static String matchedColumns(boolean oneChapter)')
+        helpers_end=book.index('    public Anchor resolveHit(',helpers_start)
+        passage_start=book.index('    static String passageQuery(')
+        passage_end=book.index('    public List<Hit> searchPage(String phrase,int offset,int limit,String order',passage_start)
+        boundary=(APP/"NexusPlainBoundary.java").read_text()
+        limit=boundary[boundary.index('    static final int LIMIT='):boundary.index('    private static final int SIDE=')]
+        install=boundary[boundary.index('    static void install('):boundary.index('    private static final String LINK=')]
+        link=boundary[boundary.index('    private static final String LINK='):boundary.index('    /** Update either neighbor')]
+        union=boundary[boundary.index('    static String union('):boundary.index('    private static String fold(')]
+        code=code.replace("/* BOOK_QUERY_HELPERS */",
+            book[helpers_start:helpers_end]+book[passage_start:passage_end]+
+            "static final class NexusPlainBoundary {\n"+limit+install+link+union+"}\n")
         cls.temp=tempfile.TemporaryDirectory(); harness=pathlib.Path(cls.temp.name)/"FederatedSqlHarness.java";harness.write_text(code)
         compiler=["javac"] if shutil.which("javac") else ["java","com.sun.tools.javac.Main"]
         subprocess.run(compiler+["-d",cls.temp.name,str(CORE/"FgDirectoryOrder.java"),str(CORE/"FgFilenameSearch.java"),str(APP/"NexusCjkTerms.java"),str(harness)],check=True)
@@ -101,14 +116,15 @@ class FederatedSqlTest(unittest.TestCase):
           CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,created_at INTEGER);
           CREATE TABLE publication_staging(sha256 TEXT);CREATE TABLE local_evictions(sha256 TEXT);
           CREATE TABLE files(root TEXT,generation INTEGER,doc TEXT,name TEXT,lookup TEXT,mime TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent_path TEXT);
-          CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER);
-          CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER);
+          CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER);
+          CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER);
           CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61);
           CREATE VIRTUAL TABLE book_cjk USING fts4(terms,tokenize=unicode61);
           ATTACH ':memory:' AS registry;
           CREATE TABLE registry.originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT);
           CREATE TABLE registry.locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT);
         """)
+        for sql in self.query("boundary-schema"):db.execute(sql)
         self.samples=[]
         for i in range(317):
             sha=f"{i:064x}"; name=["Same needle","same needle","Z needle","100%_needle","Α needle","α needle"][i%6]
@@ -118,8 +134,8 @@ class FederatedSqlTest(unittest.TestCase):
             db.execute("INSERT INTO locations VALUES(?,?,?,?,?,?)",(i+1,sha,name,kind,"",i%20))
             db.execute("INSERT INTO registry.originals VALUES(?,?,?)",(sha,size,"text/plain"))
             db.execute("INSERT INTO registry.locations VALUES(?,?,?)",(i+1,sha,name))
-            db.execute("INSERT INTO books VALUES(?,?,?)",(sha,"Outdated title",i))
-            db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0)",(i+1,sha,0,"Chapter"))
+            db.execute("INSERT INTO books VALUES(?,?,?,?,?)",(sha,"Outdated title",i,"text/plain",1))
+            db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
             db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
             db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
         db.commit();return db
