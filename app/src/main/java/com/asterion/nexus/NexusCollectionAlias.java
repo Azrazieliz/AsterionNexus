@@ -22,18 +22,30 @@ final class NexusCollectionAlias {
             " AND (p.local_pin=0 OR (p.selected_location=l.id AND "+retainedPin()+"=1))";
     }
     private static String eligible(List<String> scopes,com.ailm.android.runtime.FusionCollectionOrder.Predicate metadata,List<String> args,String selected){
-        String connected=scopes.isEmpty()?"0":"r.account IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
-        args.addAll(scopes);args.addAll(metadata.args);
-        String local="NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256=other.sha256)";
-        String device="other.source_kind<>'cloud-verified'";
-        String accessible="(("+device+" AND "+local+") OR EXISTS("+
-            "SELECT 1 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
-            "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
-            "WHERE r.sha256=other.sha256 AND r.bytes=o.byte_length AND ("+connected+" OR (r.pinned=1 AND "+local+")) "+
-            "AND ("+device+" OR (other.account_key=r.account AND other.origin_key=nexus_collection_origin('terabox:'||r.account||':'||r.fs_id)))))";
+        String accessible=accessible(scopes,args,"other",true);
+        args.addAll(metadata.args);
         // Only the library's typed predicate is projected onto a matching alias.
         String filter=metadata.sql.replace("i.filename","other.display_name").replace("i.size_bytes","o.byte_length");
         return "l.id=(SELECT MIN(other.id) FROM locations other WHERE other.sha256=l.sha256"+selected+" AND "+accessible+" AND ("+filter+"))";
+    }
+
+    /** Assembly needs to recheck remote originals live. An offline viewing
+     * pin alone is not processing authority. Keep all eligible aliases. */
+    static String forAssembly(List<String> scopes,List<String> args){
+        return accessible(scopes,args,"l",false);
+    }
+
+    private static String accessible(List<String> scopes,List<String> args,String row,boolean allowViewingPin){
+        String connected=scopes.isEmpty()?"0":"r.account IN ("+String.join(",",Collections.nCopies(scopes.size(),"?"))+")";
+        args.addAll(scopes);
+        String local="NOT EXISTS(SELECT 1 FROM local_evictions ev WHERE ev.sha256="+row+".sha256)";
+        String device=row+".source_kind<>'cloud-verified'";
+        String authority=allowViewingPin?"("+connected+" OR (r.pinned=1 AND "+local+"))":connected;
+        return "(("+device+" AND "+local+") OR EXISTS("+
+            "SELECT 1 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
+            "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+            "WHERE r.sha256="+row+".sha256 AND r.bytes=o.byte_length AND "+authority+" "+
+            "AND ("+device+" OR ("+row+".account_key=r.account AND "+row+".origin_key=nexus_collection_origin('terabox:'||r.account||':'||r.fs_id)))))";
     }
 
     /** Only the exact selected cloud object may contribute its pinned

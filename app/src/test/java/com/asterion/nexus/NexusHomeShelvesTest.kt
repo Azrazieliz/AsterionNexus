@@ -27,4 +27,15 @@ class NexusHomeShelvesTest {
         assertTrue(NexusHomeShelves.due(now,now-600_000L))
         assertTrue(NexusHomeShelves.due(now,now+1L))
     }
+
+    @Test fun directoryOrderCannotHideReplacementOrResurrectAnAmbiguousRevision(){
+        val old=NexusHomeShelves.MediaRevision("my-scope","/video",8L,120L,1L)
+        val replacement=old.copy(id=9L,at=3L)
+        val conflict=replacement.copy(size=121L)
+        val other=old.copy(scope="separate",at=2L)
+        val reread=replacement.copy(at=4L)
+        assertEquals(listOf(replacement,other),NexusHomeShelves.recent(listOf(old,other,replacement)){it})
+        assertEquals(listOf(other),NexusHomeShelves.recent(listOf(replacement,conflict,old,other)){it})
+        assertEquals(listOf(reread,other),NexusHomeShelves.recent(listOf(conflict,replacement,reread,other)){it})
+    }
 }

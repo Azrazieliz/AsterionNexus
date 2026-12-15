@@ -23,7 +23,8 @@ internal object NexusPhoneUpload {
     const val CATEGORY="phone-upload"
     const val KIND="downloader/phone-upload"
     class Refused(val reason:String):Exception(reason)
-    data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long)
+    data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
+                      val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
                         val libraryId:Long?=null,val edition:Boolean=false)
     data class Request(val folder:Folder,val originals:List<Original>)
@@ -52,20 +53,29 @@ internal object NexusPhoneUpload {
         if(!AppPower.enabled(c)||!NduSettings.cloudOnly(c))throw Refused("Nexus is powered off. Turn it back on before uploading.")
         return account
     }
-    fun folder(c:Context,browser:String,path:String):Folder {
+    internal fun offline(c:Context):Boolean=runCatching{
+        checkNotNull(c.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork==null
+    }.getOrDefault(false)
+    fun folder(c:Context,browser:String,path:String,expected:Long?=null):Folder {
         if(path=="/")throw Refused("Open or create a folder first, then choose Upload from phone inside it.")
-        require(NduSettings.validateDirectory(path)==path)
+        require(NduSettings.validateDirectory(path)==path&&(expected==null||expected>0L))
         val policy=NduSettings.policyEpoch(c)
         val owner=account(c,browser)
         val label=FgTeraboxClient.accounts(c).single{it.scope==browser}.label
         val cloud=FgTeraboxClient.forScope(c,browser)
         cloud.requireScope(browser)
         check(cloud.sameAuthorizedSession(browser,owner.token))
-        val id=cloud.directoryIdentity(browser,path)
+        // Disconnected browsing can pin a previously observed folder, not
+        // authorize a path lookup by name. No failed online identity check
+        // (including an expired account) falls back to cached evidence.
+        val deferred=offline(c)
+        val id=if(deferred)expected?:throw Refused("Offline. Reopen this folder from a saved TeraBox listing, or reconnect.")
+            else cloud.directoryIdentity(browser,path)
+        if(expected!=null&&expected!=id)throw Refused("This folder was replaced. Refresh its parent and choose the folder again.")
         cloud.requireScope(browser)
         check(id>0&&NduSettings.stillAuthorized(c,owner))
         check(NduSettings.policyEpoch(c)==policy)
-        return Folder(browser,label,owner.scope,path,id,policy)
+        return Folder(browser,label,owner.scope,path,id,policy,deferred)
     }
 
     /** EXTRA_LOCAL_ONLY alone is advisory. Accept local system document

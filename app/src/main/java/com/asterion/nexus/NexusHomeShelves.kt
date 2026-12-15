@@ -24,4 +24,25 @@ internal object NexusHomeShelves {
      * Each shelf keeps its own clock. A rollback must not suppress a retry. */
     fun due(now:Long,lastChecked:Long):Boolean=
         lastChecked<=0L||now<lastChecked||now-lastChecked>=10*60_000L
+
+    data class MediaRevision(val scope:String,val path:String,val id:Long,val size:Long,val at:Long)
+
+    /** A recent directory and the retained account catalogue may disagree.
+     * Choose the latest observed version, never whichever query returned
+     * first. A tied clock with incompatible IDs / lengths needs a refresh. */
+    fun <T> recent(entries:List<T>,onConflict:(String)->Unit={},observe:(T)->MediaRevision?):List<T>{
+        val newest=linkedMapOf<Pair<String,String>,Pair<MediaRevision,T>>()
+        val conflicts=mutableSetOf<Pair<String,String>>()
+        for(entry in entries){
+            val revision=observe(entry)?:continue
+            val key=revision.scope to revision.path
+            val prior=newest[key]?.first
+            if(prior==null||revision.at>prior.at){
+                newest[key]=revision to entry
+                conflicts.remove(key)
+            }else if(revision.at==prior.at&&revision!=prior)conflicts.add(key)
+        }
+        conflicts.map{it.first}.distinct().forEach(onConflict)
+        return newest.filterKeys{it !in conflicts}.values.sortedByDescending{it.first.at}.map{it.second}
+    }
 }

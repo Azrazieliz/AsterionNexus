@@ -12,6 +12,18 @@ internal object NexusPlaybackQueueSimulation {
     /** Called with an isolated registry, private queue cache and preferences. */
     fun collection(context:android.content.Context,first:NexusRegistry.Item,alternate:NexusRegistry.Item,second:NexusRegistry.Item){
         val registry=NexusRegistry(context)
+        // Opening Assemble episodes must not collapse either alias, switch
+        // source when restoring a saved selection or skip rows on Back.
+        val page=registry.episodeSelectionPage("",0L,2)
+        check(page.map{it.locationId}==listOf(alternate.locationId,second.locationId))
+        val next=registry.episodeSelectionPage("",page.last().locationId,2)
+        check(next.single().locationId==first.locationId)
+        check(registry.episodeSelectionPage("",-next.first().locationId,2).reversed().map{it.locationId}==page.map{it.locationId})
+        check(registry.episodeSelectionPage("alias selected",0L,2).single().locationId==alternate.locationId)
+        check(registry.episodeSelectionPage("%",0L,2).isEmpty())
+        check(registry.episodeSelections(mapOf(first.sha256 to alternate.locationId))[first.sha256]?.locationId==alternate.locationId)
+        check(registry.episodeSelections(mapOf(first.sha256 to second.locationId)).isEmpty())
+        check(registry.episodeSelections(mapOf(first.sha256 to 0L)).isEmpty())
         val id="fixture-collection"
         registry.addCollectionMember(id,alternate.sha256,alternate.locationId)
         registry.addCollectionMember(id,second.sha256,second.locationId)

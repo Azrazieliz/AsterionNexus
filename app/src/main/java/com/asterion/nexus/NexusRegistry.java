@@ -762,6 +762,58 @@ public final class NexusRegistry {
         }finally{helper.close();}
         return found;
     }
+    /** Positive anchors walk to older locations; negative anchors walk back.
+     * Do not collapse two sources of an episode before the owner can choose. */
+    List<Item> episodeSelectionPage(String query,long anchor,int limit){
+        if(query==null||query.length()>256||query.indexOf(0)>=0||anchor==Long.MIN_VALUE||limit<1||limit>101)
+            throw new IllegalArgumentException("Invalid episode page");
+        ArrayList<String> args=new ArrayList<>();
+        String filter="";
+        if(anchor!=0){filter=anchor<0?" AND l.id>?":" AND l.id<?";args.add(Long.toString(Math.abs(anchor)));}
+        String needle=FgFilenameSearch.needle(query);
+        if(!needle.isEmpty()){
+            String match="LOWER(l.display_name) LIKE ? ESCAPE '\\'";
+            filter+=" AND ("+match;
+            args.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
+            List<String> tokens=FgFilenameSearch.tokens(needle);
+            if(tokens.size()>1){
+                filter+=" OR ("+String.join(" AND ",Collections.nCopies(tokens.size(),match))+")";
+                for(String token:tokens)args.add("%"+FgFilenameSearch.escapeLike(token)+"%");
+            }
+            filter+=")";
+        }
+        return episodeRows(filter,args,anchor<0,limit);
+    }
+
+    Map<String,Item> episodeSelections(Map<String,Long> selected){
+        if(selected.size()>100)throw new IllegalArgumentException("Too many selected episodes");
+        ArrayList<String> args=new ArrayList<>();
+        for(Long location:selected.values())if(location!=null&&location>0)args.add(location.toString());
+        Map<String,Item> found=new HashMap<>();
+        if(args.isEmpty())return found;
+        String where=" AND l.id IN ("+String.join(",",Collections.nCopies(args.size(),"?"))+")";
+        for(Item item:episodeRows(where,args,false,args.size()))
+            if(Long.valueOf(item.locationId).equals(selected.get(item.sha256)))found.put(item.sha256,item);
+        return found;
+    }
+
+    private List<Item> episodeRows(String filter,ArrayList<String> args,boolean newer,int limit){
+        String visible=NexusCollectionAlias.forAssembly(connectedHistoryScopes(),args);
+        args.add(Integer.toString(limit));
+        ArrayList<Item> found=new ArrayList<>();
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE o.mime LIKE 'video/%' AND o.byte_length>0"+
+                filter+" AND "+visible+" ORDER BY l.id "+(newer?"ASC":"DESC")+" LIMIT ?",args.toArray(new String[0]))){
+                while(c.moveToNext())found.add(item(c));
+            }
+        }finally{helper.close();}
+        return found;
+    }
+
     /** An explicit reader/series selection is a location, not just a title or a
      * digest. Filter by the requested format before paging; keep distinct
      * copies and walk their durable row ids in either direction. */

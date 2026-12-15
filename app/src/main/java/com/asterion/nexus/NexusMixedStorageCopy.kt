@@ -379,11 +379,35 @@ internal object NexusMixedStorageCopy {
     }
 }
 
+/** A picker page is navigation evidence only. A single page, even a
+ * folder-free one, cannot certify an entire tree or authorize a write. */
+internal data class NexusCloudPickerPage(val folders:List<Pair<String,Long>>,val full:Boolean,val missing:Boolean=false){
+    companion object{
+        fun read(parent:String,rows:JSONArray,pageSize:Int):NexusCloudPickerPage{
+            require(pageSize>0&&rows.length()<=pageSize)
+            val paths=hashSetOf<String>()
+            val ids=hashSetOf<Long>()
+            val folders=mutableListOf<Pair<String,Long>>()
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i)
+                val path=row.getString("path")
+                val kind=row.get("isdir").toString()
+                val id=checkNotNull(row.get("fs_id").toString().toLongOrNull())
+                check(kind in setOf("0","1")&&id>0&&ids.add(id)&&paths.add(path)&&
+                    NexusCloudOperations.target(parent,row.getString("server_filename"))==path)
+                if(kind=="1")folders.add(path to id)
+            }
+            return NexusCloudPickerPage(folders,rows.length()==pageSize)
+        }
+    }
+}
+
 /** Real destination browsing and durable resume controls in the existing
  * Library organization menus. Account credentials remain in NduSettings. */
 internal object NexusMixedStorageActions {
     private val worker=Executors.newSingleThreadExecutor()
-    private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,changed:()->Unit={}){
+    private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,
+                         changed:()->Unit={},retryChoice:(()->Unit)?=null){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected source and destination")
             .setCancelable(false).setNegativeButton("Stop",null).show()
@@ -393,6 +417,16 @@ internal object NexusMixedStorageActions {
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 dialog.dismiss();changed()
+                if(retryChoice!=null){
+                    if(stop.get())return@runOnUiThread
+                    if(result.isFailure){
+                        AlertDialog.Builder(a).setTitle("TeraBox destination unavailable")
+                            .setMessage("Reconnect the account or reopen the folder. Offline, only saved folder listings can be used.")
+                            .setPositiveButton("Retry"){_,_->retryChoice()}
+                            .setNegativeButton("Cancel",null).show()
+                        return@runOnUiThread
+                    }
+                }
                 result.onSuccess(done).onFailure{
                     AlertDialog.Builder(a).setTitle("Copy incomplete").setMessage(it.message?:"Storage operation unavailable")
                         .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
@@ -459,44 +493,85 @@ internal object NexusMixedStorageActions {
     /** The same account-scoped picker serves cross-storage copies and
      * deliberate uploads. Outbox publication requires a positive folder ID. */
     fun chooseCloudFolder(a:Activity,includeRoot:Boolean=false,chosen:(String,String,Long)->Unit){
+        if(!includeRoot&&!com.azrael.pixivdumpsync.AppPower.enabled(a)){
+            NexusPhoneUploadActions.notice(a,"Nexus is off. Turn it back on before uploading.")
+            return
+        }
         task(a,"Choose a TeraBox account",{stop->
             val allowed=NduSettings.uploadAccounts(a).map{it.browserScope}.toSet()
             FgTeraboxClient.accounts(a).filter{it.scope in allowed&&!stop.get()}
         },{accounts->
+            fun open(scope:String)=cloudBrowse(a,scope,listOf(FolderPage("/",0L)),includeRoot,chosen)
             if(accounts.isEmpty())AlertDialog.Builder(a).setMessage("Connect an upload-authorized TeraBox account.").setPositiveButton("Close",null).show()
+            else if(accounts.size==1&&!includeRoot)open(accounts.single().scope)
             else AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{it.label}.toTypedArray()){_,i->
-                cloudBrowse(a,accounts[i].scope,listOf("/" to 0L),includeRoot,chosen)
+                open(accounts[i].scope)
             }.setNegativeButton("Cancel",null).show()
-        })
+        },retryChoice={chooseCloudFolder(a,includeRoot,chosen)})
     }
-    private fun cloudBrowse(a:Activity,scope:String,path:List<Pair<String,Long>>,
+    private data class FolderPage(val folder:String,val id:Long,val number:Int=1)
+
+    private fun cloudBrowse(a:Activity,scope:String,path:List<FolderPage>,
                             includeRoot:Boolean,chosen:(String,String,Long)->Unit){
-        val (folder,id)=path.last()
+        val (folder,id,number)=path.last()
         task(a,"Choose cloud folder",{stop->
+            check(includeRoot||com.azrael.pixivdumpsync.AppPower.enabled(a))
+            val account=NduSettings.uploadAccounts(a).single{it.browserScope==scope}
             val client=FgTeraboxClient.forScope(a,scope)
-            NexusCloudTreeOrganization.list(client,scope,folder,id,stop).filter{it.folder}
-        },{folders->
+            val offline=!includeRoot&&NexusPhoneUpload.offline(a)
+            fun active(){
+                check(!stop.get()&&!Thread.currentThread().isInterrupted&&NduSettings.stillAuthorized(a,account))
+                check(includeRoot||com.azrael.pixivdumpsync.AppPower.enabled(a))
+                client.requireScope(scope)
+            }
+            active()
+            val rows=if(offline)client.cachedDirectoryPage(folder,number,true) else{
+                check(client.directoryIdentity(scope,folder)==id)
+                active()
+                client.refreshDirectoryPage(folder,number)
+            }
+            active()
+            val page=if(rows==null){
+                // A cached parent can still name this exact destination,
+                // even if its own contents were never opened on this phone.
+                check(offline&&number==1&&id>0)
+                NexusCloudPickerPage(emptyList(),full=false,missing=true)
+            }else NexusCloudPickerPage.read(folder,rows,FgTeraboxClient.pageSize())
+            if(!offline)check(client.directoryIdentity(scope,folder)==id)
+            active()
+            page to offline
+        },{(page,offline)->
+            val folders=page.folders
             val select=includeRoot||id>0
             val parent=path.size>1
-            val controls=buildList {
-                if(select)add(if(includeRoot)"Copy here" else "Use this folder")
-                if(parent)add("Parent folder")
+            fun browse(next:List<FolderPage>)=cloudBrowse(a,scope,next,includeRoot,chosen)
+            fun pageAt(n:Int)=browse(path.dropLast(1)+FolderPage(folder,id,n))
+            val controls=linkedMapOf<String,()->Unit>()
+            if(select)controls[if(includeRoot)"Copy here" else "Use this folder"]={chosen(scope,folder,id)}
+            if(parent)controls["Parent folder"]={browse(path.dropLast(1))}
+            if(number>1)controls["Previous page"]={pageAt(number-1)}
+            if(page.full&&number<100000)controls["Next page"]={pageAt(number+1)}
+            val labels=controls.keys.toList()+folders.map{"Folder · "+it.first.substringAfterLast('/')}
+            val title=buildString{
+                append(if(folder=="/")"Account folders" else folder.substringAfterLast('/'))
+                if(offline)append(" · Offline")
+                if(number>1||page.full)append(" · Page ").append(number)
+                if(page.missing)append(" · Contents not cached")
+                else if(folders.isEmpty()&&labels.isNotEmpty())append(" · No folders on this page")
+                if(page.full&&number==100000)append(" · Listing incomplete")
             }
-            val labels=controls+folders.map{it.path.substringAfterLast('/')}
             if(labels.isEmpty()){
-                AlertDialog.Builder(a).setMessage("Create a folder in TeraBox first, then choose it as the destination.")
+                AlertDialog.Builder(a).setMessage(if(offline)"No saved folders on this page. Reconnect TeraBox to choose a destination."
+                    else "Create a folder in TeraBox first, then choose it as the destination.")
                     .setPositiveButton("Close",null).show()
-            }else AlertDialog.Builder(a).setTitle(if(folder=="/")"Account folders" else folder.substringAfterLast('/')).setItems(labels.toTypedArray()){_,i->
-                when{
-                    select&&i==0->chosen(scope,folder,id)
-                    i<controls.size->cloudBrowse(a,scope,path.dropLast(1),includeRoot,chosen)
-                    else->{
-                        val next=folders[i-controls.size]
-                        cloudBrowse(a,scope,path+(next.path to next.id),includeRoot,chosen)
-                    }
+            }else AlertDialog.Builder(a).setTitle(title).setItems(labels.toTypedArray()){_,i->
+                if(i<controls.size)controls.values.elementAt(i).invoke()
+                else{
+                    val next=folders[i-controls.size]
+                    browse(path+FolderPage(next.first,next.second))
                 }
             }.setNegativeButton("Cancel",null).show()
-        })
+        },retryChoice={cloudBrowse(a,scope,path,includeRoot,chosen)})
     }
     fun history(a:Activity,changed:()->Unit){
         task(a,"Cross-storage history",{_->NexusMixedStorageCopy.history(a.applicationContext)},{rows->

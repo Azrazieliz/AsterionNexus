@@ -227,11 +227,15 @@ internal fun NexusCloudMediaPane(
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
     val ownerKey = "scope:$accountScope"
+    val identityKey = "folder_id:$accountScope"
     var folder by rememberSaveable(accountScope) {
         mutableStateOf(preferences.getString(folderKey, preferences.getString("folder:Gallery:$accountScope", "/")) ?: "/")
     }
     var folderScope by rememberSaveable(accountScope) {
         mutableStateOf(preferences.getString(ownerKey, preferences.getString("scope:Gallery:$accountScope", "")) ?: "")
+    }
+    var observedFolderId by rememberSaveable(accountScope){
+        mutableLongStateOf(preferences.getLong(identityKey,0L))
     }
     var density by rememberSaveable { mutableIntStateOf(preferences.getInt("gallery_density",3).coerceIn(2,5)) }
     LaunchedEffect(density){preferences.edit().putInt("gallery_density",density).apply()}
@@ -311,12 +315,18 @@ internal fun NexusCloudMediaPane(
     var paging by remember(directory) { mutableStateOf<Job?>(null) }
     DisposableEffect(directory) { onDispose { paging?.cancel() } }
 
-    fun navigate(target: String, owner: String) {
+    fun navigate(target: String, owner: String, observed:Long?=null) {
         val changed=folder!=target||folderScope!=owner
         if(searchVisible||query.isNotBlank())onClearQuery()
+        observedFolderId=when{
+            target=="/"||owner.isBlank()->0L
+            observed!=null&&observed>0L->observed
+            changed->0L
+            else->observedFolderId
+        }
         folder = target
         folderScope = owner
-        preferences.edit().putString(folderKey, target).putString(ownerKey, owner).apply()
+        preferences.edit().putString(folderKey, target).putString(ownerKey, owner).putLong(identityKey,observedFolderId).apply()
         if(changed&&owner in accountIds)NexusFolderVisits.record(context,NexusFolderTarget(owner,target))
     }
     LaunchedEffect(requestedFolder,accountIds,accountScope){
@@ -646,7 +656,7 @@ internal fun NexusCloudMediaPane(
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples,onlyWarm=true),
                             selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
+                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope,item.objectId.toLongOrNull())
                         }
                     }
                 }
@@ -666,7 +676,7 @@ internal fun NexusCloudMediaPane(
                             audioKey=if(!item.folder&&item.mime.startsWith("audio/"))
                                 remember(item.version){NexusObservedAudio.cloud(item.uri)} else null,
                             selected=item.version in selectedLookup,
-                            onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)},
+                            onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope,item.objectId.toLongOrNull()) else open(item)},
                             onSelect={toggle(item)},
                             onDetails=if(item.folder)null else ({details(item)}))
                     }
@@ -698,7 +708,7 @@ internal fun NexusCloudMediaPane(
                         }.combinedClickable(onLongClick={
                             toggle(item)
                         },onClick={
-                            if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)
+                            if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope,item.objectId.toLongOrNull()) else open(item)
                         }),contentAlignment=Alignment.Center){
                             CloudPoster(item,preview)
                             if(item.version in selectedLookup)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
@@ -719,7 +729,7 @@ internal fun NexusCloudMediaPane(
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
                             folderPreview(item,clients,listingDispatcher,previewDispatcher,samples),
                             selected=item.version in selectedLookup,onSelect={toggle(item)}) {
-                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
+                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope,item.objectId.toLongOrNull())
                         }
                     }
                 }
@@ -907,7 +917,8 @@ internal fun NexusCloudMediaPane(
                             }
                             if(browse.available)DropdownMenuItem(text={Text("Upload from phone")},onClick={
                                 folderMenu=false
-                                if(path!="/"&&activeAccount.isNotBlank())uploadFromPhone(activeAccount,path,null)
+                                if(path!="/"&&activeAccount.isNotBlank())uploadFromPhone(activeAccount,path,
+                                    observedFolderId.takeIf{it>0L&&folderScope==activeAccount&&folder==path})
                                 else NexusMixedStorageActions.chooseCloudFolder(activity){owner,target,id->uploadFromPhone(owner,target,id)}
                             })
                             DropdownMenuItem(text={Text("Upload history")},onClick={

@@ -29,8 +29,9 @@ internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
     var path by rememberSaveable{mutableStateOf("")}
     var id by rememberSaveable{mutableLongStateOf(0L)}
     var policy by rememberSaveable{mutableLongStateOf(0L)}
+    var deferred by rememberSaveable{mutableStateOf(false)}
     val launcher=rememberLauncherForActivityResult(PhoneDocuments()){selection->
-        val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id,policy)
+        val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id,policy,deferred)
         browser="";label="";upload="";path="";id=0L
         if(selection.isNotEmpty()){
             if(folder.id>0)NexusPhoneUploadActions.selected(a,folder,selection.distinct())
@@ -40,6 +41,7 @@ internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
     return {owner,target,expected->
         if(id<=0L)NexusPhoneUploadActions.destination(a,owner,target,expected){folder->
             browser=folder.browser;label=folder.label;upload=folder.upload;path=folder.path;id=folder.id;policy=folder.policy
+            deferred=folder.deferred
             try{launcher.launch(arrayOf("*/*"))}
             catch(_:Exception){id=0L;NexusPhoneUploadActions.notice(a,"The system file picker is unavailable.")}
         }
@@ -81,7 +83,7 @@ internal object NexusPhoneUploadActions {
     fun destination(a:Activity,browser:String,path:String,expected:Long?,done:(NexusPhoneUpload.Folder)->Unit){
         task(a,"Upload to TeraBox","Checking the selected account and folder…",
             "The destination could not be verified. Reconnect this account or refresh the folder.",{_,_->
-            NexusPhoneUpload.folder(a.applicationContext,browser,path).also{check(expected==null||it.id==expected)}
+            NexusPhoneUpload.folder(a.applicationContext,browser,path,expected)
         },done)
     }
 
@@ -163,6 +165,7 @@ internal object NexusPhoneUploadActions {
         val total=NexusDownloadMeter.size(files.sumOf{it.bytes})
         val detail=buildString{
             append(folder.label).append(" · ").append(folder.path).append("\n\n")
+            if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
             for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")

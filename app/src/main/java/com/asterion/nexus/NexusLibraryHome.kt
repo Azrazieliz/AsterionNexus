@@ -12,6 +12,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -405,15 +407,31 @@ internal fun NexusLibraryHome(
                     }
                 }
             }
-            fun ordered(items:List<FgTeraboxSearchIndex.HomeMedia>) =
-                items.distinctBy{it.scope+":"+it.path}.sortedByDescending{it.modified}
+            suspend fun ordered(items:List<FgTeraboxSearchIndex.HomeMedia>) =
+                kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                    val live=items.map{it.scope}.distinct().filterTo(hashSetOf()){
+                        FgTeraboxClient.scopeActive(activity,it)
+                    }
+                    NexusHomeShelves.recent(items,onConflict={failures.add(it)}){item->
+                        if(item.scope !in live)return@recent null
+                        try{
+                            val id=item.objectId.toLong()
+                            require(id>0&&item.size>0&&item.modified>0&&!item.name.isNullOrBlank()&&
+                                !item.path.isNullOrBlank()&&!item.parent.isNullOrBlank())
+                            // Validate provider encoding before a row can reach
+                            // composition or take the place of a local tile.
+                            item.uri()
+                            NexusHomeShelves.MediaRevision(item.scope,item.path,id,item.size,
+                                com.openlocal.office.core.FgCloudRevision.canonicalMillis(item.modified))
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){failures+=item.scope;null}
+                    }
+                }
             // A local revocation can race the cache queries. Retain prior
             // metadata only for the exact, still connected failed account.
-            val connected=withContext(Dispatchers.IO){
-                folders.map{it.scope}.filterTo(mutableSetOf()){FgTeraboxClient.scopeActive(activity,it)}
-            }
-            val retained=value.filter{it.scope in failures&&it.scope in connected}
-            value=ordered(cached.filter{it.scope in connected}+retained)
+            val retained=value.filter{it.scope in failures}
+            val observed=ArrayList(cached+retained)
+            value=ordered(observed)
             unavailableAccounts=failures.size
             for(account in folders){
                 val present=value.filter{it.scope==account.scope}.map{homeShelf(it.kind)}.toSet()
@@ -440,8 +458,9 @@ internal fun NexusLibraryHome(
                                 edit.apply()
                             }
                     }
-                    value=ordered(value+available)
                     if(available.isNotEmpty())failures.remove(account.scope)
+                    observed.addAll(available)
+                    value=ordered(observed)
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){
                     failures+=account.scope
@@ -498,7 +517,7 @@ internal fun NexusLibraryHome(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
         text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
-            Text("Show first when available",style=MaterialTheme.typography.labelLarge)
+            Text("Show first when available",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 firstChoices.forEach{(id,label)->
@@ -512,43 +531,25 @@ internal fun NexusLibraryHome(
                     })
                 }
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Downloads and TeraBox saves",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showAcquisition,onCheckedChange={
-                    showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
-                })
+            HomePreference("Downloads and TeraBox saves",showAcquisition){
+                showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Continue reading and watching",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=continuation,onCheckedChange={
-                    continuation=it;prefs.edit().putBoolean("continuation",it).apply()
-                })
+            HomePreference("Continue reading and watching",continuation){
+                continuation=it;prefs.edit().putBoolean("continuation",it).apply()
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Recent library media",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showRecent,onCheckedChange={
-                    showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
-                })
+            HomePreference("Recent library media",showRecent){
+                showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Continue creating",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showCreative,onCheckedChange={
-                    showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
-                })
+            HomePreference("Continue creating",showCreative){
+                showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Native work",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showNativeWork,onCheckedChange={
-                    showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
-                })
+            HomePreference("Native work",showNativeWork){
+                showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Frequently opened folders",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showLocations,onCheckedChange={
-                    showLocations=it;prefs.edit().putBoolean("frequent_locations",it).apply()
-                })
+            HomePreference("Frequently opened folders",showLocations){
+                showLocations=it;prefs.edit().putBoolean("frequent_locations",it).apply()
             }
-            Text("Shortcuts",style=MaterialTheme.typography.labelLarge)
+            Text("Shortcuts",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
             shortcutChoices.forEach{(route,label)->
                 val pinned=route in shortcuts
                 Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=pinned,role=Role.Checkbox){checked->
@@ -559,11 +560,8 @@ internal fun NexusLibraryHome(
                     Checkbox(checked=pinned,onCheckedChange=null)
                 }
             }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Recommendations",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=showRecommendations,onCheckedChange={
-                    showRecommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
-                })
+            HomePreference("Recommendations",showRecommendations){
+                showRecommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
     val pinned=shortcutChoices.keys.filter{it in shortcuts}
@@ -1007,9 +1005,19 @@ private fun HomeHistoryChoices(current:HomeHistoryFilter,onSelect:(HomeHistoryFi
 }
 
 @Composable
+private fun HomePreference(label:String,checked:Boolean,change:(Boolean)->Unit){
+    Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+        .toggleable(value=checked,role=Role.Switch,onValueChange=change),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        Text(label,Modifier.weight(1f))
+        androidx.compose.material3.Switch(checked=checked,onCheckedChange=null)
+    }
+}
+
+@Composable
 private fun HomeShelfHeader(title:String,action:String?,onAction:()->Unit){
     Row(Modifier.fillMaxWidth().padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
-        Text(title,Modifier.weight(1f),color=NexusVisual.text,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+        Text(title,Modifier.weight(1f).semantics{heading()},color=NexusVisual.text,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
         if(action!=null)TextButton(onClick=onAction){Text(action,fontSize=13.sp)}
     }
 }
@@ -1089,6 +1097,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         else->Modifier.fillMaxWidth().aspectRatio(.70f)
     }
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).combinedClickable(
+        role=Role.Button,onClickLabel="Open original",onLongClickLabel="File details",
         onClick={onRead(uri,mime,entry.name,-1)},
         onLongClick={NexusFileDetails.show(context as Activity,uri,mime,entry.name)})){
         HomeMediaFrame(preview,entry.name,entry.kind,state.loading,frame,state.retry,state.failed)
@@ -1130,6 +1139,7 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
         else->Modifier.fillMaxWidth().aspectRatio(.70f)
     }
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).combinedClickable(
+        role=Role.Button,onClickLabel="Open original",onLongClickLabel="File details",
         onClick={onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)},
         onLongClick={NexusFileDetails.show(context as Activity,NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName)})){
         val kind=when{
@@ -1236,7 +1246,9 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     val preview=state.image
     val cardWidth=if(video)homeMediaWidth(preview,172.dp,132f,entry.identity()) else 100.dp
     Column(Modifier.width(cardWidth).clip(RoundedCornerShape(6.dp))
-        .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
+        .combinedClickable(enabled=enabled,role=Role.Button,
+            onClickLabel=if(video)"Continue watching" else "Continue reading",onLongClickLabel="File details",
+            onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
         val mediaKind=if(video)"video" else if(entry.mime()=="application/pdf")"pdf" else "book"

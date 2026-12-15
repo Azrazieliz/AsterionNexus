@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusMixedStorageCopyTest {
+    @Test fun pickerKeepsLaterPagesWhenThisOneHasNoFolders(){
+        fun row(name:String,id:Long,folder:Boolean)=org.json.JSONObject()
+            .put("server_filename",name).put("path","/Site/"+name)
+            .put("isdir",if(folder)1 else 0).put("fs_id",id)
+        val files=org.json.JSONArray().put(row("A",1L,false)).put(row("B",2L,false))
+        val first=NexusCloudPickerPage.read("/Site",files,2)
+        assertTrue(first.full&&first.folders.isEmpty())
+        val child=row("Archive",3L,true)
+        val next=NexusCloudPickerPage.read("/Site",org.json.JSONArray().put(child),2)
+        assertFalse(next.full)
+        assertEquals(listOf("/Site/Archive" to 3L),next.folders)
+        val duplicate=org.json.JSONArray().put(child).put(row("Second",3L,true))
+        assertTrue(runCatching{NexusCloudPickerPage.read("/Site",duplicate,2)}.isFailure)
+        assertTrue(runCatching{NexusCloudPickerPage.read("/Other",files,2)}.isFailure)
+        assertTrue(runCatching{NexusCloudPickerPage.read("/Site",files,1)}.isFailure)
+    }
     private val sha="a".repeat(64)
     private fun item(path:String,id:String,hash:String=sha)=
         NexusMixedStorageCopy.Node(path,id,"application/octet-stream",3L,42L,3L,hash)

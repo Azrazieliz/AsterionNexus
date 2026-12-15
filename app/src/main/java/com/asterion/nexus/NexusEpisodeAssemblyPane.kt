@@ -23,6 +23,17 @@ import kotlinx.coroutines.runInterruptible
 import java.util.UUID
 
 @Composable
+private fun EpisodeSource(entry:NexusRegistry.Item){
+    val origin=when(entry.sourceKind){
+        "cloud-verified"->"TeraBox"
+        "nexus-assembly","nexus-video-edit"->"Assembled MP4"
+        else->"Library"
+    }
+    val bytes=android.text.format.Formatter.formatShortFileSize(LocalContext.current,entry.length)
+    Text("$origin · $bytes · Copy #${entry.locationId}",style=MaterialTheme.typography.bodySmall)
+}
+
+@Composable
 fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     val activity = LocalContext.current as Activity
     val app = activity.applicationContext
@@ -37,7 +48,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var anchor by rememberSaveable { mutableLongStateOf(0L) }
     var chosen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var locations by rememberSaveable { mutableStateOf(android.os.Bundle()) }
     var starting by remember { mutableStateOf(false) }
@@ -48,20 +59,21 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var libraryReload by remember { mutableIntStateOf(0) }
     var selectionReload by remember { mutableIntStateOf(0) }
     var loadingVideos by remember { mutableStateOf(true) }
-    var pageHasMore by remember { mutableStateOf(false) }
+    var older by remember { mutableStateOf(false) }
+    var newer by remember { mutableStateOf(false) }
     var videos by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
     var selected by remember { mutableStateOf<Map<String, NexusRegistry.Item>>(emptyMap()) }
-    var checkedSelection by remember { mutableStateOf<Set<String>?>(null) }
+    var checkedSelection by remember { mutableStateOf<Map<String,Long>?>(null) }
     var availableIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val selectionIds = chosen.toSet()
-    val pickedLocations = locations
-    val selectionReady = checkedSelection == selectionIds &&
+    val pickedLocations = selectionIds.associateWith{locations.getLong(it)}
+    val selectionReady = checkedSelection == pickedLocations &&
         availableIds.containsAll(selectionIds) && selectionProblem.isBlank() &&
         selectionIds.all { sha ->
             val item=selected[sha]
-            item!=null && (!pickedLocations.containsKey(sha) || item.locationId==pickedLocations.getLong(sha))
+            item!=null && item.locationId==pickedLocations[sha]
         }
-    val missingSelection = checkedSelection == selectionIds &&
+    val missingSelection = checkedSelection == pickedLocations &&
         !availableIds.containsAll(selectionIds)
     val busy = starting || activeJob != null
     val availableVideos = videos.filter { it.sha256 !in selectionIds }
@@ -92,20 +104,22 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         return
     }
 
-    LaunchedEffect(query, page, libraryReload) {
+    LaunchedEffect(query, anchor, libraryReload) {
         loadingVideos = true
         libraryProblem = ""
         videos = emptyList()
-        pageHasMore = false
+        older=false
+        newer=false
         delay(180)
         try {
             val result = runInterruptible(Dispatchers.IO) {
-                NexusRegistry(app).searchPage(query.trim(), page * 50, 50, "Videos")
+                NexusRegistry(app).episodeSelectionPage(query.trim(),anchor,51)
             }
-            videos = result.distinctBy { it.sha256 }
-            // Pagination is based on the unfiltered registry page, not the
-            // number of unique or currently unselected entries shown.
-            pageHasMore = result.size == 50
+            // Advance with the page's actual location, not the count after
+            // hiding already selected videos or the number of current rows.
+            videos = result.take(50).let{if(anchor<0)it.reversed() else it}
+            newer = if(anchor<0)result.size>50 else anchor>0
+            older = if(anchor<0)true else result.size>50
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -117,20 +131,16 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 
     // Reordering a selection does not invalidate its identities. Newly added
     // entries retain their known names while the registry check runs.
-    LaunchedEffect(selectionIds,pickedLocations,selectionReload) {
+    LaunchedEffect(pickedLocations,selectionReload) {
         checkedSelection = null
         selectionProblem = ""
         try {
             val resolved = runInterruptible(Dispatchers.IO) {
-                val registry = NexusRegistry(app)
-                selectionIds.mapNotNull { sha ->
-                    val item=if(pickedLocations.containsKey(sha))registry.findLocation(pickedLocations.getLong(sha),sha) else registry.find(sha)
-                    item?.takeIf{it.mime.startsWith("video/")}?.let { sha to it }
-                }.toMap()
+                NexusRegistry(app).episodeSelections(pickedLocations)
             }
             selected = selected.filterKeys { it in selectionIds } + resolved
             availableIds = resolved.keys
-            checkedSelection = selectionIds
+            checkedSelection = pickedLocations
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -182,7 +192,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             items(chosen, key = { "selected:$it" }) { sha ->
                 val index = chosen.indexOf(sha)
                 val entry = selected[sha]
-                val unavailable = checkedSelection == selectionIds && sha !in availableIds
+                val unavailable = checkedSelection == pickedLocations && sha !in availableIds
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
                     Column(Modifier.fillMaxWidth().padding(10.dp)) {
                         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -191,9 +201,10 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                                 // The episode number often occurs at the end of
                                 // the filename; do not ellipsize that identity.
                                 Text(entry?.displayName ?: if (unavailable) "Episode unavailable" else "Checking episode…")
-                                if (unavailable) Text("Original registry entry unavailable",
+                                if(entry!=null)EpisodeSource(entry)
+                                if (unavailable) Text("Restore this original or reconnect its TeraBox account.",
                                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                else if (checkedSelection != selectionIds && selectionProblem.isBlank())
+                                else if (checkedSelection != pickedLocations && selectionProblem.isBlank())
                                     Text("Checking availability", style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -219,8 +230,11 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 TextButton(enabled = !busy, onClick = { selectionReload++ }) { Text("Retry verification") }
             }
             item {
-                OutlinedTextField(query, { query = it; page = 0 }, label = { Text("Find episodes") },
+                OutlinedTextField(query, { if(it.length<=256 && '\u0000' !in it){query = it; anchor = 0L} }, label = { Text("Find episodes") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+                Text(if(chosen.size>=100)"100 episodes selected. Remove one to add another."
+                    else "Choose one copy per episode. Connect TeraBox to include cloud originals.",
+                    style=MaterialTheme.typography.bodySmall)
             }
             if (loadingVideos) item {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -234,7 +248,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall)
             }
             if (!loadingVideos && libraryProblem.isBlank()) {
-                items(availableVideos, key = { "video:${it.sha256}" }) { entry ->
+                items(availableVideos, key = { "video:${it.locationId}" }) { entry ->
                     TextButton(enabled = !busy && chosen.size < 100,
                         onClick = {
                             if (entry.sha256 !in chosen) {
@@ -242,14 +256,19 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                                 selected = selected + (entry.sha256 to entry)
                                 chosen = ArrayList(chosen).apply { add(entry.sha256) }
                             }
-                        }, modifier = Modifier.fillMaxWidth()) { Text(entry.displayName) }
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()){
+                                Text(entry.displayName)
+                                EpisodeSource(entry)
+                            }
+                        }
                 }
             }
-            if (page > 0 || pageHasMore) item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = page > 0 && !busy && !loadingVideos, onClick = { page-- }) { Text("Previous") }
-                    Text("Page ${page + 1}", style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = pageHasMore && !busy && !loadingVideos, onClick = { page++ }) { Text("Next") }
+            if(!loadingVideos)item {
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                    if(newer && videos.isNotEmpty())TextButton(enabled = !busy,onClick = { anchor = -videos.first().locationId }) { Text("Previous") }
+                    TextButton(enabled = !busy,onClick = { anchor = 0L; libraryReload++; selectionReload++ }) { Text("Refresh list") }
+                    if(older && videos.isNotEmpty())TextButton(enabled = !busy,onClick = { anchor = videos.last().locationId }) { Text("Next") }
                 }
             }
         }
