@@ -23,6 +23,7 @@ internal object AcquisitionRecoverySimulation {
         private val preferences=linkedSetOf<String>()
         var battery:Intent?=null
         override fun getApplicationContext():Context=this
+        override fun getFilesDir():File=File(root,"files").also{check(it.isDirectory||it.mkdirs())}
         override fun getDatabasePath(name:String):File=File(root,name)
         override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase=
             SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name),factory)
@@ -58,9 +59,42 @@ internal object AcquisitionRecoverySimulation {
             directProjection(context)
             comicSelection(context)
             publicationHistory(context)
+            publicationIntake(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
+    private fun publicationIntake(context:IsolatedContext){
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        val scope=UUID.randomUUID().toString()
+        val source="direct-test-"+UUID.randomUUID()
+        val payload="approved original".toByteArray()
+        val size=payload.size.toLong()
+        fun intake(origin:String,bytes:ByteArray=payload)=registry.ingestForPublication(
+            bytes.inputStream(),"clip.mp4","video/mp4","downloader-direct",scope,origin,bytes.size.toLong(),null)
+        val first=intake(source)
+        val start=first.locationId-1
+        val fence=registry.publicationCeiling(false)
+        fun page()=registry.pendingAcquisitions(start,fence,10)
+        check(page().isEmpty())
+        for(stage in listOf("QUEUED","RECEIVING","BYTES_COMPLETE","VERIFIED","FAILED","CANCELLED")){
+            registry.job(source,stage,size,null)
+            check(page().isEmpty())
+        }
+        registry.job(source,"INDEXED",size+1,null)
+        check(page().isEmpty())
+        registry.job(source,"INDEXED",size,null)
+        val later=intake(source+"2")
+        registry.job(source+"2","INDEXED",size,null)
+        check(page().single().locationId==first.locationId)
+        check(registry.pendingGalleryPublications(start,10).isEmpty())
+        check(registry.pendingAcquisitions(fence,registry.publicationCeiling(false),10).single().locationId==later.locationId)
+        // A second original under the same weak historical request is
+        // ambiguous even when it has exactly the same byte count.
+        intake(source,payload.copyOf().also{it[0]=42})
+        check(page().isEmpty())
+        check(scope in registry.recordedPublicationAccounts(first.sha256))
+    }
+
     private fun publicationHistory(context:IsolatedContext){
         val sha="c".repeat(64)
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,sha)

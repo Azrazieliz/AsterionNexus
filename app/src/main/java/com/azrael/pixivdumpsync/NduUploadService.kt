@@ -94,6 +94,7 @@ class NduUploadService : Service() {
                         notifyNow()
                     },
                     manual=manual)
+                if(outcome.continuation&&!stop)NduCloudScheduler.requestAfter(this,30_000L)
                 if(outcome.connectionError!=null) {
                     currentStatus="Direct upload: "+outcome.connectionError
                     notifyNow()

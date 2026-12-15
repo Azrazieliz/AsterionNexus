@@ -89,7 +89,7 @@ object NexusCloudPublication {
             error("Account binding failed")
         }
         NduSettings.setEnabled(context,true)
-        recoverUnassigned(context)
+        NduUploadEngine.reconsiderUnassigned()
         NduCloudScheduler.requestImmediate(context)
     }
     @Synchronized fun connect(context:Context,cloud:FgTeraboxClient,input:String){
@@ -106,7 +106,7 @@ object NexusCloudPublication {
         check(binding.edit().putString("upload",NduSettings.accountScope(context))
             .putString("browser",cloud.metadataScope()).commit()){"Account binding not saved"}
         NduSettings.setEnabled(context,true)
-        recoverUnassigned(context)
+        NduUploadEngine.reconsiderUnassigned()
         NduCloudScheduler.requestImmediate(context)
     }
     /** Reconnect is never enrollment or account selection. Verify the old
@@ -125,6 +125,7 @@ object NexusCloudPublication {
             NduTeraboxClient(token,lease.host).connectVerified(change)
             check(NduSettings.stillAuthorized(context,lease)){"Destination changed during reconnect"}
             NduSettings.renewAuthorized(context,lease,token,change)
+            NduUploadEngine.reconsiderUnassigned()
             // Existing account-scoped jobs only. No account selection,
             // migration, replay of completed jobs, or automatic unpausing.
             NduCloudScheduler.requestImmediate(context)
@@ -133,67 +134,88 @@ object NexusCloudPublication {
         cloud.requireScope(browserScope)
         return account
     }
-    internal fun recoverUnassigned(context:Context){
-        // Scope and folder were committed before the provider transfer. This
-        // repair is independent of the currently selected upload account.
+    /** One bounded pass through the existing NDU outbox. The cursor is
+     * only an inspection position; never infer upload or permission from
+     * it. Account selection and renewal must not walk or hash the Library. */
+    internal fun recoverUnassigned(context:Context,queue:NduCloudQueue,kind:NduCloudQueue.RecoveryKind,
+                                  accounts:List<NduSettings.UploadAccount>,stop:()->Boolean):Boolean {
+        require(kind!=NduCloudQueue.RecoveryKind.STAGING)
+        val gallery=kind==NduCloudQueue.RecoveryKind.GALLERY
         val registry=NexusRegistry(context)
-        var after=0L
-        while(true){
-            val pending=registry.pendingGalleryPublications(after,100)
-            if(pending.isEmpty())break
-            for(item in pending){
-                // One missing or damaged item must not starve every later
-                // independently committed original.
-                if(runCatching{registry.localPresent(item)&&registry.verifyOriginal(item)}.getOrDefault(false))
-                    enqueueIfConnected(context,item)
-                after=item.locationId
+        val limit=if(gallery)32 else 128
+        if(stop())return true
+        var sweep=queue.sweep(kind,"library-intake"){
+            registry.publicationCeiling(gallery)
+        }?:return false
+        val page=if(gallery)registry.pendingGalleryPublications(sweep.visited,sweep.ceiling,limit+1)
+            else registry.pendingAcquisitions(sweep.visited,sweep.ceiling,limit+1)
+        for(item in page.take(limit)){
+            if(stop())return true
+            // Commit the inspection cursor only after its effect. A crash
+            // between reservation and acknowledgement re-enters the exact
+            // idempotent reservation, not the next location.
+            try {
+                recoverLocation(context,registry,queue,accounts,item,gallery,stop)
+            } catch(failure:Exception){
+                if(stop()||failure is InterruptedException||Thread.currentThread().isInterrupted)return true
+                // Leave the actual owner ledger unacknowledged, never
+                // manufacture a terminal result from a failed inspection.
+                android.util.Log.w("NduUpload","Retained intake deferred: "+failure.javaClass.simpleName)
             }
+            if(stop())return true
+            sweep=queue.advance(sweep,item.locationId)
         }
-        val uploadScope=NduSettings.currentAccountScope(context)
-        if(!canPublish(context)||uploadScope.isBlank())return
-        // Recover only Nexus-selected originals never previously assigned to
-        // an account. Old donor rows and other-account jobs remain untouched.
-        NduCloudQueue(context).use{queue->
-            var offset=0
-            while(true){
-                val page=registry.acquiredPage(offset,200)
-                for(item in page){
-                    // A cloud location or unrelated owner import sharing these
-                    // bytes is not evidence of another acquisition request.
-                    // Video and comic owners hold scoped, lease-fenced intents. A killed
-                    // intake before that CAS is retained, not auto-published.
-                    if(item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
-                        item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)continue
-                    if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
-                            "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
-                            "nexus-video-edit","nexus-derivative","nexus-translation","nexus-extraction","office-edit"))continue
-                    val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-                    if(!registry.localPresent(item))continue
-                    if(registry.galleryRouteForLocation(item.locationId)!=null)continue
-                    val scope=targetUploadScope(context,item) ?: continue
-                    if(category(item)=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{it.publicationAllowed(uri.toString(),scope)})continue
-                    if(category(item)=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{it.publicationAllowed(uri.toString(),scope,item.displayName)})continue
-                    // Scoped intake can share a content hash with an original
-                    // previously published to another account. That receipt
-                    // is not proof of publication to this account.
-                    withArtworkIntakeLock(context){
-                        // Check and reserve under the same intake lock used
-                        // by an editor or extraction finishing concurrently.
-                        val assigned=if(recordedUploadScope(item)!=null)
-                            queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
-                        else if(independentEdition(item))queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()
-                        else queue.hasAnyPublication(uri.toString())
-                        if(!assigned){
-                            val current=targetUploadScope(context,item)
-                            if(current==scope)queue.enqueueScoped(category(item),item.displayName,uri,scope)
-                        }
-                    }
-                }
-                if(page.size<200)break
-                offset+=page.size
+        if(page.size>limit)return true
+        queue.finish(sweep)
+        return false
+    }
+
+    private fun recoverLocation(context:Context,registry:NexusRegistry,queue:NduCloudQueue,
+                                accounts:List<NduSettings.UploadAccount>,item:NexusRegistry.Item,
+                                gallery:Boolean,stop:()->Boolean){
+        if(!registry.localPresent(item))return
+        val route=registry.galleryRouteForLocation(item.locationId)
+        if((route!=null)!=gallery)return
+        val scope=route?.accountScope?:targetUploadScope(context,item)?:return
+        val account=accounts.singleOrNull{it.scope==scope}?:return
+        val uri=NexusLibraryProvider.uriFor(context,item.sha256)
+        val key=uri.toString()
+        val category=category(item)
+        fun active()=!stop()&&NduSettings.stillAuthorized(context,account)
+        if(!active())return
+        if(gallery&&!NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){
+                if(!active())throw java.io.InterruptedIOException("Gallery recovery paused")
+            })return
+        withArtworkIntakeLock(context){
+            if(!active()||!registry.localPresent(item))return@withArtworkIntakeLock
+            val selected=registry.findLocation(item.locationId,item.sha256)?:return@withArtworkIntakeLock
+            if(selected.accountKey!=item.accountKey||selected.sourceKind!=item.sourceKind||
+                selected.length!=item.length||selected.displayName!=item.displayName)return@withArtworkIntakeLock
+            val current=registry.galleryRouteForLocation(item.locationId)
+            if(route!=null){
+                if(current==null||current.originKey!=route.originKey||current.destination!=route.destination||
+                    current.accountScope!=scope||current.category!=category)return@withArtworkIntakeLock
+            }else if(current!=null||targetUploadScope(context,item)!=scope)return@withArtworkIntakeLock
+            if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock
+            if(category=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{
+                    it.publicationAllowed(key,scope)})return@withArtworkIntakeLock
+            if(category=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{
+                    it.publicationAllowed(key,scope,item.displayName)})return@withArtworkIntakeLock
+            // Existing paused/cancelled jobs, including another account's
+            // explicitly assigned derivative, must not be re-routed or reset.
+            val assigned=when {
+                route!=null -> queue.hasPublicationObligation(key,scope,category,item.displayName,route.destination)
+                recordedUploadScope(item)!=null -> queue.hasPublicationObligation(key,scope,category,item.displayName)
+                independentEdition(item) -> queue.publicationScopes(key,category,item.displayName).isNotEmpty()
+                else -> queue.hasAnyPublication(key)
             }
+            if(!active())return@withArtworkIntakeLock
+            if(!assigned)queue.enqueueScoped(category,item.displayName,uri,scope,route?.destination)
+            if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
+            if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
         }
     }
+
     private fun category(item:NexusRegistry.Item):String=when{
         item.sourceKind=="nexus-extraction-folder"->"originals"
         item.sourceKind==com.asterion.videoflow.VideoPublication.KIND->"videos"
@@ -532,6 +554,7 @@ object NexusCloudPublication {
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
             item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
+        if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock false
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
@@ -548,9 +571,13 @@ object NexusCloudPublication {
                 queue.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)
             }
             if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
+            if(item.sourceKind=="downloader-direct")registry.confirmDirectObligation(item)
             NduCloudScheduler.requestImmediate(context)
             true
-        }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
+        }.onFailure{
+            NduUploadEngine.reconsiderUnassigned()
+            runCatching{NduCloudScheduler.requestAfter(context,30_000L)}
+        }.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · no cloud upload selected"

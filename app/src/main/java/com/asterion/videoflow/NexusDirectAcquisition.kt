@@ -147,6 +147,7 @@ object NexusDirectAcquisition {
             }
             check(result.sha256==sha && registry.verifyOriginal(result)){"Registry readback failed"}
             registry.job(origin, "VERIFIED", result.length, null)
+            if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             registry.job(origin, "INDEXED", result.length, null)
             privateStage.deleteRecursively()
             if(publish&&destination!=null)com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,result)

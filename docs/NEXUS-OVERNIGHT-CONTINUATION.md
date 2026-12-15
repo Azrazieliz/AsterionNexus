@@ -149,3 +149,16 @@ source entry coverage for a resumed slice across E01–E09; it does not
 launch a new intake or claim that any of those jobs have run. The worker
 can prepare a verified completed checkpoint in the same wake, within its
 existing independent evaluation and resource permissions.
+
+### Post-engineering: carry selected earlier Writing passages
+
+General Writing can include explicitly chosen earlier middle sections as
+additional context for a later section or an owner-authorized carried
+revision. It reopens the exact current effective literals, including earlier
+edits, checks their bytes and ordinal order, and fits UTF-8 suffixes within
+the existing signed token budget. The native readback identifies which
+excerpt of each selected source was actually used. It refuses to generate
+when the selected contexts do not fit rather than silently dropping a
+source. Existing plans retain their old context and the independently
+reviewed route cannot invoke this addition. No external storage, canonical
+memory update, semantic quality or sustained coherence is implied.

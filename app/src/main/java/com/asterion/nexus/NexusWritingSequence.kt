@@ -25,7 +25,7 @@ internal object NexusWritingSequence {
         }
     }
     data class Plan(val brief:String,val directions:List<String>,val section:Int?,val correction:String,val through:Int?=null,
-                    val parent:Parent?=null){
+                    val parent:Parent?=null,val earlier:List<Int> = emptyList()){
         fun body():JSONObject{
             require(brief.isNotBlank()&&directions.isNotEmpty()&&directions.none{it.isBlank()}){"Add a brief and at least one continuation"}
             require(if(section==null)correction.isBlank() else section in 1..directions.size+1&&correction.isNotBlank()){
@@ -34,9 +34,13 @@ internal object NexusWritingSequence {
             if(through!=null)require(section!=null&&through in (section+1)..(directions.size+1)){
                 "Choose the last later section to carry this revision into."
             }
+            require(earlier==earlier.distinct().sorted()&&earlier.all{it in 2 until directions.size}){
+                "Choose distinct middle-section numbers before the final two sections."
+            }
             return JSONObject().put("brief",brief).put("directions",JSONArray(directions))
                 .put("section",section).put("correction",correction)
-                .apply{if(through!=null)put("carryThrough",through);if(parent!=null)put("parentResult",parent.json())}
+                .apply{if(through!=null)put("carryThrough",through);if(parent!=null)put("parentResult",parent.json())
+                    if(earlier.isNotEmpty())put("earlierContinuity",JSONArray(earlier))}
         }
     }
     private fun location(c:Context,pin:NexusPrivateReviewSource.Binding,project:String):File{
@@ -86,7 +90,8 @@ internal object NexusWritingSequence {
         return Plan(latest.getString("brief"),List(values.length()){values.getString(it)},
             if(latest.has("section"))latest.getInt("section")else null,latest.getString("correction"),
             if(latest.has("carryThrough"))latest.getInt("carryThrough")else null,
-            latest.optJSONObject("parentResult")?.let{Parent.read(it)}).also{it.body()}
+            latest.optJSONObject("parentResult")?.let{Parent.read(it)},
+            latest.optJSONArray("earlierContinuity")?.let{rows->List(rows.length()){rows.get(it) as Int}}?:emptyList()).also{it.body()}
     }
     /** Downstream readers must consume the effective literal, not treat
      * an optional continuity revision as merely annotations on old text. */
@@ -193,7 +198,7 @@ internal object NexusWritingSequence {
             permit:String?=null,progress:(String)->Unit):String=NexusPhoneBudget.exclusive(c,signal){
         val route=NexusMeasuredProduction.current(c,pin,permit)
         if(route!=null){
-            require(plan.parent==null){"Independent reviewed production uses its separately reserved evidence."}
+            require(plan.parent==null&&plan.earlier.isEmpty()){"Independent reviewed production uses its separately reserved evidence."}
             require(plan.directions.size>=2&&(plan.section==null||plan.section in 1..plan.directions.size)){
                 "Use at least three chronological sections and revise a non-closing passage."
             }
@@ -265,13 +270,45 @@ internal object NexusWritingSequence {
             }
             return text
         }
+        fun earlier(index:Int,resolved:(Int)->JSONObject):JSONArray=JSONArray().apply{
+            val free=vm.maxMemory()-(vm.totalMemory()-vm.freeMemory())
+            var remaining=minOf(max,free/24)
+            for(number in plan.earlier){
+                if(number>=index)break
+                val row=resolved(number)
+                val bytes=row.getLong("bytes")
+                require(bytes in 1..remaining){"The selected earlier passages exceed current working memory or the signed budget."}
+                remaining-=bytes
+                put(JSONObject().put("section",number).put("sha256",row.getString("literalSha256"))
+                    .put("text",literal(row)))
+            }
+        }
+        fun checkEarlier(receipt:JSONObject,expected:JSONArray?){
+            val rows=receipt.optJSONArray("earlierContinuity")
+            val count=expected?.length()?:0
+            if(count==0){require(rows==null);return}
+            require(rows?.length()==count)
+            for(i in 0 until count){
+                val observed=checkNotNull(rows).getJSONObject(i)
+                val input=checkNotNull(expected).getJSONObject(i)
+                val original=p.utf8(input.getString("text"))
+                val n=observed.getInt("bytes")
+                require(observed.getInt("section")==input.getInt("section")&&observed.get("sourceSha256")==input.get("sha256")&&
+                    n in 1..original.size)
+                val hash=MessageDigest.getInstance("SHA-256")
+                hash.update(original,original.size-n,n)
+                require(p.hex(hash.digest())==observed.getString("excerptSha256")){"Writing returned different earlier evidence."}
+            }
+        }
         NexusVisualKnowledge.read(c,pin,signal){native->
-            fun render(mode:String,index:Int,direction:String?,opening:String?,previous:String?,draft:String?,change:String?=null):JSONObject{
+            fun render(mode:String,index:Int,direction:String?,opening:String?,previous:String?,draft:String?,change:String?=null,
+                       earlier:JSONArray?=null):JSONObject{
                 NexusPhoneBudget.ready(c,signal)
                 val request=JSONObject().put("method","nativeWritingSection").put("mode",mode).put("expected",pin.revision)
                     .put("brief",plan.brief).put("direction",direction).put("opening",opening)
                     .put("previous",previous).put("draft",draft).put("knowledge",knowledge).apply{
                         if(change!=null)put("change",change)
+                        if(earlier!=null&&earlier.length()>0)put("earlierContinuity",earlier).put("sectionOrdinal",index+1)
                     }
                 val key=p.digest(JSONObject().put("schema",SCHEMA).put("section",index).put("request",request))
                 val grant=AtomicFile(File(base,"$key.signed"))
@@ -280,6 +317,7 @@ internal object NexusWritingSequence {
                     require(existing.getString("owner")==pin.sha&&existing.getString("sectionKey")==key&&
                         existing.getString("revision")==pin.revision&&existing.getString("schema")=="asterion.writing-section/1")
                     if(mode=="revise-context")require(existing.getInt("revisedContextBytes")>0)
+                    checkEarlier(existing,earlier)
                     literal(existing)
                     return existing
                 }
@@ -291,6 +329,7 @@ internal object NexusWritingSequence {
                 if(mode=="revise-context")require(observed.getInt("revisedContextBytes")>0){
                     "The native Writing result did not use the revised context"
                 }
+                checkEarlier(observed,earlier)
                 val text=observed.remove("text") as String
                 val bytes=p.utf8(text);val digest=observed.getString("literalSha256")
                 require(p.digest(text)==digest&&text.isNotBlank())
@@ -315,7 +354,8 @@ internal object NexusWritingSequence {
             else for(i in 0..plan.directions.size){
                 progress("Writing section "+(i+1)+" of "+(plan.directions.size+1))
                 val row=if(i==0)render("open",0,null,null,null,null)
-                else render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),literal(original.getJSONObject(i-1)),null)
+                else render("continue",i,plan.directions[i-1],literal(original.getJSONObject(0)),literal(original.getJSONObject(i-1)),null,
+                    earlier=earlier(i){original.getJSONObject(it-1)})
                 original.put(row)
             }
             plan.section?.let{section->
@@ -326,6 +366,7 @@ internal object NexusWritingSequence {
                 receipt.put("revisedSection",section).put("revisionResult",revision)
                 plan.through?.let{last->
                     val changes=JSONArray()
+                    val effective=mutableMapOf(section to revision)
                     var previous=revision
                     val opening=if(section==1)revision else original.getJSONObject(0)
                     for(number in section+1..last){
@@ -333,7 +374,9 @@ internal object NexusWritingSequence {
                         val before=original.getJSONObject(number-1)
                         val direction=NexusWritingConsequences.direction(plan.correction,plan.directions[number-2])
                         val changed=render("revise-context",number-1,direction,literal(opening),literal(previous),
-                            literal(before),literal(revision))
+                            literal(before),literal(revision),
+                            earlier(number-1){effective[it]?:original.getJSONObject(it-1)})
+                        effective[number]=changed
                         changes.put(JSONObject().put("section",number).put("result",changed)
                             .put("originalSha256",before.getString("literalSha256"))
                             .put("changeSha256",revision.getString("literalSha256"))

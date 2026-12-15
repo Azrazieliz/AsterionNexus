@@ -52,6 +52,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
         var revise by remember{mutableStateOf("")}
         var correction by remember{mutableStateOf("")}
         var through by remember{mutableStateOf("")}
+        var earlier by remember{mutableStateOf("")}
         var parent by remember{mutableStateOf<NexusWritingSequence.Parent?>(null)}
         var signedSection by remember{mutableStateOf<Int?>(null)}
         var allowCarry by remember{mutableStateOf(false)}
@@ -72,6 +73,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     brief=last.brief;sections=last.directions.joinToString("\n")
                     require(target==null||target in 1..last.directions.size+1)
                     parent=base?:last.parent;signedSection=target
+                    earlier=last.earlier.joinToString(", ")
                     revise=if(base==null)last.section?.toString().orEmpty() else target?.toString().orEmpty()
                     correction=if(base==null)last.correction else requested.orEmpty()
                     through=if(permit==null&&base==null)last.through?.toString().orEmpty() else ""
@@ -134,6 +136,14 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 parent?.let{Text("Revising exact retained document · "+it.sha.take(16))}
                 OutlinedTextField(brief,{brief=it},enabled=idle&&parent==null,label={Text("Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(sections,{sections=it},enabled=idle&&parent==null,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
+                val ordered=if(earlier.isBlank())emptyList()else earlier.split(',').mapNotNull{it.trim().toIntOrNull()}
+                val validEarlier=earlier.isBlank()||ordered.size==earlier.split(',').size&&ordered==ordered.distinct().sorted()&&
+                    ordered.all{it in 2 until sections.lineSequence().count{line->line.isNotBlank()}}
+                if(permit==null&&signedSection==null){
+                    OutlinedTextField(earlier,{if(it.all{c->c.isDigit()||c==','||c==' '})earlier=it},
+                        enabled=idle,label={Text("Earlier passages to remember, optional")},
+                        isError=!validEarlier,supportingText={Text("Use ascending section numbers, such as 2, 4. A passage is used only when it is earlier than the previous section. The opening and previous passage are already included.")})
+                }
                 HorizontalDivider()
                 Text("Revise a section",style=MaterialTheme.typography.titleMedium)
                 Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
@@ -152,12 +162,13 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
-                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
+                else Button(enabled=idle&&brief.isNotBlank()&&sections.isNotBlank()&&(permit!=null||validEarlier)&&(parent==null||revise.isNotBlank()&&correction.isNotBlank()),onClick={
                     val signal=CancellationSignal()
                     val plan=NexusWritingSequence.Plan(brief.trim(),sections.lines().map(String::trim).filter(String::isNotEmpty),
                         if(revise.isBlank())null else revise.toIntOrNull()?:0,correction.trim(),
                         if(permit!=null&&allowCarry&&carryToEnd)sections.lineSequence().count{it.isNotBlank()}+1
-                        else if(permit!=null||signedSection!=null||through.isBlank())null else through.toIntOrNull()?:0,parent)
+                        else if(permit!=null||signedSection!=null||through.isBlank())null else through.toIntOrNull()?:0,parent,
+                        if(permit==null)ordered else emptyList())
                     job=signal
                     scope.launch{
                         try{

@@ -26,9 +26,23 @@ internal object NexusWritingEditorial{
 
     data class Page(val text:String,val section:Int,val part:Long,val parts:Long)
     data class Status(val sections:Set<Int>,val accepted:Boolean)
+    data class Earlier(val section:Int,val source:String,val bytes:Long)
+    internal fun earlier(record:JSONObject,index:Int):List<Earlier>{
+        val rows=record.optJSONArray("earlierContinuity")?:return emptyList()
+        var last=1
+        return List(rows.length()){i->
+            val row=rows.getJSONObject(i)
+            val section=row.getInt("section")
+            val source=row.getString("sourceSha256")
+            val bytes=row.getLong("bytes")
+            require(section>last&&section<index&&bytes>0L&&p.sha.matches(source)&&p.sha.matches(row.getString("excerptSha256")))
+            last=section
+            Earlier(section,source,bytes)
+        }
+    }
 
     class Draft internal constructor(val saved:NexusIntegratedResults.Saved,private val file:File,
-                                     val sections:List<E04Writing.Passage>,val scope:String){
+                                     val sections:List<E04Writing.Passage>,val scope:String,val memory:List<List<Earlier>> = emptyList()){
         private val stamp=file.lastModified()
         private fun current(){
             require(file.canonicalFile==file&&file.isFile&&file.length()==saved.bytes&&file.lastModified()==stamp){
@@ -84,7 +98,8 @@ internal object NexusWritingEditorial{
         val scope=p.digest(JSONObject().put("namespace",saved.namespace).put("producer",saved.producer)
             .put("revision",saved.revision).put("locator",saved.locator).put("project",saved.project)
             .put("sha256",saved.sha).put("index",index))
-        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope)
+        val memory=NexusWritingSequence.effectiveSections(record).mapIndexed{index,row->earlier(row,index)}
+        return Draft(saved,file,List(sections.length()){E04Writing.Passage.read(sections.getJSONObject(it))},scope,memory)
             .also{it.verify(signal)}
     }
 
@@ -200,6 +215,18 @@ internal object NexusWritingEditorial{
             Text("Section ${section+1} of ${draft.sections.size} · ${shown.part+1}/${shown.parts}",
                 style=MaterialTheme.typography.titleSmall)
             Text(shown.text)
+            val citations=draft.memory.getOrNull(section).orEmpty()
+            if(citations.isNotEmpty()){
+                var inspect by remember(shown.section,file.sha){mutableStateOf(false)}
+                TextButton(onClick={inspect=!inspect}){
+                    Text(if(inspect)"Hide earlier context used" else "Earlier context used · "+citations.size)
+                }
+                if(inspect)for(witness in citations){
+                    val currentSource=draft.sections[witness.section-1].sha==witness.source
+                    Text("Section ${witness.section} · ${witness.bytes} captured bytes · "+witness.source.take(12)+
+                        if(currentSource)"" else " · from before a later revision",style=MaterialTheme.typography.bodySmall)
+                }
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 TextButton(enabled=!busy&&(part>0||section>0),onClick={
                     if(part>0)part-- else {section--;part=0}

@@ -109,6 +109,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 // A restart after the registry commit must not fetch changed bytes for this ID.
                 check(registry.verifyOriginal(existing)) { "Retained original no longer verifies" }
                 NexusDirectAcquisition.releaseVerified(app,origin,address,existing)
+                if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
                 registry.job(origin,"INDEXED",existing.length,null)
                 existing
             } else {

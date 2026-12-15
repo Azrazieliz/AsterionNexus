@@ -552,7 +552,11 @@ public final class NexusRegistry {
                 // A video or comic owner can be killed after intake but before its
                 // claim CAS installs an exact NDU obligation. Do not release
                 // shared bytes on another account or folder's receipt.
-                if(staging && (kind.equals("downloader/video-selection")||kind.equals("downloader/comic-selection"))){
+                // Direct intake has the same gap between the verified location
+                // and exact queue reservation. Another same-SHA upload may not
+                // release these bytes while this acquisition is interrupted.
+                if(staging && (kind.equals("downloader/video-selection")||kind.equals("downloader/comic-selection")||
+                        kind.equals("downloader-direct"))){
                     db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
                         "SELECT id,0 FROM locations WHERE sha256=? AND source_kind=? AND account_key=? AND origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
@@ -717,12 +721,70 @@ public final class NexusRegistry {
         return found;
     }
 
-    public List<Item> acquiredPage(int offset,int limit){
-        if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
+    /** A finite high-water fence for a recovery pass. A location committed
+     * during this pass belongs to its own enqueue or the following pass. */
+    public long publicationCeiling(boolean gallery){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(gallery?
+                "SELECT max(location_id) FROM gallery_route_outbox WHERE queued_at=0":
+                "SELECT max(id) FROM locations",null)){
+            return c.moveToFirst()?c.getLong(0):0L;
+        }finally{helper.close();}
+    }
+
+    /** The direct owner writes INDEXED only after validating the exact
+     * original. A job name reused for two distinct locations is not a grant. */
+    private static final String DIRECT_READY=
+        "l.source_kind='downloader-direct' AND EXISTS (SELECT 1 FROM jobs j WHERE j.job_key=l.origin_key "+
+        "AND j.stage='INDEXED' AND j.received=o.byte_length) AND NOT EXISTS (SELECT 1 FROM locations x "+
+        "WHERE x.origin_key=l.origin_key AND x.source_kind IN ('downloader-direct','device-direct') AND x.id<>l.id)";
+
+    boolean directReady(Item item){
+        if(item==null||!"downloader-direct".equals(item.sourceKind))return false;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE "+
+            "l.id=? AND l.account_key=? AND l.sha256=? AND o.byte_length=? AND "+DIRECT_READY,
+            new String[]{Long.toString(item.locationId),item.accountKey,item.sha256,Long.toString(item.length)})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
+
+    /** Called under the publication lock after the exact NDU obligation
+     * exists. Older approvals may predate the staging hold; no new hold
+     * is manufactured for them. */
+    void confirmDirectObligation(Item item){
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                try(Cursor c=db.rawQuery("SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                        "WHERE l.id=? AND l.account_key=? AND l.sha256=? AND o.byte_length=? AND "+DIRECT_READY,
+                        new String[]{Long.toString(item.locationId),item.accountKey,item.sha256,Long.toString(item.length)})){
+                    if(!c.moveToFirst())throw new IllegalStateException("Direct selection no longer ready");
+                }
+                db.execSQL("UPDATE gallery_route_outbox SET queued_at=? WHERE location_id=? AND queued_at=0",
+                    new Object[]{System.currentTimeMillis(),item.locationId});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+
+    public List<Item> pendingAcquisitions(long after,long ceiling,int limit){
+        if(after<0||ceiling<after||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.source_kind IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') OR EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id LIMIT ? OFFSET ?",
-            new String[]{Integer.toString(limit),Integer.toString(offset)})){
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
+            "LEFT JOIN gallery_route_outbox q ON q.location_id=l.id WHERE l.id>? AND l.id<=? AND ("+
+            "((q.location_id IS NULL OR q.queued_at=0) AND "+DIRECT_READY+") OR "+
+            "(q.location_id IS NULL AND (l.source_kind IN ('nexus-novel','nexus-assembly','nexus-video-edit',"+
+            "'nexus-derivative','nexus-translation') OR ((l.source_kind IN ('nexus-extraction','office-edit') OR "+
+            "(l.source_kind LIKE 'downloader/%' AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection'))) "+
+            "AND EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256))))) "+
+            "ORDER BY l.id LIMIT ?",
+            new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
         return rows;
@@ -867,13 +929,17 @@ public final class NexusRegistry {
     /** Recover the crash window between committing bytes and the outbox
      * insertion, including bytes deduplicated against an existing library file. */
     public List<Item> pendingGalleryPublications(long afterId,int limit){
-        if(afterId<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
+        return pendingGalleryPublications(afterId,Long.MAX_VALUE,limit);
+    }
+    public List<Item> pendingGalleryPublications(long afterId,long ceiling,int limit){
+        if(afterId<0||ceiling<afterId||limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection') AND q.location_id>? ORDER BY q.location_id LIMIT ?",
-            new String[]{Long.toString(afterId),Integer.toString(limit)})){
+            "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader-direct') "+
+            "AND q.location_id>? AND q.location_id<=? ORDER BY q.location_id LIMIT ?",
+            new String[]{Long.toString(afterId),Long.toString(ceiling),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
         return rows;
@@ -1257,7 +1323,7 @@ public final class NexusRegistry {
         Set<String> out=new java.util.HashSet<>();
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT DISTINCT account_key FROM locations WHERE sha256=? AND source_kind LIKE 'downloader/%'",
+            "SELECT DISTINCT account_key FROM locations WHERE sha256=? AND (source_kind LIKE 'downloader/%' OR source_kind='downloader-direct')",
             new String[]{sha})){
             while(c.moveToNext()){
                 String account=c.getString(0);

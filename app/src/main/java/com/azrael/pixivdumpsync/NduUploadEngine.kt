@@ -8,8 +8,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Shared direct upload worker for foreground app use and scheduled retries. */
 object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
-    private val recoveredStaging=AtomicBoolean(false)
-    internal fun reconsiderUnassigned(){recoveredStaging.set(false)}
+    private val recoveredGallery=AtomicBoolean(false)
+    private val recoveredAcquisition=AtomicBoolean(false)
+    internal fun reconsiderUnassigned(){
+        recoveredGallery.set(false)
+        recoveredAcquisition.set(false)
+    }
     private fun observePublication(context:Context,scope:String,receipt:NduRemoteReceipt){
         runCatching {
             val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(context,scope)
@@ -115,11 +119,9 @@ object NduUploadEngine {
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
                                  stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean):Result{
         val begin=SystemClock.elapsedRealtime()
-        if(com.asterion.nexus.NexusCloudPublication.canPublish(context)&&
-            recoveredStaging.compareAndSet(false,true)){
-            runCatching{com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context)}
-                .onFailure{recoveredStaging.set(false)}
-        }
+        fun cancelled()=stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)||
+            !NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||SystemClock.elapsedRealtime()-begin>=durationMs
+        if(cancelled())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
         com.asterion.videoflow.VideoPublication.repair(context,videos)
         ChapterQueue(context).use{chapters->
@@ -128,11 +130,29 @@ object NduUploadEngine {
         var uploaded=0
         var attempted=0
         var error:String?=null
-        fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
-            SystemClock.elapsedRealtime()-begin>=durationMs
         runCatching{NduBoundUpload.Session.reapScratch(context,32)}
         NduCloudQueue(context).use{queue->
             queue.reconcileReceiptEvidence()
+            // Keep each lane's continuation independent. Reconsideration
+            // during a pass leaves its flag clear for the following wake.
+            var continuation=false
+            fun recover(kind:NduCloudQueue.RecoveryKind,done:AtomicBoolean){
+                if(!done.compareAndSet(false,true))return
+                val more=try{
+                    com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context,queue,kind,accounts){
+                        cancelled()||SystemClock.elapsedRealtime()-begin>=durationMs/4
+                    }
+                }catch(failure:Exception){
+                    if(!cancelled())error="Checking retained downloads was interrupted"
+                    true
+                }
+                if(more)done.set(false)
+                if(!done.get())continuation=true
+            }
+            if(accounts.isNotEmpty()){
+                recover(NduCloudQueue.RecoveryKind.GALLERY,recoveredGallery)
+                recover(NduCloudQueue.RecoveryKind.ACQUISITION,recoveredAcquisition)
+            }
             val clients=mutableMapOf<String,NduTeraboxClient>()
             val failedAccounts=mutableSetOf<String>()
             while(attempted<maximum&&!cancelled()){
@@ -227,7 +247,6 @@ object NduUploadEngine {
                 if(!advanced)break
             }
             val registry=com.asterion.nexus.NexusRegistry(context)
-            var continuation=false
             for(account in accounts){
                 if(cancelled()){continuation=true;break}
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
