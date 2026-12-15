@@ -57,12 +57,16 @@ internal object NexusLorePolicy {
             }
         }
     }
+    fun targetPattern(target:String):Regex{
+        require(target.isNotBlank() && target.length<=512)
+        val left = if (target.first().isLetterOrDigit()) "(?<![\\p{L}\\p{M}\\p{N}])" else ""
+        val right = if (target.last().isLetterOrDigit()) "(?![\\p{L}\\p{M}\\p{N}])" else ""
+        return Regex(left + Regex.escape(target) + right)
+    }
     fun checked(source:String,output:String,terms:Map<String,String>):String{
         require(output.isNotBlank()&&!NexusTranslationQueue.hasCjk(output)){"Translation incomplete; original-language text remains"}
         for(target in required(source,terms)){
-            val left = if (target.first().isLetterOrDigit()) "(?<![\\p{L}\\p{M}\\p{N}])" else ""
-            val right = if (target.last().isLetterOrDigit()) "(?![\\p{L}\\p{M}\\p{N}])" else ""
-            require(Regex(left + Regex.escape(target) + right).containsMatchIn(output)) {
+            require(targetPattern(target).containsMatchIn(output)) {
                 "Lore review required: missing approved wording '" + target.take(100) + "'"
             }
         }
@@ -83,39 +87,59 @@ internal class NexusLoreStore(context:Context){
     data class Snapshot(val scope:String,val label:String,val terms:Map<String,String>){
         val policy=NexusLorePolicy.fingerprint(scope,terms)
     }
-    fun snapshot(sha:String):Snapshot{
-        require(sha.matches(Regex("[a-f0-9]{64}")))
-        val h=DB(app)
-        try{
-            val db=h.readableDatabase
-            db.beginTransactionNonExclusive()
-            try{
-                var scope="book:"+sha
-                var label=""
-                db.rawQuery("SELECT scope,label FROM bindings WHERE sha=?",arrayOf(sha)).use{c->if(c.moveToFirst()){scope=c.getString(0);label=c.getString(1)}}
-                val terms=linkedMapOf<String,String>()
-                db.rawQuery("SELECT source,target FROM terms WHERE scope=? ORDER BY source",arrayOf(scope)).use{c->while(c.moveToNext())terms[c.getString(0)]=c.getString(1)}
-                db.setTransactionSuccessful()
-                return Snapshot(scope,label,terms)
-            }finally{db.endTransaction()}
-        }finally{h.close()}
+    private fun read(db:SQLiteDatabase,sha:String):Snapshot{
+        var scope="book:"+sha
+        var label=""
+        db.rawQuery("SELECT scope,label FROM bindings WHERE sha=?",arrayOf(sha)).use{c->
+            if(c.moveToFirst()){scope=c.getString(0);label=c.getString(1)}
+        }
+        val terms=linkedMapOf<String,String>()
+        db.rawQuery("SELECT source,target FROM terms WHERE scope=? ORDER BY source",arrayOf(scope)).use{c->
+            while(c.moveToNext())terms[c.getString(0)]=c.getString(1)
+        }
+        return Snapshot(scope,label,terms)
     }
-    fun save(sha:String,label:String,input:String){
+    fun snapshot(sha:String):Snapshot=DB(app).use{h->
+        require(sha.matches(Regex("[a-f0-9]{64}")))
+        val db=h.readableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            read(db,sha).also{db.setTransactionSuccessful()}
+        }finally{db.endTransaction()}
+    }
+    fun save(sha:String,label:String,input:String,expected:Snapshot?=null){
         require(sha.matches(Regex("[a-f0-9]{64}")))
         val name=label.trim()
         val scope=if(name.isBlank())"book:"+sha else NexusLorePolicy.seriesKey(name)
         val terms=NexusLorePolicy.parse(input)
-        val h=DB(app)
-        try{
+        DB(app).use{h->
             val db=h.writableDatabase
             db.beginTransaction()
             try{
-                db.insertWithOnConflict("bindings",null,ContentValues().apply{put("sha",sha);put("scope",scope);put("label",name)},SQLiteDatabase.CONFLICT_REPLACE)
-                // Merge approved additions/corrections, never erase other books' terms.
-                for((source,target) in terms)db.insertWithOnConflict("terms",null,ContentValues().apply{put("scope",scope);put("source",source);put("target",target)},SQLiteDatabase.CONFLICT_REPLACE)
+                if(expected!=null){
+                    check(read(db,sha)==expected){"The glossary changed. Reopen this book before saving."}
+                    check(expected.scope==scope || terms.isEmpty()){
+                        "Choose the series first, then reopen its glossary before adding wording."
+                    }
+                }
+                db.insertWithOnConflict("bindings",null,ContentValues().apply{
+                    put("sha",sha);put("scope",scope);put("label",name)
+                },SQLiteDatabase.CONFLICT_REPLACE)
+                // Never erase another volume's existing terms. A single-term
+                // addition must not make the resulting glossary uneditable.
+                val existing=read(db,sha)
+                if(terms.isNotEmpty()){
+                    val merged=existing.terms+terms
+                    val text=merged.entries.joinToString("\n"){it.key+" => "+it.value}
+                    check(NexusLorePolicy.parse(text)==merged)
+                }
+                for((source,target) in terms)db.insertWithOnConflict("terms",null,ContentValues().apply{
+                    put("scope",scope);put("source",source);put("target",target)
+                },SQLiteDatabase.CONFLICT_REPLACE)
+                check(read(db,sha)==Snapshot(scope,name,existing.terms+terms)){"The glossary could not be saved."}
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
-        }finally{h.close()}
+        }
     }
     fun translate(snapshot:Snapshot,engine:String,source:String,infer:()->String):String{
         snapshot.terms[source]?.let{return NexusLorePolicy.checked(source,it,snapshot.terms)}

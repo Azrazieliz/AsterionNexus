@@ -207,7 +207,7 @@ internal object NexusPhoneReview {
                     row.has("original")->{
                         val original=row.getJSONObject("original")
                         require(original.getString("sha256")==row.getString("source")&&original.getLong("size")>0)
-                        row.getJSONObject("target").getString("condition").also{require(it in NexusIdentificationReview.conditions)}
+                        row.getJSONObject("target").getString("condition").also{require(it in NexusIdentificationReview.extended)}
                     }
                     row.optJSONObject("target")?.optBoolean("absent")==true->"absent-object"
                     row.optJSONObject("target")?.has("mask")==true->"foreground-mask"
@@ -239,8 +239,9 @@ internal object NexusPhoneReview {
         if(profile=="E05"&&rows.getJSONObject(0).has("schedule"))require(byCondition.keys==NexusSoundReview.conditions){
             "Include windows, developments and reprises"
         }
-        if(profile=="E08"&&rows.getJSONObject(0).has("original"))require(byCondition.keys==NexusIdentificationReview.conditions){
-            "Include known and unknown appearances as well as multiple visible subjects."
+        if(profile=="E08"&&rows.getJSONObject(0).has("original"))require(byCondition.keys==NexusIdentificationReview.conditions||
+            byCondition.keys==NexusIdentificationReview.extended){
+            "Include known, unknown and multi-subject originals. Mixed groups and empty scenes must be reviewed together."
         }
         if(profile=="E06")require(byCondition.keys==if(rows.getJSONObject(0).has("target"))setOf("speech","singing","automatic-speech")else setOf("speech","singing"))
         if(profile=="E09"&&rows.getJSONObject(0).has("study"))require(byCondition.keys==NexusCreatorReview.conditions){
@@ -427,6 +428,12 @@ internal object NexusPhoneReview {
                 priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
             require(rows.rows().any{it.getJSONObject("direction").has("boundaryInputs")}){
                 "Keep the previously reviewed drawing interval. Add new, independently authorized drawing cases."
+            }
+        }
+        if(inputMaximum!=null&&priorRecord!=null&&NexusMeasuredProduction.openSetRoster(
+                priorRecord.getJSONObject("certificate").getJSONObject("body").getJSONObject("contract"))){
+            require(rows.rows().any{it.getJSONObject("target").getString("condition")==NexusIdentificationReview.empty}){
+                "Keep the approved empty-scene and mixed-group checks. Add fresh independent originals for each."
             }
         }
         if(voice!=null)NexusVoiceReview.verify(rows,voice.first,voice.second)
@@ -1126,7 +1133,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         "E06"->if(whole)NexusVoiceReview.directions else "Include both speech and singing. Acoustic checks do not certify words or speaker identity."
         "E07"->if(whole)"Use long reports (at least 1,024 non-repeated prose characters) and protected revisions. Request standalone A < B lines between successive events, with first < last in the conclusion. A revision inserts an event between the chosen pair and keeps an exact clause. Separate controls still need entailed, contradicted and unknown. This checks controlled chronology, not unrestricted literary or semantic quality."
             else "Requires no loss of a correct answer and compares half Brier loss."
-        "E08"->if(whole)"Use original images, not crops from the Character roster. Cover each approved Character, unfamiliar out-of-roster subjects, and scenes containing several subjects. Label all visible cells left to right from the top of the original image. Use a different symbol per subject. Whole-image appearance comparisons are not proof of identity or calibration."
+        "E08"->if(whole)"Use original images, not crops from the Character roster. Cover every Character alone, unfamiliar subjects and groups. Label every cell from the top left with a distinct symbol per subject. For stronger checks, add 12 or more independent families each for empty scenes and groups with one known Character among unknowns. Include every Character in those groups. Comparisons cover whole-frame appearances, not identity or calibration."
             else "Enter a normalized box, ‘absent’ for a negative image, or a grid such as ‘mask 000/011/0?1’. Label background 0, foreground 1 and uncertain areas ?. Each format needs 12 independent families. These checks cover localization only."
         "E09"->if(whole)"Use wholly independent studies with at least three opaque originals each. For familiar layouts use new examples; also include unfamiliar layouts. Use a separate Illustration target of at least one megapixel with distinct areas of contrast. The same Illustration edition reopens all three PNGs. Each new private K03 must beat both alternatives (no composition and the frozen rival) on fidelity and spatial organization, without worse edge placement, direction or contrast hierarchy. Not artistic approval or a Library release."
             else "Include a relational assertion for each chosen Knowledge kind. Checks proposals, not downstream Knowledge behavior."

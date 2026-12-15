@@ -412,12 +412,27 @@ internal object NexusIntegratedResults {
             record.getString("executable")==pin.sha&&p.sha.matches(work)&&p.sha.matches(bytes))
         return UUID.nameUUIDFromBytes(p.utf8("${pin.profile}/audio/${pin.sha}/$work/$bytes")).toString()
     }
+    /** A result locator for this exact completed job. Never switch to the
+     * newest Sound result or rely on a filename for project authority. */
+    internal fun savedAudio(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,
+                            extent:Long,project:String?):Saved{
+        val id=audioId(pin,record)
+        val directory=File(root(c),id)
+        val saved=receiptRows(directory).single()
+        require(saved.profile==pin.profile&&saved.namespace==pin.namespace&&saved.revision==pin.revision&&
+            saved.producer==pin.sha&&saved.project==project.orEmpty()&&saved.mime=="audio/wav"&&
+            saved.file=="output-0.wav"&&saved.bytes==extent&&saved.sha==record.getString("waveSha256"))
+        val actual=resolve(c,uri(c,saved))
+        require(actual.first==saved)
+        return saved
+    }
     private fun audioTitle(profile:String,record:JSONObject)=if(profile=="E05")
         "Arrangement · ${record.getInt("bars")} bars" else "Voice · ${record.getJSONArray("phrases").length()} phrases"
 
     fun recoverAudioCapture(c:Context,pin:NexusPrivateReviewSource.Binding,record:JSONObject,extent:Long,
                              sourceAvailable:Boolean,signal:CancellationSignal,project:String?):Boolean{
         val id=audioId(pin,record)
+        if(pin.profile=="E05")NexusSoundRetake.bound(record,pin.sha,pin.revision,project)
         require(extent in 1..streamLimit(pin.profile,"audio/wav",record)&&record.optString("productionProject")==project.orEmpty())
         NexusIntegratedExecutables.retained(c,pin)
         val stage=File(root(c),"pending-$id")
@@ -662,9 +677,10 @@ internal object NexusIntegratedResults {
                 if(isAudio){
                     audioId(pin,record)
                     val work=record.getString("audioWork")
-                    val owner=if(pin.profile=="E05")"nexus-arrangement" else "nexus-voice-phrases"
+                    val edited=pin.profile=="E05"&&NexusSoundRetake.bound(record,pin.sha,pin.revision,project)
+                    val owner=when{edited->"nexus-sound-retake";pin.profile=="E05"->"nexus-arrangement";else->"nexus-voice-phrases"}
                     base=File(c.noBackupFilesDir.canonicalFile,"$owner/$work")
-                    name=if(pin.profile=="E05")"stream.wav" else "phrases.wav"
+                    name=when{edited->"sound.wav";pin.profile=="E05"->"stream.wav";else->"phrases.wav"}
                 }else{
                     val plan=record.getString("plan");require(p.sha.matches(plan))
                     base=File(c.noBackupFilesDir.canonicalFile,"nexus-animation/"+pin.sha+"/work")

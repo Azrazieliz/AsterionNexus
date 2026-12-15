@@ -866,7 +866,9 @@ class LocalRepository(
         emptyArray(),
     ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
-    fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE): List<Map<String, Any>> {
+    fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE,
+                    filter:String="all"): List<Map<String, Any>> {
+        require(limit in 1..250)
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
             SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE} THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
@@ -893,7 +895,7 @@ class LocalRepository(
             LEFT JOIN images i ON i.image_id = r.image_id
             LEFT JOIN fusion_automation_state s ON s.image_id = r.image_id
             LEFT JOIN fusion_image_profiles p ON p.image_id = r.image_id
-            WHERE r.status = 'pending' AND (r.last_updated_ms,r.review_id) < (?,?)
+            WHERE r.status = 'pending' AND ${ReviewProcessing.where(filter)} AND (r.last_updated_ms,r.review_id) < (?,?)
             ORDER BY r.last_updated_ms DESC, r.review_id DESC
             LIMIT ?
         """.trimIndent()
@@ -1047,27 +1049,28 @@ class LocalRepository(
         )
     }
 
-    /**
-     * One atomic optional-only Review rejection. Mandatory identity, visual,
-     * recovery and organization reviews are excluded even if an older UI
-     * accidentally submits their IDs. The unrelated images/tags are untouched.
-     */
-    fun rejectOptionalReviews(itemIds: List<String>): Int {
-        val ids = itemIds.mapNotNull { it.trim().toLongOrNull()?.takeIf { id -> id > 0 } }
-            .distinct().take(250)
-        if (ids.isEmpty()) return 0
-        val placeholders = ids.joinToString(",") { "?" }
-        return database.writableDatabase.update(
-            "review_items",
-            ContentValues().apply {
-                put("status", "rejected")
-                put("last_updated_ms", System.currentTimeMillis())
-            },
-            "status = 'pending' AND review_id IN ($placeholders) " +
-                "AND review_type NOT IN ('character_resolution', 'runtime_failure', " +
-                "'visual_observation_review', 'organization_unresolved', 'organization_failure')",
-            ids.map(Long::toString).toTypedArray(),
-        )
+    /** One reviewed technical event only. Dismissal leaves the failed
+     * automation receipt, retry state, owner notes and original untouched. */
+    fun dismissProcessing(id:Long,type:String,updated:Long):Boolean{
+        if(!ReviewProcessing.processing(type)||id<=0||updated<=0)return false
+        return database.writableDatabase.update("review_items",ContentValues().apply{
+            put("status","dismissed")
+            put("last_updated_ms",System.currentTimeMillis())
+        },"review_id=? AND status='pending' AND review_type=? AND last_updated_ms=?",
+            arrayOf(id.toString(),type,updated.toString()))==1
+    }
+
+    /** Bulk actions never reach the single-item effect dispatcher. A future
+     * notice type defaults to requiring an individual decision. */
+    fun resolveOptionalReviews(itemIds:List<String>,approve:Boolean):Int{
+        val ids=itemIds.mapNotNull{it.trim().toLongOrNull()?.takeIf{n->n>0}}.distinct().take(250)
+        if(ids.isEmpty())return 0
+        val placeholders=ids.joinToString(","){"?"}
+        return database.writableDatabase.update("review_items",ContentValues().apply{
+            put("status",if(approve)"approved" else "rejected")
+            put("last_updated_ms",System.currentTimeMillis())
+        },"status='pending' AND review_type='generic' AND review_id IN ($placeholders)",
+            ids.map(Long::toString).toTypedArray())
     }
 
     fun updateReview(itemId: String, action: String, reason: String?): Boolean {

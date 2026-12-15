@@ -198,6 +198,10 @@ internal object NexusCreativeMedia {
                         .apply{if(shot.cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(shot.cameraKeys.map{it.json()}))}
                         .put("focus",shot.focus)
                         .put("keyIn",redact(shot.keyIn)).put("keyOut",redact(shot.keyOut))
+                    shot.transport?.let{setting->
+                        val source=result.record.getJSONArray("shotEvidence").getJSONObject(index)
+                        cut.put("transport",setting.json()).put("transportEvidence",setting.verified(source,shot.frames))
+                    }
                     if(shot.drawings.isNotEmpty()){
                         val source=result.record.getJSONArray("shotEvidence").getJSONObject(index)
                         cut.put("drawings",JSONArray(shot.drawings.map{it.json(publicView=true)}))
@@ -213,7 +217,9 @@ internal object NexusCreativeMedia {
                                 val row=evidence.getJSONObject(j)
                                 require(row.getString("id")==layer.id&&p.sha.matches(row.getString("plate")))
                                 require(row.has("swing")== (layer.joint?.swing!=null))
+                                require(row.has("hold")== (layer.hold!=null))
                                 put(JSONObject().put("id",layer.id).put("plate",row.getString("plate"))
+                                    .put("hold",layer.hold?.verified(row.getJSONObject("hold"),shot.frames))
                                     .put("joint",layer.joint?.let{link->
                                         E04JointWitness.verified(row.getJSONObject("joint"),link.parent,shot.frames)
                                     })

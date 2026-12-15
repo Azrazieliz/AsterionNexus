@@ -31,15 +31,14 @@ internal class NexusCampaignMeasures(
     private val baseline=campaign.getJSONObject("origin").getString("baseline")
     private val suite=campaign.getString("comparison")
     private val root=File(context.noBackupFilesDir.canonicalFile,"nexus-improvement/$profile-observations")
+    private val grant=NexusCampaignReceipt.grant(campaign)
+    private val limit=NexusCampaignReceipt.limit(campaign,grant)
     private val scope:String
     private var cursor=0
     private var used=0L
     private var slots=0
     companion object{
         private const val SCHEMA="nexus.campaign-observation/1"
-        // This is additional, explicitly granted temporary metadata, not
-        // permission to consume training storage, scratch space or reserve.
-        const val MAX=8L shl 20
         internal fun scopeFor(comparison:String,token:String?,report:String?):String{
             val protocol=NexusCorpusProtocol
             require(protocol.sha.matches(comparison))
@@ -54,7 +53,7 @@ internal class NexusCampaignMeasures(
         // Owner changes how work is scheduled, not the frozen workload or
         // measurement authority. Pausing/reenabling must not retire valid arms.
         val immutable=p.copy(campaign).apply{remove("phase");remove("message");remove("background");remove("backgroundStop")}
-        require(profile in store.profiles&&campaign.getLong("maximumMeasureBytes")==MAX&&
+        require(profile in store.profiles&&
             immutable.getString("trial")==candidate&&immutable.getString("certificate")==certificate&&
             verified.getString("activation")=="whole_revision"&&verified.getString("baselineSha256")==baseline&&
             verified.getString("candidateSha256")==candidate&&listOf(candidate,baseline,certificate,suite).all{p.sha.matches(it)})
@@ -84,23 +83,34 @@ internal class NexusCampaignMeasures(
         // can be retired only after the new campaign has an approved pair.
         val head=AtomicFile(File(root,"scope"))
         val previous=NexusPhoneReview.load(head)
-        if(previous==null||previous.getString("binding")!=scope){
-            for(file in checkNotNull(root.listFiles())){
+        val retire=previous==null||previous.getString("binding")!=scope
+        val owned=Regex("[0-9]+[.]arm([.](new|bak))?")
+        java.nio.file.Files.newDirectoryStream(root.toPath()).use{paths->
+            for(path in paths){
                 signal.throwIfCanceled()
-                if(file.name.matches(Regex("[0-9]+[.]arm([.](new|bak))?"))){
-                    require(file.isFile&&file.canonicalFile==file&&file.delete())
-                }
+                val file=path.toFile()
+                require(file.canonicalFile==file&&file.isFile)
+                // Under the exclusive writer lease .new is unpublished.
+                // Retain every committed slot and recovery backup of this pass.
+                if(owned.matches(file.name)&&(retire||file.name.endsWith(".new")))require(file.delete())
             }
-            require(NexusPhoneBudget.spendable(root)>=4096L)
+        }
+        if(retire){
+            require(NexusPhoneBudget.spendable(root)>=(grant?.block?:4096L))
             NexusPhoneReview.save(head,JSONObject().put("schema",SCHEMA).put("binding",scope))
         }
         // Count actual retained bytes after a restart. Writes never take
         // the safety reserve even when the previous slot is incomplete.
-        for(file in checkNotNull(root.listFiles())){
-            require(file.canonicalFile==file&&file.isFile)
-            used=Math.addExact(used,file.length())
+        java.nio.file.Files.newDirectoryStream(root.toPath()).use{paths->
+            for(path in paths){
+                signal.throwIfCanceled()
+                val file=path.toFile()
+                require(file.canonicalFile==file&&file.isFile)
+                val occupied=if(grant==null)file.length()else NexusCampaignReceipt.blocks(file.length(),grant.block)
+                used=Math.addExact(used,occupied)
+            }
         }
-        require(used<=MAX)
+        require(used<=limit)
     }
 
     fun start(spec:JSONObject,arms:Int){
@@ -124,7 +134,7 @@ internal class NexusCampaignMeasures(
             .put("file",revision.sha).put("revision",revision.revision).put("case",p.digest(case))
             .put("seed",seed).put("slot",address))
         val slot=AtomicFile(File(root,"$address.arm"))
-        val existing=NexusPhoneReview.load(slot)
+        val existing=if(grant==null)NexusPhoneReview.load(slot)else NexusCampaignReceipt.read(slot,key,grant,signal)
         if(existing!=null){
             require(existing.getString("schema")==SCHEMA&&existing.getString("key")==key){
                 "Saved comparison arm differs from the frozen pair."
@@ -140,8 +150,14 @@ internal class NexusCampaignMeasures(
         NexusPhoneBudget.ready(context,signal)
         val measurement=produce()
         val row=JSONObject().put("schema",SCHEMA).put("key",key).put("measurement",measurement)
+        if(grant!=null){
+            used=Math.addExact(used,NexusCampaignReceipt.write(slot,row,grant,limit-used))
+            val stored=checkNotNull(NexusCampaignReceipt.read(slot,key,grant,signal))
+            require(NexusReviewStatements.same(row,stored))
+            return stored.getJSONObject("measurement")
+        }
         val maximum=Math.addExact(NexusSymbolicRequest.signed(row).size.toLong(),257L)
-        require(maximum<=MAX-used&&maximum<=NexusPhoneBudget.spendable(root)){
+        require(maximum<=limit-used&&maximum<=NexusPhoneBudget.spendable(root)){
             "Not enough authorized space for the next measurement checkpoint."
         }
         // Persist an already completed observation even if cancellation

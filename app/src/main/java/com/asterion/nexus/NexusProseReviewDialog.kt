@@ -2,14 +2,11 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Typeface
 import android.net.Uri
-import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
 import com.asterion.nexus.NexusProseDecisions.Action
 import com.asterion.nexus.NexusProseDecisions.Move
@@ -43,32 +40,96 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         setPadding(inset,inset/2,inset,inset)
     }
     private val scroll = ScrollView(activity).apply { addView(panel) }
-    private val dialog = AlertDialog.Builder(activity).setTitle("Review translation")
-        .setView(scroll).setNegativeButton("Close",null).create()
+    private val design=com.azrael.pixivdumpsync.NocturneDesign
+    private var back:(()->Unit)?=null
+    private var edited:(()->Boolean)?=null
+    private val dialog:AlertDialog = object:AlertDialog(activity){
+        init{
+            setTitle("Review translation")
+            setView(scroll)
+            setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"Close",
+                android.content.DialogInterface.OnClickListener{_,_->})
+        }
+        override fun cancel(){ leave(false) }
+    }
     private var busy = false
+    private fun stopped()=closed.get() || Thread.currentThread().isInterrupted
+
+    private fun leave(close:Boolean){
+        fun exit(){
+            val previous=back
+            if(close || previous==null || busy)dialog.dismiss() else previous()
+        }
+        if(edited?.invoke()==true)confirm("Discard unsaved wording?",
+            "Your saved corrections stay in place. Only the text you just changed will be discarded.",
+            "Discard"){exit()}
+        else exit()
+    }
+
+    private fun clear(previous:(()->Unit)?=null){
+        back=previous
+        edited=null
+        panel.removeAllViews()
+    }
 
     fun show() {
         dialog.setOnDismissListener { closed.set(true); worker.shutdownNow() }
+        dialog.setCanceledOnTouchOutside(false)
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{leave(true)}
+        panel.setBackgroundColor(design.surface)
         panel.addView(ProgressBar(activity))
         editions()
     }
 
     private fun note(value: String, bold: Boolean = false) {
-        panel.addView(TextView(activity).apply {
-            text = value; textSize = if (bold) 17f else 15f
-            if (bold) setTypeface(typeface,Typeface.BOLD)
+        panel.addView(design.text(activity,value,if(bold)17f else 14f,
+            if(bold)design.white else design.secondary,bold).apply{
             setTextIsSelectable(true)
-            val space = (6 * resources.displayMetrics.density).toInt()
-            setPadding(0,space,0,space)
-        })
+            setLineSpacing(0f,1.12f)
+            if(bold)androidx.core.view.ViewCompat.setAccessibilityHeading(this,true)
+        },design.lp(activity,if(bold)12 else 4,4))
     }
 
-    private fun button(label: String, action: () -> Unit) {
-        panel.addView(Button(activity).apply {
-            text = label; isAllCaps = false
-            setOnClickListener { if (!busy && !closed.get()) action() }
-        })
+    private fun excerpt(value:String){
+        panel.addView(design.text(activity,value,17f).apply {
+            setTextIsSelectable(true)
+            setLineSpacing(0f,1.2f)
+            background=design.shape(activity,design.background,10,design.border)
+            val pad=design.px(activity,12)
+            setPadding(pad,pad,pad,pad)
+        },design.lp(activity,8,4))
+    }
+
+    private fun field(value:String,label:String,paragraph:Boolean=false)=EditText(activity).apply{
+        inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            (if(paragraph)android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0)
+        imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        setText(value)
+        hint=label
+        minLines=if(paragraph)2 else 1
+        minHeight=design.px(activity,48)
+        setTextColor(design.white);setHintTextColor(design.secondary)
+        background=design.shape(activity,design.raised,10,design.primary)
+        val pad=design.px(activity,12)
+        setPadding(pad,pad,pad,pad)
+    }
+
+    private fun action(label:String,primary:Boolean,run:()->Unit)=
+        design.action(activity,label,primary){ if(!busy && !closed.get())run() }.apply{
+            if(!primary)background=design.touch(activity,design.raised,10,design.border)
+        }
+
+    private fun button(label:String,primary:Boolean=false,run:()->Unit){
+        panel.addView(action(label,primary,run),design.lp(activity,6,2))
+    }
+
+    private fun pair(first:String,second:String,previous:()->Unit,next:()->Unit){
+        val config=activity.resources.configuration
+        if(config.screenWidthDp<360 || config.fontScale>=1.3f){
+            button(first,run=previous);button(second,run=next)
+        }else panel.addView(design.weighted(activity,action(first,false,previous),
+            action(second,false,next),8),design.lp(activity,6,2))
     }
 
     private fun confirm(title: String, reason: String, ok: String, run: () -> Unit) {
@@ -107,7 +168,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
 
     private fun editions(before: Long = Long.MAX_VALUE) {
         runWorker({ store.history(before) to store.source() }) { (history,source) ->
-            panel.removeAllViews()
+            clear()
             if(before==Long.MAX_VALUE && source?.state=="wording_review"){
                 if(source.request!=null) {
                     val issue=source.request.issue
@@ -123,8 +184,8 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                 history.take(12).forEach { e ->
                     val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(Date(e.created))
                     val language = if (e.language=="ja") "Japanese" else "Korean"
-                    button("$language · $date · "+e.total+" passages\n"+
-                        e.source.take(8)+" → "+e.draft.take(8)) {
+                    val state=if(e.approved)"Wording accepted" else if(e.currentDraft)"Current draft" else "Earlier draft"
+                    button("$state · $language · "+e.total+" passages\n"+date) {
                         runWorker({
                             val page=if (readerAnchor) store.page(e,Move.READER)
                             else store.page(e,Move.UNREVIEWED) ?: store.page(e)
@@ -166,7 +227,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
     private fun supply(source:NexusProseDecisions.SourceActions) {
         val request=checkNotNull(source.request)
         val issue=request.issue
-        panel.removeAllViews()
+        clear{editions()}
         note("Finish this passage",true)
         note(issue.member+" · Part "+(issue.part+1)+" · Passage "+(issue.sequence+1))
         note("No usable wording matched the current rules. Earlier passages are saved.")
@@ -180,22 +241,18 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         note(issue.original)
         if(request.required.isNotEmpty())note("Required wording: "+request.required.joinToString(" · "))
         note(if(issue.suggestion.isBlank())"English" else "English · rejected wording, edit before continuing",true)
-        val wording=EditText(activity).apply {
-            setText(issue.suggestion);minLines=2;hint="Supply the English wording"
-            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions=android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        }
-        panel.addView(wording)
+        val wording=field(issue.suggestion,"Supply the English wording",true)
+        edited={wording.text.toString()!=issue.suggestion}
+        panel.addView(wording,design.lp(activity,8,4))
         note("This replaces any rejected correction here only. It won’t change future drafts, your glossary or the review status.")
-        button("Use wording and resume draft") {
+        button("Use wording and resume draft",true) {
             val answer=wording.text.toString()
             runWorker({ store.answer(source,answer){closed.get() || Thread.currentThread().isInterrupted} }) {
                 toast("Wording saved. Translation queued from the retained checkpoint.")
                 dialog.dismiss()
             }
         }
-        button("Back without saving") { editions() }
+        button("Back without saving") { leave(false) }
         scroll.scrollTo(0,0)
     }
 
@@ -234,7 +291,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
     }
 
     private fun showBridge(bridge:NexusProseDecisions.PdfBridge) {
-        panel.removeAllViews()
+        clear{editions()}
         val e=bridge.edition
         val source=bridge.source
         note("PDF page "+(source.part+1)+" of "+e.parts,true)
@@ -251,34 +308,106 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         scroll.scrollTo(0,0)
     }
 
-    private fun render(page: Page) {
-        val e = page.edition
-        val p = page.passage
-        panel.removeAllViews()
+    private fun find(page:Page,usage:NexusProseDecisions.Usage,first:Boolean=false,
+                     reverse:Boolean=false,differences:Boolean=false) {
+        runWorker({store.occurrence(page,usage,first,reverse,differences,::stopped)}) { found->
+            if(found==null)toast("No more matching passages in this direction.")
+            else render(found,usage,differences)
+        }
+    }
+
+    private fun concordance(page:Page,existing:NexusProseDecisions.Usage?=null) {
+        val p=page.passage
+        val e=existing?.evidence
+        clear { runWorker({store.page(page.edition,Move.HERE,page)}){it?.let{fresh->render(fresh)}} }
+        note("Names & wording",true)
+        note("Find a literal spelling in this draft. Counts use the captured English, not pending corrections.")
+        excerpt(p.original)
+        excerpt(p.english)
+        val seeds=NexusPassageUsage.spellings(p.original)
+        val spelling=field(e?.source ?: seeds.firstOrNull().orEmpty(),"Original name or phrase")
+        val english=field(e?.english.orEmpty(),"English wording to check (optional)")
+        panel.addView(spelling,design.lp(activity,8))
+        if(seeds.size>1)button("Choose a spelling from this passage"){
+            AlertDialog.Builder(activity).setTitle("Source spellings")
+                .setItems(seeds.toTypedArray()){_,index->
+                    spelling.setText(seeds[index]);english.setText("")
+                }.setNegativeButton("Cancel",null).show()
+        }
+        panel.addView(english,design.lp(activity,8))
+        fun compare(){
+            val input=spelling.text.toString().trim()
+            val output=english.text.toString().trim()
+            runWorker({store.usage(page,input,output,::stopped)}){request->concordance(page,request)}
+        }
+        button("Compare across this draft",true){compare()}
+        if(existing!=null && e!=null){
+            fun asDisplayed(block:()->Unit){
+                if(spelling.text.toString().trim()==e.source && english.text.toString().trim()==e.english)block()
+                else spelling.error="Compare again to use the changed wording."
+            }
+            note("“"+e.source+"” · "+e.passages+" of "+page.edition.total+" passages",true)
+            if(e.english.isNotBlank())note(e.together.toString()+" include “"+e.english+"” as a complete word or phrase. Case matters.")
+            if(e.previous!=null)button("Compare current glossary · "+e.previous){
+                spelling.setText(e.source);english.setText(e.previous);compare()
+            }
+            if(e.passages>0){
+                button("Open first occurrence"){asDisplayed{find(page,existing,first=true)}}
+                if(e.english.isNotBlank() && e.together<e.passages)
+                    button("Check "+(e.passages-e.together)+" without this wording"){
+                        asDisplayed{find(page,existing,first=true,differences=true)}
+                    }
+                if(e.alternatives.isNotEmpty()){
+                    note("Also seen in the English text",true)
+                    note("These repeated spellings appear together. They may refer to different things.")
+                    e.alternatives.forEach{form->
+                        button(form.text+" · "+form.together+" together, "+form.outside+" elsewhere"){
+                            spelling.setText(e.source);english.setText(form.text);compare()
+                        }
+                    }
+                }
+                if(page.canReview && e.english.isNotEmpty() && e.english!=e.previous){
+                    val scope=if(existing.label.isBlank())"this book" else "every book in “"+existing.label+"”"
+                    button("Add to glossary…"){asDisplayed{
+                        val change=if(e.previous==null)"Set" else "Replace “"+e.previous+"” with"
+                        confirm("Approve this spelling?","$change “"+e.english+"” for “"+e.source+"” in "+scope+
+                            ". Existing editions stay intact. Prepare a new draft to apply it.","Save spelling"){
+                            runWorker({store.approveTerm(page,existing,::stopped)}){
+                                toast("Glossary saved. No draft was changed or queued.")
+                                editions()
+                            }
+                        }
+                    }}
+                }
+            }
+        }
+        button("Back to passage"){leave(false)}
+        scroll.scrollTo(0,0)
+    }
+
+    private fun render(page:Page,trail:NexusProseDecisions.Usage?=null,differences:Boolean=false){
+        val e=page.edition
+        val p=page.passage
+        clear{if(trail==null)editions() else concordance(page,trail)}
         note(page.books.original.displayName,true)
         val language = if (e.language=="ja") "Japanese" else "Korean"
         val scope = if (e.mime=="application/pdf") " · Reflowed EPUB, not a replacement PDF" else ""
         note("$language → English$scope\n"+page.reviewed+" of "+e.total+" passages reviewed")
+        panel.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{
+            isIndeterminate=false
+            max=1000
+            progress=(page.reviewed.toDouble()/e.total*max).toInt().coerceIn(0,max)
+            progressTintList=android.content.res.ColorStateList.valueOf(design.primary)
+            contentDescription=page.reviewed.toString()+" of "+e.total+" passages reviewed"
+        },design.lp(activity,4,8))
         if (page.accepted) note("You accepted the captured wording of this exact edition.",true)
         if (!page.current) note("Earlier edition · read only")
         else if (!page.policyMatches) note("Terminology changed. Prepare a fresh draft from the original.")
         else if (page.hasChanges) note("Corrections are saved separately until you prepare a new draft.")
         note(p.member+" · "+(p.part+1)+" / "+e.parts+" · Passage "+(p.sequence+1),true)
         page.pdf?.let(::pdfNote)
-        p.paragraph?.let { span->
-            note("Paragraph range in UTF-8 bytes\nOriginal "+span.origin.bytes+"–"+(span.sourceEnd.bytes-1)+
-                " · Draft "+span.draft.bytes+"–"+(span.draftEnd.bytes-1))
-        }
         if(page.ownerProvided)note("You supplied this wording while preparing the draft. Review it in context.")
-        page.comparison?.let{proof->
-            button("See context · "+proof.compared+" English alternatives compared"){
-                AlertDialog.Builder(activity).setTitle("Preceding passage in this draft")
-                    .setMessage(proof.prior.original+"\n\n"+proof.prior.english+
-                        "\n\nThe offline translator compared possible wordings using this passage. This isn’t a quality check.")
-                    .setPositiveButton("Close",null).show()
-            }
-        }
-        note(p.original)
+        excerpt(p.original)
         note(when (p.decision) {
             "reviewed" -> "English · reviewed"
             "needs_revision" -> "English · needs revision"
@@ -287,14 +416,11 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         },true)
         if (p.pending!=null && page.current) note("In this draft: "+p.english)
         val initial = if (page.current) p.pending ?: p.english else p.english
-        val wording = EditText(activity).apply {
-            setText(initial); minLines=2
-            hint="English passage"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-        }
-        if (page.canReview) panel.addView(wording) else note(p.english)
+        val wording=field(initial,"English passage",true)
+        if(page.canReview){
+            edited={wording.text.toString()!=initial}
+            panel.addView(wording,design.lp(activity,6,8))
+        }else excerpt(p.english)
 
         fun unchanged(run: () -> Unit) {
             if (wording.text.toString()==initial) run()
@@ -306,18 +432,18 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                 if (action==Action.REBUILD) {
                     toast("Corrected edition queued. Review its wording when it’s ready.")
                     dialog.dismiss()
-                } else render(next)
+                } else render(next,trail,differences)
             }
         }
         fun move(step: Move) = unchanged {
             runWorker({ store.page(e,step,page) }) { next ->
                 if (next==null) toast(if (step==Move.UNREVIEWED) "Every captured passage was reviewed." else "End of passages.")
-                else render(next)
+                else render(next,trail,differences)
             }
         }
 
         if (page.canReview) {
-            if (p.pending==null) button("Reviewed · next") { unchanged { decide(Action.REVIEW) } }
+            if (p.pending==null) button("Reviewed · next",true) { unchanged { decide(Action.REVIEW) } }
             button("Save correction") { decide(Action.CORRECT) }
             button("Needs revision") { unchanged { decide(Action.FLAG) } }
             if (page.hasChanges) button("Prepare corrected draft") { unchanged {
@@ -329,14 +455,32 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         } else if (page.accepted && page.current) {
             button("Reopen wording review") { decide(Action.REOPEN) }
         }
-        button("Previous passage") { move(Move.PREVIOUS) }
-        button("Next passage") { move(Move.NEXT) }
+        if(trail!=null){
+            note((if(differences)"Without the comparison wording" else "Occurrences")+" · "+trail.evidence.source,true)
+            pair("Previous match","Next match",
+                {unchanged{find(page,trail,reverse=true,differences=differences)}},
+                {unchanged{find(page,trail,differences=differences)}})
+        }
+        button("Compare names & wording"){unchanged{concordance(page,trail)}}
+        pair("Previous passage","Next passage",{move(Move.PREVIOUS)},{move(Move.NEXT)})
         if (page.reviewed<e.total) button("First outstanding passage") { move(Move.UNREVIEWED) }
         fun open(original:Boolean) = unchanged {
             runWorker({store.target(page,original)},::openTarget)
         }
-        button("Read original") { open(true) }
-        button("Read English draft") { open(false) }
+        pair("Read original","Read English",{open(true)},{open(false)})
+        page.comparison?.let{proof->
+            button("See context · "+proof.compared+" English alternatives compared"){
+                AlertDialog.Builder(activity).setTitle("Preceding passage in this draft")
+                    .setMessage(proof.prior.original+"\n\n"+proof.prior.english+
+                        "\n\nThe offline translator compared possible wordings using this passage. This isn’t a quality check.")
+                    .setPositiveButton("Close",null).show()
+            }
+        }
+        p.paragraph?.let { span->
+            note("Paragraph range in UTF-8 bytes\nOriginal "+span.origin.bytes+"–"+(span.sourceEnd.bytes-1)+
+                " · Draft "+span.draft.bytes+"–"+(span.draftEnd.bytes-1))
+        }
+
         button("All linked editions") { unchanged { editions() } }
         scroll.scrollTo(0,0)
     }

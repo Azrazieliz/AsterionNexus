@@ -68,10 +68,10 @@ internal object NexusAstraProfiles {
     val workspace=NexusAstraRecents.workspaceKey(specialist,mode.id,projectId)
     // Preferences own workspace selection; saved composition state cannot
     // restore a different project's file over an explicitly chosen recent.
-    var selectedUri by remember(workspace){mutableStateOf(prefs.getString("file:$workspace","").orEmpty().takeIf {
-        !integrated || runCatching { NexusPrivateReviewSource.parse(activity,Uri.parse(it)).kind=="integrated" }.getOrDefault(false)
-    }.orEmpty())}
-    var selectedRevision by remember(workspace){mutableStateOf(prefs.getString("revision:$workspace",null))}
+    // A cached URI is not proof that the permanent producer is still current.
+    // Mount it only after the native edition has been checked at this entry.
+    var selectedUri by remember(workspace){mutableStateOf(if(integrated)"" else prefs.getString("file:$workspace","").orEmpty())}
+    var selectedRevision by remember(workspace){mutableStateOf(if(integrated)null else prefs.getString("revision:$workspace",null))}
     var selectionVersion by remember(workspace){mutableIntStateOf(0)}
     var pendingWorkspace by rememberSaveable{mutableStateOf<String?>(null)}
     LaunchedEffect(specialist){
@@ -81,7 +81,7 @@ internal object NexusAstraProfiles {
                 val nextMode=checkNotNull(restored)
                 val nextProject=prefs.getString("restoreProject","").orEmpty()
                 val nextWorkspace=NexusAstraRecents.workspaceKey(specialist,nextMode,nextProject)
-                if(nextWorkspace==workspace){
+                if(nextWorkspace==workspace&&!integrated){
                     selectedUri=prefs.getString("file:$nextWorkspace","").orEmpty()
                     selectedRevision=prefs.getString("revision:$nextWorkspace",null);selectionVersion++
                 }
@@ -110,6 +110,9 @@ internal object NexusAstraProfiles {
     var projects by remember{mutableStateOf<List<ProductionProject>>(emptyList())}
     var failure by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
+    var checkedEntry by remember(workspace){mutableStateOf(!integrated)}
+    var checkingEdition by remember(workspace){mutableStateOf(false)}
+    val activeWorkspace by rememberUpdatedState(workspace)
     var integratedEpoch by remember(workspace){mutableIntStateOf(0)}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,workspace){
@@ -129,15 +132,17 @@ internal object NexusAstraProfiles {
     LaunchedEffect(workspace,integratedEpoch){
         if(!integrated)return@LaunchedEffect
         val signal=android.os.CancellationSignal()
-        loading=true
+        checkingEdition=true
         try{
-            val selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.reconcile(activity.applicationContext,mode.profile,signal)}
+            // The empty landing page owns reconciliation and edition
+            // preparation. Do not start a second preparation in the pane.
+            val selected=withContext(Dispatchers.IO){NexusIntegratedExecutables.current(activity.applicationContext,mode.profile,signal)}
             if(selected!=null)useIntelligence(selected)
             else{selectedUri="";selectedRevision=null}
         }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
-        catch(_:LinkageError){failure="The native runtime is unavailable.";selectedUri=""}
-        catch(problem:Exception){failure=problem.message?:"Intelligence state unavailable";selectedUri=""}
-        finally{loading=false}
+        catch(_:LinkageError){failure="The native runtime is unavailable.";selectedUri="";selectedRevision=null}
+        catch(problem:Exception){failure=problem.message?:"Intelligence state unavailable";selectedUri="";selectedRevision=null}
+        finally{checkingEdition=false;checkedEntry=true}
     }
     // A card is an inspected reference, not a document grant. Recheck it
     // off the UI thread, and never fall back to a different or latest revision.
@@ -221,19 +226,23 @@ internal object NexusAstraProfiles {
             }
         },confirmButton={TextButton(onClick={showProjectFiles=false}){Text("Close")}})
     val select=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        val requested=pendingWorkspace;pendingWorkspace=null
-        if(uri!=null&&requested!=null){
-            // Retain genuine read access. Never claim a resumable workspace
-            // if the selected provider cannot retain the document grant.
-            runCatching{NexusRetainedRead.retain(activity,uri)}.onSuccess{
-                prefs.edit().putString("file:$requested",uri.toString()).remove("revision:$requested").apply()
-                // A late picker result belongs to its launch context, not
-                // whichever mode or project happens to be displayed now.
-                if(requested==workspace){
-                    selectedUri=uri.toString();selectedRevision=null;selectionVersion++
+        val requested=pendingWorkspace
+        if(uri==null||requested==null){pendingWorkspace=null}
+        else scope.launch {
+            try{
+                withContext(Dispatchers.IO){
+                    NexusRetainedRead.retain(activity,uri)
+                    prefs.edit().putString("file:$requested",uri.toString()).remove("revision:$requested").apply()
                 }
-                failure=""
-            }.onFailure{failure=it.message?:"Read access could not be retained"}
+                // A late picker result remains filed under the context
+                // where it was launched. It cannot replace another project.
+                if(requested==activeWorkspace){
+                    selectedUri=uri.toString();selectedRevision=null;selectionVersion++
+                    failure=""
+                }
+            }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+            catch(e:Exception){if(requested==activeWorkspace)failure=e.message?:"Read access could not be retained"}
+            finally{if(pendingWorkspace==requested)pendingWorkspace=null}
         }
     }
     fun chooseFile(){
@@ -280,7 +289,7 @@ internal object NexusAstraProfiles {
                 Text("New Knowledge")
             }
             if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true}){Text("Files")}
-            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile))}){Text("Learn")}
+            if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.intent(activity,mode.profile).putExtra("project",projectId))}){Text("Learn")}
             else if(selectedUri.isNotEmpty())TextButton(onClick={chooseFile()}){Text("Change file")}
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableLearningActivity.production(activity,mode.profile).putExtra("project",projectId))}){
                 Text(if(mode.profile=="E07")"Check statement" else "Fixed-seed production")
@@ -288,7 +297,7 @@ internal object NexusAstraProfiles {
             if(integrated)TextButton(onClick={activity.startActivity(NexusExecutableResultsActivity.intent(activity,mode.profile,projectId))}){Text("Results")}
         }
         if(failure.isNotEmpty())Text(failure,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
-        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(loading||checkingEdition)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(selectedUri.isNotEmpty()){
             val openedUri=selectedUri
             val openedVersion=selectionVersion
@@ -306,6 +315,8 @@ internal object NexusAstraProfiles {
                     }
                 }
             }
+        }else if(!checkedEntry){
+            Text("Checking the retained intelligence…",Modifier.padding(16.dp),style=MaterialTheme.typography.bodyMedium)
         }else{
             // The landing surface has work to do even without a project.
             // No stock imagery, fabricated work, or implicit compute action.
@@ -320,7 +331,7 @@ internal object NexusAstraProfiles {
             }
             val projectTitle=if(projectId.isEmpty())"Independent work"
                 else projects.firstOrNull{it.id==projectId}?.name?:"Retained project"
-            val idle=resume==null&&!loading&&pendingWorkspace==null
+            val idle=resume==null&&!loading&&!checkingEdition&&pendingWorkspace==null
             if(resume!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
             LazyColumn(Modifier.weight(1f).fillMaxWidth(),
                 contentPadding=PaddingValues(start=16.dp,end=16.dp,top=12.dp,bottom=100.dp),

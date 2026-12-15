@@ -125,7 +125,7 @@ internal object NexusReviewIntake{
                 }
                 "E04"->if(whole)runCatching{NexusAnimationReview.condition(NexusAnimationReview.shots(parts[2].trim(),parts[4].trim()).size,parts[4].trim().startsWith(NexusAnimationReview.PAIR_PREFIX))}
                     .getOrDefault("invalid shot controls") else if(parts.getOrNull(3)?.trim()?.startsWith("path ")==true)"tracked-sequence" else "total-travel"
-                "E08"->if(whole)parts.getOrNull(3)?.trim()?.takeIf{it in NexusIdentificationReview.conditions}?:"check row" else when{
+                "E08"->if(whole)parts.getOrNull(3)?.trim()?.takeIf{it in NexusIdentificationReview.extended}?:"check row" else when{
                     parts.getOrNull(2)?.trim()=="absent"->"absent-object"
                     parts.getOrNull(2)?.trim()?.startsWith("mask ")==true->"foreground-mask"
                     else->"rectangle"
@@ -144,7 +144,11 @@ internal object NexusReviewIntake{
         val counts=groups.mapValues{it.value.size}.toMutableMap()
         if(profile in setOf("E01","E02")&&whole)NexusVisualReview.conditions.forEach{counts.putIfAbsent(it,0)}
         if(profile=="E09"&&whole)NexusCreatorReview.conditions.forEach{counts.putIfAbsent(it,0)}
-        if(profile=="E08"&&whole)NexusIdentificationReview.conditions.forEach{counts.putIfAbsent(it,0)}
+        if(profile=="E08"&&whole){
+            val expanded=NexusIdentificationReview.empty in counts||NexusIdentificationReview.mixed in counts
+            val required=if(expanded)NexusIdentificationReview.extended else NexusIdentificationReview.conditions
+            required.forEach{counts.putIfAbsent(it,0)}
+        }
         if(profile=="E07"&&whole)listOf(NexusWritingReview.report,NexusWritingReview.revision).forEach{counts.putIfAbsent(it,0)}
         if(profile=="E04"&&whole)NexusAnimationReview.conditions.forEach{counts.putIfAbsent(it,0)}
         if(profile=="E05"&&whole)NexusSoundReview.conditions.forEach{counts.putIfAbsent(it,0)}

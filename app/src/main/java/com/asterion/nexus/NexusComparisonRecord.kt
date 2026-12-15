@@ -11,6 +11,7 @@ import java.security.MessageDigest
  * not needed to replay the already accepted local measurements. */
 internal object NexusComparisonRecord {
     private val p=NexusCorpusProtocol
+    internal const val PROJECTED_ARM=4096L
 
     /** Equivalent to p.digest(report), or for a detached operator signature
      * p.digest(p.copy(report).apply{remove("proof")}). No copy of the entire
@@ -86,7 +87,7 @@ internal object NexusComparisonRecord {
         NexusIntegratedControl.write(destination,spec)
         val growth=Math.multiplyExact(cases.length().toLong(),if(visual)204L else 136L)
         val retained=Math.addExact(extent,growth) // sha256 identities that cannot be reused as novel
-        val measurements=Math.multiplyExact(arms,4096L)
+        val measurements=Math.multiplyExact(arms,PROJECTED_ARM)
         require(retained<=NexusJournalWire.request/2L&&
             Math.addExact(retained,measurements)<=NexusReviewStatements.window().toLong()){
             "The complete protected set and projected measurements no longer fit this phone’s review journals. Existing protections were kept."

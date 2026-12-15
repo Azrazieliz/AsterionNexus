@@ -27,7 +27,9 @@ internal object NexusAnimationSequence {
      * lens or a different shot never invalidates it. A changed identity
      * reference DOES invalidate every shot that actually consumes it. */
     private fun plate(base:File,request:JSONObject,stride:Int,maximum:Int,
-                      continued:Boolean,writing:NexusAnimationWriting.Evidence?,invoke:(JSONObject)->JSONObject):Window{
+                      continued:Boolean,writing:NexusAnimationWriting.Evidence?,transport:E04Transport.Witness?,
+                      invoke:(JSONObject)->JSONObject):Window{
+        require(request.has("transport")== (transport!=null))
         val key=p.digest(request)
         val index=File(store.directory(base,"index"),key)
         val blobs=store.directory(base,"plates")
@@ -39,7 +41,16 @@ internal object NexusAnimationSequence {
         }
         if(index.exists()){
             require(index.isFile&&index.canonicalFile==index)
-            val id=if(writing==null){
+            val id=if(transport!=null){
+                require(index.length() in 1..8192L)
+                val row=JSONObject(index.readText())
+                val blob=row.getString("blob")
+                val receipt=row.remove("receipt")
+                require(row.get("scope")==key&&receipt==p.digest(row)&&row.has("writing")== (writing!=null))
+                transport.observe(key,blob,request,row.getJSONObject("transport"))
+                writing?.observe(row.getJSONObject("writing"))
+                blob
+            }else if(writing==null){
                 require(index.length()==64L)
                 index.readText()
             }else{
@@ -69,7 +80,18 @@ internal object NexusAnimationSequence {
         require(n in 1..maximum)
         val result=checked(unpack(out.getString("orderedRgba"),Math.multiplyExact(n,stride)),out.getString("sha256"))
         store.write(File(blobs,result.id),result.bytes)
-        if(writing==null)store.write(index,p.utf8(result.id)) else{
+        if(transport!=null){
+            val matches=out.getJSONObject("transport")
+            transport.observe(key,result.id,request,matches)
+            val row=JSONObject().put("scope",key).put("blob",result.id).put("transport",matches)
+            if(writing!=null){
+                val evidence=out.getJSONObject("writing")
+                writing.observe(evidence)
+                row.put("writing",evidence)
+            }
+            row.put("receipt",p.digest(row))
+            store.write(index,p.utf8(p.canonical(row)))
+        }else if(writing==null)store.write(index,p.utf8(result.id)) else{
             val evidence=out.getJSONObject("writing")
             writing.observe(evidence)
             val row=JSONObject().put("scope",key).put("blob",result.id).put("writing",evidence)
@@ -264,6 +286,7 @@ internal object NexusAnimationSequence {
                     }
                     val guard=take.repair?.let{NexusAnimationRepair(it,shot.frames)}
                     val writing=shot.writing?.let{NexusAnimationWriting.Evidence(it)}
+                    val transport=shot.transport?.let{E04Transport.Witness(it)}
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
                         take.fps,pulses.open(shot,first))
@@ -287,9 +310,10 @@ internal object NexusAnimationSequence {
                             .put("frames",shot.frames).put("fps",take.fps))
                         identity?.let{source.put("anchor",hex(it))}
                         keys.attach(source,offset)
+                        shot.transport?.let{source.put("transport",it.json())}
                         previous?.let{source.put("previous",hex(it)).put("recall",take.recall)}
                         script?.let{source.put("writing",it.put("offset",offset))}
-                        val clip=plate(base,source,stride,window,previous!=null,writing,::invoke)
+                        val clip=plate(base,source,stride,window,previous!=null,writing,transport,::invoke)
                         if(identity==null)identity=clip.bytes.copyOfRange(0,stride)
                         val emitted=keys.emitted(clip.bytes)
                         if(openingOnly)break
@@ -343,6 +367,7 @@ internal object NexusAnimationSequence {
                         .put("matchedDraft",promoted)
                         .put("repair",guard?.evidence(checkNotNull(parent).saved.sha))
                         .put("writing",writing?.result())
+                        .put("transport",transport?.finish())
                         .put("stage",stage?.evidence(shot.frames)).put("surface",mesh?.evidence(shot.frames,signal))
                         .put("coverageGaps",gaps).put("rgbaSha256",p.hex(content.digest()))
                         .put("plateSha256",p.hex(plates.digest())).put("keyIn",shot.keyIn?.json()).put("keyOut",shot.keyOut?.json())))

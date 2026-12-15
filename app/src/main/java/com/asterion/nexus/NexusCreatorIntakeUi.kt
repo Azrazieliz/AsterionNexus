@@ -23,7 +23,8 @@ import java.util.Date
 
 @Composable
 internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
-    val app = LocalContext.current.applicationContext
+    val host = LocalContext.current
+    val app = host.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var owner by remember { mutableStateOf("") }
@@ -32,10 +33,29 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
+    var refresh by remember { mutableIntStateOf(0) }
+    var latest by remember { mutableStateOf<NexusCreatorStudy.Selection?>(null) }
+    var needsWriting by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
+
+    // Only the locator on entry. Full signed span and package readback is
+    // expensive and requires the explicit foreground action below.
+    LaunchedEffect(refresh) {
+        latest = null
+        unavailable = false
+        try {
+            latest = withContext(Dispatchers.IO) { NexusCreatorStudy.latest(app) }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { unavailable = true }
+        catch (_: LinkageError) { unavailable = true }
+    }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { active?.cancel(); review = null }
+            if (event == Lifecycle.Event.ON_RESUME) refresh++
+            if (event == Lifecycle.Event.ON_STOP) {
+                active?.cancel(); review = null; needsWriting = false; message = ""
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); active?.cancel() }
@@ -56,6 +76,33 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
         }
     }
 
+    fun reopen(saved: NexusCreatorStudy.Selection) {
+        if (active != null || picking != -1 || saved != latest ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        needsWriting = false
+        message = "Checking the signed request, all checkpoints and retained parameters…"
+        scope.launch {
+            try {
+                val checked = withContext(Dispatchers.IO) { NexusCreatorStudy.reopen(app, saved, signal) }
+                signal.throwIfCanceled()
+                needsWriting = checked.needsWriting
+                message = "Reopened 16 steps · ${checked.study.parameters} parameter tensors. " +
+                    "Study revision: ${checked.study.revision}\n${checked.detail}"
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: LinkageError) { message = "The native Creator runtime could not load." }
+            catch (_: Exception) {
+                message = if (signal.isCanceled) "Reopening stopped."
+                    else "Could not verify this study and its current status. No learning was started. Refresh before retrying."
+                refresh++
+            } finally {
+                signal.cancel()
+                if (active === signal) active = null
+            }
+        }
+    }
+
     fun run(approved: NexusCreatorForeground.Review?) {
         val files = selected.filterNotNull()
         if (files.size != 4) return
@@ -65,16 +112,22 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
         val signal = CancellationSignal()
         active = signal
         review = null
+        needsWriting = false
         message = if (approved == null) "Checking the signed lessons and three original files…" else "Rechecking the selection…"
         scope.launch {
             try {
                 if (approved == null) {
-                    val checked = withContext(Dispatchers.IO) {
-                        NexusCreatorForeground.inspect(app, files, fingerprint, signal)
+                    val (checked, retained) = withContext(Dispatchers.IO) {
+                        NexusCreatorForeground.inspect(app, files, fingerprint, signal) to NexusCreatorStudy.latest(app)
                     }
                     signal.throwIfCanceled()
-                    review = checked
-                    message = ""
+                    latest = retained
+                    if (retained?.matches(checked.pin) == true) {
+                        message = "These lessons already have a completed checkpoint. Reopen it instead of submitting another run."
+                    } else {
+                        review = checked
+                        message = ""
+                    }
                 } else {
                     val status = withContext(Dispatchers.IO) {
                         require(approved.owner == fingerprint && approved.sheet == files.first() &&
@@ -93,7 +146,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                         else {
                             val study = intake.retained(app, result, signal)
                             "Reopened the private Creator study · 16 steps · ${study.parameters} parameter tensors. " +
-                                "No Executable was issued.\nRevision: ${study.revision}"
+                                "Study revision: ${study.revision}\nReopen the signed checkpoint to check which edition is usable."
                         }
                     }
                     signal.throwIfCanceled()
@@ -113,6 +166,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
             } finally {
                 signal.cancel()
                 if (active === signal) active = null
+                // The journal can commit before a later preparation or read fails.
+                if (approved != null) refresh++
             }
         }
     }
@@ -121,9 +176,21 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
     val free = active == null && picking == -1
     Column {
         Text("Creator · Eight lessons", style = MaterialTheme.typography.titleMedium)
+        if (message.isNotBlank()) Text(message)
         if (active != null) {
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
+            latest?.let { saved ->
+                Text("Recorded checkpoint ${saved.checkpoint.take(12)}", style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(enabled = free, onClick = { reopen(saved) }) { Text("Reopen signed Creator study") }
+                if (needsWriting) Button(enabled = free, onClick = {
+                    host.startActivity(NexusExecutableLearningActivity.intent(host, "E07"))
+                }) { Text("Open Writing learning") }
+            }
+            if (unavailable) {
+                Text("Creator learning history is unavailable. Check it before starting a new run.")
+                OutlinedButton(enabled = free, onClick = { refresh++ }) { Text("Refresh history") }
+            }
             Text("The signed lesson sheet includes geometry and text. Choose its three separate originals as little-endian 32-bit floats in channel-first order, from −1 to 1. Compressed media won’t match.")
             OutlinedTextField(value = owner, onValueChange = { owner = it.trim().lowercase().take(65); message = "" }, enabled = free, singleLine = true,
                 label = { Text("Independent owner key SHA-256") })
@@ -144,10 +211,10 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit) {
                 " · excluded sources: " + current.approval.heldCount)
             Text("Selection SHA-256: " + current.approval.scopeSha, style = MaterialTheme.typography.bodySmall)
             Text("Start or resume 16 local steps. Retains the lessons, original observations and learned parameters privately. " +
-                "Checkpoints every four steps · up to 128 MiB. No quality assessment or signing of an Executable.")
+                "Checkpoints every four steps. With Writing available, Nexus can prepare a signed private File Creator revision. " +
+                "This does not certify its quality or authorize external publication.")
             Button(onClick = { run(current) }) { Text("Approve and acquire E09") }
             OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
         }
-        if (message.isNotBlank()) Text(message)
     }
 }

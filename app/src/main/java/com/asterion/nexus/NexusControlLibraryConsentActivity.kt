@@ -377,6 +377,7 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text("${index + 1} · ${shot.frames} frames · ${shot.instruction}\n" +
                         shot.from.joinToString() + " → " + shot.to.joinToString() + if (shot.ease) " · eased" else " · linear")
                     shot.focus?.let { Text("Track layer " + it + ". Aim values are offsets from its moving center.") }
+                    shot.transport?.let { Text("Follow features between the placed drawings at " + it.strength + "% strength. Matches and motion are not independently qualified.") }
                     if (shot.cameraKeys.isNotEmpty()) {
                         var key by remember(shot) { mutableIntStateOf(0) }
                         val entry=shot.cameraKeys[key]

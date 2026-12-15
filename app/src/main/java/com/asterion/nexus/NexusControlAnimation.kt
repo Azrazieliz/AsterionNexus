@@ -212,6 +212,8 @@ internal object NexusControlAnimation {
                 }
                 if(shot.keyIn!=null)facts.put("keyInPlate",digest(row,"keyInPlate"))
                 if(shot.keyOut!=null)facts.put("keyOutPlate",digest(row,"keyOutPlate"))
+                require(row.has("transport")== (shot.transport!=null))
+                shot.transport?.let{facts.put("transport",it.verified(row,shot.frames))}
                 if(shot.drawings.isNotEmpty())facts.put("drawings",NexusAnimationKeys.verified(shot,row))
                 if(shot.layers.isNotEmpty()){
                     val samples=row.getJSONArray("stage")

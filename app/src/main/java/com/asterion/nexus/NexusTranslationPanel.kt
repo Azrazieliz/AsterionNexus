@@ -1,0 +1,200 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Toast
+import com.azrael.pixivdumpsync.NocturneDesign as Design
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** The same owner workflow from Activity, the reader and file actions. Only
+ * the visible panel observes this one local job. Opening it does not enqueue,
+ * retry, contact a provider or start a model. */
+internal class NexusTranslationPanel(private val activity:Activity,private val uri:Uri){
+    private val app=activity.applicationContext
+    private val registry=NexusRegistry(app)
+    private val queue=NexusTranslationQueue(app)
+    private val main=Handler(Looper.getMainLooper())
+    private val worker=Executors.newSingleThreadExecutor()
+    private val closed=AtomicBoolean(false)
+    private val body=LinearLayout(activity).apply{
+        orientation=LinearLayout.VERTICAL
+        val inset=Design.px(activity,16)
+        setPadding(inset,inset/2,inset,inset)
+        setBackgroundColor(Design.surface)
+    }
+    private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
+        .setView(ScrollView(activity).apply{addView(body)}).setNegativeButton("Close",null).create()
+    private var busy=false
+    private var shown:Display?=null
+    private var selected:Target?=null
+    private val tick=Runnable{if(active() && dialog.window?.decorView?.hasWindowFocus()==true)observe() else later()}
+    private data class Target(val id:Long,val sha:String,val title:String,val mime:String,val account:String,
+                              val kind:String,val bytes:Long)
+    private fun target(item:NexusRegistry.Item)=Target(item.locationId,item.sha256,item.displayName,
+        item.mime,item.accountKey,item.sourceKind,item.length)
+    private data class Display(val book:Target,val derivative:Boolean,val job:NexusTranslationQueue.CursorState?,
+                               val status:String,val output:Target?)
+    private fun active()=!closed.get() && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing
+    private fun later(){
+        main.removeCallbacks(tick)
+        if(active())main.postDelayed(tick,if(shown?.job?.state in setOf("queued","running"))2500L else 6000L)
+    }
+
+    private fun read():Display {
+        val item=NexusLibraryProvider.selectedOriginal(app,uri)
+        val book=target(item)
+        check(selected==null || selected==book){"The selected copy changed. Reopen this book."}
+        selected=book
+        val sha=book.sha
+        val derivative=registry.hasTranslationSource(sha)
+        if(derivative)return Display(book,true,null,
+            "Independent English edition. Change language or terminology on the original.",null)
+        val job=queue.cursorState(sha)
+        val status=queue.status(sha)
+        // The exact published Registry origin, never another location with
+        // identical bytes. Historic drafts remain available via linked review.
+        val output=if(job?.state=="draft_verified" && job.output!=null && job.model!=null &&
+            registry.translationSourceMatches(job.output,sha,job.model)){
+            registry.findSourceIdentity("nexus-translation","device",sha+":"+job.model+":draft-v2")
+                ?.takeIf{it.sha256==job.output}?.let(::target)
+        }else null
+        return Display(book,false,job,status,output)
+    }
+
+    fun show(){
+        dialog.setOnDismissListener{
+            closed.set(true)
+            main.removeCallbacks(tick)
+            worker.shutdownNow()
+        }
+        dialog.show()
+        body.addView(ProgressBar(activity))
+        observe()
+    }
+
+    private fun observe(expected:Display?=null,operation:((Display)->Unit)?=null,
+                        after:((Display)->Unit)?=null){
+        if(!active() || busy)return
+        busy=true
+        main.removeCallbacks(tick)
+        worker.execute{
+            val result=runCatching {
+                val live=read()
+                if(expected!=null){
+                    check(live.book==expected.book && live.derivative==expected.derivative &&
+                        live.job?.state==expected.job?.state && live.job?.language==expected.job?.language &&
+                        live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
+                        live.output==expected.output){"Translation changed. Check its current state and try again."}
+                }
+                if(closed.get())throw InterruptedException()
+                if(operation!=null){operation(live);read()} else live
+            }
+            main.post{
+                busy=false
+                if(!active())return@post
+                result.onSuccess{value->
+                    if(value!=shown){
+                        shown=value
+                        render(value)
+                    }
+                    if(after!=null)runCatching{after(value)}.onFailure{
+                        Toast.makeText(activity,it.message?:"Could not open this edition.",Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure{
+                    shown=null
+                    body.removeAllViews()
+                    label(it.message?:"This copy is no longer available.")
+                    action("Refresh"){observe()}
+                }
+                later()
+            }
+        }
+    }
+
+    private fun label(text:String,heading:Boolean=false){
+        body.addView(Design.text(activity,text,if(heading)17f else 15f,
+            if(heading)Design.white else Design.secondary,heading),Design.lp(activity,8,6))
+    }
+    private fun action(text:String,primary:Boolean=false,run:()->Unit){
+        body.addView(Design.action(activity,text,primary){if(!busy && active())run()},Design.lp(activity,4,4))
+    }
+    private fun render(value:Display){
+        val job=value.job
+        val sha=value.book.sha
+        val state=job?.state
+        body.removeAllViews()
+        label(value.book.title,true)
+        label(value.status)
+        if(job!=null && job.total>0 && state!="draft_verified"){
+            body.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{
+                max=job.total
+                progress=job.next.coerceIn(0,max)
+                contentDescription="${job.next} of ${job.total} parts"
+                progressTintList=android.content.res.ColorStateList.valueOf(Design.primary)
+            },Design.lp(activity,4,10))
+        }
+        val comic=NexusComicEdition.supports(value.book.mime)
+        if(value.output!=null){
+            action(if(comic)"Read lettered draft" else "Read English edition",true){
+                observe(value,after={live->
+                    val draft=checkNotNull(live.output)
+                    val exact=NexusLibraryProvider.uriForCollection(activity,draft.sha,draft.id,false)
+                    check(NexusFileOpen.openNative(activity,exact,draft.mime,draft.title,-1L)){
+                        "No native reader for this edition."
+                    }
+                })
+            }
+        }else if(state=="draft_verified")label("Direct edition link unavailable. Check linked editions or restore the saved copy.")
+        if(comic && (value.output!=null || value.derivative)){
+            action("Review lettering"){
+                observe(value,after={live->
+                    val draft=live.output
+                    val source=if(draft==null)uri else NexusLibraryProvider.uriForCollection(activity,draft.sha,draft.id,false)
+                    NexusComicReviewDialog.show(activity,source,0)
+                })
+            }
+        }else if(!comic && NexusTranslationQueue.supportsEdition(value.book.mime)){
+            action(if(state=="wording_review")"Supply missing English wording" else "Review translated passages",
+                state=="wording_review"){
+                observe(value,after={NexusProseReviewDialog(activity,uri).show()})
+            }
+        }
+        if(!value.derivative){
+            if(state=="queued" || state=="running"){
+                action("Pause translation"){observe(value,{queue.pause(sha)})}
+            }else{
+                if(state in setOf("blocked_engine","failed","waiting_remote","paused"))
+                    action(if(state=="paused")"Resume translation" else "Retry translation",true){
+                        observe(value,{queue.retry(sha)})
+                    }
+                action("Confirm source language",state=="language_review"){
+                    AlertDialog.Builder(activity).setTitle("Source language")
+                        .setItems(arrayOf("Japanese","Korean","Chinese · index only")){_,index->
+                            val language=listOf("ja","ko","zh")[index]
+                            observe(value,{queue.confirmLanguage(sha,language)})
+                        }.setNegativeButton("Cancel",null).show()
+                }
+            }
+            action("Start / refresh private book index"){
+                var notice=""
+                observe(value,{notice=NexusBookIndex(app).retry(sha)},{
+                    Toast.makeText(activity,notice,Toast.LENGTH_LONG).show()
+                })
+            }
+        }
+        action(if(value.derivative)"Read this edition" else "Read original"){
+            observe(value,after={live->
+                check(NexusFileOpen.openNative(activity,uri,live.book.mime,live.book.title,-1L)){
+                    "No native reader for this file."
+                }
+            })
+        }
+    }
+}

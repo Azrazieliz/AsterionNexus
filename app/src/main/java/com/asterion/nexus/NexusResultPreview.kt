@@ -130,7 +130,10 @@ private fun inspect(c:Context,f:Artifact,compact:Boolean,signal:CancellationSign
         "audio/wav"->{
             val wave=NexusResultSamples.wave(source,signal::throwIfCanceled)
             val structure=when(schema){
-                "nexus.sound-arrangement/3"->"${meta.getInt("bars")} bars · ${meta.getInt("bpm")} bpm"
+                "nexus.sound-arrangement/3"->"${meta.getInt("bars")} bars · ${meta.getInt("bpm")} bpm"+
+                    (meta.optJSONObject("barDecisions")?.let{row->
+                        " · bar memory used in ${row.getInt("selected")}/${row.getInt("compared")} comparisons"
+                    }.orEmpty())
                 "nexus.vocal-phrases/1"->"${meta.getJSONArray("phrases").length()} vocal phrases"
                 else->if(f.profile=="E06")"Voice" else "Sound"
             }

@@ -6,6 +6,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusIdentificationReviewTest {
+    @Test fun noSubjectIsExplicitAndAMixedFrameRequiresAVisibleGroupAndOneKnownID(){
+        val form=NexusReviewQuestionnaire("E08",true)
+        val values=mapOf("family" to "independent","request" to "look","brief" to "observe","after" to "operator.png")
+        assertTrue(runCatching{form.encode("No subjects",values)}.isFailure)
+        assertEquals(listOf("empty-scene","-","00/00","operator.png"),
+            form.encode("No subjects",values+("negative" to "No visible subjects")).drop(3))
+        val known=values+("identity" to "A")
+        assertTrue(runCatching{form.encode("Known among unknowns",known+("instances" to "010\n010"))}.isFailure)
+        assertEquals(listOf("mixed-roster","A","010/020","operator.png"),
+            form.encode("Known among unknowns",known+("instances" to "010\n020")).drop(3))
+        assertTrue(runCatching{NexusIdentificationReview.target("empty-scene","-","00/01")}.isFailure)
+        assertTrue(runCatching{NexusIdentificationReview.target("mixed-roster","-","01/02")}.isFailure)
+    }
     @Test fun unknownIsNotAnAbsentSubjectOrAnInferredIdentity(){
         val form=NexusReviewQuestionnaire("E08",true)
         val fields=mapOf("family" to "held","request" to "inspect","brief" to "visible",
@@ -26,6 +39,11 @@ class NexusIdentificationReviewTest {
         val rows=JSONArray().put(row("A"))
         assertTrue(runCatching{NexusIdentificationReview.verify(rows,experiment)}.isFailure)
         rows.put(row("B"))
+        NexusIdentificationReview.verify(rows,experiment)
+        rows.put(row("C").put("target",NexusIdentificationReview.target("empty-scene","-","00/00")))
+        rows.put(row("D").put("target",NexusIdentificationReview.target("mixed-roster","A","01/02")))
+        assertTrue(runCatching{NexusIdentificationReview.verify(rows,experiment)}.isFailure)
+        rows.put(row("E").put("target",NexusIdentificationReview.target("mixed-roster","B","01/02")))
         NexusIdentificationReview.verify(rows,experiment)
         rows.getJSONObject(0).put("imageProjection","development")
         assertTrue(runCatching{NexusIdentificationReview.verify(rows,experiment)}.isFailure)

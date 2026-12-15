@@ -22,7 +22,8 @@ internal data class E04Shot(
     val writing:E04Writing?=null,
     val cameraKeys:List<E04CameraKey> = emptyList(),
     val focus:String?=null,
-    val drawings:List<E04Drawing> = emptyList()
+    val drawings:List<E04Drawing> = emptyList(),
+    val transport:E04Transport?=null
 ) {
     companion object {
         val neutral=listOf(0.0,0.0,1.0,0.0,0.0,0.0,90.0)
@@ -43,7 +44,8 @@ internal data class E04Shot(
                 row.optJSONObject("writing")?.let{E04Writing.read(it)},
                 List(motion.length()){E04CameraKey.read(motion.getJSONObject(it))},
                 if(row.has("focus"))row.getString("focus")else null,
-                List(drawings.length()){E04Drawing.read(drawings.getJSONObject(it))})
+                List(drawings.length()){E04Drawing.read(drawings.getJSONObject(it))},
+                if(row.has("transport"))E04Transport.read(row.getJSONObject("transport"))else null)
         }
     }
     fun json():JSONObject=JSONObject().put("id",id).put("instruction",instruction).put("frames",frames)
@@ -53,6 +55,7 @@ internal data class E04Shot(
         .put("surface",surface?.json()).put("writing",writing?.json())
         .apply{if(cameraKeys.isNotEmpty())put("cameraKeys",JSONArray(cameraKeys.map{it.json()}))}
         .put("focus",focus)
+        .put("transport",transport?.json())
         .apply{if(drawings.isNotEmpty())put("drawings",JSONArray(drawings.map{it.json()}))}
     val nearest:Double get()=cameraKeys.fold(minOf(from[2],to[2])){d,k->minOf(d,k.pose[2])}
     fun check(){
@@ -68,6 +71,9 @@ internal data class E04Shot(
         layers.forEach{it.check(frames,distance)}
         E04Joint.check(layers)
         E04Hold.check(layers,focus)
+        require(transport==null||keyIn!=null&&keyOut!=null&&frames>drawings.size+2){
+            "Feature matching needs two endpoint drawings and at least one free frame."
+        }
         require(keyOut==null||keyIn!=null&&frames>1){"Closing artwork requires opening artwork and at least two frames"}
         require(drawings.isEmpty()||keyIn!=null&&drawings.all{it.frame in 1 until frames-1}&&
             drawings.zipWithNext().all{it.first.frame<it.second.frame}){

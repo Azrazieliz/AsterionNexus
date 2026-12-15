@@ -60,6 +60,36 @@ class NexusAnimationStagingTest{
         assertFalse(interior.first().json(true).getJSONObject("art").has("file"))
     }
 
+    @Test fun drawingGuidancePersistsOnlyWhenSelectedAndCannotClaimUnobservedInfluence(){
+        val mode=E04Transport(65)
+        val shot=a.copy(keyIn=art,keyOut=art.copy(sha=p.digest("closing")),transport=mode)
+        shot.check()
+        assertEquals(shot,E04Shot.read(JSONObject(p.canonical(shot.json()))))
+        assertFalse(a.json().has("transport"))
+        assertTrue(runCatching{shot.copy(keyOut=null).check()}.isFailure)
+        assertTrue(runCatching{mode.copy(strength=0)}.isFailure)
+        val witness=E04Transport.Witness(mode)
+        val keys=JSONObject().put("offset",0).put("duration",24).put("to","ff")
+        val request=JSONObject().put("keys",keys).put("transport",mode.json())
+        val row=mode.json().put("offset",0).put("duration",24)
+            .put("grid",JSONArray(listOf(4,4,3,2))).put("paired",7).put("moving",2).put("changed",9)
+        fun observe()=witness.observe(p.digest(request),art.sha,request,row)
+        observe()
+        keys.put("offset",8)
+        assertTrue(runCatching{observe()}.isFailure)
+        row.put("offset",8).put("moving",0)
+        assertTrue(runCatching{observe()}.isFailure)
+        row.put("changed",0)
+        observe()
+        val report=witness.finish()
+        assertEquals(2,report.getInt("windows"))
+        assertEquals(14,report.getInt("paired"))
+        val facts=JSONObject().put("transport",report)
+        assertTrue(p.same(report,mode.verified(facts,shot.frames)))
+        report.put("moving",0)
+        assertTrue(runCatching{mode.verified(facts,shot.frames)}.isFailure)
+    }
+
     @Test fun cutRetainsAStableActorButNeverInheritsTimingImplicitly(){
         assertEquals(48,take.check())
         val recovered=E04Take.read(JSONObject(p.canonical(take.json())))

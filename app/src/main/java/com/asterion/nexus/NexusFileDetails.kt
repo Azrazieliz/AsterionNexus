@@ -454,7 +454,7 @@ object NexusFileDetails {
                 setOnClickListener{
                     closeSheet()
                     NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
-                        showInternal(activity,NexusLibraryProvider.uriFor(activity,item.sha256),
+                        showInternal(activity,NexusLibraryProvider.uriForItem(activity,item),
                             item.mime,item.displayName,open)
                     }
                 }
@@ -463,84 +463,7 @@ object NexusFileDetails {
         if(NexusArchiveOperation.available(activity,uri)&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
                 text="Offline translation"
-                setOnClickListener{
-                    worker.execute{
-                        val sha=uri.lastPathSegment.orEmpty()
-                        val queue=NexusTranslationQueue(activity)
-                        val derivative=runCatching{NexusRegistry(activity).hasTranslationSource(sha)}.getOrDefault(false)
-                        val prose=NexusTranslationQueue.supportsEdition(type)&&!NexusComicEdition.supports(type)
-                        val state=if(derivative)"Separate English draft. Reopen the original to change its language or glossary."
-                            else runCatching{queue.status(sha)}.getOrDefault("Translation status unavailable")
-                        activity.runOnUiThread{
-                            if(!activity.isFinishing&&!activity.isDestroyed){
-                                val panel=android.widget.LinearLayout(activity).apply{
-                                    orientation=android.widget.LinearLayout.VERTICAL;setPadding(24,12,24,12)
-                                }
-                                val status=android.widget.TextView(activity).apply{text=state}
-                                panel.addView(status)
-                                fun action(label:String,work:()->Unit){
-                                    panel.addView(android.widget.Button(activity).apply{
-                                        text=label
-                                        setOnClickListener{
-                                            isEnabled=false
-                                            worker.execute{
-                                                val result=runCatching{work();queue.status(sha)}
-                                                activity.runOnUiThread{
-                                                    if(!activity.isDestroyed&&!activity.isFinishing){
-                                                        isEnabled=true
-                                                        status.text=result.getOrElse{it.message?:"Translation action unavailable"}
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    })
-                                }
-                                if(prose)panel.addView(android.widget.Button(activity).apply{
-                                    text="Review translated passages"
-                                    setOnClickListener { NexusProseReviewDialog(activity,uri).show() }
-                                })
-                                if(!derivative){
-                                    action("Retry / resume translation"){queue.retry(sha)}
-                                    action("Pause translation"){queue.pause(sha)}
-                                    panel.addView(android.widget.Button(activity).apply{
-                                        text="Start / refresh private book index"
-                                        setOnClickListener{
-                                            isEnabled=false
-                                            worker.execute{
-                                                val result=runCatching{NexusBookIndex(activity).retry(sha)}
-                                                activity.runOnUiThread{
-                                                    if(!activity.isDestroyed&&!activity.isFinishing){
-                                                        isEnabled=true
-                                                        status.text=result.getOrElse{it.message?:"Private indexing unavailable"}
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    })
-                                    panel.addView(android.widget.Button(activity).apply{
-                                        text="Confirm source language"
-                                        setOnClickListener{
-                                            AlertDialog.Builder(activity).setTitle("Source language")
-                                                .setItems(arrayOf("Japanese","Korean","Chinese — defer translation")){_,which->
-                                                    val language=listOf("ja","ko","zh")[which]
-                                                    worker.execute{
-                                                        val result=runCatching{queue.confirmLanguage(sha,language);queue.status(sha)}
-                                                        activity.runOnUiThread{
-                                                            if(!activity.isDestroyed&&!activity.isFinishing)
-                                                                status.text=result.getOrElse{it.message?:"Language could not be retained"}
-                                                        }
-                                                    }
-                                                }.setNegativeButton("Cancel",null).show()
-                                        }
-                                    })
-                                }
-                                AlertDialog.Builder(activity).setTitle("Private offline translation")
-                                    .setView(android.widget.ScrollView(activity).apply{addView(panel)})
-                                    .setPositiveButton("Close",null).show()
-                            }
-                        }
-                    }
-                }
+                setOnClickListener{NexusTranslationPanel(activity,uri).show()}
             })
             body.addView(android.widget.Button(activity).apply{
                 text="Series lore & terminology"
@@ -548,9 +471,20 @@ object NexusFileDetails {
                     val sha=uri.lastPathSegment.orEmpty()
                     worker.execute{
                         val store=NexusLoreStore(activity)
-                        val snapshot=runCatching{store.snapshot(sha)}.getOrNull()
-                        activity.runOnUiThread{
-                            if(snapshot!=null&&!activity.isFinishing&&!activity.isDestroyed){
+                        val selection=runCatching{
+                            val item=NexusLibraryProvider.selectedOriginal(activity,uri)
+                            check(item.sha256==sha && !NexusRegistry(activity).hasTranslationSource(sha)){
+                                "Open the original book to set series terminology."
+                            }
+                            item.locationId to store.snapshot(sha)
+                        }
+                        activity.runOnUiThread loreUi@{
+                            if(!activity.isFinishing&&!activity.isDestroyed){
+                                val (location,snapshot)=selection.getOrElse{
+                                    android.widget.Toast.makeText(activity,it.message?:"Original unavailable",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                    return@loreUi
+                                }
                                 val form=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(24,12,24,12)}
                                 val series=android.widget.EditText(activity).apply{hint="Series name (same across volumes)";setSingleLine(true);setText(snapshot.label)}
                                 val terms=android.widget.EditText(activity).apply{
@@ -571,7 +505,13 @@ object NexusFileDetails {
                                             if(entries.isNotBlank())return@setOnClickListener
                                         }
                                         worker.execute{
-                                            val result=runCatching{store.save(sha,label,entries);NexusTranslationQueue(activity).regenerate(sha)}
+                                            val result=runCatching{
+                                                check(NexusLibraryProvider.selectedOriginal(activity,uri).locationId==location){
+                                                    "The selected copy changed. Reopen this book."
+                                                }
+                                                store.save(sha,label,entries,snapshot)
+                                                NexusTranslationQueue(activity).regenerate(sha)
+                                            }
                                             activity.runOnUiThread{
                                                 if(result.isSuccess)loreDialog.dismiss()
                                                 else terms.error=result.exceptionOrNull()?.message?:"Glossary could not be saved"

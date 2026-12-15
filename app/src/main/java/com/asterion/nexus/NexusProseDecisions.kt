@@ -23,7 +23,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     data class Edition(
         val row: Long, val run: String, val draft: String, val source: String, val revision: String,
         val language: String, val mime: String, val policy: String, val parts: Int,
-        val total: Long, val created: Long
+        val total: Long, val created: Long, val approved:Boolean=false,val currentDraft:Boolean=false
     )
 
     data class Pairing(val original: NexusRegistry.Item, val draft: NexusRegistry.Item)
@@ -60,12 +60,19 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 
     fun history(before: Long = Long.MAX_VALUE): List<Edition> = useDb { db ->
         NexusLibraryProvider.selectedOriginal(app, selected)
-        db.rawQuery("""SELECT rowid,run,draft,source_sha,revision,language,mime,policy,parts,passages,created
-            FROM prose_editions WHERE (draft=? OR source_sha=?) AND rowid<? ORDER BY rowid DESC LIMIT 13""",
+        db.rawQuery("""SELECT e.rowid,e.run,e.draft,e.source_sha,e.revision,e.language,e.mime,
+            e.policy,e.parts,e.passages,e.created,
+            (SELECT d.decision FROM prose_decisions d WHERE d.run=e.run AND d.draft=e.draft
+             AND d.address='' ORDER BY d.id DESC LIMIT 1),
+            EXISTS(SELECT 1 FROM jobs j WHERE j.sha=e.source_sha AND j.output=e.draft
+             AND j.model=e.revision AND j.language=e.language AND j.state='draft_verified'
+             AND j.next=j.total AND j.total=e.parts)
+            FROM prose_editions e WHERE (e.draft=? OR e.source_sha=?) AND e.rowid<?
+            ORDER BY e.rowid DESC LIMIT 13""",
             arrayOf(sha, sha, before.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Edition(c.getLong(0),c.getString(1),c.getString(2),
                 c.getString(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),
-                c.getInt(8),c.getLong(9),c.getLong(10))) }
+                c.getInt(8),c.getLong(9),c.getLong(10),c.getString(11)=="accepted",c.getInt(12)==1)) }
         }
     }
 
@@ -360,6 +367,106 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val policy = lore.snapshot(e.source).policy
         // Read the event watermark and passage under the same snapshot.
         return write { db -> load(db,e,books,policy,move,old) }
+    }
+
+    data class Usage(val evidence:NexusPassageUsage.Evidence,val label:String,val policy:String)
+
+    /** Read one immutable edition without holding the translation writer or
+     * returning a book-sized cursor. Recheck both chosen locations during
+     * traversal and before handing anything to the editor. */
+    private fun scan(page:Page,from:Passage?,reverse:Boolean,stop:()->Boolean,
+                     visit:(String,String,String)->Boolean):Long=useDb { db->
+        val e=page.edition
+        val order=if(reverse)"DESC" else "ASC"
+        val after=if(reverse)"<" else ">"
+        var part=from?.part ?: -1
+        var ordinal=from?.sequence ?: -1
+        var count=0L
+        fun active(){
+            if(stop() || Thread.currentThread().isInterrupted)throw InterruptedException()
+        }
+        active()
+        resolve(e,page.books)
+        check(db.rawQuery("""SELECT 1 FROM prose_editions WHERE rowid=? AND run=? AND draft=?
+            AND source_sha=? AND revision=? AND language=? AND passages=?""",
+            arrayOf(e.row.toString(),e.run,e.draft,e.source,e.revision,e.language,e.total.toString()))
+            .use{it.moveToFirst()}){"This alignment changed. Reopen the linked edition."}
+        var more=true
+        while(more){
+            active()
+            if(count>0 && count%1024L==0L)resolve(e,page.books)
+            var seen=0
+            db.rawQuery("""SELECT part,sequence,address,original,english FROM prose_segments
+                WHERE run=? AND (part,sequence) $after (?,?)
+                ORDER BY part $order,sequence $order LIMIT 128""",
+                arrayOf(e.run,part.toString(),ordinal.toString())).use{c->
+                while(c.moveToNext()){
+                    active()
+                    part=c.getInt(0);ordinal=c.getInt(1)
+                    count++
+                    check(part in 0 until e.parts && ordinal>=0 && count<=e.total)
+                    seen++
+                    if(visit(c.getString(2),c.getString(3),c.getString(4))){
+                        more=false
+                        break
+                    }
+                }
+            }
+            if(seen<128)more=false
+        }
+        active()
+        resolve(e,page.books)
+        count
+    }
+
+    fun usage(page:Page,spelling:String,wording:String,stop:()->Boolean):Usage{
+        val memory=lore.snapshot(page.edition.source)
+        val counter=NexusPassageUsage.Counter(spelling,wording,page.passage.english,memory.terms[spelling])
+        val total=scan(page,null,false,stop){_,source,draft->
+            counter.offer(source,draft)
+            false
+        }
+        check(total==page.edition.total){"Not every aligned passage could be read."}
+        return Usage(counter.evidence(),memory.label,memory.policy)
+    }
+
+    fun occurrence(page:Page,usage:Usage,first:Boolean,reverse:Boolean,differences:Boolean,
+                   stop:()->Boolean):Page?{
+        require(!first || !reverse)
+        val clue=usage.evidence
+        val pattern=if(differences)NexusLorePolicy.targetPattern(clue.english) else null
+        var key:String?=null
+        scan(page,if(first)null else page.passage,reverse,stop){id,source,draft->
+            val keep=clue.source in source && pattern?.containsMatchIn(draft)!=true
+            if(keep)key=id
+            keep
+        }
+        val address=key ?: return null
+        val selected=checkNotNull(this.page(page.edition,Move.HERE,page.copy(passage=page.passage.copy(key=address))))
+        check(clue.source in selected.passage.original && pattern?.containsMatchIn(selected.passage.english)!=true)
+        return selected
+    }
+
+    /** Explicit single-spelling approval only; no auto-learning from
+     * co-occurrence and no queue, re-release or acceptance side effect. */
+    fun approveTerm(page:Page,usage:Usage,stop:()->Boolean) {
+        val clue=usage.evidence
+        val e=page.edition
+        require(clue.passages>0 && clue.english.isNotBlank() && clue.english!=clue.previous)
+        val entry=clue.source+" => "+clue.english
+        require(NexusLorePolicy.parse(entry)==mapOf(clue.source to clue.english))
+        write { db->
+            val memory=lore.snapshot(e.source)
+            val books=resolve(e,page.books)
+            val exact=checkNotNull(load(db,e,books,memory.policy,Move.HERE,page))
+            check(exact.canReview && exact.latestEvent==page.latestEvent && exact.epoch==page.epoch &&
+                exact.passage==page.passage && memory.policy==usage.policy && memory.label==usage.label &&
+                memory.terms[clue.source]==clue.previous){"Draft or glossary changed. Review this spelling again."}
+            check(db.rawQuery("SELECT 1 FROM prose_segments WHERE run=? AND instr(original,?)>0 LIMIT 1",
+                arrayOf(e.run,clue.source)).use{it.moveToFirst()})
+            if(stop() || Thread.currentThread().isInterrupted)throw InterruptedException()
+            lore.save(e.source,memory.label,entry,memory)
+        }
     }
 
     fun decide(page: Page, action: Action, text: String, stop: () -> Boolean): Page {

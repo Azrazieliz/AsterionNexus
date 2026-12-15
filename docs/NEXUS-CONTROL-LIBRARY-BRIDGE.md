@@ -629,6 +629,18 @@ authored even through occlusion. The same trajectory and target keys are
 bound to every depth page and final projection. This is authored direction,
 not recognition, learned tracking, physics or a qualification claim.
 
+A version 2 shot with approved opening and closing drawings and at least
+one unpinned frame may request `transport={schema:"e04.reciprocal-latent/1",
+strength:1..100}` (integer percent). Include
+`constraints.drawingTransport="e04.reciprocal-latent/1"` iff at least
+one shot opts in. This changes conditioning before E04 temporal synthesis.
+Only reciprocal visible patch matches on the acquired artwork projection
+can move features. Ambiguous regions use ordinary guidance. The receipt
+records the grid [width,height,time,channels], window count, cumulative
+paired and moving patch counts, number of changed conditioning values
+and ordered window commitment. Zero changes are possible; counts do not
+describe recognized subjects, rendered pixels or independent acceptance.
+
 Version 2 may also add `motionClock="e04.shot/1"` to the body with at least
 one explicit K06 revision. With it, multiple Motion studies are permitted
 only under distinct namespaces and exact independently authorized pins.

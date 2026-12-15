@@ -39,7 +39,7 @@ class NexusAnimationReviewTest {
         val gate=NexusDirectorReview
         assertTrue(gate.bracket(pin,take))
         assertNotNull(gate.gate(pin,take))
-        for(next in listOf(shot.copy(keyOut=first),shot.copy(keyOut=null),shot.copy(ease=false),
+        for(next in listOf(shot.copy(keyOut=first),shot.copy(keyOut=null),shot.copy(ease=false),shot.copy(transport=E04Transport(70)),
             shot.copy(drawings=listOf(E04Drawing(2,first))),shot.copy(to=E04Shot.neutral.dropLast(1)+80.0))){
             assertFalse(gate.bracket(pin,take.copy(shots=listOf(next))))
         }

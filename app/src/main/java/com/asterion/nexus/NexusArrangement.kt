@@ -39,7 +39,7 @@ internal object NexusArrangement {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,lines:List<String>,bpm:Int,beats:Int,bars:Int,
-            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,progress:(String)->Unit){
+            seed:String,artist:JSONObject?,signal:CancellationSignal,search:Boolean=false,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,barMemory:Boolean=false,progress:(String)->Unit):NexusIntegratedResults.Saved{
         require(pin.profile=="E05"&&pin.kind=="integrated")
         require(brief.isNotBlank()&&seed.isNotBlank())
         require(bpm in 30..300&&beats in 1..16&&bars in 1..128&&lines.size in 1..128)
@@ -50,6 +50,9 @@ internal object NexusArrangement {
         }
         val count=sections.size*bars
         val route=NexusMeasuredProduction.current(c,pin,permit)
+        require(!barMemory||(permit==null&&route==null&&bars>=2)){
+            "Bar memory needs at least two bars per section in the general Sound workspace."
+        }
         val measured=route?.let{
             require(artist==null&&!search&&seed=="0"&&lines.none{'/' in it}){
                 "For global search, custom inputs or other seeds, open the general Sound workspace."
@@ -62,6 +65,7 @@ internal object NexusArrangement {
             .put("brief",brief).put("bars",count).put("beats",beats).put("bpm",bpm).put("seed",p.digest(seed))
             .put("choices",JSONArray(lines)).put("rules",knowledge)
         route?.mark(record)
+        if(barMemory)record.put("barPolicy",NexusSoundPulse.POLICY)
         require(maximumWave in (1L shl 20)..(1L shl 32))
         val basis=NexusSoundArrangementLookup.basis(record,project,search,maximumWave)
         NexusSoundArrangementLookup.read(c,basis)?.let{previous->
@@ -74,15 +78,16 @@ internal object NexusArrangement {
                 RandomAccessFile(journal,"rw").use{log->
                     (log.channel.tryLock()?:error("Arrangement in use")).use{
                         if(NexusAudioPublication.recover(c,pin,dir,wave,previous,project,signal){route?.check(c)}){
+                            if(barMemory)NexusSoundPulse.clear(dir)
                             log.setLength(0);log.fd.sync()
                             progress("Recovered the exact retained arrangement")
-                            return
+                            return NexusAudioPublication.saved(c,pin,dir,previous,project)
                         }
                     }
                 }
             }
         }
-        NexusVisualKnowledge.read(c,pin,signal){native->
+        return NexusVisualKnowledge.read(c,pin,signal){native->
             fun invoke(q:JSONObject):JSONObject{
                 signal.throwIfCanceled()
                 val response=JSONObject(native.request(q.put("method","nativeSoundSequence").put("instruction",brief)
@@ -118,9 +123,11 @@ internal object NexusArrangement {
             val waveBytes=44L+frames*stride
             require(waveBytes<=maximumWave){"Allow at least ${(waveBytes+1048575) shr 20} MiB per WAV"}
             val minWindow=(window-prefixFrames-minOf(prefixFrames/4,(window-prefixFrames-2)/2)).coerceAtLeast(1)
-            val records=(frames+minWindow-1)/minWindow+sections.size
+            val pulse=if(barMemory)NexusSoundPulse(rate,bpm,beats,bars,channels,window,prefixFrames) else null
+            val recordBytes=if(barMemory)NexusSoundPulse.RECORD_BYTES else 36L
+            val records=(frames+minWindow-1)/minWindow+(if(barMemory)count else sections.size)
             val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-            val peak=NexusPhoneBudget.privateAudioPeak(waveBytes,36L*records+(8L shl 20),oneCopy)
+            val peak=NexusPhoneBudget.privateAudioPeak(waveBytes,recordBytes*records+NexusIntegratedResults.PUBLICATION_RESERVE,oneCopy)
             progress("WAV $waveBytes bytes · estimated peak with journal $peak bytes")
             if(maximumWave!=(256L shl 20))record.put("maximumWaveBytes",maximumWave)
             NexusPhoneBudget.ready(c,signal)
@@ -148,7 +155,7 @@ internal object NexusArrangement {
             // take-dependent seed. New takes decouple noise from producer
             // identity, form decisions and Knowledge just like sealed review.
             val oldKey=p.digest(record)
-            val legacy=route==null&&File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
+            val legacy=!barMemory&&route==null&&File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=if(legacy)oldKey else p.digest(record)
             val dir=File(c.noBackupFilesDir,"nexus-arrangement/$key")
@@ -158,41 +165,48 @@ internal object NexusArrangement {
             RandomAccessFile(journal,"rw").use{log->
                 (log.channel.tryLock()?:error("Arrangement in use")).use lease@{
                     if(NexusAudioPublication.recover(c,pin,dir,wave,key,project,signal){route?.check(c)}){
+                        if(barMemory)NexusSoundPulse.clear(dir)
                         log.setLength(0);log.fd.sync()
                         progress("Recovered the exact retained arrangement")
-                        return@lease
+                        return@lease NexusAudioPublication.saved(c,pin,dir,key,project)
                     }
                     NexusAudioPublication.beforeWriting(wave)
+                    val pulseLog=if(barMemory)NexusSoundPulse.Journal(dir,key,records,log.length()) else null
                     RandomAccessFile(wave,"rw").use{pcm->
-                        require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),36L*records)>=peak){
+                        require(NexusPhoneBudget.spendable(dir)+minOf(pcm.length(),waveBytes)+minOf(log.length(),recordBytes*records)>=peak){
                             "Insufficient working space for the WAV, journal, retained copy and recovery reserve"
                         }
                         pcm.seek(0);pcm.write(waveHeader)
                         val completeWave=MessageDigest.getInstance("SHA-256").apply{update(waveHeader)}
                         var position=0;var section=0;var ordinal=0
                         var chain=MessageDigest.getInstance("SHA-256").digest(p.utf8(key))
-                        fun hash(bytes:ByteArray):ByteArray{
-                            val d=MessageDigest.getInstance("SHA-256");d.update(chain);return d.digest(bytes)
+                        fun hash(bytes:ByteArray,proof:ByteArray?):ByteArray{
+                            val d=MessageDigest.getInstance("SHA-256");d.update(chain)
+                            if(proof!=null)d.update(proof)
+                            return d.digest(bytes)
                         }
                         while(position<frames){
                             signal.throwIfCanceled()
                             while(position>=end(section+1))section++
-                            val offset=36L*ordinal
+                            val offset=recordBytes*ordinal
                             val start=44L+stride.toLong()*position
-                            val remaining=(end(section+1)-position).toInt()
-                            if(log.length()>=offset+36){
+                            val span=pulse?.span(position,section,recurrence[section]>=0)
+                            val remaining=span?.count?:(end(section+1)-position).toInt()
+                            if(pulseLog?.retained(ordinal)?:(log.length()>=offset+recordBytes)){
                                 log.seek(offset)
                                 val n=log.readInt()
                                 require(n in 1..min(remaining,window))
+                                val proof=if(barMemory)ByteArray(33).also{log.readFully(it)} else null
                                 val expected=ByteArray(32);log.readFully(expected)
                                 val data=ByteArray(Math.multiplyExact(stride,n))
                                 pcm.seek(start);pcm.readFully(data)
-                                chain=hash(data)
+                                chain=hash(data,proof)
                                 require(chain.contentEquals(expected)){"Arrangement journal differs from recorded samples"}
                                 completeWave.update(data)
                                 position+=n
+                                pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
                             }else{
-                                if(ordinal%16==0)NexusPhoneBudget.ready(c,signal)
+                                if(barMemory||ordinal%16==0)NexusPhoneBudget.ready(c,signal)
                                 val q=JSONObject().put("mode","continue").put("score",planned[section])
                                     .put("knowledge",knowledge)
                                 if(legacy)q.put("seed",p.digest("$key/$position"))
@@ -207,7 +221,9 @@ internal object NexusArrangement {
                                     require(at>=0&&at+prefixFrames<=position)
                                     q.put("motif",prefix(pcm,at.toInt()+prefixFrames,prefixFrames,channels))
                                 }
+                                pulse?.attach(q,checkNotNull(span),pcm)
                                 val r=invoke(q)
+                                val proof=pulse?.evidence(q,r,checkNotNull(span))
                                 require(r.optBoolean("recalled",false)==recall)
                                 val codes=r.getJSONArray("pcm24")
                                 val available=r.getInt("frames")
@@ -229,21 +245,25 @@ internal object NexusArrangement {
                                 }
                                 pcm.seek(start);pcm.write(data)
                                 completeWave.update(data)
-                                chain=hash(data)
+                                chain=hash(data,proof)
                                 // Publish a run of records only after the PCM bytes are durable.
                                 pcm.fd.sync()
-                                log.seek(offset);log.writeInt(n);log.write(chain)
-                                if(ordinal%16==0)log.fd.sync()
+                                log.seek(offset);log.writeInt(n)
+                                if(proof!=null)log.write(proof)
+                                log.write(chain)
+                                if(barMemory||ordinal%16==0)log.fd.sync()
                                 position+=n
+                                pulseLog?.advance(checkNotNull(span),n,checkNotNull(proof),position,chain)
                             }
                             if(ordinal++%8==0)progress("Section ${section+1} · ${position/rate} of ${frames/rate} seconds")
                         }
                         require(position.toLong()==frames)
                         pcm.setLength(44+stride*frames);pcm.fd.sync();log.fd.sync()
                         signal.throwIfCanceled()
+                        if(pulseLog!=null)record.put("barDecisions",pulseLog.complete(ordinal))
                         record.put("chain",p.hex(chain)).put("windows",ordinal)
                             .put("audioWork",key).put("waveSha256",p.hex(completeWave.digest()))
-                        require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+(8L shl 20)){
+                        require(NexusPhoneBudget.spendable(dir)>=(if(oneCopy)0L else waveBytes)+NexusIntegratedResults.PUBLICATION_RESERVE){
                             "Keep the completed journal and free space for the retained WAV"
                         }
                         route?.check(c)
@@ -254,7 +274,9 @@ internal object NexusArrangement {
                         // truncate it after publication.
                     }
                     NexusAudioPublication.releaseWorkAlias(wave)
+                    if(barMemory)NexusSoundPulse.clear(dir)
                     log.setLength(0);log.fd.sync()
+                    NexusAudioPublication.saved(c,pin,dir,key,project)
                 }
             }
         }

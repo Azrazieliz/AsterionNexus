@@ -9,7 +9,8 @@ import org.json.JSONObject
  * of weights or canonical record. Actual joins live in NexusControlAssets.
  */
 internal class NexusControlStaging private constructor(
-    val assets:Map<String,JSONObject>,val uses:List<JSONObject>,val timed:Boolean,val projection:String
+    val assets:Map<String,JSONObject>,val uses:List<JSONObject>,val timed:Boolean,val projection:String,
+    private val transport:Boolean
 ){
     data class Input(val result:NexusIntegratedResults.Saved,val technical:JSONObject,val writing:JSONObject?=null,
                      val paletteSha256:String?=null)
@@ -19,6 +20,7 @@ internal class NexusControlStaging private constructor(
         .put("format",if(timed)"video/quicktime" else "image/apng")
         .put("playCount",if(timed)null else 1)
         .put("audio",if(timed)"sowt-stereo-max-source-or-48000" else "none")
+        .apply{if(transport)put("drawingTransport",E04Transport.SCHEMA)}
         .apply{if(uses.any{it.get("kind")=="layer"&&it.getJSONObject("parameters").has("hold")})
             put("planarHold",E04Hold.SCHEMA)}
         .apply{if(timed)put("pictures","full-rgba8-png")}
@@ -177,7 +179,7 @@ internal class NexusControlStaging private constructor(
                 uses.any{it.get("kind")=="layer"}->E04Stage.SCHEMA
                 else->"perspective-z0-plane/1"
             }
-            NexusControlStaging(assets,uses,uses.any{it.get("kind")=="cue"},mode)
+            NexusControlStaging(assets,uses,uses.any{it.get("kind")=="cue"},mode,shots.any{it.transport!=null})
         }
     }
 }

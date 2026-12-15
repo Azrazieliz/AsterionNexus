@@ -157,6 +157,7 @@ internal object NexusControlCreativeBrief {
             val fields=mutableListOf("id","instruction","frames","from","to","ease")
             if(extended){
                 if(row.has("cameraKeys"))fields.add("cameraKeys")
+                if(row.has("transport"))fields.add("transport")
                 if(row.has("focus")){
                     require(p.uuid.matches(row.clean("focus")))
                     fields.add("focus")
@@ -169,7 +170,9 @@ internal object NexusControlCreativeBrief {
             // The signed target must match a placement. It is resolved
             // against actual retained assets before approval, then again
             // at render and delivery.
-            shot.copy(focus=null).check()
+            // Opening and closing drawings, like camera targets, are
+            // resolved only from the signed same-project placements.
+            shot.copy(focus=null,transport=null).check()
             shot
         }
         require(shots.isNotEmpty()&&shots.distinctBy{it.id}.size==shots.size)

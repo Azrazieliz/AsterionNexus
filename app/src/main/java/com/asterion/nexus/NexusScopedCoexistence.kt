@@ -42,11 +42,13 @@ internal object NexusScopedCoexistence {
             "E04"->if(NexusMeasuredProduction.drawnInterval(contract))NexusAnimationReview.CHECK else null
             "E06"->"independent-minimal-pair-and-clock"
             "E07"->if(NexusMeasuredProduction.carriedWriting(contract))NexusWritingConsequences.CHECK else null
+            "E08"->if(NexusMeasuredProduction.openSetRoster(contract))NexusIdentificationReview.CHECK else null
             else->null
         }
         if(checks!=setOf(expected.check)&&
             (extended==null||checks!=setOf(expected.check,extended)))return false
         if(conditions!=expected.conditions&&!(profile=="E07"&&NexusMeasuredProduction.carriedWriting(contract))&&
+            !(profile=="E08"&&NexusMeasuredProduction.openSetRoster(contract))&&
             !(profile=="E04"&&NexusMeasuredProduction.drawnInterval(contract)))return false
         val before=p.copy(contract.getJSONObject("dependenciesBefore"))
         val after=p.copy(contract.getJSONObject("dependenciesAfter"))

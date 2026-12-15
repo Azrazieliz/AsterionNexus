@@ -126,6 +126,11 @@ import kotlinx.coroutines.*
                     shotEvidence.optJSONObject("matchedDraft")?.let{
                         append("\nFirst "+it.getInt("frames")+" frames match the retained draft exactly.")
                     }
+                    shotEvidence.optJSONObject("transport")?.let{guide->
+                        append("\nDrawing guidance · "+guide.getLong("moving")+" moving matches · ")
+                        if(guide.getLong("changed")==0L)append("no change to ordinary guidance")
+                        else append(guide.getLong("changed").toString()+" changed feature values before generation")
+                    }
                     shotEvidence.optJSONObject("repair")?.let{scope->
                         append("\n"+scope.getLong("changed")+" changed pixels · "+scope.getLong("protected")+" protected")
                         append("\nVisibility figures below describe the candidate before the region lock.")

@@ -14,7 +14,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         "E05"->if(edition)listOf("Window","Development","Reprise")else listOf("Sound")
         "E06"->if(edition)listOf("Automatic speech","Speech","Singing")else listOf("Speech","Singing")
         "E07"->if(edition)listOf("Ordered report","Selected revision",NexusWritingConsequences.VARIANT)else listOf("Statement")
-        "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects")else listOf("Rectangle","Mask","Absent")
+        "E08"->if(edition)listOf("Known appearance","Unknown appearance","Several subjects","Known among unknowns","No subjects")else listOf("Rectangle","Mask","Absent")
         "E09"->if(edition)listOf("Retained composition","Unfamiliar composition")else listOf("Knowledge facts")
         else->error("No independent case editor")
     }
@@ -130,8 +130,10 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
             "E08"->{
                 if(edition){
                     if(mode=="Known appearance")text("identity","Independent Character ID")
+                    if(mode=="Known among unknowns")text("identity","Only known Character ID · all other subjects outside the roster")
                     media("after","Original image")
-                    text("instances","Visible grid · 0 background, 1–9 or A–Z per subject, one row per line",true)
+                    if(mode=="No subjects")choice("negative","Independent review of the entire frame",listOf("No visible subjects"))
+                    else text("instances","Visible grid · 0 background, 1–9 or A–Z per subject, one row per line",true)
                 }else{
                 if(mode=="Rectangle")for(k in listOf("left","top","right","bottom"))text(k,k+" · normalized 0–1")
                 if(mode=="Mask")text("mask","One row per line · 0 background, 1 foreground, ? unsure",true)
@@ -255,10 +257,12 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                         "Known appearance"->NexusIdentificationReview.known
                         "Unknown appearance"->NexusIdentificationReview.unknown
                         "Several subjects"->NexusIdentificationReview.multiple
+                        "Known among unknowns"->NexusIdentificationReview.mixed
+                        "No subjects"->NexusIdentificationReview.empty
                         else->error("Choose the independently observed situation")
                     }
-                    row+=if(mode=="Known appearance")v("identity")else "-"
-                    row+=lines("instances").joinToString("/")
+                    row+=if(mode=="Known appearance"||mode=="Known among unknowns")v("identity")else "-"
+                    row+=if(mode=="No subjects")"00/00" else lines("instances").joinToString("/")
                 }else row+=when(mode){
                     "Rectangle"->join("left","top","right","bottom")
                     "Mask"->"mask "+lines("mask").joinToString("/")

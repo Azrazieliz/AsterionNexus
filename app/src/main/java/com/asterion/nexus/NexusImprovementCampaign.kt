@@ -171,7 +171,8 @@ internal object NexusImprovementCampaign {
     }
     fun begin(c:Context,profile:String,follow:Boolean,settings:JSONObject,signal:CancellationSignal,
               background:Boolean=false,preparationLimit:Long?=null,maximumTrials:Int=if(follow)2 else 1,
-              continueRetained:Boolean=false):String {
+              continueRetained:Boolean=false,measurements:NexusCampaignReceipt.Grant):String {
+        require(measurements==NexusCampaignReceipt.offer(c)){"The phone's recovery allowance changed. Reopen this campaign."}
         require(!continueRetained||background&&profile in NexusRetainedTrainingIntake.supported)
         require(if(follow)maximumTrials in 2..MAX_TRIALS else maximumTrials==1)
         preparationLimit?.let{NexusCreatorSpans.range(it)}
@@ -189,8 +190,8 @@ internal object NexusImprovementCampaign {
                 val state=JSONObject().put("schema",SCHEMA).put("profile",profile).put("id",UUID.randomUUID().toString())
                     .put("created",System.currentTimeMillis()).put("origin",origin).put("settings",p.copy(settings))
                     .put("follow",follow).put("maximumTrials",maximumTrials).put("round",1)
-                    .put("maximumMeasureBytes",NexusCampaignMeasures.MAX)
                     .put("background",background)
+                measurements.bind(state)
                 if(continueRetained)state.put("continueRetained",true)
                 if(preparationLimit!=null)state.put("preparationPeakBytes",preparationLimit)
                 nextId=state.getString("id")
@@ -716,6 +717,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     var state by remember(profile){mutableStateOf<NexusImprovementCampaign.Status?>(null)}
+    var offer by remember(profile){mutableStateOf<NexusCampaignReceipt.Grant?>(null)}
     var follow by remember(profile){mutableStateOf(false)}
     var trials by remember(profile){mutableStateOf("2")}
     var background by remember(profile){mutableStateOf(false)}
@@ -729,6 +731,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
     LaunchedEffect(profile,NexusPhoneBudget.version(profile),operation){
         if(operation==null)try{
             state=withContext(Dispatchers.IO){campaign.status(c,profile)}
+            if(state?.active!=true)offer=withContext(Dispatchers.IO){NexusCampaignReceipt.offer(c)}
         }catch(e:CancellationException){throw e}
         catch(_:Exception){message="Campaign state busy or unavailable. Reopen this training screen."}
     }
@@ -762,7 +765,9 @@ internal fun NexusImprovementCampaignUi(profile:String){
         TextButton(onClick={run{campaign.close(c,profile,current.id,it)}}){Text("End campaign and keep results")}
     }else{
         Text("For seven days, link the next new approved acquisition to this baseline, the selected matrix and optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
-        Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Allow up to 8 MiB of private workload recovery records for this intelligence. Scoped review keeps its own route choice.")
+        Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Scoped review keeps its own route choice.")
+        val recovery=offer
+        if(recovery!=null)Text("Allow up to "+((recovery.maximum+1048575L)/1048576L)+" MiB for private comparison recovery on this phone. Only observed results are stored, one at a time. This does not reserve memory or storage.")
         Switch(checked=follow,onCheckedChange={follow=it})
         Text("Select a follow-up only if the independent diagnosis uniquely supports one controlled intervention. Require new teaching originals and a fresh review each round. Matrix checks, work increases and optimizer grants apply to one learning job only.")
         if(follow)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
@@ -777,12 +782,12 @@ internal fun NexusImprovementCampaignUi(profile:String){
             supportingText={Text("Authorize this campaign to estimate and prepare one candidate at a time within this storage limit. Learned bytes, the current edition and Writing are checked again before use. Leave blank for standard preparation.")})
         val prepLimit=NexusCreatorSpans.fromMiB(prepMiB)
         val trialLimit=if(follow)trials.toIntOrNull()?.takeIf{it in 2..NexusImprovementCampaign.MAX_TRIALS}else 1
-        Button(enabled=(prepMiB.isBlank()||prepLimit!=null)&&trialLimit!=null,onClick={
+        Button(enabled=(prepMiB.isBlank()||prepLimit!=null)&&trialLimit!=null&&recovery!=null,onClick={
             val options=NexusLearningExperiment.campaignSettings(profile)
             val retry=follow
             val unattended=background
             val resumeApproved=unattended&&continueRetained
-            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved)}
+            run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved,checkNotNull(recovery))}
         }){Text("Authorize bounded campaign")}
     }
     if(message.isNotEmpty()&&message!=current?.message)Text(message)

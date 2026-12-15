@@ -58,6 +58,22 @@ class NexusMeasuredProductionTest {
         assertFalse(NexusMeasuredProduction.carriedWriting(c))
     }
 
+    @Test fun openSetChecksRequireTheFullMeasuredMatrixAndNeverBroadenIdentityAuthority(){
+        val c=contract("E08")
+        assertFalse(NexusMeasuredProduction.openSetRoster(c))
+        val cap=c.getJSONObject("capabilities").getJSONObject(NexusJointActivation.operation("E08"))
+        cap.getJSONArray("conditions").put(NexusIdentificationReview.mixed)
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E08",c)}.isFailure)
+        cap.getJSONArray("conditions").put(NexusIdentificationReview.empty)
+        cap.getJSONArray("exactChecks").put(NexusIdentificationReview.CHECK)
+        assertFalse(NexusMeasuredProduction.openSetRoster(c))
+        cap.getJSONArray("exactChecks").put(NexusProductionMatrix.CHECK)
+        assertTrue(NexusMeasuredProduction.openSetRoster(c))
+        assertTrue(NexusMeasuredProduction.restricted("E08",c))
+        cap.getJSONArray("conditions").put("identification")
+        assertTrue(runCatching{NexusMeasuredProduction.restricted("E08",c)}.isFailure)
+    }
+
     @Test fun noBroadFallbackFromMissingOrSwappedConditions(){
         val c=contract("E01")
         assertTrue(runCatching{NexusMeasuredProduction.restricted("E02",c)}.isFailure)

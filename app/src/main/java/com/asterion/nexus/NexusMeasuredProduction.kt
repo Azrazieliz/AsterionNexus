@@ -73,6 +73,11 @@ internal object NexusMeasuredProduction {
             require(carriedWriting(contract)){"A carried revision needs the complete independent consequence contract."}
             return true
         }
+        if(profile=="E08"&&(NexusIdentificationReview.mixed in conditions||NexusIdentificationReview.empty in conditions||
+                NexusIdentificationReview.CHECK in checks)){
+            require(openSetRoster(contract)){"Background and mixed groups need the complete matched Identification contract."}
+            return true
+        }
         if(!composition&&expected.metric !in metrics&&expected.check !in checks&&conditions!=expected.conditions)return false
         require(expected.metric in metrics&&expected.check in checks&&conditions.containsAll(expected.conditions)){
             "A partial production contract cannot broaden or substitute a measured operation"
@@ -103,16 +108,28 @@ internal object NexusMeasuredProduction {
             values(cap.getJSONArray("metrics"))==setOf(expected.metric)
     }
 
+    /** Still a technical appearance comparison, never a named-identity
+     * decision. Earlier three-condition scopes do not inherit this claim. */
+    fun openSetRoster(contract:JSONObject):Boolean{
+        if(contract.optString("profile")!="E08"||contract.optString("activation")!="whole_revision")return false
+        val cap=contract.optJSONObject("capabilities")?.optJSONObject(NexusJointActivation.operation("E08"))?:return false
+        val expected=checkNotNull(domain("E08"))
+        return values(cap.getJSONArray("conditions"))==NexusIdentificationReview.extended&&
+            values(cap.getJSONArray("exactChecks"))==setOf(expected.check,NexusIdentificationReview.CHECK,NexusProductionMatrix.CHECK)&&
+            values(cap.getJSONArray("metrics"))==setOf(expected.metric)
+    }
+
     data class Route(val pin:NexusPrivateReviewSource.Binding,val certificate:String,val general:String,val pins:JSONObject?,
-                     val carriedWriting:Boolean=false,val drawnInterval:Boolean=false){
+                     val carriedWriting:Boolean=false,val drawnInterval:Boolean=false,val openSetRoster:Boolean=false){
         val title get()=checkNotNull(domain(pin.profile)).title+when{
             carriedWriting->" with controlled consequences"
             drawnInterval->" or a two-drawing interval"
+            openSetRoster->" including mixed groups and empty scenes"
             else->""
         }
         fun check(c:Context){
             val actual=checkNotNull(current(c,pin,certificate))
-            require(actual.general==general&&actual.carriedWriting==carriedWriting&&
+            require(actual.general==general&&actual.carriedWriting==carriedWriting&&actual.openSetRoster==openSetRoster&&
                 actual.drawnInterval==drawnInterval&&NexusCorpusProtocol.same(pins?:JSONObject(),actual.pins?:JSONObject())){
                 "The reviewed combination changed. Reopen this workspace."
             }

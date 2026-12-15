@@ -36,6 +36,14 @@ internal object NexusAudioPublication {
             .put("bytes",wave.length()).put("result",record))
     }
 
+    fun saved(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,work:String,project:String?):NexusIntegratedResults.Saved{
+        val row=checkNotNull(NexusPhoneReview.load(receipt(dir,work)))
+        val record=row.getJSONObject("result")
+        require(row.getString("schema")==SCHEMA&&row.getString("work")==work&&record.getString("audioWork")==work&&
+            record.optString("productionProject")==project.orEmpty())
+        return NexusIntegratedResults.savedAudio(c,pin,record,row.getLong("bytes"),project)
+    }
+
     fun recover(c:Context,pin:NexusPrivateReviewSource.Binding,dir:File,wave:File,work:String,
                 project:String?,signal:CancellationSignal,recheck:()->Unit):Boolean{
         val sealed=NexusPhoneReview.load(receipt(dir,work))?:return false

@@ -26,6 +26,7 @@ class NexusArrangementActivity:ComponentActivity(){
         var brief by remember{mutableStateOf("")}
         var score by remember{mutableStateOf("")}
         var search by remember{mutableStateOf(false)}
+        var barMemory by remember{mutableStateOf(false)}
         var maximum by remember{mutableStateOf("256")}
         var tempo by remember{mutableStateOf("120")}
         var beats by remember{mutableStateOf("4")}
@@ -37,6 +38,7 @@ class NexusArrangementActivity:ComponentActivity(){
         var artists by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var retaking by remember{mutableStateOf(false)}
+        var completed by remember(pin){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
         DisposableEffect(Unit){onDispose{job?.cancel()}}
         LaunchedEffect(Unit){if(permit==null)artists=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,"E05")}}
         Surface(Modifier.fillMaxSize()){
@@ -75,23 +77,28 @@ class NexusArrangementActivity:ComponentActivity(){
                     Checkbox(search,{search=it},enabled=idle)
                     Text("Reconsider earlier sections across the whole score. Keep up to four paths including the original. This can take up to 16 scoring calls per section.")
                 }
+                if(permit==null)Row{
+                    Checkbox(barMemory,{barMemory=it},enabled=idle)
+                    Text("Follow the previous bar · use 2 or more bars per section. Compare two generated continuations at matching beats and keep the closer rhythm only if tone and the join hold up. Short tails and section reprises use one pass.")
+                }
                 OutlinedTextField(maximum,{maximum=it.take(4)},enabled=idle,label={Text("Limit per WAV in MiB · 1–4096")})
                 Text("Repeat identical settings to resume. Allow space for two copies, the window journal and recovery reserve. Audio uses the acquired sample rate and channel count with 24-bit PCM.")
                 val approved=maximum.toLongOrNull()?.takeIf{it in 1L..4096L}
                 if(approved!=null)Text("Up to ${approved*2} MiB for both copies before journal space.")
                 if(idle)Button(enabled=approved!=null&&brief.isNotBlank()&&score.isNotBlank()&&seed.isNotBlank(),onClick={
                     val signal=CancellationSignal()
-                    job=signal;status="Opening the acquired Sound edition"
+                    job=signal;completed=null;status="Opening the acquired Sound edition"
                     scope.launch{
                         try{
                             val lines=score.lines().filter{it.isNotBlank()}
                             val options=listOf(tempo,beats,bars).map{it.trim().toInt()}
-                            withContext(Dispatchers.IO){
-                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project"),permit=permit){step->
+                            val saved=withContext(Dispatchers.IO){
+                                NexusArrangement.run(applicationContext,pin,brief.trim(),lines,options[0],options[1],options[2],seed,chosen,signal,search,requireNotNull(approved) shl 20,project=intent.getStringExtra("project"),permit=permit,barMemory=barMemory){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
-                            status="WAV retained for listening and review"
+                            completed=saved
+                            status="Saved ${saved.name} · ${saved.bytes} bytes"
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){status=if(signal.isCanceled)"Stopped. Completed windows retained." else e.message?:"Arrangement incomplete"}
                         catch(_:LinkageError){status="Native runtime unavailable"}
@@ -100,6 +107,10 @@ class NexusArrangementActivity:ComponentActivity(){
                 }){Text("Generate or resume")}
                 else if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 Text(status)
+                completed?.let{saved->
+                    Button(onClick={startActivity(NexusExecutableResultsActivity.focus(this@NexusArrangementActivity,
+                        NexusResultIndex.media(saved)))}){Text("Listen to this WAV or export")}
+                }
                 TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusArrangementActivity,pin.profile,intent.getStringExtra("project").orEmpty()))}){Text("Open results and export")}
             }
         }

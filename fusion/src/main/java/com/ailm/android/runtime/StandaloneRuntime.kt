@@ -1151,9 +1151,9 @@ object StandaloneRuntime {
         }
     }
 
-    fun getOlderReviewPage(beforeTime: Long, beforeId: Long): List<Map<String, Any>> {
+    fun getOlderReviewPage(beforeTime: Long, beforeId: Long, filter:String="all"): List<Map<String, Any>> {
         ensureInitialized()
-        return repository.reviewQueue(limit = 250, beforeTime = beforeTime, beforeId = beforeId)
+        return repository.reviewQueue(limit = 250, beforeTime = beforeTime, beforeId = beforeId,filter=filter)
     }
 
     fun getReviewQueue(): List<Map<String, Any>> {
@@ -1171,9 +1171,11 @@ object StandaloneRuntime {
         return repository.discardAllPendingReviews()
     }
 
-    fun rejectOptionalReviews(itemIds: List<String>): Int {
+    fun rejectOptionalReviews(itemIds:List<String>):Int = resolveOptionalReviews(itemIds,false)
+
+    internal fun resolveOptionalReviews(itemIds:List<String>,approve:Boolean):Int {
         ensureInitialized()
-        return repository.rejectOptionalReviews(itemIds)
+        return repository.resolveOptionalReviews(itemIds,approve)
     }
 
     /** User-controlled review correction; never changes canonical Knowledge. */
@@ -1227,7 +1229,15 @@ object StandaloneRuntime {
             return true
         }
         val reviewIdForAction = normalizedItem.toLongOrNull() ?: return false
-        if (resolutionStore.getReviewItem(reviewIdForAction)?.get("status") != "pending") return false
+        val selected=resolutionStore.getReviewItem(reviewIdForAction)?:return false
+        if(selected["status"]!="pending")return false
+        val selectedType=selected["review_type"]?.toString().orEmpty()
+        if(normalizedAction=="dismiss_processing"){
+            val updated=(payload["updated"] as? Number)?.toLong()?:return false
+            if(payload["type"]!=selectedType)return false
+            return repository.dismissProcessing(reviewIdForAction,selectedType,updated)
+        }
+        if(ReviewProcessing.processing(selectedType)&&normalizedAction!="note")return false
         val note = payload["note"]?.toString()
         if (normalizedAction == "note") return repository.saveReviewNote(normalizedItem, note.orEmpty())
         if (note != null && !repository.saveReviewNote(normalizedItem, note)) return false

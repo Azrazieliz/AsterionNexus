@@ -206,11 +206,15 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                                     update(if(end)shot.copy(keyOut=art) else shot.copy(keyIn=art))
                                 }
                                 if(image!=null) TextButton(enabled=canChange,onClick={
-                                    update(if(end)shot.copy(keyOut=null) else shot.copy(keyIn=null,keyOut=null,drawings=emptyList()))
+                                    update(if(end)shot.copy(keyOut=null,transport=null)
+                                        else shot.copy(keyIn=null,keyOut=null,drawings=emptyList(),transport=null))
                                 }){Text(if(end)"Remove closing drawing" else "Remove all shot drawings")}
                             }
                         }
-                        if(permit==null)AnimationDrawingEditor(shot,project,canChange,::update)
+                        if(permit==null){
+                            AnimationTransportEditor(shot,canChange,::update)
+                            AnimationDrawingEditor(shot,project,canChange,::update)
+                        }
                     }
                 }
                 if(permit==null)key(shot.id,original){
@@ -288,7 +292,7 @@ class NexusAnimationSequenceActivity:ComponentActivity(){
                     else "For this custom take use the general Director.")
                 if(permit==null&&gate!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Checkbox(consent==gate,{consent=if(it)gate else null},enabled=idle)
-                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
+                    Text("Use Animation ${pin.revision.take(10)} for this unqualified draft only. Writing sections, drawing guidance, camera keys, tracking, staged layers, 3D surfaces, references, Knowledge, cue responses, protected edits and audio aren't covered by basic camera review.")
                 }
                 val complete=take.name.isNotBlank()&&take.shots.all{it.instruction.isNotBlank()&&it.frames>0}&&
                     (permit==null||bracket||edit.seed=="0"&&edit.shots.all{it.from!=it.to&&'/' !in it.instruction})

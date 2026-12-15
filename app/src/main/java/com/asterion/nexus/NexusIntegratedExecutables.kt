@@ -602,7 +602,8 @@ internal object NexusIntegratedExecutables {
                 val token=check.getString("certificateDigest")
                 require(p.sha.matches(token)&&token==link.getString("competenceProfile"))
                 limited=NexusMeasuredProduction.Route(head.binding,token,previous,pins,
-                    NexusMeasuredProduction.carriedWriting(contract),NexusMeasuredProduction.drawnInterval(contract))
+                    NexusMeasuredProduction.carriedWriting(contract),NexusMeasuredProduction.drawnInterval(contract),
+                    NexusMeasuredProduction.openSetRoster(contract))
             }
             selected=revision(dir,previous,profile)
             require(selected.binding.namespace==head.binding.namespace&&selected.binding.revision==check.getString("baseline"))

@@ -127,6 +127,7 @@ import com.ailm.android.R
 import com.ailm.android.startup.AppBootstrap
 import com.ailm.android.runtime.RoundSyncBridge
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.ReviewProcessing
 import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.FolderUriUtils
 import com.ailm.android.ui.components.AsterionEmptyState
@@ -653,6 +654,7 @@ fun ScreenScaffold(
             onCorrect = appViewModel::correctReview,
             onReject = appViewModel::rejectReview,
             onSaveNote = appViewModel::saveReviewNote,
+            onDismissProcessing = appViewModel::dismissProcessing,
             onResolveMany = appViewModel::resolveReviews,
             onDiscardAll = appViewModel::discardAllReviews,
             onUndo = appViewModel::undoReview,
@@ -3441,6 +3443,7 @@ private fun ReviewQueueScreen(
     onCorrect: (String, String, Boolean, Int?) -> Unit,
     onReject: (String, String) -> Unit,
     onSaveNote: (String, String) -> Unit,
+    onDismissProcessing: (String,String,Long) -> Unit,
     onResolveMany: (List<String>, String) -> Unit,
     onDiscardAll: () -> Unit,
     onUndo: (String) -> Unit,
@@ -3454,15 +3457,19 @@ private fun ReviewQueueScreen(
     var pageLoading by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf("") }
     var pageRetry by remember { mutableStateOf(0) }
-    LaunchedEffect(pageStarts, items, pageRetry) {
-        if (pageStarts.isNotEmpty()) {
+    var filter by rememberSaveable { mutableStateOf("all") }
+    val queryPage=pageStarts.isNotEmpty()||filter!="all"
+    LaunchedEffect(pageStarts, items, pageRetry,filter,busy,queueLoading) {
+        if(!queryPage){pageLoading=false;pageError=""}
+        else if(!busy&&!queueLoading) {
             pageLoading = true
             pageError = ""
             try {
-                val beforeTime = pageStarts[pageStarts.size - 2]
-                val beforeId = pageStarts.last()
+                val beforeTime=pageStarts.getOrNull(pageStarts.size-2)?:Long.MAX_VALUE
+                val beforeId=pageStarts.lastOrNull()?:Long.MAX_VALUE
+                val requested=filter
                 olderItems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    StandaloneRuntime.getOlderReviewPage(beforeTime, beforeId)
+                    StandaloneRuntime.getOlderReviewPage(beforeTime,beforeId,requested)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -3473,7 +3480,7 @@ private fun ReviewQueueScreen(
             }
         }
     }
-    val visibleItems = if (pageStarts.isEmpty()) items else olderItems
+    val visibleItems = if(queryPage)olderItems else items
     var confirmDiscardAll by rememberSaveable { mutableStateOf(false) }
     var batchOptions by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -3494,6 +3501,17 @@ private fun ReviewQueueScreen(
             TextButton(onClick=onRefreshQueue,enabled=!queueLoading){Text("Retry")}
         }
 
+        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            for((value,label) in listOf("all" to "All","decisions" to "Decisions","processing" to "Processing")){
+                androidx.compose.material3.FilterChip(selected=value==filter,enabled=!busy,
+                    onClick={
+                        if(filter!=value){
+                            currentIndex=0;pageStarts=longArrayOf();olderItems=emptyList()
+                            pageLoading=value!="all";pageError="";filter=value
+                        }
+                    },label={Text(label)})
+            }
+        }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
             DuplicateHistory(busy){pageRetry++;onRefreshQueue()}
@@ -3504,15 +3522,20 @@ private fun ReviewQueueScreen(
             pageStarts = pageStarts.copyOf(pageStarts.size - 2)
         }) { Text("Newer reviews") }
         if (pageLoading) {
-            Text("Loading older reviews…")
-        } else if (pageError.isNotBlank() && pageStarts.isNotEmpty()) {
+            Text("Loading reviews…")
+        } else if (pageError.isNotBlank() && queryPage) {
             Text(pageError)
             TextButton(onClick = { pageRetry++ }) { Text("Retry") }
         } else if (visibleItems.isEmpty() && (!queueLoaded || queueLoading || queueError!=null)) {
             if(queueLoading||queueError==null)Text("Reading saved Review notices…")
         } else if (visibleItems.isEmpty()) {
             AsterionEmptyState(
-                title = if (pageStarts.isEmpty()) "Review queue is clear" else "No older pending reviews",
+                title = when{
+                    pageStarts.isNotEmpty()->"No older pending reviews"
+                    filter=="decisions"->"No decisions waiting"
+                    filter=="processing"->"No processing notices"
+                    else->"Review queue is clear"
+                },
                 detail = "New low-confidence recognition and automation results will appear here for confirmation.",
             )
         } else {
@@ -3526,6 +3549,7 @@ private fun ReviewQueueScreen(
                 org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
                     .optInt("duplicate_of_image_id", 0)
             }.getOrDefault(0) else 0
+            val processing=ReviewProcessing.processing(reviewType)
             val isCharacterReview = reviewType == "character_resolution"
             val isJunkReview = reviewType == "junk_candidate"
             val isQwenVisualReview = reviewType == "visual_observation_review"
@@ -3566,12 +3590,18 @@ private fun ReviewQueueScreen(
                     "visual_variant"->"Related artwork"
                     "junk_candidate"->"Confirm routing"
                     "visual_observation_review","visual_tag_role"->"Confirm visual details"
-                    "runtime_failure","organization_failure","organization_unresolved"->"Resolve incomplete processing"
+                    "source_unavailable"->"Original unavailable"
+                    "unreadable_image"->"Image could not be decoded"
+                    "runtime_failure"->"Analysis incomplete"
+                    "organization_failure","organization_unresolved"->"Filing incomplete"
+                    "relocation_interrupted","source_cleanup_pending"->"Check both file locations"
+                    "visual_abstention"->"No supported visual match"
                     else->"Review decision"
                 },modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                 Text((boundedIndex+1).toString()+" / "+visibleItems.size,style=MaterialTheme.typography.labelMedium)
             }
             if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
+            if(processing)Text(ReviewProcessing.guidance(reviewType),style=MaterialTheme.typography.bodySmall)
             if (isJunkReview) {
                 val kind = runCatching {
                     org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
@@ -4033,8 +4063,14 @@ private fun ReviewQueueScreen(
                             enabled = !busy && reviewNote.isNotBlank()) {
                             Text("Save explanation")
                         }
-                        if (!isCharacterReview) {
-                            Button(onClick = { onApprove(id, reviewNote) }, enabled = !busy) {
+                        if(processing){
+                            val updated=(item["updated_at_ms"] as? Number)?.toLong()?:0L
+                            TextButton(enabled=!busy&&updated>0,onClick={onDismissProcessing(id,reviewType,updated)}){
+                                Text("Dismiss notice only")
+                            }
+                        }else if (!isCharacterReview) {
+                            Button(onClick = { onApprove(id, reviewNote) },
+                                enabled = canCorrect||(!busy&&ReviewProcessing.bulkAllowed(reviewType))) {
                                 Text(when (reviewType) {
                                     "junk_candidate" -> "Confirm Junk and move"
                                     "visual_variant" -> "Confirm related variant"
@@ -4049,7 +4085,7 @@ private fun ReviewQueueScreen(
                             "visual_observation_review", "organization_unresolved",
                             "organization_failure",
                         ) && canonicalMissing.isNotEmpty()
-                        Button(
+                        if(!processing)Button(
                             onClick = { onReject(id, reviewNote) },
                             enabled = !busy && !canonicalDecisionPending,
                         ) {
@@ -4086,23 +4122,16 @@ private fun ReviewQueueScreen(
                     TextButton(onClick={batchOptions=true}){Text("More")}
                     DropdownMenu(expanded=batchOptions,onDismissRequest={batchOptions=false}){
                         val remaining = visibleItems.drop(boundedIndex)
-                        val eligibleApprovals = remaining.filter { it["review_type"] !in setOf(
-                            "visual_observation_review", "visual_variant", "character_resolution",
-                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
-                        val optionalRejections = remaining.filter { it["review_type"] !in setOf(
-                            "character_resolution", "runtime_failure", "visual_observation_review",
-                            "organization_unresolved", "organization_failure",
-                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
-                        if (!isCharacterReview && !isQwenVisualReview) {
-                            DropdownMenuItem(text={Text("Accept eligible remaining")},enabled=!busy&&eligibleApprovals.isNotEmpty(),onClick={
-                                batchOptions=false
-                                onResolveMany(eligibleApprovals, "approve")
+                        val optional=remaining.filter{ReviewProcessing.bulkAllowed(it["review_type"]?.toString().orEmpty())}
+                            .map{it.reviewItemId()}.filter(String::isNotBlank)
+                        if(optional.isNotEmpty()){
+                            DropdownMenuItem(text={Text("Accept ${optional.size} optional notices on this page")},enabled=!busy,onClick={
+                                batchOptions=false;onResolveMany(optional,"approve")
+                            })
+                            DropdownMenuItem(text={Text("Reject ${optional.size} optional notices on this page")},enabled=!busy,onClick={
+                                batchOptions=false;onResolveMany(optional,"reject")
                             })
                         }
-                        DropdownMenuItem(text={Text("Reject optional remaining")},enabled=!busy&&optionalRejections.isNotEmpty(),onClick={
-                            batchOptions=false
-                            onResolveMany(optionalRejections, "reject")
-                        })
                         DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
                             batchOptions=false;confirmDiscardAll=true
                         })

@@ -255,7 +255,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 c to t
             }
             cloudError=result.first.isFailure;translationError=result.second.isFailure
-            result.first.onSuccess{cloud=it};result.second.onSuccess{translations=it}
+            result.first.onSuccess{cloud=it};translations=result.second.getOrDefault(emptyList())
             ready=true
             delay(6000L)
         }
@@ -285,13 +285,15 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             TextButton(onClick={NexusCloudActions.history(activity)}){Text("Move history")}
             if(cloud.isNotEmpty())TextButton(onClick={onRoute("Review:files")}){Text("Review files")}
         }
-        if(translationError||translations.isNotEmpty()){
+        if(ready || translationError || translations.isNotEmpty()){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Offline translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
+            TextButton(onClick={NexusTranslationBrowser.show(activity)}){Text("All jobs")}
         }
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
+        else if(translations.isEmpty())Text("No active books here. Open a book’s file actions to check its language and private index.",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->
             val label=when(entry.state){
                 "queued"->"Queued"
@@ -304,8 +306,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 else->entry.state.replace('_',' ')
             }
             Column(Modifier.fillMaxWidth().clickable{
-                val uri=NexusLibraryProvider.uriFor(activity,entry.sha)
-                NexusFileDetails.show(activity,uri,null,entry.name)
+                NexusTranslationBrowser.open(activity,entry.sha,entry.location)
             }.padding(vertical=7.dp)){
                 Text(entry.name,color=C_TEXT,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Text(label,style=MaterialTheme.typography.bodySmall,color=C_MUTED)

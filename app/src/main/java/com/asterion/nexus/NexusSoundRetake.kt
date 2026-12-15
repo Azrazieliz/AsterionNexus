@@ -17,6 +17,24 @@ internal object NexusSoundRetake{
     const val POLICY="replace-one-keep-score-clock/1"
     private val p=NexusCorpusProtocol
     private val ids=NexusIntegratedExecutables
+    /** A retake uses its own private WAV and signed-prefix journal. A
+     * type flag alone must not grant access to that separate location. */
+    internal fun bound(record:JSONObject,edition:String,revision:String,project:String?):Boolean{
+        if(!record.has("nativeSoundRetake"))return false
+        val origin=record.getJSONObject("nativeSoundRetake")
+        require(project!=null&&record.optString("productionProject")==project&&
+            !record.has("measuredProduction")&&record.getString("schema")=="nexus.sound-arrangement/3"&&
+            record.getString("executable")==edition&&record.getString("revision")==revision&&
+            origin.keys().asSequence().toSet()==setOf("base","replacement","targetSection","replacementSection","replacementPcm"))
+        for(k in listOf("base","replacement","replacementPcm"))require(p.sha.matches(origin.getString(k)))
+        p.integer(origin,"targetSection",1,record.getJSONArray("plan").length().toLong())
+        p.integer(origin,"replacementSection",1,128)
+        val inputs=p.copy(origin).apply{remove("replacementPcm")}
+        val expected=p.digest(JSONObject().put("policy",POLICY).put("origin",inputs).put("project",project)
+            .put("edition",edition).put("revision",revision))
+        require(record.getString("audioWork")==expected){"The Sound edit no longer matches its authorized source pair."}
+        return true
+    }
     data class Take(val saved:NexusIntegratedResults.Saved,val wave:File,val sound:E04Sound,val record:JSONObject,val grid:LongArray)
     fun boundaries(rate:Int,bpm:Int,beats:Int,bars:Int,sections:Int,frames:Long):LongArray{
         require(rate>0&&bpm>0&&beats>0&&sections in 1..128&&bars>0&&bars%sections==0)
@@ -167,7 +185,7 @@ internal object NexusSoundRetake{
             record.put(key,sections)
         }
         // These earlier optimizer/recurrence decisions are not evidence for the edit.
-        for(k in listOf("alternatives","globalSearch","sectionSource","streamPolicy"))record.remove(k)
+        for(k in listOf("alternatives","globalSearch","formSearch","sectionSource","streamPolicy","barPolicy","barDecisions","chain","windows"))record.remove(k)
         current()
         NexusAudioPublication.seal(dir,wave,work,record,signal)
         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,base.saved.project)

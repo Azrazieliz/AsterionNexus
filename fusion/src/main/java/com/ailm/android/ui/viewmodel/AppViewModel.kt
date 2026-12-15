@@ -2905,6 +2905,10 @@ class AppViewModel : ViewModel() {
         submitReviewAction(itemId, "approve", mapOf("note" to note))
     }
 
+    fun dismissProcessing(itemId:String,type:String,updated:Long){
+        submitReviewAction(itemId,"dismiss_processing",mapOf("type" to type,"updated" to updated))
+    }
+
     fun saveReviewNote(itemId: String, note: String) {
         submitReviewAction(itemId, "note", mapOf("note" to note))
     }
@@ -2949,14 +2953,8 @@ class AppViewModel : ViewModel() {
             var changed = 0
             var skipped = 0
             try {
-                if (action == "reject") {
-                    changed = StandaloneRuntime.rejectOptionalReviews(ids)
-                    skipped = (ids.size - changed).coerceAtLeast(0)
-                } else {
-                    ids.forEach { id ->
-                        if (StandaloneRuntime.updateReview(id, action)) changed++ else skipped++
-                    }
-                }
+                changed=StandaloneRuntime.resolveOptionalReviews(ids,action=="approve")
+                skipped=(ids.size-changed).coerceAtLeast(0)
                 val refreshed = StandaloneRuntime.getReviewQueue()
                 val liveStatus = StandaloneRuntime.automationStatus()
                 withContext(Dispatchers.Main) {
@@ -3277,7 +3275,11 @@ class AppViewModel : ViewModel() {
                     _uiState.value = _uiState.value.copy(
                         reviewQueue = refreshed ?: _uiState.value.reviewQueue,
                         lastActionMessage = if (updated) {
-                            if (action == "note") "Review explanation saved." else "Review updated."
+                            when(action){
+                                "note" -> "Review explanation saved."
+                                "dismiss_processing" -> "Notice dismissed. Processing status and originals unchanged."
+                                else -> "Review updated."
+                            }
                         } else "Review change was not applied; the item remains pending.",
                     )
                 }

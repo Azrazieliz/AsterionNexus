@@ -104,11 +104,9 @@ internal class NexusNativeSurface(
         if(selected.authority==packageName+".native-review"){
             try{
                 privateReview=NexusPrivateReviewSource.parse(this,selected)
-                if(integratedExecutable||ownedKnowledge){
-                    if(ownedKnowledge)NexusKnowledgeFiles.metadata(this,checkNotNull(privateReview))
-                    else pendingImprovement=NexusIntegratedExecutables.retained(this,checkNotNull(privateReview)).candidate
-                }else privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
-                    ?:throw IOException("Exact public trust is required for private review"))
+                if(!integratedExecutable&&!ownedKnowledge)
+                    privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
+                        ?:throw IOException("Exact public trust is required for private review"))
             }catch(e:Exception){finish();return}
         }
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
@@ -303,6 +301,9 @@ internal class NexusNativeSurface(
                 previous?.close()
                 cancellation.throwIfCanceled()
                 measured=null
+                if(ownedKnowledge)NexusKnowledgeFiles.metadata(applicationContext,checkNotNull(privateReview))
+                if(integratedExecutable)
+                    pendingImprovement=NexusIntegratedExecutables.retained(applicationContext,checkNotNull(privateReview)).candidate
                 approvedKnowledge=privateReview?.takeIf{it.kind=="integrated"}?.let{pin->
                     val branch=NexusIntegratedExecutables.measuredRoute(applicationContext,pin.profile)
                     require(branch?.pin!=pin){"Open the measured route from the main workspace, not as a general edition."}
@@ -328,6 +329,8 @@ internal class NexusNativeSurface(
                 }
                 active=next
             }catch(e:Exception){failure=e}
+            catch(e:LinkageError){failure=e}
+            catch(e:OutOfMemoryError){failure=e}
             val session=active
             val restored=if(grant==null&&session!=null&&privateReview==null)
                 runCatching{NexusNativeOpeningSettings.dependencies(applicationContext,source,session.revision,productionProject)}
@@ -350,8 +353,10 @@ internal class NexusNativeSurface(
                     dependencyAction.text=if(dependencyUris.isEmpty())"Files" else "Files ("+dependencyUris.size+")"
                 }
                 dependencyAction.isEnabled=!compute
-                action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
-                status.text=failure?.message?:when{
+                action.text=if(compute)"Disable computation" else if(session==null)"Retry exact revision" else "Enable computation"
+                if(integratedExecutable||ownedKnowledge)
+                    action.visibility=if(session==null)android.view.View.VISIBLE else android.view.View.GONE
+                status.text=openingProblem(failure)?:when{
                     integratedExecutable&&pendingImprovement->if(compute)"Trial learned revision · comparison pending" else "Candidate runtime unavailable"
                     integratedExecutable&&compute&&approvedKnowledge!=null->"Ready · "+privateReview?.profile+
                         " · pinned Knowledge in compatible forms ("+approvedKnowledge?.length()+")"
@@ -370,14 +375,41 @@ internal class NexusNativeSurface(
                 if(session!=null){
                     runCatching{inspected(session.inspection)}.onFailure{status.text="Workspace state could not be retained: "+it.javaClass.simpleName}
                     if(selectedArtwork!=null)status.append(" · selected artwork available in native image input")
-                    attach(session)
+                    try{attach(session)}
+                    catch(e:OutOfMemoryError){retireFailedMount(session,e)}
+                    catch(e:LinkageError){retireFailedMount(session,e)}
                 }
             }
         }
     }
 
+    private fun openingProblem(failure:Throwable?):String?=when(failure){
+        null->null
+        is OutOfMemoryError->"Not enough memory to open this exact revision. Close another workspace and retry."
+        is LinkageError->"The matching Android native runtime is missing or could not link. No revision was changed."
+        else->failure.message?:"The exact revision could not be opened."
+    }
+
+    private fun retireFailedMount(session:NexusNativeDocumentSession,failure:Throwable){
+        val drained=releaseView()
+        active=null
+        displayedRevision=null
+        compute=false
+        productionTrust=null
+        status.text=openingProblem(failure)
+        action.text="Retry exact revision"
+        action.visibility=android.view.View.VISIBLE
+        io.execute{
+            try{drained.await();session.close()}
+            catch(problem:Exception){android.util.Log.w("NexusNativeAsterion","Failed mount cleanup incomplete",problem)}
+            catch(problem:LinkageError){android.util.Log.w("NexusNativeAsterion","Native cleanup unavailable",problem)}
+        }
+    }
+
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
+        // If UI mounting fails part-way, releaseView must see this owner.
+        view=surface
         if(embedded){
             val slop=android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
             var downX=0f;var downY=0f
@@ -911,6 +943,7 @@ internal class NexusNativeSurface(
         io.execute{
             try{drained.await();active?.close()}
             catch(failure:Exception){android.util.Log.w("NexusNativeAsterion","Native session release incomplete",failure)}
+            catch(failure:LinkageError){android.util.Log.w("NexusNativeAsterion","Native session linkage unavailable during release",failure)}
             finally{active=null}
         }
         io.shutdown()

@@ -147,7 +147,7 @@ class NexusTranslationQueue(context:Context){
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setMinimumLatency(5000L).build())
     }
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
-        val next:Int,val total:Int,val detail:String)
+        val next:Int,val total:Int,val detail:String,val location:Long=0L)
     /** A bounded view of the existing durable translation queue. */
     fun activityPage(limit:Int=16):List<ActivityEntry>{
         require(limit in 1..100)
@@ -161,7 +161,10 @@ class NexusTranslationQueue(context:Context){
                     c.getInt(3),c.getInt(4),c.getString(5).orEmpty()))}
             }
         }finally{helper.close()}
-        return rows.map{row->row.copy(name=registry.find(row.sha)?.displayName?:"Unavailable original")}
+        return rows.map{row->
+            val item=registry.find(row.sha)
+            row.copy(name=item?.displayName?:"Unavailable original",location=item?.locationId?:0L)
+        }
     }
     /** Han alone isn't language evidence. Only a confirmed language on
      * this exact original may suppress automatic OCR language selection. */
@@ -171,6 +174,14 @@ class NexusTranslationQueue(context:Context){
             if(it.moveToFirst())it.getString(0) else null
         }
     }
+    internal data class CursorState(val state:String,val language:String,val next:Int,val total:Int,
+                                   val model:String?,val output:String?,val lease:String?)
+    internal fun cursorState(sha:String):CursorState?=DB(app).use{h->
+        h.readableDatabase.rawQuery("SELECT state,language,next,total,model,output,run_token FROM jobs WHERE sha=?",
+            arrayOf(sha)).use{r->if(!r.moveToFirst())null else CursorState(r.getString(0),r.getString(1),
+                r.getInt(2),r.getInt(3),r.getString(4),r.getString(5),r.getString(6))}
+    }
+
     fun status(sha:String):String{
         val helper=DB(app)
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
@@ -180,8 +191,29 @@ class NexusTranslationQueue(context:Context){
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4) &&
                 NexusComicAcceptance.accepted(helper.readableDatabase,c.getString(4)))return "Owner accepted the lettering of this independent edition"
-            return c.getString(0)+" · "+c.getInt(1)+" / "+c.getInt(2)+
-                (c.getString(3)?.let{" · "+it}?:"")+(c.getString(4)?.let{" · Independent edition registered"}?:"")
+            if(c.getString(0)=="draft_verified" && !c.isNull(4)){
+                val accepted=helper.readableDatabase.rawQuery("""SELECT d.decision FROM jobs j
+                    JOIN prose_editions e ON e.source_sha=j.sha AND e.draft=j.output AND e.revision=j.model
+                    JOIN prose_decisions d ON d.run=e.run AND d.draft=e.draft AND d.address=''
+                    WHERE j.sha=? AND j.output=? AND j.state='draft_verified' ORDER BY d.id DESC LIMIT 1""",
+                    arrayOf(sha,c.getString(4))).use{it.moveToFirst() && it.getString(0)=="accepted"}
+                return if(accepted)"You accepted the wording of this independent edition."
+                    else "English draft saved for review. The original is unchanged."+
+                        (c.getString(3)?.let{"\n"+it}?:"")
+            }
+            val label=when(c.getString(0)){
+                "queued"->"Waiting to translate"
+                "running"->"Translating on this phone"
+                "paused"->"Translation paused"
+                "blocked_engine"->"Offline translator unavailable"
+                "blocked_layout"->"Unsupported book layout"
+                "waiting_remote"->"Waiting for the original"
+                "language_review"->"Confirm source language"
+                "failed"->"Translation interrupted"
+                else->"Translation status unavailable"
+            }
+            return label+(if(c.getInt(2)>0)" · "+c.getInt(1)+" / "+c.getInt(2)+" parts" else "")+
+                (c.getString(3)?.let{"\n"+it}?:"")
         }}finally{helper.close()}
     }
     /** Explicit language evidence applies to this exact verified original.
