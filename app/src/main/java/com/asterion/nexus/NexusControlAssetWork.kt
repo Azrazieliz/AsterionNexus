@@ -116,6 +116,7 @@ internal object NexusControlAssetWork {
     activity:ComponentActivity,pin:NexusPrivateReviewSource.Binding,enabled:Boolean,
     useDirection:((String)->Unit)?=null,useSize:((Int,Int)->Unit)?=null,
     usePrevious:((NexusControlAssets.Selected)->Unit)?=null,
+    reviseImage:((NexusControlAssets.Selected,NexusCanvasCrop,String)->Unit)?=null,
     useScore:((NexusControlAssetWork.Score)->Unit)?=null,
     reviseWriting:((NexusControlAssets.Selected,Int?,String?)->Unit)?=null,
     allowScopedVoice:Boolean=false,
@@ -196,6 +197,14 @@ internal object NexusControlAssetWork {
                             finally{opening=false}
                         }
                     }){Text(if(opening)"Checking earlier score…" else "Reopen score and clock without changing the original")}
+                    val imageEdit=f.optJSONObject("imageEdit")
+                    if(imageEdit!=null){
+                        val crop=NexusCanvasEditEvidence.crop(imageEdit,constraints.getInt("width"),constraints.getInt("height"))
+                        Text("Signed edit: ${crop.coordinates}. Pixels outside these edges must remain exact.")
+                        if(reviseImage!=null)OutlinedButton(enabled=enabled,onClick={reviseImage(prior,crop,f.getString("correction"))}){
+                            Text("Open the earlier image at this edit area")
+                        }
+                    }
                     val soundTarget=f.optJSONObject("soundEdit")?.getInt("section")?.minus(1)
                     if(allowScopedSound&&pin.profile=="E05"&&soundTarget!=null){
                         Text("Only score section ${soundTarget+1} may change. The other samples and the exact score clock are protected.")
@@ -249,7 +258,7 @@ internal object NexusControlAssetWork {
                     }
                     if(actionInfo.isNotEmpty())Text(actionInfo)
                     val action=when{
-                        pin.profile in setOf("E01","E02")->"Edit the previous image"
+                        pin.profile in setOf("E01","E02")&&imageEdit==null->"Edit the previous image"
                         prior.saved.producer!=pin.sha->null
                         pin.profile=="E04"->"Open the previous sequence"
                         pin.profile=="E07"&&prior.output.detail.has("writing")->"Open the previous section plan"

@@ -61,6 +61,10 @@ internal object NexusControlAssets {
                 val edit=feedback.getJSONObject("voiceEdit")
                 edit.fields("phrase","policy")
                 require(edit.get("policy")==NexusVoiceRetake.EDIT_POLICY&&(edit.get("phrase") as Int) in 1..1024)
+            }else if(feedback.has("imageEdit")){
+                require(profile in setOf("E01","E02"))
+                feedback.fields(*(fields+"imageEdit").toTypedArray())
+                NexusCanvasEditEvidence.crop(feedback.getJSONObject("imageEdit"),constraints.getInt("width"),constraints.getInt("height"))
             }else if(feedback.has("soundEdit")){
                 require(profile=="E05")
                 feedback.fields(*(fields+"soundEdit").toTypedArray())
@@ -270,6 +274,11 @@ internal object NexusControlAssets {
         val output=inspectOutput(c,q.body,q.key,saved,project,signal)
         require(p.same(output.format,q.body.getJSONObject("constraints"))){"The requested technical constraints do not match this item"}
         require(q.feedback?.getString("asset")!=output.sha){"Choose a changed result, not the same delivered bytes"}
+        q.feedback?.optJSONObject("imageEdit")?.let{edit->
+            val before=checkNotNull(predecessor(c,q,project,signal))
+            val crop=NexusCanvasEditEvidence.crop(edit,output.format.getInt("width"),output.format.getInt("height"))
+            NexusCanvasEditEvidence.verify(c,before.output,output,crop,signal)
+        }
         q.feedback?.optJSONObject("voiceEdit")?.let{edit->
             val prior=checkNotNull(predecessor(c,q,project,signal))
             val original=NexusVoiceRetake.inspect(c,prior.saved,signal)

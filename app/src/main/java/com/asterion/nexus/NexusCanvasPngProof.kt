@@ -21,7 +21,7 @@ internal object NexusCanvasPngProof {
     private const val SCHEMA="nexus.canvas-png-roundtrip/1"
     private val p=NexusCorpusProtocol
     private val signature=byteArrayOf(137.toByte(),80,78,71,13,10,26,10)
-    private class Pixels(w:Int,h:Int){
+    private class Pixels(w:Int,h:Int,val capture:((ByteArray,Int,Int)->Unit)?){
         private val line=w*4+1
         private var at=0
         private var left=line.toLong()*h
@@ -37,6 +37,7 @@ internal object NexusCanvasPngProof {
                 }
                 val n=minOf(count-i,line-at)
                 sha.update(source,i,n)
+                if(n>0)capture?.invoke(source,i,n)
                 at=(at+n)%line
                 i+=n
             }
@@ -66,9 +67,12 @@ internal object NexusCanvasPngProof {
 
     /** Consume exactly one PNG. The caller owns both the stream and its
      * outer extent: an embedded GLB texture may have padding after IEND. */
-    fun decode(input:DataInputStream,width:Int,height:Int,check:()->Unit):String{
+    fun decode(input:DataInputStream,width:Int,height:Int,check:()->Unit):String=
+        decode(input,width,height,null,check)
+
+    fun decode(input:DataInputStream,width:Int,height:Int,capture:((ByteArray,Int,Int)->Unit)?,check:()->Unit):String{
         require(width>0&&height>0&&width.toLong()*height<=Int.MAX_VALUE/4)
-        val pixels=Pixels(width,height)
+        val pixels=Pixels(width,height,capture)
         val source=ByteArray(BLOCK);val dest=ByteArray(BLOCK)
         val type=ByteArray(4)
         val inflater=Inflater()

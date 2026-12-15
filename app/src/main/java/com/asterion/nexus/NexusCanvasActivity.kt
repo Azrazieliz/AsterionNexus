@@ -52,6 +52,7 @@ class NexusCanvasActivity:ComponentActivity(){
         var sourceKey by (if(intent.hasExtra(NexusControlAssetWork.EXTRA))draft.privateEdit else ordinaryKey)
         var source by remember{mutableStateOf<NexusCanvasOriginal?>(null)}
         var pending by remember{mutableStateOf<Uri?>(null)}
+        var requestedCrop by remember{mutableStateOf<Pair<NexusCanvasCrop,String>?>(null)}
         var box by rememberSaveable(pin.sha){mutableStateOf("")}
         var options by rememberSaveable(pin.sha){mutableStateOf(false)}
         val editing=sourceKey!=null
@@ -80,7 +81,7 @@ class NexusCanvasActivity:ComponentActivity(){
             }catch(e:CancellationException){throw e}
             catch(_:Exception){knowledgeError=true}
         }
-        fun bind(uri:Uri?,key:String?,limit:Long=0L){
+        fun bind(uri:Uri?,key:String?,limit:Long=0L,requested:Pair<NexusCanvasCrop,String>?=null){
             if(!idle)return
             val signal=CancellationSignal()
             intake=signal
@@ -92,7 +93,12 @@ class NexusCanvasActivity:ComponentActivity(){
                         else NexusCanvasOriginal.restore(applicationContext,checkNotNull(key),signal)
                     }
                     signal.throwIfCanceled()
-                    if(uri!=null)box=""
+                    if(uri!=null){
+                        val crop=requested?.first
+                        require(crop==null||NexusCanvasCrop.parse(crop.coordinates,original.width,original.height)==crop)
+                        box=crop?.coordinates.orEmpty()
+                        if(brief.isBlank()&&requested!=null)brief=requested.second
+                    }
                     source=original;sourceKey=original.sha
                     width=original.width.toString();height=original.height.toString()
                     selected=selected.filter{it.getString("profile") in setOf("K02","K04")}
@@ -107,7 +113,7 @@ class NexusCanvasActivity:ComponentActivity(){
             }
         }
         LaunchedEffect(Unit){sourceKey?.let{bind(null,it)}}
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle)pending=it}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle){requestedCrop=null;pending=it}}
         pending?.let{uri->
             val capacity by produceState<Long?>(null,uri){
                 value=withContext(Dispatchers.IO){NexusPhoneBudget.spendable(noBackupFilesDir)}
@@ -118,7 +124,7 @@ class NexusCanvasActivity:ComponentActivity(){
                     when{room==null->"Checking storage…";room<=0->"No room beyond the storage reserve."
                         else->NexusDownloadMeter.size(room)+" available beyond the storage reserve."})},
                 confirmButton={TextButton(enabled=room!=null&&room>0,onClick={
-                    pending=null;bind(uri,null,checkNotNull(room))
+                    val edit=requestedCrop;requestedCrop=null;pending=null;bind(uri,null,checkNotNull(room),edit)
                 }){Text("Retain and open")}},
                 dismissButton={TextButton(onClick={pending=null}){Text("Cancel")}})
         }
@@ -133,6 +139,11 @@ class NexusCanvasActivity:ComponentActivity(){
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
                     useSize=if(!editing)({w:Int,h:Int->width=w.toString();height=h.toString()})else null,
                     usePrevious=if(!editing)({prior:NexusControlAssets.Selected->
+                        requestedCrop=null
+                        pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
+                    })else null,
+                    reviseImage=if(!editing)({prior:NexusControlAssets.Selected,crop:NexusCanvasCrop,direction:String->
+                        requestedCrop=crop to direction
                         pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
                     })else null)
                 OutlinedTextField(brief,{brief=it},Modifier.fillMaxWidth(),enabled=idle,

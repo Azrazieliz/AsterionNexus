@@ -779,3 +779,13 @@ disclosure. This is a hard splice. The owner should listen across the joins;
 neither musical blending nor quality acceptance is claimed. The ordinary
 Sound A/B comparison also exposes this private edit, without granting access
 to Control.
+
+E01 and E02 may include `feedback.imageEdit` with `policy` set to
+`replace-rect-keep-outside-rgba/1` and integer `left`, `top`, `right`,
+and `bottom` pixel edges (right and bottom exclusive). The private Canvas
+opens the earlier image with those coordinates, leaving the revision text
+editable. The approval screen independently reopens both retained PNGs and
+requires a real pixel change inside the requested rectangle, exact straight
+RGBA outside it, and native provenance naming the earlier encoded source.
+An edited image that fails any check cannot be disclosed under that request.
+This is edit-scope proof, not art review, engine qualification, or learning.
