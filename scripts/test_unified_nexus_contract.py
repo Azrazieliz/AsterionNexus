@@ -321,7 +321,11 @@ def check():
     assert 'val destination=NexusNavigationFrame.destination(section)' in shell and 'visible=!showSearch&&chromeVisible&&destination!="Astra"' in shell
     assert 'padding(top=if(folderTools)64.dp else 0.dp)' in cloud_media
     device_folders=(APP/"java/com/asterion/nexus/NexusDeviceFolders.kt").read_text(encoding="utf-8")
-    assert 'if(atRoots)DevicePath()' in device_folders and 'padding(top=if(chromeVisible)64.dp else 0.dp)' in device_folders
+    assert 'if(atRoots)DevicePath()' in device_folders, "Retain the root path controls"
+    assert '@Composable fun BoxScope.DevicePath()' in device_folders
+    assert 'if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp))' in device_folders
+    assert 'if(selected.isEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp))' in device_folders
+    assert 'contentPadding=PaddingValues(bottom=4.dp)' in device_folders, "Floating folder controls must not reserve a permanent top strip"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
