@@ -157,6 +157,11 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val idle = active == null && picker.isEmpty() && !confirm
     val checked = review
     val available = remember { NexusCreatorTraining.fullAvailable("E05") }
+    val editor = if (integrated) rememberAudioDraft("E05") else null
+    if (editor != null && editor.open) {
+        NexusAudioExcerptEditor(editor, protect)
+        return
+    }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Sound acquisition", style = type.titleMedium)
@@ -169,8 +174,11 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 OutlinedButton(onClick = { expanded = true }) { Text("Prepare or resume Sound") }
             } else {
                 if (checked == null) {
-                    Text("Use the signed Sound study sheet and its six complete 128 ms recordings. Each must be stereo PCM16 WAVE, 16 kHz, 2,048 frames (8,236 bytes with a 44-byte header). Select the signed originals, not trimmed copies.",
+                    Text("Use the signed Sound study sheet and its six complete 128 ms recordings. Each must be stereo PCM16 WAVE, 16 kHz, 2,048 frames (8,236 bytes with a 44-byte header). Use only the exact files named by the signed sheet.",
                         style = type.bodyMedium)
+                    if (editor != null) OutlinedButton(enabled = idle, onClick = {
+                        editor.begin(NexusAudioExcerpt.Kind.SOUND, originals + listOfNotNull(sheet))
+                    }) { Text("Make an excerpt from a longer WAV") }
                     OutlinedTextField(value = owner, onValueChange = { value ->
                         val clean = value.trim().lowercase()
                         if (clean.length <= 64 && clean.all { it in "0123456789abcdef" }) owner = clean

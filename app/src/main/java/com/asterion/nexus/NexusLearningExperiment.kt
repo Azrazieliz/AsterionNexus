@@ -22,35 +22,78 @@ internal object NexusLearningExperiment {
     private val paired=MutableStateFlow<Map<String,String>>(emptyMap())
     private val matrices=MutableStateFlow<Map<String,String>>(emptyMap())
     private val settingsKeys=listOf(WORK,FIELD,NexusMatrixDeviceCheck.FIELD)
-    @Composable fun choices(profile:String){
+    /** A foreground Writing review can outlive a recycled lazy-list item.
+     * Its controls must not arm a process-wide profile switch, nor be inherited
+     * by any other job, campaign, document assignment or storage allowance. */
+    data class WritingChoice(
+        val job: String, val binding: String, val maximum: Long,
+        val units: Long? = null, val matrix: String? = null, val optimizer: String? = null
+    ) {
+        fun settingsFor(request: JSONObject, frozen: JSONObject?): JSONObject {
+            require(request.get("profile") == "E07" && request.get("job") == job &&
+                request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+                    .get("approvalBinding") == binding && NexusCreatorSpans.approvedMaximum(request) == maximum)
+            val chosen = JSONObject().put("maximumStorageBytes", maximum)
+            units?.let { chosen.put(WORK, it) }
+            matrix?.let { chosen.put(NexusMatrixDeviceCheck.FIELD, it) }
+            optimizer?.let { chosen.put(FIELD, it) }
+            validate(chosen)
+            chosen.remove("maximumStorageBytes")
+            if (frozen != null && chosen.length() > 0) {
+                val prior = JSONObject()
+                for (key in settingsKeys) if (frozen.has(key)) prior.put(key, frozen.get(key))
+                if (!NexusCorpusProtocol.same(prior, chosen))
+                    throw NexusCreatorWriting.Invalid("An existing signed run or campaign fixes its computation settings. Reinspect the same originals and leave one-run changes off to continue.")
+            }
+            return chosen
+        }
+    }
+
+    private fun workLimit(maximum: Long) = minOf(NexusCreatorSpans.STORAGE_LIMIT, BASE + 64L * maximum)
+
+    @Composable fun choices(profile:String) {
         val checks by matrices.collectAsState()
         val budgets by pending.collectAsState()
         val investigations by paired.collectAsState()
-        var units by remember(profile){mutableStateOf("16")}
-        val increment=units.toLongOrNull()?.takeIf{it in 17L..(NexusCreatorSpans.STORAGE_LIMIT/1_000_000_000L)}
-        val active=budgets[profile]
-        Text("The next new job normally allows 16 billion work units per slice, including reading and verifying state. Larger limits can take longer and use more battery. Each additional GiB of approved storage supports up to 68.7 billion extra work units.")
-        OutlinedTextField(units,{units=it.take(7);work(profile,null)},label={Text("Billions of work units per slice")})
-        if(active!=null){
-            Text("Approved for the next new job, including each checkpoint verification and source export. The same limit applies on resume.")
-            TextButton(onClick={work(profile,null)}){Text("Use default limit")}
-        }else Button(enabled=increment!=null,onClick={work(profile,requireNotNull(increment)*1_000_000_000L)}){
-            Text("Authorize larger work limit once")
+        controls(profile, budgets[profile], checks[profile], investigations[profile], NexusCreatorSpans.STORAGE_LIMIT,
+            { work(profile, it) }, { matrix(profile, it) }, { arm(profile, it != null, it == COMPONENT) })
+    }
+
+    @Composable fun writingChoices(choice: WritingChoice, change: (WritingChoice) -> Unit) {
+        Text("Only this new Writing job. A previously signed run or campaign keeps its own limits. Leave these options unchanged to use that plan.")
+        controls(choice.binding, choice.units, choice.matrix, choice.optimizer, workLimit(choice.maximum),
+            { change(choice.copy(units = it)) }, { change(choice.copy(matrix = it)) }, { change(choice.copy(optimizer = it)) })
+    }
+
+    @Composable private fun controls(key: String, active: Long?, device: String?, investigation: String?, ceiling: Long,
+                                     setWork: (Long?) -> Unit, setDevice: (String?) -> Unit, setTrial: (String?) -> Unit) {
+        var units by remember(key) { mutableStateOf(((active ?: BASE) / 1_000_000_000L).toString()) }
+        val increment = units.toLongOrNull()?.takeIf { it in 17L..(ceiling / 1_000_000_000L) }
+        Text("A new job normally allows 16 billion work units per slice, including reading and verifying state. Larger limits can take longer and use more battery. Each additional GiB of approved storage supports up to 68.7 billion extra work units.")
+        OutlinedTextField(units, { units = it.take(7); setWork(null) }, label = { Text("Billions of work units per slice") })
+        if (active != null) {
+            Text("Selected " + active / 1_000_000_000L + " billion per slice, including each checkpoint verification and source export. The same limit applies on resume.")
+            TextButton(onClick = { units = "16"; setWork(null) }) { Text("Use default limit") }
+        } else {
+            if (ceiling != NexusCreatorSpans.STORAGE_LIMIT) Text("Up to " + ceiling / 1_000_000_000L + " billion for this storage grant. The default applies until selected.")
+            Button(enabled = increment != null, onClick = { setWork(requireNotNull(increment) * 1_000_000_000L) }) {
+                Text("Choose larger work limit once")
+            }
         }
         Text("Check phone GPU results on the next new learning job")
-        Switch(checked=profile in checks,onCheckedChange={matrix(profile,if(it)NexusMatrixDeviceCheck.GPU else null)})
-        if(profile in checks){
+        Switch(checked = device != null, onCheckedChange = { setDevice(if (it) NexusMatrixDeviceCheck.GPU else null) })
+        if (device != null) {
             Text("Try the licensed NPU first, then GPU if needed")
-            Switch(checked=checks[profile]==NexusMatrixDeviceCheck.BOTH,onCheckedChange={
-                matrix(profile,if(it)NexusMatrixDeviceCheck.BOTH else NexusMatrixDeviceCheck.GPU)
+            Switch(checked = device == NexusMatrixDeviceCheck.BOTH, onCheckedChange = {
+                setDevice(if (it) NexusMatrixDeviceCheck.BOTH else NexusMatrixDeviceCheck.GPU)
             })
             Text("Each slice can check one linear and one batched matrix against the CPU, bit for bit. Only exact device results with a driver receipt can be used. Low headroom or an unavailable backend leaves the CPU in charge. Extra checks consume the approved budget and may take longer. Gradients and updates stay on CPU.")
         }
         Text("Compare optimizer steps on the next new acquisition")
-        Switch(checked=profile in investigations,onCheckedChange={arm(profile,it)})
-        if(profile in investigations){
+        Switch(checked = investigation != null, onCheckedChange = { setTrial(if (it) MODE else null) })
+        if (investigation != null) {
             Text("Also compare slowing one tensor. Rotate through the tensors with gradients, keeping clipping and every other rate unchanged. This costs up to one more update and two more observations per slice.")
-            Switch(checked=investigations[profile]==COMPONENT,onCheckedChange={arm(profile,true,it)})
+            Switch(checked = investigation == COMPONENT, onCheckedChange = { setTrial(if (it) COMPONENT else MODE) })
         }
     }
     @Synchronized fun work(profile:String,units:Long?){
@@ -72,31 +115,35 @@ internal object NexusLearningExperiment {
         paired.value[profile]?.let{put(FIELD,it)}
         pending.value[profile]?.let{put(WORK,it)}
     }
-    @Synchronized fun bind(request:JSONObject,signed:JSONObject?,campaign:JSONObject?=null){
+    @Synchronized fun bind(request:JSONObject,signed:JSONObject?,campaign:JSONObject?=null,
+                           writing:WritingChoice?=null){
         val auth=request.getJSONObject("authority")
         require(settingsKeys.none{auth.has(it)})
         val profile=request.getString("profile")
         val existing=signed?.getJSONObject("authority")
+        val local=writing?.settingsFor(request,existing?:campaign)
         if(existing!=null){
             validate(existing)
             for(key in settingsKeys)if(existing.has(key))auth.put(key,existing.get(key))
             NexusMatrixDeviceCheck.bindPlan(request,signed)
             return
         }
-        val granted=campaign?:settings(profile)
+        val granted=campaign?:local?:settings(profile)
         for(key in settingsKeys)if(granted.has(key))auth.put(key,granted.get(key))
         NexusMatrixDeviceCheck.bindPlan(request,null)
-        matrix(profile,null)
+        if(local==null)matrix(profile,null)
         validate(auth)
-        work(profile,null)
-        arm(profile,false)
+        if(local==null){
+            work(profile,null)
+            arm(profile,false)
+        }
     }
     fun validate(auth:JSONObject){
         NexusMatrixDeviceCheck.mode(auth)
         if(auth.has(FIELD))require(auth.get(FIELD)==MODE||auth.get(FIELD)==COMPONENT)
         if(auth.has(WORK)){
             val maximum=if(auth.has("maximumStorageBytes"))NexusCreatorSpans.scopeMaximum(auth) else NexusCreatorSpans.LEGACY_BYTES
-            val ceiling=minOf(NexusCreatorSpans.STORAGE_LIMIT,BASE+64L*maximum)
+            val ceiling=workLimit(maximum)
             require(NexusCorpusProtocol.integer(auth,WORK,BASE,NexusCreatorSpans.STORAGE_LIMIT)<=ceiling){
                 "The work limit exceeds the approved storage envelope. Choose at most ${ceiling/1_000_000_000L} billion units."
             }
@@ -209,6 +256,7 @@ internal fun NexusLearningExperimentUi(profile:String){
             ).joinToString("\n")
         }
     }
+    if(profile=="E07") Text("These settings are for campaign setup. For one Writing run, choose computation options after inspecting the four originals.")
     NexusLearningExperiment.choices(profile)
     Text("Once per signed slice, compare no change, the declared rate and a half step on teaching data. Check another shared role when available. Extra computation uses the same limits and may exhaust them. Resuming keeps the signed choice. Independent evaluation is still required.")
     if(history.isNotBlank())Text(history)

@@ -217,14 +217,11 @@ internal object NexusAnimationSequence {
                 if(bracket)NexusAnimationReview.BRACKET else NexusAnimationReview.condition(take.shots.size))
             if(take.shotMotion)record.put("motionClock",E04Take.MOTION_CLOCK)
             val work=store.directory(base,"work")
-            val animation=File(work,if(draft==null)"$key.apng" else "prefix-$key.apng")
-            require(animation.canonicalFile==animation)
+            NexusAnimationPublication.scratch(base,key,draft!=null,signal).use{scratch->
+            val animation=File(scratch.directory,"pictures.apng")
+            require(animation.canonicalFile==animation&&animation.createNewFile())
             // The codec limit is a worst-case compressed envelope, not
             // its measured size. Reserve real bytes as each chunk is ready.
-            // A previous failure after a link must never truncate that inode.
-            if(animation.isFile&&android.system.Os.stat(animation.path).st_nlink.toLong()>1L)
-                NexusAudioPublication.releaseWorkAlias(animation)
-            NexusAudioPublication.beforeWriting(animation)
             var accounted=0L
             var windowBytesAvailable=0L
             var leaseUntil=0L
@@ -442,13 +439,21 @@ internal object NexusAnimationSequence {
                 })
                 .put("identityReference",sha(checkNotNull(identity)))
             current()
-            NexusAnimationPublication.seal(base,pin,take,key,animation,record,signal)
+            val checked=NexusAnimationPublication.adopt(base,key,animation,scratch,signal)
+            try{
+                NexusAnimationPublication.seal(base,pin,take,key,checked,record,signal)
+            }finally{
+                // If sealing committed before the interruption, preserve
+                // both names needed by the exact recovery path.
+                if(!NexusAnimationPublication.pending(base,key)&&checked.canonicalFile==checked)checked.delete()
+            }
             signal.throwIfCanceled()
-            val id=NexusIntegratedResults.retainSequence(c,pin,animation,take.name,record,signal)
+            val id=NexusIntegratedResults.retainSequence(c,pin,checked,take.name,record,signal)
             store.write(File(store.directory(base,"published"),key),p.utf8(id))
-            animation.delete()
+            checked.delete()
             NexusAnimationPublication.complete(base,key)
             if(unseen>0)report("$unseen projected samples fell outside the scene before any protected pixels were restored.")
+            }
         }
         key
     }

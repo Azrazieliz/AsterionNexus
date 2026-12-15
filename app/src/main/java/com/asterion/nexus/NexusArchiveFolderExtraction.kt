@@ -39,6 +39,28 @@ internal object NexusArchiveFolderExtraction {
     internal fun ambiguousCreateCanBind(state:String,exactName:Boolean,emptyOrPrefix:Boolean,explicitResume:Boolean)=
         state=="CREATE_INTENT"&&exactName&&emptyOrPrefix&&explicitResume
 
+    /** Bound from the displayed admitted member, never from editable path
+     * text. CRC is only a selection field: decompression and SHA-256
+     * readback are still mandatory for the reopened bytes. */
+    data class MemberPin(val format:String,val path:String,val bytes:Long,val crc:Long){
+        init{require(format.isNotBlank()&&path.isNotBlank()&&bytes>=0L)}
+        fun json()=JSONObject().put("format",format).put("path",path).put("bytes",bytes).put("crc",crc)
+        fun select(plan:NexusArchiveSession.Plan):NexusArchiveSession.Member{
+            require(plan.format==format)
+            return plan.files.single{it.originalPath==path&&it.length==bytes&&it.crc==crc}
+        }
+        fun ancestors(plan:NexusArchiveSession.Plan):List<String>{
+            val required=linkedSetOf<String>()
+            var parent=path.substringBeforeLast('/',"")
+            while(parent.isNotEmpty()){
+                required.add(parent)
+                parent=parent.substringBeforeLast('/',"")
+            }
+            require(required.all{it in plan.directories}){"A selected member's recorded parent is unavailable."}
+            return NexusArchiveFolderExtraction.orderedDirectories(required)
+        }
+    }
+
     private fun checkpoint(c:Context,tree:Uri,stop:AtomicBoolean){
         NexusArchiveSource.checkpoint(stop)
         check(NexusDeviceOrganization.hasWrite(c,tree)){"The destination folder permission was revoked"}
@@ -266,9 +288,11 @@ internal object NexusArchiveFolderExtraction {
      * Each row is independently durable, rather than rewriting the whole
      * archive's manifest after every member. */
     private fun extract(c:Context,selection:NexusArchiveSource.Selection,tree:Uri,parent:String,name:String,
-                        stop:AtomicBoolean,progress:(Int,Int)->Unit):Int{
+                        stop:AtomicBoolean,progress:(Int,Int)->Unit,member:MemberPin?=null):Int{
         checkpoint(c,tree,stop)
-        val id=jobId(selection.sha,selection.binding,tree.toString(),parent,name)
+        val scope=if(member==null)selection.binding else NexusCorpusProtocol.canonical(JSONObject()
+            .put("scope","nexus.archive.single-member/1").put("source",selection.binding).put("member",member.json()))
+        val id=jobId(selection.sha,scope,tree.toString(),parent,name)
         val root=File(c.filesDir,"nexus-extractions/folders").canonicalFile
         check(root.isDirectory||root.mkdirs()||root.isDirectory)
         val dir=File(root,id);check(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
@@ -279,6 +303,7 @@ internal object NexusArchiveFolderExtraction {
                 val binding=JSONObject().put("protocol","nexus-archive-folder/1").put("sha",selection.sha)
                     .put("bytes",selection.bytes).put("source",selection.binding).put("tree",tree.toString())
                     .put("parent",parent).put("name",name)
+                member?.let{binding.put("selectedMember",it.json())}
                 if(prior!=null)check(NexusCorpusProtocol.digest(prior.getJSONObject("binding"))==NexusCorpusProtocol.digest(binding)){"Extraction scope changed"}
                 val j=JSONObject().put("binding",binding).put("state","RUNNING")
                 write(manifest,j)
@@ -293,14 +318,17 @@ internal object NexusArchiveFolderExtraction {
                         check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection; reopen its contents"}
                         NexusArchiveSession.open(source.file,stop::get).use{session->
                             val plan=session.plan
-                            val total=plan.files.size+plan.directories.size
-                            j.put("format",plan.format).put("files",plan.files.size).put("directories",plan.directories.size).put("expanded",plan.bytes);write(manifest,j)
+                            val files=member?.let{listOf(it.select(plan))}?:plan.files
+                            val directories=member?.ancestors(plan)?:orderedDirectories(plan.directories)
+                            val total=files.size+directories.size
+                            j.put("format",plan.format).put("files",files.size).put("directories",directories.size)
+                                .put("expanded",member?.bytes?:plan.bytes);write(manifest,j)
                             val rootId=directory(c,tree,parent,name,"",memberRecord(dir,"directory",""),prior!=null,stop)
                             val ids=hashMapOf("" to rootId)
                             val expected=hashMapOf<String,MutableMap<String,NexusDeviceOrganization.Doc>>()
                             val folderNames=hashMapOf<String,MutableMap<String,String>>()
                             var complete=0
-                            for(path in orderedDirectories(plan.directories)){
+                            for(path in directories){
                                 source.authority(stop)
                                 val parentPath=path.substringBeforeLast('/',"")
                                 val parentId=ids.getValue(parentPath)
@@ -310,7 +338,7 @@ internal object NexusArchiveFolderExtraction {
                                 folderNames.getOrPut(parentId){linkedMapOf()}[leaf]=actual
                                 progress(++complete,total)
                             }
-                            for(entry in plan.files){
+                            for(entry in files){
                                 checkpoint(c,tree,stop);source.authority(stop)
                                 val parentId=ids.getValue(entry.originalPath.substringBeforeLast('/',""))
                                 val doc=materialize(c,tree,parentId,entry,session,privateDir,
@@ -337,7 +365,7 @@ internal object NexusArchiveFolderExtraction {
                             // Existing metadata maintenance discovers the new
                             // files without forcing a complete reindex.
                             runCatching{NexusLibraryInventoryJob.scheduleContinuation(c)}
-                            return plan.files.size
+                            return files.size
                         }
                     }
                 }catch(e:Throwable){
@@ -398,7 +426,23 @@ internal object NexusArchiveFolderExtraction {
                 }.setNegativeButton("Cancel",null).show()
         }
     }
-    private fun browse(a:Activity,source:NexusArchiveSource.Selection,tree:Uri,path:List<String>){
+    @JvmStatic fun chooseMember(a:Activity,source:NexusArchiveSource.Selection,member:MemberPin){
+        task(a,"Choose device extraction location",{_,_->
+            NexusSourceRegistry(a).roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&
+                NexusDeviceOrganization.hasWrite(a,it)}.map{it to label(a,it)}
+        }){roots->
+            if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable device folder")
+                .setMessage("Connect an authorized writable device folder, or return to the whole-archive action for TeraBox.")
+                .setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Extract just the selected file")
+                .setItems(roots.map{it.second}.toTypedArray()){_,which->
+                    val tree=roots[which].first
+                    browse(a,source,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),member)
+                }.setNegativeButton("Cancel",null).show()
+        }
+    }
+
+    private fun browse(a:Activity,source:NexusArchiveSource.Selection,tree:Uri,path:List<String>,member:MemberPin?=null){
         val parent=path.last()
         task(a,"Choose destination",{stop,_->children(a,tree,parent,stop).filter{it.folder}}){folders->
             val options=mutableListOf("Extract here")
@@ -407,15 +451,18 @@ internal object NexusArchiveFolderExtraction {
             AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
                 when{
                     which==0->{
-                        val entry=EditText(a).apply{setSingleLine();setText(source.title.substringBeforeLast('.').take(180)+" extracted")}
+                        val entry=EditText(a).apply{setSingleLine();setText(source.title.substringBeforeLast('.').take(180)+
+                            if(member==null)" extracted" else " selected")}
                         AlertDialog.Builder(a).setTitle("Output folder").setView(entry)
-                            .setMessage("Create a new folder or resume this exact extraction. All member paths are retained. Existing unrelated files are never replaced.")
+                            .setMessage((if(member==null)"All archive paths are retained." else
+                                "Only "+NexusArchiveInspection.literal(member.path)+" and its parent folders are included.")+
+                                " Create a new folder or resume this exact extraction. Existing files are never replaced.")
                             .setNegativeButton("Cancel",null).setPositiveButton("Extract / resume"){_,_->
                                 val name=entry.text.toString()
                                 if(!validOutputName(name)){
                                     AlertDialog.Builder(a).setTitle("Invalid folder name").setPositiveButton("Close",null).show()
                                 }else task(a,"Extracting archive",{stop,progress->
-                                    extract(a.applicationContext,source,tree,parent,name,stop,progress)
+                                    extract(a.applicationContext,source,tree,parent,name,stop,progress,member)
                                 }){count->
                                     AlertDialog.Builder(a).setTitle("Extraction verified")
                                         .setMessage(count.toString()+" files extracted with their directory structure. The original archive is retained.")
@@ -423,8 +470,8 @@ internal object NexusArchiveFolderExtraction {
                                 }
                             }.show()
                     }
-                    path.size>1&&which==1->browse(a,source,tree,path.dropLast(1))
-                    else->browse(a,source,tree,path+folders[which-if(path.size>1)2 else 1].pick.id)
+                    path.size>1&&which==1->browse(a,source,tree,path.dropLast(1),member)
+                    else->browse(a,source,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,member)
                 }
             }.setNegativeButton("Cancel",null).show()
         }

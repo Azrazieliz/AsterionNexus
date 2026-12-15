@@ -125,14 +125,23 @@ internal object NexusBaselineDocuments {
         }
     }
 
-    fun export(c: Context, uri: Uri, protected: Collection<Uri>, content: String, signal: CancellationSignal) {
+    fun export(c: Context, uri: Uri, protected: Collection<Uri>, content: String, signal: CancellationSignal) =
+        publish(c, uri, protected, P.utf8(content), signal, false)
+
+    internal fun exportLocalBytes(c: Context, uri: Uri, protected: Collection<Uri>, bytes: ByteArray, signal: CancellationSignal) {
+        require(NexusCreatorWriting.local(c, uri) && bytes.isNotEmpty())
+        publish(c, uri, protected, bytes, signal, true)
+    }
+
+    private fun publish(c: Context, uri: Uri, protected: Collection<Uri>, bytes: ByteArray,
+                        signal: CancellationSignal, local: Boolean) {
+        val expected = P.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
         val dst = NexusNativeOutputGrant.identity(c, uri)
         require(uri.scheme == "content" && !dst.documentId.isNullOrBlank() && protected.none {
             NexusNativeOutputGrant.overlaps(dst, NexusNativeOutputGrant.identity(c, it))
         }) { "Choose a new document, not one of the inputs." }
         NexusNativeOutputGrant.requireEmpty(c, uri, signal)
         val fd = requireNotNull(c.contentResolver.openFileDescriptor(uri, "rw", signal))
-        val bytes = P.utf8(content)
         ParcelFileDescriptor.AutoCloseOutputStream(fd).use { output ->
             signal.setOnCancelListener { runCatching { output.close() } }
             try {
@@ -140,12 +149,13 @@ internal object NexusBaselineDocuments {
                 require(output.channel.size() == 0L)
                 output.write(bytes)
                 output.flush()
+                if (local) output.fd.sync()
             } finally { signal.setOnCancelListener(null) }
         }
         val retained = reading(c, uri, signal) { input ->
             copy(input, null, bytes.size.toLong(), signal::throwIfCanceled)
         }
-        require(retained.first == P.digest(content) && retained.second == bytes.size.toLong()) {
+        require(retained.first == expected && retained.second == bytes.size.toLong()) {
             "Export readback differs. Keep the private original and choose a new document."
         }
     }

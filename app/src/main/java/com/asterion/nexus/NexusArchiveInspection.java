@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** A bounded, read-only view over the exact admitted member list. Browsing
  * never decodes a member, extracts anything, or chooses a destination. */
@@ -23,7 +24,7 @@ final class NexusArchiveInspection {
     private static final int PAGE=36;
     private static final int ALL=0, FILES=1, FOLDERS=2;
 
-    record Row(String path, boolean folder, long bytes) {}
+    record Row(String path, boolean folder, long bytes, NexusArchiveFolderExtraction.MemberPin member) {}
     record Page(List<Row> rows,int next) {}
 
     static Page page(NexusArchiveSession.Plan plan,int start,int filter,String query,BooleanSupplier cancelled){
@@ -40,7 +41,8 @@ final class NexusArchiveInspection {
             final String original=folder?plan.directories.get(i):file.originalPath;
             if(!needle.isEmpty()&&!searchForm(original).contains(needle))continue;
             if(visible.size()==PAGE){next=i;break;}
-            visible.add(new Row(literal(original),folder,folder?0:file.length));
+            visible.add(new Row(literal(original),folder,folder?0:file.length,
+                folder?null:new NexusArchiveFolderExtraction.MemberPin(plan.format,original,file.length,file.crc)));
         }
         return new Page(List.copyOf(visible),next);
     }
@@ -65,7 +67,8 @@ final class NexusArchiveInspection {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,value,activity.getResources().getDisplayMetrics()));
     }
 
-    static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat){
+    static void show(Activity activity,NexusArchiveSession.Plan plan,Executor worker,Runnable extract,Runnable flat,
+                     Consumer<NexusArchiveFolderExtraction.MemberPin> selected){
         LinearLayout body=new LinearLayout(activity);
         body.setPadding(dp(activity,18),dp(activity,8),dp(activity,18),0);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -109,7 +112,7 @@ final class NexusArchiveInspection {
                 int request=generation.incrementAndGet();
                 int start=offset, selection=Math.max(ALL,filter.getSelectedItemPosition());
                 String key=query;
-                previous.setEnabled(false);next.setEnabled(false);status.setText("Reading member paths…");
+                previous.setEnabled(false);next.setEnabled(false);list.setEnabled(false);status.setText("Reading member paths…");
                 worker.execute(()->{
                     Page result=page(plan,start,selection,key,()->generation.get()!=request);
                     activity.runOnUiThread(()->{
@@ -130,6 +133,23 @@ final class NexusArchiveInspection {
                                 return view;
                             }
                         });
+                        list.setOnItemClickListener((parent,view,index,id)->{
+                            if(generation.get()!=request)return;
+                            Row row=result.rows().get(index);
+                            if(row.member()==null)return;
+                            new AlertDialog.Builder(activity).setTitle("Extract only this file?")
+                                .setMessage(row.path()+"\n"+
+                                    android.text.format.Formatter.formatFileSize(activity,row.bytes())+
+                                    "\nChoose a connected device folder. The original archive is kept.")
+                                .setNegativeButton("Cancel",null)
+                                .setPositiveButton("Choose folder",(whichDialog,which)->{
+                                    if(generation.get()==request&&!activity.isFinishing()&&!activity.isDestroyed()){
+                                        dialog.dismiss();
+                                        selected.accept(row.member());
+                                    }
+                                }).show();
+                        });
+                        list.setEnabled(true);
                         previous.setEnabled(!back.isEmpty());next.setEnabled(forward>=0);
                     });
                 });

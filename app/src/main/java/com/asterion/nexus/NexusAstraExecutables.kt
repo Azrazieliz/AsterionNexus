@@ -162,7 +162,8 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
 
 @Composable
 internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
-                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null) {
+                                     all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null,
+                                     onChooseProject:(()->Unit)?=null) {
     val activity = LocalContext.current as Activity
     val profile = mode.profile
     var knowledge by remember(profile) { mutableStateOf(false) }
@@ -170,7 +171,10 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
         Text(mode.title, style = MaterialTheme.typography.headlineSmall)
-        Text(project, style = MaterialTheme.typography.bodyMedium)
+        if(onChooseProject==null)Text(project, style = MaterialTheme.typography.bodyMedium)
+        else OutlinedButton(onClick=onChooseProject,enabled=idle,modifier=Modifier.fillMaxWidth()){
+            Text("Save in: "+project,maxLines=2)
+        }
         NexusFirstUsePanel(profile, projectId, idle, inLearning = false, open = open)
         if (profile == "E09") OutlinedButton(onClick = { knowledge = true }, enabled = idle,
             modifier = Modifier.fillMaxWidth()) { Text("Create Knowledge") }

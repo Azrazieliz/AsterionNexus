@@ -65,7 +65,8 @@ public final class NexusArchiveOperation {
                         .setMessage("Individual nonempty files are registered and queued for TeraBox. This does not create the archive's folder layout. Use Extract to folder to preserve it.")
                         .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w)->begin(activity,selection.getRegistered())).show():null;
                     NexusArchiveInspection.show(activity,plan,WORK,
-                        ()->NexusArchiveFolderExtraction.choose(activity,selection),flat);
+                        ()->NexusArchiveFolderExtraction.choose(activity,selection),flat,
+                        member->NexusArchiveFolderExtraction.chooseMember(activity,selection,member));
                 });
             }catch(Exception e){
                 activity.runOnUiThread(()->{

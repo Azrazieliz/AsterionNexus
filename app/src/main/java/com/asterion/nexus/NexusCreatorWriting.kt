@@ -96,8 +96,11 @@ internal object NexusCreatorWriting {
     /** Explicit confirmation only. Input access, content and native lineage
      * all remain distinct from separate first-file signing authority. */
     fun run(c: Context, selection: Selection, signal: CancellationSignal, backgroundCampaign:String?=null,
-            backgroundRequest:String?=null,progress: (String) -> Unit): JSONObject {
+            backgroundRequest:String?=null, choice:NexusLearningExperiment.WritingChoice?=null,
+            progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
+        if(choice!=null)require(backgroundCampaign==null && choice.job==selection.job &&
+            choice.binding==selection.binding && choice.maximum==selection.maximumStorageBytes)
         fun checkCampaign(){
             if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,selection.continuation(),
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
@@ -106,7 +109,7 @@ internal object NexusCreatorWriting {
             checkCampaign()
             NexusIntegratedExecutables.learning(c,"E07",selection.job,"running","Learning from approved Writing originals")
             try {
-                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,::checkCampaign,progress)}
+                val result=NexusPhoneBudget.exclusive(c,signal){advance(c,selection,signal,backgroundRequest,choice,::checkCampaign,progress)}
                 NexusIntegratedExecutables.learning(c,"E07",selection.job,
                     if(result.getBoolean("complete"))"learned" else "paused",
                     if(result.getBoolean("complete"))"Learned checkpoint retained" else "Paused at a signed checkpoint",result)
@@ -125,7 +128,7 @@ internal object NexusCreatorWriting {
     }
 
     private fun advance(c: Context, selection: Selection, signal: CancellationSignal, backgroundRequest:String?,
-                        checkCampaign:()->Unit,progress: (String) -> Unit): JSONObject {
+                        choice:NexusLearningExperiment.WritingChoice?,checkCampaign:()->Unit,progress: (String) -> Unit): JSONObject {
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullWritingAvailable())
         val drafts = NexusCreatorDrafts(c, selection.job)
@@ -153,7 +156,7 @@ internal object NexusCreatorWriting {
                 signal.throwIfCanceled()
             }, backgroundRequest, {approved->
                 NexusImprovementCampaign.retainTrainingSource(c,selection.continuation(),approved,signal)
-            }, progress)
+            }, choice, progress)
         }
     }
 }

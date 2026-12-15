@@ -79,10 +79,11 @@ object AsterionContentSuggestions {
     internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean):PreferenceUndo?{
         val identity=SearchRanking.canonicalKey(url)
         if(identity.isBlank()||title.isBlank())return null
-        val row=JSONObject().put("identity",identity).put("title",title.take(240))
+        // Preferences need equality, never a replayable URL or signed query.
+        val key=NexusOriginalStore.sourceKey(identity)
+        val row=JSONObject().put("identity_hash",key).put("title",title.take(240))
             .put("accepted",accepted).put("evidence","owner_preference")
             .put("revision",java.util.UUID.randomUUID().toString()).put("updated",System.currentTimeMillis()).toString()
-        val key=NexusOriginalStore.sourceKey(identity)
         val prefs=feedback(context)
         val previous=prefs.all[key] as? String
         prefs.edit().putString(key,row).apply()
@@ -106,13 +107,21 @@ object AsterionContentSuggestions {
         // Older positive rows could be created merely by opening acquisition;
         // keep them on disk, but do not use them as a preference.
         if(accepted&&row.optString("evidence")!="owner_preference")return@runCatching null
-        Choice(row.getString("identity"),row.getString("title"),accepted,row.getLong("updated"))
+        val key=if(row.has("identity_hash")){
+            row.getString("identity_hash").also{value->
+                require(value.length==64&&value.all{it in 'a'..'f'||it in '0'..'9'})
+            }
+        }else NexusOriginalStore.sourceKey(row.getString("identity").also{require(it.isNotBlank())})
+        Choice(key,row.getString("title"),accepted,row.getLong("updated"))
     }.getOrNull()
 
-    private fun choices(context:Context):List<Choice> = feedback(context).all.values.mapNotNull { raw ->
+    private fun choices(context:Context):List<Choice> = feedback(context).all.mapNotNull { (key,raw) ->
         if(raw !is String)return@mapNotNull null
-        retainedChoice(raw)
+        retainedChoice(raw)?.takeIf{it.identity==key}
     }
+
+    private fun isDismissed(keys:Set<String>,url:String):Boolean =
+        keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.canonicalKey(url)) in keys
 
     internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
         libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList()):List<Pick>{
@@ -125,7 +134,7 @@ object AsterionContentSuggestions {
             .groupingBy{it}.eachCount()
         val rejectedWords=feedback.asSequence().filter{!it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
-        return items.asSequence().filter{!it.queued&&SearchRanking.canonicalKey(it.url) !in dismissed}.map{x->
+        return items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
             val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
             val (followScore,followReason)=relevanceWords(follow,evidenceText)
             val (coreScore,coreReason)=relevanceWords(core,evidenceText)
@@ -359,7 +368,7 @@ object AsterionContentSuggestions {
         // Diversify sources: no single source may overwhelm the recommendations.
         val seen=HashMap<String,Int>()
         return dedup.filter{item->
-            if(SearchRanking.canonicalKey(item.url) in dismissed)return@filter false
+            if(isDismissed(dismissed,item.url))return@filter false
             val host=runCatching{Uri.parse(item.source).host.orEmpty()}
                 .getOrDefault("").ifBlank{item.source}
             val key=host+"|"+item.area

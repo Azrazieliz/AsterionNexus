@@ -26,6 +26,40 @@ class NexusWritingIntakeTest {
         .map { File(it, intake.ASSET) }.first { it.isFile }.readBytes()
     private fun request() = intake.request(asset(), refs, raw, limits, pin)
 
+    @Test fun oneRunOptionsAreBoundToThisExactJobAndCannotOverrideAnotherGrant() {
+        val owner = NexusLearningExperiment.WritingChoice(pin.job, pin.binding, pin.maximumStorageBytes)
+        val selected = owner.copy(units = 17_000_000_000L, matrix = NexusMatrixDeviceCheck.GPU,
+            optimizer = NexusLearningExperiment.MODE)
+        val receipt = request()
+        val unchanged = NexusLearningExperiment.settings("E07")
+        NexusLearningExperiment.bind(receipt, null, writing = selected)
+        val auth = receipt.getJSONObject("authority")
+        assertEquals(17_000_000_000L, auth.getLong("maximumSliceWork"))
+        assertEquals(NexusMatrixDeviceCheck.GPU, NexusMatrixDeviceCheck.mode(auth))
+        assertEquals(NexusLearningExperiment.MODE, auth.getString("optimizerInvestigation"))
+        assertEquals("native", receipt.getJSONObject("proposal").getJSONObject("acquisition").getString("device"))
+        assertTrue(NexusCorpusProtocol.same(unchanged, NexusLearningExperiment.settings("E07")))
+        val resumed = request()
+        NexusLearningExperiment.bind(resumed, receipt, writing = owner)
+        assertTrue(NexusCorpusProtocol.same(auth, resumed.getJSONObject("authority")))
+        for (different in listOf(selected.copy(job = UUID.randomUUID().toString()),
+            selected.copy(binding = "f".repeat(64)), selected.copy(maximum = pin.maximumStorageBytes + 1),
+            selected.copy(units = Long.MAX_VALUE), selected.copy(matrix = "other"))) {
+            assertTrue(runCatching { NexusLearningExperiment.bind(request(), null, writing = different) }.isFailure)
+        }
+        assertThrows(NexusCreatorWriting.Invalid::class.java) {
+            NexusLearningExperiment.bind(request(), receipt, writing = selected.copy(units = 18_000_000_000L))
+        }
+        assertThrows(NexusCreatorWriting.Invalid::class.java) {
+            NexusLearningExperiment.bind(request(), null, campaign = JSONObject(), writing = selected)
+        }
+        val ordinary = request()
+        NexusLearningExperiment.bind(ordinary, null, writing = owner)
+        assertFalse(ordinary.getJSONObject("authority").has("maximumSliceWork"))
+        assertNull(NexusMatrixDeviceCheck.mode(ordinary.getJSONObject("authority")))
+        assertFalse(ordinary.getJSONObject("authority").has("optimizerInvestigation"))
+    }
+
     @Test fun ownerEditorProducesExactFourDocumentsAndUnchangedSevenStageEvidence() {
         val first = text.flatMap { it.trimEnd('\r', '\n').lines() }
         val second = first.toMutableList().apply {

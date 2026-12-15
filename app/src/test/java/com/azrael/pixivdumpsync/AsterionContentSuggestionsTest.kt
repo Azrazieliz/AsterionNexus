@@ -79,6 +79,23 @@ class AsterionContentSuggestionsTest {
                 AsterionContentSuggestions.suggestionArea(source))
     }
 
+    @Test fun priorPreferenceAndPrivateReceiptDismissTheSameExactCandidate(){
+        val item=IndexedItem("https://example.com/book.epub","Collected Essays",null,
+            "https://example.com","BOOKS","epub",1L,false)
+        val canonical=SearchRanking.canonicalKey(item.url)
+        val old=org.json.JSONObject().put("identity",canonical).put("title",item.title)
+            .put("accepted",false).put("updated",1L)
+        val prior=requireNotNull(AsterionContentSuggestions.retainedChoice(old.toString()))
+        old.remove("identity")
+        val key=com.asterion.nexus.NexusOriginalStore.sourceKey(canonical)
+        val current=requireNotNull(AsterionContentSuggestions.retainedChoice(old.put("identity_hash",key).toString()))
+        assertEquals(prior,current)
+        assertEquals(key,current.identity)
+        val other=item.copy(url="https://example.com/other.epub")
+        assertEquals(other.url,AsterionContentSuggestions.rankDiscovery(
+            listOf(item,other),emptyList(),emptyList(),feedback=listOf(current)).single().url)
+    }
+
     @Test fun catalogueEvidenceUsesAllPreferenceFamiliesAndIsBounded(){
         val result=AsterionContentSuggestions.catalogueTerms(
             (1..50).map{"Character "+it},listOf("Followed creator"),

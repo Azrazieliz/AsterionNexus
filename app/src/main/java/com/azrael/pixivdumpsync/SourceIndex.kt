@@ -1328,8 +1328,12 @@ class SourceIndexDb(context:Context):
         val rank=if(terms.isEmpty())"0" else terms.joinToString("+"){
             "(CASE WHEN instr(lower(title),lower(?))>0 OR instr(lower(COALESCE(discovery_creators,'')),lower(?))>0 THEN CAST(? AS INTEGER) ELSE 0 END)"
         }
-        val remaining=if(after==null)"" else " WHERE find_rank<? OR (find_rank=? AND "+
-            "(discovered_at<? OR (discovered_at=? AND url>?)))"
+        // rawQuery binds strings. A computed CASE (including the no-terms
+        // literal 0) has no numeric affinity: integer < TEXT admits the same
+        // page forever unless these keyset bounds are explicitly numeric.
+        val remaining=if(after==null)"" else " WHERE find_rank<CAST(? AS INTEGER) OR "+
+            "(find_rank=CAST(? AS INTEGER) AND (discovered_at<CAST(? AS INTEGER) OR "+
+            "(discovered_at=CAST(? AS INTEGER) AND url>?)))"
         val args=(rankArgs+listOf(through.toString(),asOf.toString())+areas+
             (after?.let{listOf(it.rank.toString(),it.rank.toString(),it.discovered.toString(),it.discovered.toString(),it.url)}
                 ?:emptyList())+listOf(limit.toString())).toTypedArray()

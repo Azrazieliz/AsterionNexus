@@ -106,6 +106,7 @@ internal object NexusAstraProfiles {
     var newKnowledge by remember(workspace){mutableStateOf(false)}
     if(newKnowledge)NexusKnowledgeChoices(activity,projectId){newKnowledge=false}
     var chooseProject by remember{mutableStateOf(false)}
+    var projectFilter by remember{mutableStateOf("")}
     var showProjectFiles by remember{mutableStateOf(false)}
     var projectFileQuery by remember(projectId){mutableStateOf("")}
     var retainedProjectFiles by remember(projectId){mutableStateOf<List<NexusAstraRecents.Entry>>(emptyList())}
@@ -277,17 +278,54 @@ internal object NexusAstraProfiles {
         try{select.launch(arrayOf("*/*"))}
         catch(e:Exception){pendingWorkspace=null;failure=e.message?:"Document selection unavailable"}
     }
+    if(chooseProject)AlertDialog(onDismissRequest={chooseProject=false},title={Text("Choose a project")},
+        text={
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text("Choose where results belong before opening the tool. Nothing is moved or shared.",
+                    style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(projectFilter,{projectFilter=it.take(256)},singleLine=true,
+                    label={Text("Find a project")},modifier=Modifier.fillMaxWidth())
+                val matches=remember(projects,projectFilter){
+                    projects.filter{projectFilter.isBlank()||it.name.contains(projectFilter.trim(),ignoreCase=true)}
+                }
+                LazyColumn(Modifier.heightIn(max=320.dp)){
+                    item(key="independent"){
+                        TextButton(onClick={projectId="";chooseProject=false;failure=""}){
+                            Text(if(projectId.isEmpty())"Independent work · selected" else "Independent work")
+                        }
+                    }
+                    items(matches,key={it.id}){project->
+                        TextButton(onClick={projectId=project.id;chooseProject=false;failure=""},modifier=Modifier.fillMaxWidth()){
+                            Text(project.name+if(project.id==projectId)" · selected" else "",
+                                maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                    if(matches.isEmpty())item(key="empty"){
+                        Text(if(projects.isEmpty())"No project has been created yet." else "No project matches.")
+                    }
+                }
+            }
+        },
+        confirmButton={TextButton(onClick={chooseProject=false;creatingProject=true}){Text("New project")}},
+        dismissButton={TextButton(onClick={chooseProject=false}){Text("Cancel")}})
+
     if(creatingProject)AlertDialog(onDismissRequest={creatingProject=false},title={Text("New project")},
         text={OutlinedTextField(projectName,{projectName=it},singleLine=true,label={Text("Name")})},
         confirmButton={TextButton(enabled=projectName.isNotBlank()&&!loading,onClick={
             loading=true;failure=""
             val name=projectName
+            val requested=activeWorkspace
             scope.launch{
                 try{
-                    val created=withContext(Dispatchers.IO){journal.createProject(name)}
-                    projects=withContext(Dispatchers.IO){journal.projects()};projectId=created.id
+                    val (created,current)=withContext(Dispatchers.IO){
+                        val created=journal.createProject(name)
+                        created to journal.projects()
+                    }
+                    projects=current
+                    if(activeWorkspace==requested)projectId=created.id
                     projectName="";creatingProject=false
-                }catch(e:Exception){failure=e.message?:"Project could not be saved"}
+                }catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+                catch(e:Exception){failure=e.message?:"Project could not be saved"}
                 finally{loading=false}
             }
         }){Text("Create")}},dismissButton={TextButton(onClick={creatingProject=false}){Text("Cancel")}})
@@ -303,13 +341,9 @@ internal object NexusAstraProfiles {
                     modes.forEach{item->DropdownMenuItem(text={Text(item.title)},onClick={modeId=item.id;chooseMode=false})}
                 }
             }
-            Box(Modifier.widthIn(max=200.dp)){
-                TextButton(onClick={chooseProject=true}){Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project")}
-                DropdownMenu(chooseProject,{chooseProject=false}){
-                    DropdownMenuItem(text={Text("Independent work")},onClick={projectId="";chooseProject=false})
-                    projects.forEach{project->DropdownMenuItem(text={Text(project.name)},onClick={projectId=project.id;chooseProject=false})}
-                    DropdownMenuItem(text={Text("New project")},onClick={chooseProject=false;creatingProject=true})
-                }
+            TextButton(onClick={projectFilter="";chooseProject=true},enabled=pendingWorkspace==null,modifier=Modifier.widthIn(max=200.dp)){
+                Text(if(projectId.isEmpty())"Independent work" else projects.firstOrNull{it.id==projectId}?.name?:"Retained project",
+                    maxLines=1,overflow=TextOverflow.Ellipsis)
             }
             if(mode.profile=="E09")TextButton(onClick={newKnowledge=true},enabled=pendingWorkspace==null){
                 Text("New Knowledge")
@@ -364,7 +398,8 @@ internal object NexusAstraProfiles {
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 item(key="active"){
                     if(integrated){
-                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},::useIntelligence,projectId)
+                        NexusExecutableCommands(mode,projectTitle,idle,{if(executables)modeId="" else onSpecialist("Executables")},
+                            ::useIntelligence,projectId,onChooseProject={projectFilter="";chooseProject=true})
                         if(projectId.isNotBlank())TextButton(onClick={showProjectFiles=true},enabled=idle){
                             Text("All project files and revisions")
                         }

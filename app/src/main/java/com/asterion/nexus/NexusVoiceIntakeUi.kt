@@ -130,6 +130,11 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val current = review
     val free = active == null && picking == -1
     val available = remember { NexusCreatorTraining.fullAvailable("E06") }
+    val editor = if (integrated) rememberAudioDraft("E06") else null
+    if (editor != null && editor.open) {
+        NexusAudioExcerptEditor(editor, protect)
+        return
+    }
     Column {
         Text("Voice · Approved speech and singing")
         if (!available) {
@@ -139,6 +144,9 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         } else if (current == null) {
             if (integrated) Text("You can learn Voice first. Using it also needs an active Writing edition.")
             Text("Local stereo PCM16 WAVE at 8 kHz with a 44-byte header. Speech: up to 1,536 frames. Singing: exactly 1,536 (192 ms). The signed sheet must include performer consent, observed timing and all labels.")
+            if (editor != null) OutlinedButton(enabled = free, onClick = {
+                editor.begin(NexusAudioExcerpt.Kind.SPEECH, selected.filterNotNull())
+            }) { Text("Make a speech or singing excerpt") }
             OutlinedTextField(value = owner, onValueChange = { value ->
                 val clean = value.trim().lowercase()
                 if (clean.length <= 64 && clean.all { it in "0123456789abcdef" }) owner = clean

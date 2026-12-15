@@ -162,3 +162,12 @@ when the selected contexts do not fit rather than silently dropping a
 source. Existing plans retain their old context and the independently
 reviewed route cannot invoke this addition. No external storage, canonical
 memory update, semantic quality or sustained coherence is implied.
+
+The archive inspector now reaches every admitted file and folder by bounded
+path search and paging. Tapping a file offers explicit extraction of just
+that exact member and its parent folders into an authorized connected device
+folder. It binds the whole original and exact format, member spelling,
+length and archive checksum to a private resumed extraction plan. A fresh
+decoder, normal safety filter and actual SHA-256 write/readback still apply.
+The whole-archive action still supports TeraBox; selecting a subset does not
+implicitly upload or create a Library record.

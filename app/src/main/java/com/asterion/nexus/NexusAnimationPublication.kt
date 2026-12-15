@@ -46,6 +46,37 @@ internal object NexusAnimationPublication{
         return file.exists()||File(file.path+".bak").exists()
     }
 
+    /** A half-encoded APNG has no usable frame proof. Keep it in the
+     * existing process-leased scratch area, not beside durable progress.
+     * The phone reservation serializes the final handoff. Never truncate a
+     * work name: a pre-upgrade writer may have linked it to a saved
+     * draft or Library result. Only retire this exact unsealed work alias. */
+    fun scratch(base:File,key:String,prefix:Boolean,signal:CancellationSignal):NexusPortableStage.Lease{
+        require(p.sha.matches(key)&&p.sha.matches(base.name))
+        val work=NexusAnimationTakes.directory(base,"work")
+        val alias=File(work,if(prefix)"prefix-$key.apng" else "$key.apng")
+        signal.throwIfCanceled()
+        require(!pending(base,key)&&!NexusAnimationTakes.published(base,key)){
+            "Reopen the completed take before rendering again."
+        }
+        require(alias.canonicalFile==alias&&(!alias.exists()||alias.isFile&&alias.delete())){
+            "The previous private picture stage could not be retired. The retained files are unchanged."
+        }
+        return NexusPortableStage.open(work,signal::throwIfCanceled)
+    }
+
+    /** Only a fully decoded, checked result can leave disposable staging.
+     * Keep the stable single-volume name required by signed recovery. */
+    fun adopt(base:File,key:String,source:File,stage:NexusPortableStage.Lease,signal:CancellationSignal):File{
+        require(source.parentFile==stage.directory&&source.name=="pictures.apng"&&source.length()>0)
+        val work=NexusAnimationTakes.directory(base,"work")
+        require(stage.directory.parentFile==work&&!pending(base,key)&&!NexusAnimationTakes.published(base,key))
+        val target=File(work,"$key.apng")
+        signal.throwIfCanceled()
+        NexusAnimationTakes.publishStage(source,target){error("The Animation recovery location is already occupied.")}
+        return target
+    }
+
     /** The APNG has been fsynced and decoded; the audio, if present, has
      * its own durable receipt. Sign the actual result, not an expectation
      * derived from instructions. No image bytes are copied into metadata. */
@@ -73,6 +104,11 @@ internal object NexusAnimationPublication{
         try{Os.fsync(fd)}finally{Os.close(fd)}
         signal.throwIfCanceled()
         NexusPhoneReview.save(out,row)
+        // AtomicFile.finishWrite() may warn instead of throwing when its
+        // rename fails. Never hand off bytes without a real recovery marker.
+        require(out.baseFile.isFile&&out.baseFile.length()>meter.bytes){
+            "The publication receipt could not be committed. The learned windows are saved."
+        }
     }
 
     /** Only after the Library commit and locator are durable. A stale

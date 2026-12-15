@@ -38,6 +38,14 @@ internal object NexusDiscoverySimulation {
                     "Native rows hid an eligible discovery result before paging"
                 }
                 val first=page.single()
+                // A typical owner pages without consuming anything. Both
+                // CASE scores and a literal zero must advance numerically.
+                for(preferences in listOf(terms,emptyList())){
+                    val cursor=index.discoveryRows(listOf(marker),through,1000L,null,1,preferences).single().position
+                    val remaining=index.discoveryRows(listOf(marker),through,1000L,cursor,10,preferences)
+                    check(remaining.single().item.url==second.url){"Untouched suggestion repeated at the page boundary"}
+                    check(index.discoveryRows(listOf(marker),through,1000L,remaining.single().position,10,preferences).isEmpty())
+                }
                 // Remove the first display row while its consumer holds the
                 // cursor and insert a higher-ranked row in the newer catalogue.
                 db.update("entries",ContentValues().apply{put("queued",1)},"url=?",arrayOf(expected.url))

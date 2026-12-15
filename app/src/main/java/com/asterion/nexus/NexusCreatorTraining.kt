@@ -778,7 +778,9 @@ internal object NexusCreatorTraining {
      * existing request and may advance only its next approved slice. */
     fun runFullWriting(c: Context, request: JSONObject, signal: CancellationSignal,
                        authorize: () -> Unit,backgroundRequest:String?,
-                       retainAuthorization:(String)->Unit,progress: (String) -> Unit): JSONObject {
+                       retainAuthorization:(String)->Unit,choice:NexusLearningExperiment.WritingChoice?=null,
+                       progress: (String) -> Unit): JSONObject {
+        require(backgroundRequest==null||choice==null)
         fun approve() {
             signal.throwIfCanceled()
             authorize()
@@ -800,7 +802,7 @@ internal object NexusCreatorTraining {
         }
         val signed=staged?.json()
         val campaign=NexusImprovementCampaign.claim(c,reviewed,signed,signal)
-        NexusLearningExperiment.bind(reviewed,signed,campaign)
+        NexusLearningExperiment.bind(reviewed,signed,campaign,choice)
         val previousRequest=if(signed!=null||recovered!=null)null else NexusIntegratedExecutables.acquisition(c,"E07")?.let{parent->
             Journal(c,parent.getString("job"),fullWriting=true).read(0).also{
                 require(sha(it.raw)==parent.getString("requestSha256"))

@@ -106,13 +106,16 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     fun statusOf(source: Source, signal: CancellationSignal): Progress? =
         NexusCreatorTraining.fullWritingStatus(app, source.job, signal)?.let { NexusFirstWriting.read(source, it) }
 
-    fun confirm(action: WritingConsent) {
+    fun confirm(action: WritingConsent, choice: NexusLearningExperiment.WritingChoice?) {
         if (active != null || picking != null || consent != action ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         consent = null
         val reviewed = checked
         val inspecting = action == WritingConsent.INSPECT
         if (inspecting != (reviewed == null) || reviewed?.progress?.complete == true) return
+        if (choice != null && (reviewed == null || reviewed.progress != null ||
+                reviewed.source.binding != choice.binding || reviewed.source.job != choice.job ||
+                reviewed.selection.maximumStorageBytes != choice.maximum)) return
         val originals = documents.filterNotNull()
         val written = authored
         val boundaries = limits.trim()
@@ -150,7 +153,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             reviewed.source == Source(selection.job, selection.hashes, selection.records, selection.binding))
                         require(statusOf(reviewed.source, signal) == reviewed.progress)
                         signal.throwIfCanceled()
-                        val receipt = NexusCreatorWriting.run(app, selection, signal) { label ->
+                        val receipt = NexusCreatorWriting.run(app, selection, signal, choice = choice) { label ->
                             scope.launch {
                                 if (active === signal && !signal.isCanceled) status = label
                             }
@@ -311,6 +314,15 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
 
     consent?.let { action ->
         val inspecting = action == WritingConsent.INSPECT
+        // Keep this selection only in this exact confirmation dialog. Lazy
+        // item disposal cannot silently discard it between inspect and sign,
+        // and neither recreation nor a separate campaign inherits it.
+        var choice by remember(action, viewed?.source?.binding) {
+            mutableStateOf(if (!inspecting && viewed != null && progress == null)
+                NexusLearningExperiment.WritingChoice(viewed.source.job, viewed.source.binding,
+                    viewed.selection.maximumStorageBytes) else null)
+        }
+        var advanced by remember(action, viewed?.source?.binding) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { consent = null },
             title = { Text(if (inspecting) "Inspect these four originals?" else "Authorize private writing acquisition?") },
             text = {
@@ -325,10 +337,21 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             NexusCreatorSpans.label(checkNotNull(viewed).selection.maximumStorageBytes)+".")
                         Text("This consent covers only this run. Any independent review and activation need separate approval.")
                         CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
+                        choice?.let { selected ->
+                            if (!advanced) {
+                                TextButton(onClick = { advanced = true }) { Text("One-run computation options") }
+                            } else {
+                                NexusLearningExperiment.writingChoices(selected) { choice = it }
+                                TextButton(onClick = {
+                                    choice = selected.copy(units = null, matrix = null, optimizer = null)
+                                    advanced = false
+                                }) { Text("Remove one-run changes") }
+                            }
+                        }
                     }
                 }
             }, confirmButton = {
-                Button(enabled = idle, onClick = { confirm(action) }) {
+                Button(enabled = idle, onClick = { confirm(action, choice) }) {
                     Text(if (inspecting) "Confirm rights & inspect" else if (progress == null) "Learn privately" else "Resume privately")
                 }
             }, dismissButton = { TextButton(onClick = { consent = null }) { Text("Cancel") } })
