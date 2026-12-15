@@ -135,7 +135,8 @@ internal class NexusFolderSelectionState(private val state:MutableState<NexusSel
 private val selectionIO=Dispatchers.IO.limitedParallelism(1)
 
 @Composable
-internal fun rememberFolderSelection(scope:String):NexusFolderSelectionState{
+internal fun rememberFolderSelection(scope:String,
+        expiredMessage:String="Bulk selection expired or changed. Select the originals again."):NexusFolderSelectionState{
     val context=LocalContext.current
     val app=context.applicationContext
     val binding=remember(scope){NexusCorpusProtocol.digest(scope)}
@@ -177,7 +178,7 @@ internal fun rememberFolderSelection(scope:String):NexusFolderSelectionState{
             }
             if(record.value===current){
                 record.value=current.copy(keys=restored.orEmpty(),pending=0)
-                if(restored==null)Toast.makeText(app,"Bulk selection expired or changed. Select the originals again.",Toast.LENGTH_LONG).show()
+                if(restored==null)Toast.makeText(app,expiredMessage,Toast.LENGTH_LONG).show()
             }
         }else{
             // Recompose and scroll immediately. Binder receives only a tiny

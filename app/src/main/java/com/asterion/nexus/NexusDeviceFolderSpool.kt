@@ -21,7 +21,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * authorization, alternate Library or copy of the originals. Rows are identified
  * by SAF document id, and pass through the same revision checks when opened. */
 internal class NexusDeviceFolderSpool(
-    private val context:Context,private val tree:Uri,private val folder:String,private val physicalPath:String
+    private val context:Context,private val tree:Uri,private val folder:String,private val physicalPath:String,
+    private val epoch:String
 ) {
     data class View(val query:String,val filter:NexusFolderMetadataFilter,val order:String){
         init { require(order in NexusFolderViewPolicy.orders) }
@@ -33,7 +34,6 @@ internal class NexusDeviceFolderSpool(
     data class Queue(val token:String,val chosen:NexusFileOpen.PlaybackItem)
     private val gate=Mutex()
     @Volatile private var retired=false
-    private var epoch:String?=null
     private var dbFile:File?=null
     private var database:SQLiteDatabase?=null
     private var seen=0
@@ -48,9 +48,8 @@ internal class NexusDeviceFolderSpool(
         signal.throwIfCanceled()
         if(retired||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
         val grant=NexusSourceRegistry(context).connections()[tree]
-        if(grant==null||epoch!=null&&grant!=epoch||!NexusDeviceOrganization.hasRead(context,tree))
+        if(grant!=epoch||!NexusDeviceOrganization.hasRead(context,tree))
             throw SecurityException("Folder access changed. Reopen the connected folder.")
-        epoch=grant
     }
 
     // A single composition may have a Gallery seek, edge paging and an action

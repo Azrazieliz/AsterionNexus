@@ -39,7 +39,8 @@ internal object SelectedPageTransfer {
                 return
             }
             val plan=NexusSelectedLink.plan(address)
-            require(plan.route==NexusSelectedLink.Route.ONE_OFF&&(plan.area==null||plan.area==area))
+            require(plan.route==NexusSelectedLink.Route.ONE_OFF&&
+                (plan.area==area||plan.area==null&&area in NexusSelectedLink.modules(plan)))
         }
         fun label()=if(creator!=null)"Creator · "+AdaptiveProviderRouting.modules.getValue(area)
             else AdaptiveProviderRouting.modules.getValue(area)+" · "+URI(address).host.take(72)
@@ -74,6 +75,10 @@ internal object SelectedPageTransfer {
         }
     }
 
+    internal fun selectedFormat(filename:String,area:String):AdaptiveFileFormat?=
+        if(area=="COMICS"&&filename.endsWith(".zip",true))AdaptiveFileFormat.CBZ
+        else AdaptiveFileFormat.fromName(filename)
+
     private fun inspect(app:Context,request:Request,active:()->Boolean):List<AdaptiveOriginal>{
         val address=request.address
         val seed=checkNotNull(AdaptiveProviderUrl.parse(address)).toString()
@@ -88,7 +93,9 @@ internal object SelectedPageTransfer {
         val filename=SelectedOriginalDestination.exactFilename(address)
         if(filename!=null){
             require(fragment==null)
-            val format=AdaptiveFileFormat.fromName(filename)
+            // Apply the same complete comic validation as adaptive website
+            // records, not an ordinary archive header or a file extension.
+            val format=selectedFormat(filename,request.area)
             val kind=when{
                 format!=null->MediaKind.FILE
                 filename.substringAfterLast('.').lowercase() in setOf("zip","rar","7z")->MediaKind.ARCHIVE
@@ -243,12 +250,17 @@ internal object SelectedPageTransfer {
         for((index,item) in outputs.withIndex()){
             checkActive()
             begin(unit(index+1,outputs.size,false))
-            val result=if(request.creator==null)files.download(gallery,item).primary else{
+            val result=if(request.creator!=null){
                 val entry=request.creator
                 CreatorTransferGrant.bind(checkNotNull(grants),entry.grant,entry.creator,
                     files.sourceIdentity(item))
                 files.downloadAttachment(gallery,item).primary
-            }
+            }else if(item.kind==MediaKind.ARCHIVE&&request.area in setOf("ASSETS","GAMES","AUDIO")){
+                // This is a package, not an album. Preserve the archive and
+                // its integrity receipt without separately publishing the
+                // artwork, textures or audio assets embedded inside it.
+                files.downloadAttachment(gallery,item).primary
+            }else files.download(gallery,item).primary
             if(first==null)first=result
             total=Math.addExact(total,result.bytes)
         }

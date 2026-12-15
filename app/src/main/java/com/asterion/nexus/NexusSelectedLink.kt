@@ -41,7 +41,10 @@ internal object NexusSelectedLink {
             if(file.endsWith(".torrent",true))
                 return if(public)Plan(Route.NATIVE,kind="torrent",name=file)
                     else blocked("Use a public torrent descriptor or its magnet link.")
+            // A PDF is an input: only the owner can decide whether to make
+            // a written EPUB or an illustrated ZIP. Don't default to text.
             val detected=SelectedOriginalDestination.areaForName(file,"")
+                .takeUnless{file.endsWith(".pdf",true)}
             if(!public){
                 val ext=file.substringAfterLast('.').lowercase()
                 if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(file)==null&&
@@ -70,8 +73,12 @@ internal object NexusSelectedLink {
     fun modules(plan:Plan)=AdaptiveProviderRouting.modules.filterKeys{area->
         when(plan.kind){
             "torrent"->area in setOf("GAMES","VIDEOS","BOOKS","ASSETS")
-            "file"->if(plan.route==Route.ONE_OFF)area in setOf("ASSETS","GAMES","AUDIO")
-                else plan.name?.let{SelectedOriginalDestination.areaForName(it,area)==area}==true
+            "file"->when(plan.name?.substringAfterLast('.')?.lowercase()){
+                "pdf"->area=="BOOKS"||area=="COMICS"
+                "zip"->area in setOf("ASSETS","GAMES","AUDIO","COMICS")
+                "rar","7z"->area in setOf("ASSETS","GAMES","AUDIO")
+                else->plan.name?.let{SelectedOriginalDestination.areaForName(it,area)==area}==true
+            }
             else->true
         }
     }

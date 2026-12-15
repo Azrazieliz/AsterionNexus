@@ -56,4 +56,34 @@ class NexusSelectedLinkTest{
             assertEquals(NexusSelectedLink.Route.UNSUPPORTED,NexusSelectedLink.plan(bad).route)
         }
     }
+
+    @Test fun selectedPdfEditionAndArchiveModuleRemainExplicitOnReopen(){
+        val scope=UUID.randomUUID().toString()
+        val pdf="https://catalog.example.org/edition.pdf"
+        val signed=pdf+"?sig=temporary"
+        for(address in listOf(pdf,signed)){
+            val plan=NexusSelectedLink.plan(address)
+            assertNull(plan.area)
+            assertEquals(setOf("BOOKS","COMICS"),NexusSelectedLink.modules(plan).keys)
+        }
+        for(area in listOf("BOOKS","COMICS")){
+            assertEquals(area,NexusSelectedLink.nativeEntry(pdf,area).area)
+            val request=SelectedPageTransfer.Request(signed,area,scope)
+            assertEquals(area,checkNotNull(SelectedPageTransfer.parse(request.encoded())).area)
+        }
+        val archive="https://catalog.example.org/pages.zip?sig=temporary"
+        assertEquals(setOf("GAMES","ASSETS","AUDIO","COMICS"),
+            NexusSelectedLink.modules(NexusSelectedLink.plan(archive)).keys)
+        val comic=SelectedPageTransfer.Request(archive,"COMICS",scope)
+        assertEquals("COMICS",checkNotNull(SelectedPageTransfer.parse(comic.encoded())).area)
+        assertEquals(com.azrael.galleryflow.AdaptiveFileFormat.CBZ,
+            SelectedPageTransfer.selectedFormat("pages.zip","COMICS"))
+        assertNull(SelectedPageTransfer.selectedFormat("package.zip","ASSETS"))
+        assertThrows(IllegalArgumentException::class.java){
+            SelectedPageTransfer.Request(archive,"BOOKS",scope).validate()
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            SelectedPageTransfer.Request(archive.replace(".zip",".rar"),"COMICS",scope).validate()
+        }
+    }
 }

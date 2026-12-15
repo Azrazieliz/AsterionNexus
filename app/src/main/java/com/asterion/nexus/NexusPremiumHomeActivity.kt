@@ -797,7 +797,12 @@ private fun NexusHome(
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
-    var requestedDeviceFolder by rememberSaveable{mutableStateOf(emptyList<String>())}
+    val deviceRequest=rememberFolderSelection("device-browser-jump:1",
+        "The selected folder could not be restored. Choose it in search again.")
+    var requestedDeviceFolder by deviceRequest
+    LaunchedEffect(section,deviceRequest.restoring){
+        if(section!="Library:DeviceFolders"&&!deviceRequest.restoring)requestedDeviceFolder=emptyList()
+    }
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
     var importingKnowledge by remember { mutableStateOf(false) }
@@ -1186,7 +1191,8 @@ private fun NexusHome(
             }else if(section=="Library:RetainedSearch"){
                 NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
-            NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
+            if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
+            else NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
                 searchVisible=showSearch,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             BoxWithConstraints(Modifier.fillMaxSize()){
@@ -1347,7 +1353,7 @@ private fun NexusHome(
                                 libraryContext="Folders"
                                 onStorage(true,identity)
                             }else{
-                                requestedDeviceFolder=listOf(root.toString(),identity,label)
+                                requestedDeviceFolder=listOf(root.toString(),identity,java.util.UUID.randomUUID().toString())
                                 libraryContext="Folders"
                                 onRoute("Library:DeviceFolders")
                             }
