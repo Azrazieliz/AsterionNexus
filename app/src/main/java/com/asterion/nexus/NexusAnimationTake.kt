@@ -124,7 +124,8 @@ internal data class E04Take(
         val placements=cues.associate{it.id to it.place(total,fps,rate)}
         var first=0
         for(shot in shots){
-            for(layer in shot.layers)layer.pulse?.let{drive->
+            val links=shot.layers.mapNotNull{it.pulse}+listOfNotNull(shot.surface?.skin?.morph?.response)
+            for(drive in links){
                 val item=requireNotNull(placements[drive.cue]){"Choose an existing cue for this performance"}
                 require(drive.overlap(item,first,shot.frames,fps,rate)){"The linked cue is outside this shot. Move the cue or remove the response."}
             }

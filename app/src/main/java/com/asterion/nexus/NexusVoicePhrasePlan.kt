@@ -44,7 +44,7 @@ internal object NexusVoicePhrasePlan {
         return if(lo==0)0 else bounds[lo-1]
     }
     fun draft(script:String,bytesPerPhrase:Int,check:()->Unit={}):Draft{
-        require(bytesPerPhrase>0&&utf8At(script).last()<=131072)
+        require(bytesPerPhrase>0&&script.length<=131072&&utf8At(script).last()<=131072)
         val result=ArrayList<String>()
         var created=0
         for(raw in script.lines()){

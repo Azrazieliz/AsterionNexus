@@ -136,11 +136,12 @@ internal object NexusControlAssets {
     }
     /** An earlier GLB delivery is a source witness, not a transferable grant.
      * Rejoin its private claim and current bytes before offering the motion. */
-    private fun priorRig(c:Context,request:JSONObject,issuer:String,local:String,signal:CancellationSignal):Selected{
+    private fun priorInput(c:Context,request:JSONObject,issuer:String,local:String,signal:CancellationSignal,pcm:Boolean):Selected{
         signal.throwIfCanceled()
-        val key=request.getJSONObject("constraints").getString("sourceDelivery")
+        val key=request.getJSONObject("constraints").getString(if(pcm)"cueDelivery" else "sourceDelivery")
         val signed=receipt(c,key)
-        NexusControlRigClip.requireSource(request,issuer,signed)
+        if(pcm)NexusControlRigClip.requireCue(request,issuer,signed)
+        else NexusControlRigClip.requireSource(request,issuer,signed)
         val before=signed.getJSONObject("brief")
         val scope=JSONObject().put("key",issuer)
         for(field in listOf("project","owner","signer","scope","engine","engineVersion","target"))
@@ -149,7 +150,7 @@ internal object NexusControlAssets {
         val mapping=projects.load(at(c,"projects",prior.projectKey))
         require(mapping.get("local")==local&&p.same(mapping.getJSONObject("scope"),scope)&&signed.get("slot")==prior.slot)
         val link=projects.load(at(c,"asset-links",key))
-        require(link.get("brief")==prior.digest&&link.get("local")==local&&link.get("profile")=="E03"&&
+        require(link.get("brief")==prior.digest&&link.get("local")==local&&link.get("profile")==prior.profile&&
             projects.load(at(c,"asset-responses",prior.digest)).get("delivery")==key&&p.same(projects.load(claim(c,prior)),link))
         val item=resolve(c,link).first
         val actual=media.examine(c,item,local,signal)
@@ -159,9 +160,12 @@ internal object NexusControlAssets {
     }
     private fun inspectOutput(c:Context,request:JSONObject,issuer:String,item:NexusIntegratedResults.Saved,
                               local:String,signal:CancellationSignal):NexusCreativeMedia.Asset=
-        if(NexusControlRigClip.requested(request))
-            NexusControlRigClip.select(c,request,item,local,signal,priorRig(c,request,issuer,local,signal))
-        else media.examine(c,item,local,signal)
+        if(NexusControlRigClip.requested(request)){
+            val rig=priorInput(c,request,issuer,local,signal,false)
+            val pcm=if(request.getJSONObject("constraints").has("cueDelivery"))
+                priorInput(c,request,issuer,local,signal,true)else null
+            NexusControlRigClip.select(c,request,item,local,signal,rig,pcm)
+        }else media.examine(c,item,local,signal)
 
     fun inspect(c:Context,who:ControlPrincipal,wire:String):Offer{
         val request=parse(who,wire)
@@ -177,6 +181,9 @@ internal object NexusControlAssets {
             require(mapping.isFile)
             val key=request.body.getJSONObject("constraints").getString("sourceDelivery")
             NexusControlRigClip.requireSource(request.body,request.key,receipt(c,key))
+            val constraints=request.body.getJSONObject("constraints")
+            if(constraints.has("cueDelivery"))NexusControlRigClip.requireCue(request.body,request.key,
+                receipt(c,constraints.getString("cueDelivery")))
         }
         val origin=at(c,"asset-origins",request.slot)
         val feedback=request.feedback

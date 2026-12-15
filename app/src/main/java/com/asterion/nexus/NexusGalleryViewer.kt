@@ -668,34 +668,48 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 // short quiet period, decode only the visible original region at
                 // its required native pixel density; never upscale a thumbnail
                 // and call it a full-resolution view.
-                var detailFailure by remember(decoded){mutableStateOf<String?>(null)}
-                val request=if(detailFailure==null&&fit*scale>bitmap.width.toFloat()/decoded.width)
+                val request=if((bitmap.width<decoded.width||bitmap.height<decoded.height)&&
+                    fit*scale>min(bitmap.width.toFloat()/decoded.width,bitmap.height.toFloat()/decoded.height))
                     NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
                     else null
-                val tile by key(item.key,item.uri,decoded,request){produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
-                    value=null
-                    if(request==null)return@produceState
+                var detail by remember(decoded){mutableStateOf<NexusImageRegion.Window?>(null)}
+                var retry by remember(decoded,request){mutableIntStateOf(0)}
+                var detailFailure by remember(decoded,request){mutableStateOf<String?>(null)}
+                LaunchedEffect(decoded,request,retry){
+                    if(request==null){detail=null;return@LaunchedEffect}
+                    if(detail?.requested==request&&detail?.reduced==false)return@LaunchedEffect
                     delay(140)
-                    value=try{
-                        runInterruptible(Dispatchers.IO){decoded.withSource{NexusImageRegion.decode(it,request)}}
+                    detailFailure=null
+                    detail=try{
+                        runInterruptible(Dispatchers.IO){NexusImageRegion.window(decoded,request)}
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){detailFailure=failure.message?:"Original detail unavailable";null}
                     catch(_:OutOfMemoryError){detailFailure="Not enough memory for original detail";null}
-                }}
-                if(detailFailure!=null&&feedbackVisible)TextButton(onClick={detailFailure=null},
-                    modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)){
-                    Text("Original detail unavailable · Retry",color=NexusVisual.text)
                 }
-                tile?.takeIf{it.request==request}?.let{region->
-                    val tileImage=remember(region){region.bitmap.asImageBitmap()}
+                // The last confirmed overlapping area stays sharp during a
+                // short pan. Reproject by its own exact target raster, never
+                // by the new zoom factor's requested crop coordinates.
+                val visible=detail?.takeIf{request!=null&&it.effective.targetWidth>=bitmap.width&&
+                    it.effective.targetHeight>=bitmap.height}
+                if(visible!=null){
+                    val parts=remember(visible){visible.crops.map{it.request to it.bitmap.asImageBitmap()}}
                     Canvas(Modifier.fillMaxSize()){
-                        val x=left+imageWidth*region.request.left/region.request.targetWidth
-                        val y=top+imageHeight*region.request.top/region.request.targetHeight
-                        val right=left+imageWidth*region.request.right/region.request.targetWidth
-                        val bottom=top+imageHeight*region.request.bottom/region.request.targetHeight
-                        drawImage(tileImage,dstOffset=IntOffset(x.roundToInt(),y.roundToInt()),
-                            dstSize=IntSize((right-x).roundToInt().coerceAtLeast(1),(bottom-y).roundToInt().coerceAtLeast(1)))
+                        for((crop,image) in parts){
+                            val x=(left+imageWidth*crop.left/crop.targetWidth).roundToInt()
+                            val y=(top+imageHeight*crop.top/crop.targetHeight).roundToInt()
+                            val right=(left+imageWidth*crop.right/crop.targetWidth).roundToInt()
+                            val bottom=(top+imageHeight*crop.bottom/crop.targetHeight).roundToInt()
+                            if(right>x&&bottom>y&&right>0&&bottom>0&&x<size.width&&y<size.height)
+                                drawImage(image,dstOffset=IntOffset(x,y),dstSize=IntSize(right-x,bottom-y))
+                        }
                     }
+                }
+                val reduced=detail?.let{it.requested==request&&it.reduced}==true
+                if((detailFailure!=null||reduced)&&feedbackVisible)TextButton(
+                    onClick={detail=null;detailFailure=null;retry++},
+                    modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)
+                        .background(NexusVisual.panel,RoundedCornerShape(8.dp))){
+                    Text(if(reduced)"Reduced detail · Retry" else "Original detail unavailable · Retry",color=NexusVisual.text)
                 }
             }
             opened is ImageOpen.Failed->Box(gestures,contentAlignment=Alignment.Center){

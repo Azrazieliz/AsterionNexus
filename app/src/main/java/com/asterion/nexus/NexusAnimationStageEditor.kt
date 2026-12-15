@@ -111,7 +111,7 @@ import kotlinx.coroutines.*
         }},confirmButton={TextButton(onClick={keyPicker=false}){Text("Close")}})
     mesh.skin?.let{skin->
         E04RigEditor(mesh.id,skin,currentFrame,shot.frames,enabled,{currentFrame=it}){put(mesh.copy(skin=it))}
-        E04SculptEditor(mesh,take.project,skin,currentFrame,shot.frames,enabled){put(mesh.copy(skin=it))}
+        E04SculptEditor(mesh,take,selected,skin,currentFrame,shot.frames,enabled){put(mesh.copy(skin=it))}
     }
     Row(verticalAlignment=Alignment.CenterVertically){
         Checkbox(mesh.planted,{put(mesh.copy(planted=it,supportPlane=it&&mesh.supportPlane))},enabled=enabled)

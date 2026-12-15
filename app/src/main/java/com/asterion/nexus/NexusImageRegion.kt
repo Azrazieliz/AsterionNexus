@@ -14,8 +14,77 @@ import kotlin.math.roundToInt
  * only the visible rectangle (plus a small pan margin), not the full raster.
  */
 internal object NexusImageRegion {
-    data class Request(val targetWidth:Int,val targetHeight:Int,val left:Int,val top:Int,val right:Int,val bottom:Int)
+    data class Request(val targetWidth:Int,val targetHeight:Int,val left:Int,val top:Int,val right:Int,val bottom:Int){
+        val pixels get()=(right.toLong()-left)*(bottom.toLong()-top)
+        val valid get()=targetWidth>0&&targetHeight>0&&left>=0&&top>=0&&right<=targetWidth&&bottom<=targetHeight&&right>left&&bottom>top
+    }
     data class Tile(val request:Request,val bitmap:Bitmap)
+    data class Window(val requested:Request,val effective:Request,val crops:List<Tile>){
+        val reduced get()=requested!=effective
+    }
+    /** Reproject both edges as integer fractions. An odd pixel at a source
+     * boundary must remain inside the requested viewport after downsampling. */
+    internal fun fit(source:Request,capacity:Long):Request{
+        require(source.valid&&capacity>0)
+        if(source.pixels<=capacity)return source
+        var factor=kotlin.math.sqrt(capacity.toDouble()/source.pixels)
+        while(true){
+            val w=max(1,(source.targetWidth*factor).toInt())
+            val h=max(1,(source.targetHeight*factor).toInt())
+            val next=Request(w,h,
+                (source.left.toLong()*w/source.targetWidth).toInt(),
+                (source.top.toLong()*h/source.targetHeight).toInt(),
+                ((source.right.toLong()*w+source.targetWidth-1L)/source.targetWidth).toInt(),
+                ((source.bottom.toLong()*h+source.targetHeight-1L)/source.targetHeight).toInt())
+            check(next.valid)
+            if(next.pixels<=capacity)return next
+            // Rounding outward can add two pixels per edge. Ensure progress
+            // even for a single-pixel-wide, extremely tall original.
+            factor*=min(.98,kotlin.math.sqrt(capacity.toDouble()/next.pixels))
+        }
+    }
+    /** Split in target-raster coordinates. The shared edges are exact:
+     * no duplicate pixels, uncovered seam, entire-source buffer or upscaling. */
+    internal fun partition(area:Request,maxPixels:Long):List<Request>{
+        require(area.valid&&maxPixels>0)
+        val output=ArrayList<Request>()
+        fun split(r:Request){
+            val w=r.right-r.left
+            val h=r.bottom-r.top
+            if(r.pixels<=maxPixels&&max(w,h)<=4096){output.add(r);return}
+            if(w>=h){
+                val seam=r.left+w/2
+                split(r.copy(right=seam));split(r.copy(left=seam))
+            }else{
+                val seam=r.top+h/2
+                split(r.copy(bottom=seam));split(r.copy(top=seam))
+            }
+        }
+        split(area)
+        return output
+    }
+    fun window(original:NexusOriginalImage.Decoded,requested:Request):Window{
+        val budget=NexusDecodeBudget.region()
+        require(budget.perDecodePixels>=4096){"Not enough memory for image detail"}
+        val area=fit(requested,budget.residentPixels)
+        val parts=partition(area,budget.perDecodePixels)
+        val ready=ArrayList<Tile>(parts.size)
+        try{
+            // Verify the same lease around the entire group, never expose a
+            // partial mosaic whose trailing revision check did not succeed.
+            original.withSource{source->
+                for(part in parts){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                    ready.add(decode(source,part))
+                }
+            }
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+            return Window(requested,area,ready)
+        }catch(error:Throwable){
+            for(tile in ready)tile.bitmap.recycle()
+            throw error
+        }
+    }
     fun request(originalW:Int,originalH:Int,viewW:Float,viewH:Float,left:Float,top:Float,imageW:Float,imageH:Float):Request?{
         if(originalW<=0||originalH<=0||viewW<=0||viewH<=0||imageW<=0||imageH<=0||
             !listOf(viewW,viewH,left,top,imageW,imageH).all{it.isFinite()})return null
@@ -49,7 +118,10 @@ internal object NexusImageRegion {
             decoder.setTargetSize(r.targetWidth,r.targetHeight)
             decoder.setCrop(Rect(r.left,r.top,r.right,r.bottom))
         }
-        check(bitmap.width==r.right-r.left&&bitmap.height==r.bottom-r.top){"Unexpected crop dimensions"}
+        if(bitmap.width!=r.right-r.left||bitmap.height!=r.bottom-r.top){
+            bitmap.recycle()
+            throw java.io.IOException("Unexpected crop dimensions")
+        }
         if(Thread.currentThread().isInterrupted){bitmap.recycle();throw java.io.InterruptedIOException()}
         return Tile(r,bitmap)
         }finally{decoders.release()}

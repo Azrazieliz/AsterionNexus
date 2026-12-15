@@ -17,7 +17,7 @@ internal data class E04Pulse(val cue:String,val channel:String,val amount:Int,va
         require(NexusCorpusProtocol.uuid.matches(cue)&&reference in 1..1000)
         require(when(channel){
             "hinge"->amount in -180..180&&amount!=0
-            "opacity"->amount in 1..100
+            "opacity","shape"->amount in 1..100
             else->false
         })
     }
@@ -144,6 +144,15 @@ internal class E04PulseSession private constructor(
     class Sources(private val c:Context,private val take:E04Take,private val frames:Int,private val signal:CancellationSignal){
         private val verified=mutableMapOf<E04Sound,File>()
         private val placements by lazy{val rate=take.mixRate;take.cues.associate{it.id to it.place(frames,take.fps,rate)}}
+        fun stem(shot:E04Shot,first:Int):E04ShapeStem?{
+            val response=shot.surface?.skin?.morph?.response?:return null
+            NexusPhoneBudget.ready(c,signal)
+            val item=placements.getValue(response.cue)
+            val sound=item.cue.sound
+            require(take.project.isNotBlank()){"Use a cue from this rig’s project"}
+            val file=verified.getOrPut(sound){sound.source(c,signal,take.project)}
+            return E04ShapeStem(first,shot.frames,take.fps,take.mixRate,response,item,file){NexusPhoneBudget.ready(c,signal)}
+        }
         fun open(shot:E04Shot,first:Int):E04PulseSession?{
             val links=shot.layers.mapIndexedNotNull{i,layer->layer.pulse?.let{i to it}}.toMap()
             if(links.isEmpty())return null

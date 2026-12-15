@@ -8,6 +8,29 @@ import java.io.RandomAccessFile
 
 class NexusAnimationRigClipTest{
     @get:Rule val folder=TemporaryFolder()
+    @Test fun shapeChainCoversEachActualWeightAndLocalFrameExactlyOnce(){
+        val p=NexusCorpusProtocol
+        val seed=p.digest("cue timing")
+        val chain=E04WeightChain(seed)
+        val first=java.security.MessageDigest.getInstance("SHA-256").digest(
+            NexusAnimationSequence.unpack(seed,32)+byteArrayOf(0,0,0,0,0,0,0,0))
+        // local frame 1, half weight, little-endian 0x3f000000
+        val second=java.security.MessageDigest.getInstance("SHA-256").digest(first+
+            byteArrayOf(1,0,0,0,0,0,0,63))
+        chain.add(0,0f)
+        assertTrue(runCatching{chain.add(0,0f)}.isFailure)
+        chain.add(1,0.5f)
+        assertTrue(chain.finish(2)==p.hex(second))
+        assertTrue(runCatching{chain.finish(1)}.isFailure)
+        val response=E04Pulse("a13a946e-8157-4fa5-a759-7bc909d4429c","shape",75)
+        val shape=E04Sculpt(0,0.2,listOf(0.2,0.0,0.0),listOf(E04ShapeKey(0,1.0)),response)
+        val rig=E04Rig(2,p.digest("palette"),morph=shape)
+        assertTrue(rig.json().getString("schema")=="e04.pivot-poses/3")
+        assertTrue(E04Rig.read(rig.json())==rig)
+        assertTrue(runCatching{E04Rig.read(rig.json().put("schema","e04.pivot-poses/2"))}.isFailure)
+        assertTrue(runCatching{shape.copy(response=response.copy(channel="opacity"))}.isFailure)
+    }
+
     @Test fun shapeCursorsRespectTheTwoDifferentGrids(){
         val old=E04ClipLayout(3,2)
         assertTrue(old.offset(1,1)==28L&&old.offset(3,0)==108L)

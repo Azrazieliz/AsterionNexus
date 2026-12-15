@@ -33,7 +33,11 @@ internal data class E04Rig(
         }){"Use ordered, unique joint samples from this palette"}
     }
     fun matches(other:E04Rig)=joints==other.joints&&palette==other.palette
-    fun json()=JSONObject().put("schema",if(morph==null)"e04.pivot-poses/1" else "e04.pivot-poses/2").put("joints",joints)
+    fun json()=JSONObject().put("schema",when{
+        morph==null->"e04.pivot-poses/1"
+        morph.response==null->"e04.pivot-poses/2"
+        else->"e04.pivot-poses/3"
+    }).put("joints",joints)
         .put("paletteSha256",palette).put("smooth",smooth).put("keys",JSONArray(keys.map{it.json()}))
         .apply{morph?.let{put("morph",it.json())}}
     fun at(joint:Int,frame:Int):List<Double>{
@@ -141,8 +145,10 @@ internal data class E04Rig(
             val name=key+"Sha256"
             receipt.put(name,geometry.getString(name).also{require(p.sha.matches(it))})
         }
+        require(facts.has("shapeSound")== (morph?.response!=null))
         morph?.let{
             require(it.vertex in 0 until geometry.getInt("vertices"))
+            if(it.response!=null)receipt.put("shapeSound",E04ShapeStem.disclose(it,facts.getJSONObject("shapeSound")))
             receipt.put("shape",it.json()).put("normalSha256",geometry.getString("normalSha256"))
         }
         return receipt

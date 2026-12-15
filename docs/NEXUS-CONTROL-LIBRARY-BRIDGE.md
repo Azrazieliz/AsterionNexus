@@ -300,6 +300,11 @@ single-line strings, `name` a logical token matching
   `targetCount=1`, `targetAttributes=POSITION+NORMAL`, and
   `shape=e04.rest-sculpt/1`. The signed E03 source remains morph-free.
   A clip with a different target requirement is not interchangeable.
+  To request its sound response also include `shapeTiming=e04.cue-energy/1`,
+  `cue` (exact cue UUID), `cueDelivery` (signed E05/E06 delivery digest)
+  and `cueSourceSha256` (exact PCM WAV digest). Both source receipts must
+  match the project, issuer, scope, target, use and license. A separate
+  read is still required for any sound file; the clip contains no audio.
 - E05 arrangement / E06 phrases: format `audio/wav`, sampleRate, channels
   (1 or 2), encoding `pcm24le`, loop false. The receipt includes the actual
   section or phrase sample intervals. No private transcript, script, model,
@@ -372,6 +377,28 @@ skinning, the planted point, support and every camera projection. The
 signed pose witness includes shape and sample state. At least one far
 point is untouched. The no-fold condition on the continuous brush does
 not certify individual triangles, contact, anatomy or a facial expression.
+
+### Direct rig sound response
+
+For an opt-in driven shape use `e04.pivot-poses/3` with the same target
+and one additional `response` field inside `morph`. Its fields:
+`schema=e04.cue-energy/1`, `channel=shape`, `cue`, `amount` (1–100)
+and `reference` (1–1000). This must resolve to an actual overlapping
+approved E05 or E06 stem in this project. Use the same quantized stereo
+RMS level L and global mix sample boundaries as a layer. Multiply each
+keyed weight by 1 − (1 − L) × amount/100, including the opening pose used
+for support. In a silent draft only playback is muted. A changed envelope
+or edit invalidates the exact depth window. No viseme, acting, transcript
+or voice-identity inference is implied.
+
+The `shapeSound` evidence names the source and producer revisions, cue,
+timing digest, first frame, FPS and mix rate. Its `start` is the SHA-256
+of that canonical object without start, frames or weightDigest. From
+those 32 raw digest bytes, hash the previous digest followed by each
+shot-local u32 frame index and that frame's actual f32 shape weight, both
+little endian. The final SHA-256 is `weightDigest`. The GLB writer checks
+this against the stored STEP values, excluding only the terminal hold.
+This does not share a recording or approve subsequent learning.
 
 ### Local animated GLB derivative
 

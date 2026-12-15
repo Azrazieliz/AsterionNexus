@@ -221,7 +221,8 @@ internal object NexusAnimationSequence {
                     val script=shot.writing?.let{scripts.resolve(it).put("duration",shot.frames)}
                     val stage=if(openingOnly)null else E04Stage.prepare(c,shot,take.project,width,height,windowBytes,signal,
                         pulses.open(shot,first))
-                    val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal)
+                    val mesh=if(openingOnly)null else NexusAnimationSurface.prepare(c,shot.surface,take.project,width,height,windowBytes,pin,signal,
+                        pulses.stem(shot,first))
                     val keys=NexusAnimationKeys(shot,stride){art->
                         NexusPhoneBudget.ready(c,signal)
                         art.sample(c,width,height,signal,project=take.project.takeIf{it.isNotBlank()&&shot.drawings.isNotEmpty()})

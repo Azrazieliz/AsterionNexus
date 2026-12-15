@@ -24,6 +24,13 @@ internal object NexusControlRigClip{
             .put("shot",(values.get("shot") as String).also{require(p.uuid.matches(it))})
         if(values.opt("morph")==true)shape.put("morph",true).put("targetCount",1)
             .put("targetAttributes","POSITION+NORMAL").put("shape","e04.rest-sculpt/1")
+        if(values.has("cueDelivery")){
+            require(shape.get("morph")==true)
+            shape.put("shapeTiming","e04.cue-energy/1")
+                .put("cue",(values.get("cue") as String).also{require(p.uuid.matches(it))})
+            for(name in listOf("cueDelivery","cueSourceSha256"))
+                shape.put(name,(values.get(name) as String).also{require(p.sha.matches(it))})
+        }
         for(name in listOf("sourceDelivery","sourceSha256","paletteSha256")){
             shape.put(name,(values.get(name) as String).also{require(p.sha.matches(it))})
         }
@@ -44,8 +51,21 @@ internal object NexusControlRigClip{
         require(request.get("slot")!=source.get("slot"))
     }
 
+    fun requireCue(request:JSONObject,issuer:String,prior:JSONObject){
+        val source=prior.getJSONObject("brief")
+        val shape=request.getJSONObject("constraints")
+        val tech=prior.getJSONObject("technical")
+        require(requested(request)&&shape.has("cueDelivery")&&p.same(shape,constraints(shape))&&prior.get("issuer")==issuer&&
+            prior.get("sha256")==shape.get("cueSourceSha256")&&source.getString("profile") in setOf("E05","E06")&&
+            tech.get("format")=="audio/wav"&&p.same(tech,source.getJSONObject("constraints"))&&
+            p.same(tech,media.format(source.getString("profile"),tech)))
+        for(field in listOf("owner","signer","scope","project","engine","engineVersion","target","usage","license"))
+            require(request.get(field)==source.get(field))
+        require(request.get("slot")!=source.get("slot"))
+    }
+
     fun select(c:Context,request:JSONObject,item:NexusIntegratedResults.Saved,local:String,signal:CancellationSignal,
-               source:NexusControlAssets.Selected):NexusCreativeMedia.Asset{
+               source:NexusControlAssets.Selected,cue:NexusControlAssets.Selected?):NexusCreativeMedia.Asset{
         val shape=request.getJSONObject("constraints")
         val shot=shape.getString("shot")
         val files=NexusIntegratedResults
@@ -71,6 +91,16 @@ internal object NexusControlRigClip{
         val actual=p.copy(source.output.format).put("sourceDelivery",shape.getString("sourceDelivery"))
             .put("sourceSha256",source.output.sha).put("paletteSha256",rig.palette)
             .put("fps",result.take.fps).put("frames",cut.frames).put("shot",shot).put("morph",rig.morph!=null)
+        val response=rig.morph?.response
+        require((cue!=null)==(response!=null))
+        if(response!=null){
+            val sound=result.take.cues.single{it.id==response.cue}.sound
+            val pcm=checkNotNull(cue).saved
+            require(pcm.profile==sound.profile&&pcm.project==local&&pcm.sha==sound.sha&&pcm.bytes==sound.bytes&&
+                pcm.id==sound.result&&pcm.file==sound.file&&pcm.namespace==sound.namespace&&
+                pcm.producer==sound.producer&&pcm.revision==sound.revision)
+            actual.put("cue",response.cue).put("cueSourceSha256",sound.sha).put("cueDelivery",shape.getString("cueDelivery"))
+        }
         val format=constraints(actual)
         require(p.same(format,shape)&&fact.getLong("samples")==cut.frames+1L)
         // BIN is identical up to the newly appended lanes. Texture disclosure

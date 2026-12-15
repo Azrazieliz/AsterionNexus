@@ -63,12 +63,12 @@ internal data class E04ClipLayout(val samples:Int,val channels:Int,val vertices:
 }
 
 internal data class E04ShapeClip(val layout:E04ClipLayout,val curve:E04Sculpt,val smooth:Boolean,
-                                val binary:Long,val clock:Long,val push:List<Float>){
+                                val binary:Long,val clock:Long,val push:List<Float>,val sound:JSONObject?=null){
     fun json()=JSONObject().put("vertices",layout.vertices).put("target",0).put("type","POSITION+NORMAL")
         .put("interpolation","STEP").put("delta",JSONArray(push.map{it.toDouble()}))
         .put("weightStart",clock+layout.firstShape)
         .put("positionStart",clock+layout.offset(layout.channels+2,0))
-        .put("normalStart",clock+layout.offset(layout.channels+3,0))
+        .put("normalStart",clock+layout.offset(layout.channels+3,0)).put("shapeSound",sound)
     /** Inspect final bytes, not the transport declaration. Verify measured
      * extrema, sampled pose parity, the terminal hold and normal endpoints.
      * Never materialize a second copy of the rig. */
@@ -76,6 +76,9 @@ internal data class E04ShapeClip(val layout:E04ClipLayout,val curve:E04Sculpt,va
         require(file.filePointer==clock+layout.firstShape)
         val block=ByteBuffer.allocate(48*1024).order(ByteOrder.LITTLE_ENDIAN)
         val original=ByteBuffer.allocate(block.capacity()).order(ByteOrder.LITTLE_ENDIAN)
+        require((curve.response!=null)==(sound!=null))
+        val actual=sound?.let{E04ShapeStem.disclose(curve,it)}
+        val chain=actual?.let{E04WeightChain(it.getString("start"))}
         var first=0f;var last=0f;var moves=false
         var start=0
         while(start<layout.samples){
@@ -86,13 +89,22 @@ internal data class E04ShapeClip(val layout:E04ClipLayout,val curve:E04Sculpt,va
             repeat(count){i->
                 val frame=start+i
                 val value=block.float
-                require(value in 0f..1f&&abs(curve.sample(minOf(frame,layout.samples-2),smooth)-value)<1e-6)
+                val keyed=curve.sample(minOf(frame,layout.samples-2),smooth)
+                require(value in 0f..1f&&value<=keyed+1e-6)
+                if(chain==null)require(abs(keyed-value)<1e-6)
+                else if(frame<layout.samples-1)chain.add(frame,value)
                 if(frame==0)first=value
                 if(frame==layout.samples-1)require(value==last)
                 last=value
                 moves=moves||value!=first
             }
             start+=count
+        }
+        if(chain!=null){
+            val evidence=checkNotNull(actual)
+            require(evidence.getInt("frames")==layout.samples-1&&chain.finish(layout.samples-1)==evidence.get("weightDigest")){
+                "The exported weight samples do not match the completed shot."
+            }
         }
         val low=FloatArray(3){Float.POSITIVE_INFINITY}
         val high=FloatArray(3){Float.NEGATIVE_INFINITY}

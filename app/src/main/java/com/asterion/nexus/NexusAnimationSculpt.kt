@@ -17,9 +17,10 @@ internal data class E04ShapeKey(val frame:Int,val value:Double){
     fun json()=JSONArray().put(frame).put(value)
 }
 internal data class E04Sculpt(
-    val vertex:Int,val radius:Double,val offset:List<Double>,val keys:List<E04ShapeKey>
+    val vertex:Int,val radius:Double,val offset:List<Double>,val keys:List<E04ShapeKey>,val response:E04Pulse?=null
 ){
     init{
+        require(response==null||response.channel=="shape")
         require(vertex>=0&&radius>0&&radius<1&&offset.size==3&&offset.sumOf{it*it}<0.25)
         require(keys.isNotEmpty()&&keys.zipWithNext().all{(a,b)->a.frame<b.frame})
     }
@@ -29,6 +30,7 @@ internal data class E04Sculpt(
     }
     fun json()=JSONObject().put("schema","e04.rest-sculpt/1").put("vertex",vertex)
         .put("radius",radius).put("offset",JSONArray(offset)).put("keys",JSONArray(keys.map{it.json()}))
+        .put("response",response?.json())
     fun sample(frame:Int,smooth:Boolean):Double{
         val i=keys.binarySearchBy(frame){it.frame}
         if(i>=0)return keys[i].value
@@ -67,7 +69,7 @@ internal data class E04Sculpt(
                 List(a.length()){i->
                     val key=a.getJSONArray(i)
                     E04ShapeKey(key.get(0) as Int,key.getDouble(1))
-                })
+                },row.optJSONObject("response")?.let{E04Pulse.read(it)})
             require(NexusCorpusProtocol.same(shape.json(),row))
             return shape
         }

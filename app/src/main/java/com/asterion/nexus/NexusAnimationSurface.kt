@@ -126,7 +126,7 @@ internal data class E04Surface(
 internal class NexusAnimationSurface private constructor(
     private val mesh:E04Surface,private val saved:NexusIntegratedResults.Saved,private val file:File,
     private val facts:JSONObject,private val width:Int,private val height:Int,private val texture:JSONObject,
-    private val placement:JSONObject,private val work:Long,private val memory:Long
+    private val placement:JSONObject,private val work:Long,private val memory:Long,private val stem:E04ShapeStem?
 ){
     private val p=NexusCorpusProtocol
     private val frames=NexusAnimationSequence
@@ -140,6 +140,7 @@ internal class NexusAnimationSurface private constructor(
     private val digest=MessageDigest.getInstance("SHA-256")
     private val stamp=file.lastModified()
     private var untilFrame=0
+    private var weightDigest=stem?.start
     private var covered=0L
     private var visible=0L
     private var worldAnchor:List<Double>?=null
@@ -191,7 +192,8 @@ internal class NexusAnimationSurface private constructor(
         require(camera.getInt("offset")==untilFrame)
         val count=camera.getInt("count")
         val extent=Math.toIntExact(area*8L*count)
-        val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name)
+        val drive=stem?.window(untilFrame,count,checkNotNull(weightDigest))
+        val scope=p.digest(p.copy(camera).put("schema",mesh.projection).put("edition",base.name).put("shapeWindow",drive)
             .put("placement",placement).put("source",mesh.sha).put("texture",texture.getString("sha256")))
         val directory=NexusAnimationTakes.directory(base,"surface-windows")
         val path=File(directory,scope)
@@ -204,6 +206,8 @@ internal class NexusAnimationSurface private constructor(
             require(p.sha.matches(surface.getString("camera"))&&p.sha.matches(surface.getString("geometry")))
             require(surface.has("skinPose")== (mesh.skin!=null))
             if(mesh.skin!=null)require(p.sha.matches(surface.getString("skinPose")))
+            require(surface.has("weightDigest")== (stem!=null))
+            if(stem!=null)require(p.sha.matches(surface.getString("weightDigest")))
             if(mesh.planted&&surface.getInt("consumed")==triangles)require(surface.getBoolean("anchorObserved"))
             return surface
         }
@@ -233,7 +237,7 @@ internal class NexusAnimationSurface private constructor(
                     val request=p.copy(camera).put("mode","surface").put("meshSha256",mesh.sha)
                         .put("texture",texture).put("placement",placement).put("triangles",frames.hex(data))
                         .put("pageSha256",sha).put("totalTriangles",triangles).put("firstTriangle",first)
-                        .put("previousSurface",previous)
+                        .put("previousSurface",previous).put("shapeWindow",drive)
                     report("3D · frame "+untilFrame+" · faces "+first+" / "+triangles)
                     val reply=try{invoke(request)}catch(e:Exception){
                         signal.throwIfCanceled()
@@ -272,6 +276,11 @@ internal class NexusAnimationSurface private constructor(
             val witness=surface.getString("skinPose")
             require(actual.get("skinPose")==witness&&p.sha.matches(witness))
             poseHash.update(p.utf8(witness))
+            if(stem!=null){
+                val next=surface.getString("weightDigest")
+                require(next==actual.get("weightDigest")&&next!=weightDigest&&p.sha.matches(next))
+                weightDigest=next
+            }
         }
         if(mesh.planted){
             require(actual.getBoolean("anchorObserved"))
@@ -299,6 +308,7 @@ internal class NexusAnimationSurface private constructor(
                 placement.optJSONObject("anchor")?.let{put("anchor",p.copy(it).apply{remove("weights")})}
             }).put("sampled",covered).put("unblocked",visible)
             .put("skinPoseDigest",poseHash?.let{p.hex(it.digest())})
+            .put("shapeSound",stem?.proof(total,checkNotNull(weightDigest)))
             .put("texturePlate",texture.getString("sha256")).put("depthWindowsDigest",p.hex(digest.digest()))
             .apply{
                 if(mesh.planted)put("pinnedWorldPoint",JSONArray(checkNotNull(worldAnchor)))
@@ -393,7 +403,8 @@ internal class NexusAnimationSurface private constructor(
         }
 
         fun prepare(c:Context,mesh:E04Surface?,project:String,w:Int,h:Int,window:Int,
-                    pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal):NexusAnimationSurface?{
+                    pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,stem:E04ShapeStem?=null):NexusAnimationSurface?{
+            require(mesh?.skin?.morph?.response==stem?.drive)
             if(mesh==null)return null
             NexusPhoneBudget.ready(c,signal)
             val ref=NexusIntegratedResults.Saved(mesh.result,"E03","","model/gltf-binary",mesh.file,mesh.size,mesh.sha,0L)
@@ -441,7 +452,7 @@ internal class NexusAnimationSurface private constructor(
             val work=NexusNativeTaskOptions.positiveInteger(grant,"work")
             require(page>=24L*(20L+4L*(mesh.skin?.joints?:0))){"Not enough safe working room for one complete rigged triangle"}
             val tex=texture(file,format,geometry,w,h,signal)
-            return NexusAnimationSurface(mesh,saved,file,geometry,w,h,tex,placement,work,page)
+            return NexusAnimationSurface(mesh,saved,file,geometry,w,h,tex,placement,work,page,stem)
         }
     }
 }

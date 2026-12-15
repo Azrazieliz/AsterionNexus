@@ -28,7 +28,7 @@ internal object NexusAnimationRigClip{
     private val wire=NexusAnimationSequence
     data class Artifact(val file:File,val sha:String,val bytes:Long,val receipt:JSONObject)
     private data class Cut(val directory:File,val proof:NexusCreativeRig,val source:File,val shot:E04Shot,
-        val rig:E04Rig,val fps:Int,val binding:JSONObject,val grant:Long,val memory:Long){
+        val rig:E04Rig,val fps:Int,val binding:JSONObject,val grant:Long,val memory:Long,val stem:E04ShapeStem?){
         val file get()=File(directory,"joints.glb")
         val receipt get()=File(directory,"receipt")
         val checkpoint get()=File(directory,"cursor")
@@ -71,12 +71,22 @@ internal object NexusAnimationRigClip{
             .put("sourceProducer",model.producer).put("sourceNamespace",model.namespace)
             .put("frameCount",cut.frames).put("fps",result.take.fps).put("cutEvidence",p.digest(confirmed))
             .put("curves",p.digest(rig.json())).put("paletteSha256",rig.palette)
+        val stem=if(rig.morph?.response==null)null else{
+            val first=result.take.shots.take(index).fold(0){n,row->Math.addExact(n,row.frames)}
+            val linked=checkNotNull(E04PulseSession.Sources(c,result.take,result.codec.count,signal).stem(cut,first))
+            val observedSound=confirmed.getJSONObject("shapeSound")
+            require(p.same(observedSound,linked.proof(cut.frames,observedSound.getString("weightDigest")))){
+                "The original cue, timing or sound producer changed."
+            }
+            binding.put("shapeSound",observedSound)
+            linked
+        }
         val root=store.directory(store.base(c,pin),"pivot-clips")
         val dir=store.directory(root,p.digest(binding))
         val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
         val grant=minOf(0xffff_ffffL,NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(resources,"output_bytes"))
         val memory=NexusNativeTaskOptions.positiveInteger(resources,"memory_bytes")
-        return Cut(dir,proof,file,cut,rig,result.take.fps,binding,grant,memory)
+        return Cut(dir,proof,file,cut,rig,result.take.fps,binding,grant,memory,stem)
     }
 
     private fun sign(domain:String,body:JSONObject):ByteArray{
@@ -147,7 +157,15 @@ internal object NexusAnimationRigClip{
         for(name in listOf("scope","targets","binaryStart","clockStart","samples","clipSpace","clock","headerSha256"))
             require(p.canonical(local.get(name))==p.canonical(dependencies.get(name)))
         require(local.has("morph")== (tech.get("morph")==true)&&dependencies.has("morph")==local.has("morph"))
-        if(local.has("morph"))require(p.same(local.getJSONObject("morph"),dependencies.getJSONObject("morph")))
+        if(local.has("morph")){
+            val morph=local.getJSONObject("morph")
+            require(p.same(morph,dependencies.getJSONObject("morph"))&&morph.has("shapeSound")==tech.has("cueDelivery"))
+            if(morph.has("shapeSound")){
+                val audio=morph.getJSONObject("shapeSound")
+                require(p.same(audio,binding.getJSONObject("shapeSound"))&&audio.get("source")==tech.get("cueSourceSha256")&&
+                    audio.getJSONObject("response").get("cue")==tech.get("cue"))
+            }
+        }
         return File(dir,"joints.glb")
     }
     private fun extent(header:ByteArray,total:Long,binary:Long){
@@ -265,7 +283,10 @@ internal object NexusAnimationRigClip{
                 .put("samples",samples).put("clipSpace","right-handed glTF joint rotations; placement and camera excluded")
                 .put("clock","binary32 seconds, step at or just before source frame; final pose held to clip duration")
                 .put("qualityAccepted",false).put("trainingAuthorized",false)
-            val shape=cut.rig.morph?.let{tracks.bind(layout,head.toLong(),origin,it,cut.rig.smooth)}
+            val shape=cut.rig.morph?.let{
+                tracks.bind(layout,head.toLong(),origin,it,cut.rig.smooth)
+                    .copy(sound=cut.binding.optJSONObject("shapeSound"))
+            }
             if(shape!=null){
                 metadata.put("morph",shape.json())
                 metadata.put("clipSpace","right-handed glTF rest morph before skinning; placement and camera excluded")
@@ -351,6 +372,14 @@ internal object NexusAnimationRigClip{
                         previous=lane
                     }
                     val page=try{
+                        request.remove("shapeWindow")
+                        if(kind=="weight"&&cut.stem!=null){
+                            // Terminal hold may be alone in its page. Ask
+                            // only for the last real frame in that case.
+                            val start=minOf(position,cut.shot.frames-1)
+                            val until=minOf(position+n,cut.shot.frames)
+                            request.put("shapeWindow",cut.stem.window(start,until-start))
+                        }
                         tracks.supply(request,out,head.toLong(),lane,position,n)
                         invoke(request.put("lane",lane).put("start",position).put("count",n))
                     }catch(e:Exception){

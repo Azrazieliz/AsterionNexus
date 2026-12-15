@@ -44,6 +44,7 @@ internal data class E04Layer(
         require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
         require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
         path.forEach{it.check(frames,if(joint==null)nearest else Double.POSITIVE_INFINITY)}
+        require(pulse?.channel!="shape"){"Shape response requires a direct rig"}
         require(pulse?.channel!="hinge"||joint!=null){"Attach the part to its parent before driving a hinge"}
         require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
     }

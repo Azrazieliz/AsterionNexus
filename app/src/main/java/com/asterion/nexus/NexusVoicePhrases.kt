@@ -44,7 +44,7 @@ internal object NexusVoicePhrases {
                 signal:CancellationSignal,maximumWave:Long=256L shl 20,project:String?=null,permit:String?=null,progress:(String)->Unit)=store.learningLease(c,pin.profile){
         require(maximumWave in (1L shl 20)..(1L shl 32)){"Select a WAV limit between 1 and 4,096 MiB"}
         require(pin.kind=="integrated"&&pin.profile=="E06"&&gapMs in 0..5000&&seed.isNotBlank())
-        require(p.utf8(script).size<=131072)
+        require(script.length<=131072&&p.utf8(script).size<=131072){"The unchanged voiced script exceeds this workspace’s private text allowance."}
         val lines=script.lines().filter{it.isNotBlank()}.map(::phrase)
         require(lines.isNotEmpty()&&lines.size<=1024)
         val reference=if(listening)lines.joinToString(" "){it.getString("text")}.also{
@@ -280,7 +280,10 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         if(!measured)NexusAssetBriefPanel(activity,pin,idle)
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
-        OutlinedTextField(script,{script=it;suggested=null},enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
+        OutlinedTextField(script,{next->
+            if(next.length<=131072){script=next;suggested=null}
+            else status="That text exceeds this workspace’s allowance. Your earlier draft was kept."
+        },enabled=idle,singleLine=measured,minLines=if(measured)1 else 4,label={Text(if(measured)"One phrase" else "Phrases")})
         if(!measured){
             val signedBytes=inventory?.textBytes
             TextButton(enabled=idle&&script.isNotBlank()&&signedBytes!=null,onClick={

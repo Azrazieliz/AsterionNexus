@@ -105,9 +105,11 @@ import java.io.File
             if(limit>cue.start)TextButton(enabled=idle,onClick={update(cue.copy(end=limit))}){Text("Use up to sample $limit")}
         }
     }
-    val linked=take.shots.mapIndexedNotNull{n,shot->(n+1).takeIf{shot.layers.any{it.pulse?.cue==cue.id}}}
-    if(linked.isNotEmpty())Text("Linked to shot "+linked.joinToString()+". Unlink the layer responses before removing this cue.")
-    else Text("In Stage subjects & effects you can link this sound to a hinge or opacity.")
+    val linked=take.shots.mapIndexedNotNull{n,shot->(n+1).takeIf{
+        shot.layers.any{it.pulse?.cue==cue.id}||shot.surface?.skin?.morph?.response?.cue==cue.id
+    }}
+    if(linked.isNotEmpty())Text("Linked to shot "+linked.joinToString()+". Unlink the stage responses before removing this cue.")
+    else Text("In Stage subjects & effects you can link this sound to a hinge, opacity or a rig’s blend shape.")
     TextButton(enabled=idle&&linked.isEmpty(),onClick={onEdit(take.copy(cues=take.cues.filterNot{it.id==cue.id}))}){Text("Remove cue")}
 }
 

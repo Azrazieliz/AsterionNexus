@@ -188,6 +188,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                     Text("This is a single shot’s rig motion, not a movie. Prepare the exact shot’s GLB in Director, then choose its completed sequence here. The full texture, material, weights and pivots travel with the mesh.")
                     if(body.getJSONObject("constraints").opt("morph")==true)
                         Text("One editable shape, its rest-position and normal changes, and its full timing curve will also be shared.")
+                    if(body.getJSONObject("constraints").has("cueDelivery"))
+                        Text("The curve follows one earlier sound delivery. This shares the sound’s identity, timing proof and resulting weights, not the recording.")
                 }
                 if (q.profile == "E03" && body.getJSONObject("constraints").opt("skin") == true)
                     Text("This delivers the generated texture, material, pivot hierarchy, inverse binds and all skin weights. Check the license and preserve the joint order on import. No motion or engine compatibility is implied.")
