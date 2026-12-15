@@ -23,19 +23,23 @@ internal object NexusPhoneUpload {
     const val KIND="downloader/phone-upload"
     class Refused(val reason:String):Exception(reason)
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long)
-    data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String)
+    data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,val libraryId:Long?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
     private fun active(stopped:()->Boolean){
         if(stopped()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Preparation stopped")
     }
 
+    internal fun legalName(name:String):Boolean=
+        name!="."&&name.none{it.isISOControl()||it in '\u202a'..'\u202e'||it in '\u2066'..'\u2069'}&&
+            runCatching{NduTeraboxClient.safeFileName(name)}.getOrNull()==name
+
     /** All fields here were shown or used in the reviewed byte commitment.
      * A provider rename, replacement or equal-length edit is not this request. */
     internal fun source(browser:String,upload:String,path:String,id:Long,name:String,size:Long,sha:String):String{
         require(browser.matches(Regex("[0-9a-f-]{36}"))&&upload.matches(Regex("[0-9a-f-]{36}")))
-        require(id>0&&path==NduSettings.validateDirectory(path)&&name==NduTeraboxClient.safeFileName(name))
-        require(name.none(Char::isISOControl)&&name!="."&&size>0&&sha.matches(Regex("[0-9a-f]{64}")))
+        require(id>0&&path==NduSettings.validateDirectory(path)&&legalName(name))
+        require(size>0&&sha.matches(Regex("[0-9a-f]{64}")))
         return listOf("phone-upload/v1",browser,upload,path,id,name,size,sha).joinToString("\n")
     }
 
@@ -85,12 +89,18 @@ internal object NexusPhoneUpload {
             check(it.moveToFirst())
             it.getString(0) to if(it.isNull(1)) -1L else it.getLong(1)
         }?:throw Refused("Cannot read the selected document. Reopen it from device storage.")
-        if(name.isNullOrBlank()||runCatching{NduTeraboxClient.safeFileName(name)}.getOrNull()!=name||
-            name=="."||name.any(Char::isISOControl))
+        if(name.isNullOrBlank()||!legalName(name))
             throw Refused("A selected name cannot be kept on TeraBox. Rename it before selecting it again.")
         if(bytes==0L)throw Refused("Empty files cannot be uploaded through this path.")
         val plan=NduBoundUpload.scan(c,uri,stopped,expectedBytes=bytes.takeIf{it>0})
         return Original(uri,name,resolver.getType(uri)?:"application/octet-stream",plan.bytes,plan.sha256)
+    }
+
+    fun library(c:Context,uri:Uri):Original{
+        val selected=NexusLibraryProvider.selectedOriginal(c,uri)
+        if(uri!=NexusLibraryProvider.uriForItem(c,selected)||!NexusRegistry(c).phoneUploadSource(selected))
+            throw Refused("Reopen the original from this phone’s Library. Cloud-only and temporary copies are not eligible.")
+        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId)
     }
 
     fun review(c:Context,folder:Folder,originals:List<Original>):Request{
@@ -99,8 +109,8 @@ internal object NexusPhoneUpload {
         var total=0L
         for(item in originals){
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
-            if(!names.add(item.name))throw Refused("Two selections use the same filename. Choose one or rename one first.")
-            total=Math.addExact(total,item.bytes)
+            if(!names.add(NexusCloudTreeOrganization.fold(item.name)))throw Refused("Two selections use the same filename. Choose one or rename one first.")
+            if(item.libraryId==null)total=Math.addExact(total,item.bytes)
         }
         if(total>NexusPhoneBudget.spendable(c.filesDir))
             throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.")
@@ -136,6 +146,22 @@ internal object NexusPhoneUpload {
         try{
             return NexusCloudPublication.withArtworkIntakeLock(c){
                 checkGrant()
+                if(item.libraryId!=null){
+                    // Local bytes already exist. Never duplicate a large original
+                    // or convert a separately retained item to temporary storage.
+                    val selected=NexusLibraryProvider.selectedOriginal(c,item.uri)
+                    check(library(c,item.uri).copy(name=item.name)==item)
+                    check(NexusOriginalStore.matches(registry.original(selected),item.bytes,item.sha){read->
+                        active(stopped);progress(read)
+                    })
+                    checkGrant()
+                    check(library(c,item.uri).copy(name=item.name)==item)
+                    val uri=NexusLibraryProvider.uriFor(c,item.sha)
+                    return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
+                        queue.enqueueScoped(CATEGORY,item.name,uri,owner.scope,folder.path,folder.id)
+                        checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id))
+                    }
+                }
                 if(item.bytes>NexusPhoneBudget.spendable(c.filesDir))throw Refused("Free more space for the private upload copy.")
                 registry.reservePhoneUpload(source,folder.browser,folder.upload,folder.path,folder.id)
                 val input=checkNotNull(c.contentResolver.openInputStream(item.uri))

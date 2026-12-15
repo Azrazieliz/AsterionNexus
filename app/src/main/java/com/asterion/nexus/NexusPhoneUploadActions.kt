@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.asterion.videoflow.MainActivity
 import com.azrael.pixivdumpsync.NduCloudQueue
-import com.azrael.pixivdumpsync.NduTeraboxClient
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -106,15 +105,44 @@ internal object NexusPhoneUploadActions {
             val ext=saved.file.substringAfterLast('.')
             check(ext in setOf("png","apng","wav","glb","txt")&&saved.bytes==bytes&&saved.sha==sha256&&
                 saved.mime==mime&&name==saved.name+"."+ext)
-            if(runCatching{NduTeraboxClient.safeFileName(name)}.getOrNull()!=name||name.any(Char::isISOControl))
-                throw NexusPhoneUpload.Refused("This result name cannot be kept on TeraBox. Choose another filename when saving the result.")
             NexusIntegratedResults.verify(file,saved)
             NexusPhoneUpload.Original(uri,name,mime,bytes,sha256)
-        }){item->
+        }){item->chooseName(a,item)}
+    }
+
+    fun offerLibrary(a:Activity,uri:Uri){
+        task(a,"Upload to TeraBox","Checking the selected local original…",
+            "The selected original changed. Reopen this file from the Library.",{_,_->
+            NexusPhoneUpload.library(a.applicationContext,uri)
+        }){item->chooseName(a,item)}
+    }
+
+    /** Name edits affect only the reviewed remote copy, never the source,
+     * extension, byte commitment, or filename of a prior request. */
+    private fun chooseName(a:Activity,item:NexusPhoneUpload.Original){
+        val dot=item.name.lastIndexOf('.')
+        val suffix=if(dot in 1 until item.name.lastIndex)item.name.substring(dot) else ""
+        val field=android.widget.EditText(a).apply{
+            setSingleLine()
+            setText(item.name.removeSuffix(suffix));setSelection(text.length)
+            hint="Remote filename"
+        }
+        val dialog=AlertDialog.Builder(a).setTitle("TeraBox filename")
+            .setMessage(if(suffix.isEmpty())"Only the new remote copy uses this name."
+                else "Enter the name without $suffix. Nexus keeps the extension and the original file.")
+            .setView(field).setPositiveButton("Choose folder",null).setNegativeButton("Cancel",null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val base=field.text.toString()
+            val name=base+suffix
+            if(base.isBlank()||!NexusPhoneUpload.legalName(name)){
+                field.error="Use a name without slashes, repeated dots or control characters, up to 180 characters including the extension."
+                return@setOnClickListener
+            }
+            dialog.dismiss()
             NexusMixedStorageActions.chooseCloudFolder(a){browser,path,id->
                 destination(a,browser,path,id){folder->
-                    task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this output.",{_,_->
-                        NexusPhoneUpload.review(a.applicationContext,folder,listOf(item))
+                    task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this original.",{_,_->
+                        NexusPhoneUpload.review(a.applicationContext,folder,listOf(item.copy(name=name)))
                     }){review(a,it)}
                 }
             }
@@ -128,7 +156,8 @@ internal object NexusPhoneUploadActions {
         val detail=buildString{
             append(folder.label).append(" · ").append(folder.path).append("\n\n")
             for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
-            append("\nNexus checks a private copy of each file before sending it. The original stays in place. ")
+            append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
+                else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
             append("No overwrites, automatic folder changes or new sync rules. Saved means the remote bytes were verified.")
         }
         AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)

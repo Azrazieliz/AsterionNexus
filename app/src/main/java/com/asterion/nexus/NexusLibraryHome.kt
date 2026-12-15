@@ -191,13 +191,19 @@ internal fun NexusLibraryHome(
     var opening by remember(resumeEpoch){mutableStateOf(false)}
     var resumeFailure by remember(resumeEpoch){mutableStateOf("")}
     DisposableEffect(lifecycle){
-        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)resumeEpoch++}
+        // addObserver can replay ON_RESUME synchronously when switching
+        // back to Home. Don't launch a duplicate set of account probes.
+        var left=false
+        val observer=LifecycleEventObserver{_,event->
+            if(event==Lifecycle.Event.ON_PAUSE)left=true
+            if(event==Lifecycle.Event.ON_RESUME&&left){left=false;resumeEpoch++}
+        }
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
     var showLocations by remember{mutableStateOf(prefs.getBoolean("frequent_locations",true))}
     val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations){
-        if(!showLocations){value=HomeLocations();return@produceState}
+        if(!refresh||!showLocations){value=HomeLocations();return@produceState}
         value=try{withContext(Dispatchers.IO){
             val accounts=FgTeraboxClient.accounts(activity)
             val labels=accounts.mapIndexed{index,account->
@@ -213,12 +219,12 @@ internal fun NexusLibraryHome(
     }
     val locations=if(showLocations)locationInfo.visits else emptyList()
     val creative by produceState(emptyList<NexusAstraRecents.Entry>(),refresh,resumeEpoch,showCreative){
-        value=if(showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
+        value=if(refresh&&showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
     }
     var nativeWorkUnavailable by remember{mutableStateOf(false)}
-    val nativeWork by produceState(emptyList<org.json.JSONObject>(),activity,resumeEpoch,showNativeWork){
+    val nativeWork by produceState(emptyList<org.json.JSONObject>(),activity,refresh,resumeEpoch,showNativeWork){
         nativeWorkUnavailable=false
-        if(!showNativeWork){value=emptyList();return@produceState}
+        if(!refresh||!showNativeWork){value=emptyList();return@produceState}
         val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
             override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
@@ -239,14 +245,15 @@ internal fun NexusLibraryHome(
         finally{updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}}
     }
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
-        value=if(!showRecommendations)emptyList() else try{
+        value=if(!refresh||!showRecommendations)emptyList() else try{
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 AsterionContentSuggestions.homeRecommendations(activity).distinctBy{it.url}.take(6)
             }
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
     var assemblyUnavailable by remember{mutableStateOf(false)}
-    val assembly by produceState<androidx.work.WorkInfo?>(null,activity,resumeEpoch){
+    val assembly by produceState<androidx.work.WorkInfo?>(null,activity,refresh,resumeEpoch){
+        if(!refresh){value=null;return@produceState}
         assemblyUnavailable=false
         try{
             androidx.work.WorkManager.getInstance(activity.applicationContext)
@@ -317,52 +324,75 @@ internal fun NexusLibraryHome(
     var watchingRetry by remember{mutableIntStateOf(0)}
     val readingState=homeHistory(registry,false,continuation,refresh,resumeEpoch,readingRetry)
     val reading=readingState.entries
-    var localMediaFailed by remember{mutableStateOf(false)}
     var homeRetry by remember{mutableIntStateOf(0)}
+    fun refreshShelves(){
+        val edit=prefs.edit()
+        prefs.all.keys.filter{it.startsWith("home_probe:")}.forEach{edit.remove(it)}
+        edit.apply()
+        homeRetry++
+    }
+    var localMediaFailed by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(false)}
+    var receiptsFailed by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(false)}
+    // Device originals do not need an account listing. Publish them before
+    // waiting on any credential, cloud catalogue or receipt lookup.
     val recentMedia by produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry) {
-        if(!showRecent){value=emptyMap();return@produceState}
+        value=null
+        if(!refresh||!showRecent)return@produceState
         try{
-            value=withContext(Dispatchers.IO){
-                val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
-                listOf("Images","Videos","Books").associateWith{category->
-                    // Do not surface temporary publication copies or evicted
-                    // originals as device media. Keep verified cloud receipts
-                    // as a fallback when a folder listing is not available.
-                    val device=registry.searchDevicePage("",0,48,category)
-                    val verified=if(connected.isEmpty())emptyList() else registry.searchPage("",0,48,category)
-                        .filter{it.sourceKind=="cloud-verified"&&it.accountKey in connected}
-                    (device+verified).distinctBy{it.sha256}.mapNotNull{item->
-                        if(item.sourceKind=="cloud-verified"){
-                            val location=registry.exactVerifiedCloudLocation(item)?:return@mapNotNull null
-                            HomeRegistryEntry(item,location.account+":"+location.fsId)
-                        }else HomeRegistryEntry(item,null)
-                    }.take(if(category=="Images")12 else 16)
+            val result=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                NexusHomeShelves.read{category->
+                    registry.searchDevicePage("",0,48,category).distinctBy{it.sha256}
+                        .take(if(category=="Images")12 else 16).map{HomeRegistryEntry(it,null)}
                 }
             }
-            localMediaFailed=false
+            value=result.shelves
+            localMediaFailed=result.failed
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){localMediaFailed=true}
     }
-    var homeLoading by remember{mutableStateOf(true)}
-    var unavailableAccounts by remember{mutableIntStateOf(0)}
+    val verifiedMedia by produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry){
+        value=null
+        if(!refresh||!showRecent)return@produceState
+        try{
+            val result=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
+                NexusHomeShelves.read{category->
+                    if(connected.isEmpty())emptyList() else registry.searchPage("",0,48,category).asSequence()
+                        .filter{it.sourceKind=="cloud-verified"&&it.accountKey in connected}
+                        .mapNotNull{item->
+                            val location=registry.exactVerifiedCloudLocation(item)?:return@mapNotNull null
+                            if(!FgTeraboxClient.scopeActive(activity,location.account))return@mapNotNull null
+                            HomeRegistryEntry(item,location.account+":"+location.fsId)
+                        }.distinctBy{it.item.sha256}.take(if(category=="Images")12 else 16).toList()
+                }
+            }
+            value=result.shelves
+            receiptsFailed=result.failed
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){receiptsFailed=true}
+    }
+    var homeLoading by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(refresh&&showRecent)}
+    var unavailableAccounts by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableIntStateOf(0)}
     val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch,showRecent,homeRetry){
-        if(!showRecent){value=emptyList();homeLoading=false;return@produceState}
+        if(!refresh||!showRecent){value=emptyList();return@produceState}
         homeLoading=true
         try{
             data class AccountFolders(val client:FgTeraboxClient,val paths:List<String>,val scope:String)
-            val folders=withContext(Dispatchers.IO){
+            val failures=mutableSetOf<String>()
+            val folders=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 val folderPrefs=activity.getSharedPreferences("nexus_folder_views",Context.MODE_PRIVATE)
-                FgTeraboxClient.accounts(activity).map{account->
-                    val remembered=folderPrefs.all.entries.mapNotNull{(key,value)->
-                        if(!key.startsWith("folder:")||value !is String)return@mapNotNull null
+                FgTeraboxClient.accounts(activity).mapNotNull{account->
+                    val remembered=folderPrefs.all.entries.mapNotNull folder@{(key,value)->
+                        if(!key.startsWith("folder:")||value !is String)return@folder null
                         val owner=folderPrefs.getString("scope:"+key.removePrefix("folder:"),"")
                         value.takeIf{owner==account.scope}
                     }.distinct().take(8)
-                    AccountFolders(FgTeraboxClient.forScope(activity,account.scope),remembered,account.scope)
+                    try{AccountFolders(FgTeraboxClient.forScope(activity,account.scope),remembered,account.scope)}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){failures+=account.scope;null}
                 }
             }
-            val failures=mutableSetOf<String>()
-            val cached=withContext(Dispatchers.IO){
+            val cached=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 folders.flatMap{account->
                     runCatching{
                         buildList<FgTeraboxSearchIndex.HomeMedia>{
@@ -378,10 +408,13 @@ internal fun NexusLibraryHome(
             }
             fun ordered(items:List<FgTeraboxSearchIndex.HomeMedia>) =
                 items.distinctBy{it.scope+":"+it.path}.sortedByDescending{it.modified}
-            // Retain already displayed, attributable metadata if a refresh
-            // of that account failed. Never retain a disconnected account.
-            val retained=value.filter{it.scope in failures&&folders.any{account->account.scope==it.scope}}
-            value = ordered(cached+retained)
+            // A local revocation can race the cache queries. Retain prior
+            // metadata only for the exact, still connected failed account.
+            val connected=withContext(Dispatchers.IO){
+                folders.map{it.scope}.filterTo(mutableSetOf()){FgTeraboxClient.scopeActive(activity,it)}
+            }
+            val retained=value.filter{it.scope in failures&&it.scope in connected}
+            value=ordered(cached.filter{it.scope in connected}+retained)
             unavailableAccounts=failures.size
             for(account in folders){
                 val present=value.filter{it.scope==account.scope}.map{homeShelf(it.kind)}.toSet()
@@ -396,14 +429,13 @@ internal fun NexusLibraryHome(
                         // Cool down each shelf independently. A recovered book
                         // must never suppress recovery of an absent video shelf.
                         val due=missing.filterTo(linkedSetOf()){shelf->
-                            val elapsed=now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
-                            elapsed !in 0L until 10*60_000L
+                            NexusHomeShelves.due(now,prefs.getLong("home_probe:"+account.scope+":"+shelf,0L))
                         }
                         if(due.isEmpty())emptyList()
                         else FgTeraboxSearchIndex.homeDirectoryMedia(account.client,account.paths,true,due)
-                            .also{found->
+                            .also{
                                 val edit=prefs.edit()
-                                found.map{homeShelf(it.kind)}.distinct().forEach{shelf->
+                                due.forEach{shelf->
                                     edit.putLong("home_probe:"+account.scope+":"+shelf,now)
                                 }
                                 edit.apply()
@@ -412,11 +444,15 @@ internal fun NexusLibraryHome(
                     value=ordered(value+available)
                     if(available.isNotEmpty())failures.remove(account.scope)
                 }catch(e:CancellationException){throw e}
-                catch(_:Exception){failures+=account.scope}
+                catch(_:Exception){
+                    failures+=account.scope
+                    if(!withContext(Dispatchers.IO){FgTeraboxClient.scopeActive(activity,account.scope)})
+                        value=value.filterNot{it.scope==account.scope}
+                }
                 unavailableAccounts=failures.size
             }
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){unavailableAccounts++}
+        catch(_:Exception){value=emptyList();unavailableAccounts++}
         finally{homeLoading=false}
     }
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
@@ -451,9 +487,9 @@ internal fun NexusLibraryHome(
                 it.pathSegments.firstOrNull()=="original"}?.lastPathSegment
         }.toSet()
         val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)
-        return recentMedia?.get(category).orEmpty().filter{
+        return (recentMedia?.get(category).orEmpty()+verifiedMedia?.get(category).orEmpty()).filter{
             it.item.sha256 !in continuingHashes&&(it.remoteKey==null||it.remoteKey !in excludedCloud)
-        }.map{it.item}
+        }.distinctBy{it.item.sha256}.map{it.item}
     }
     val recentVideos=recentRegistry("Videos",watching,cloudVideos)
     val recentBooks=recentRegistry("Books",reading,cloudBooks)
@@ -909,16 +945,31 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(unavailableAccounts>0||localMediaFailed)item(key="home-unavailable"){
+        if(refresh&&showRecent&&!homeLoading&&recentMedia!=null&&verifiedMedia!=null&&
+            !localMediaFailed&&!receiptsFailed&&unavailableAccounts==0&&cloudHome.isEmpty()&&
+            recentArtwork.isEmpty()&&recentVideos.isEmpty()&&recentBooks.isEmpty()&&
+            reading.isEmpty()&&watching.isEmpty()&&!readingState.loading&&!watchingState.loading){
+            item(key="home-media-empty"){
+                Column(Modifier.fillMaxWidth().padding(horizontal=6.dp)){
+                    Text("No recent media to show",style=MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())){
+                        TextButton(onClick={onRoute("Library:DeviceFolders")}){Text("Browse device files")}
+                        if(!homeAccounts.isNullOrEmpty())
+                            TextButton(onClick={onRoute("Folders")}){Text("TeraBox folders")}
+                        TextButton(onClick=::refreshShelves){Text("Refresh")}
+                    }
+                }
+            }
+        }
+        if(showRecent&&(unavailableAccounts>0||localMediaFailed||receiptsFailed))item(key="home-unavailable"){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Some library media could not be loaded.",color=NexusVisual.muted,
+                Text(when{
+                    !localMediaFailed->"Some TeraBox media could not be loaded."
+                    unavailableAccounts==0&&!receiptsFailed->"Some device media could not be loaded."
+                    else->"Some library media could not be loaded."
+                },color=NexusVisual.muted,
                     fontSize=12.sp,modifier=Modifier.weight(1f).padding(6.dp))
-                TextButton(onClick={
-                    val edit=prefs.edit()
-                    prefs.all.keys.filter{it.startsWith("home_probe:")}.forEach{edit.remove(it)}
-                    edit.apply()
-                    homeRetry++
-                }){Text("Retry")}
+                TextButton(onClick=::refreshShelves){Text("Retry")}
             }
         }
     }
@@ -954,17 +1005,6 @@ private fun HomeShelfHeader(title:String,action:String?,onAction:()->Unit){
     Row(Modifier.fillMaxWidth().padding(horizontal=2.dp),verticalAlignment=Alignment.CenterVertically){
         Text(title,Modifier.weight(1f),color=NexusVisual.text,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
         if(action!=null)TextButton(onClick=onAction){Text(action,fontSize=13.sp)}
-    }
-}
-
-@Composable
-private fun HomeEmptyShelf(loading:Boolean,message:String,onOpen:()->Unit){
-    Surface(color=NexusVisual.panel,shape=RoundedCornerShape(8.dp),
-        modifier=Modifier.fillMaxWidth().clickable(onClick=onOpen)){
-        Column(Modifier.padding(12.dp)){
-            Text(if(loading)"Reading library catalogue…" else message,color=NexusVisual.muted,fontSize=12.sp)
-            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=6.dp).height(2.dp))
-        }
     }
 }
 

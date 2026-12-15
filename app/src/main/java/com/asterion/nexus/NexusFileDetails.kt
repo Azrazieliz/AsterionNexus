@@ -95,7 +95,7 @@ object NexusFileDetails {
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
         group(if(embedded)"Related" else "Related files and integrations",setOf(NexusCardMarker.ACTION,"Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
-        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original","Restore native preview"))
+        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Upload to TeraBox","Local storage and cloud copy","Verify or recover original","Restore native preview"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
     }
 
@@ -409,6 +409,19 @@ object NexusFileDetails {
             })
         }
         if(NexusArchiveOperation.available(activity,uri)){
+            if(uri.getQueryParameter("location")!=null){
+                val upload=android.widget.Button(activity).apply{
+                    text="Upload to TeraBox";visibility=android.view.View.GONE
+                    setOnClickListener{closeSheet();NexusPhoneUploadActions.offerLibrary(activity,uri)}
+                }
+                body.addView(upload)
+                worker.execute{
+                    val available=runCatching{NexusPhoneUpload.library(activity.applicationContext,uri)}.isSuccess
+                    if(available)activity.runOnUiThread{
+                        if(!activity.isFinishing&&!activity.isDestroyed)upload.visibility=android.view.View.VISIBLE
+                    }
+                }
+            }
             body.addView(android.widget.Button(activity).apply{
                 text="Local storage and cloud copy"
                 setOnClickListener{NexusRetentionActions.show(activity,uri)}

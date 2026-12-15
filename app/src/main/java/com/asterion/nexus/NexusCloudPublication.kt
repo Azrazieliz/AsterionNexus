@@ -595,7 +595,7 @@ object NexusCloudPublication {
         }.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
-        if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · no cloud upload selected"
+        if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · manual transfers are in Upload history"
         if(item.sourceKind=="nexus-extraction-folder")return "Archive member · review exact destination receipts in Activity"
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)

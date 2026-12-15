@@ -780,10 +780,28 @@ public final class NexusRegistry {
 
     /** The direct owner writes INDEXED only after validating the exact
      * original. A job name reused for two distinct locations is not a grant. */
-    private static final String DIRECT_READY=
-        "l.source_kind='downloader-direct' AND EXISTS (SELECT 1 FROM jobs j WHERE j.job_key=l.origin_key "+
+    private static final String DIRECT_INDEX_RECEIPT=
+        "EXISTS (SELECT 1 FROM jobs j WHERE j.job_key=l.origin_key "+
         "AND j.stage='INDEXED' AND j.received=o.byte_length) AND NOT EXISTS (SELECT 1 FROM locations x "+
         "WHERE x.origin_key=l.origin_key AND x.source_kind IN ('downloader-direct','device-direct') AND x.id<>l.id)";
+
+    private static final String DIRECT_READY="l.source_kind='downloader-direct' AND "+DIRECT_INDEX_RECEIPT;
+
+    /** Only independent, already local originals can be manually sent
+     * from this sheet. Never turn a pin, pending acquisition, imported
+     * learning package or partner-owned record into another account's source. */
+    boolean phoneUploadSource(Item item){
+        if(item==null||!"device".equals(item.accountKey)||!localPresent(item))return false;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE "+
+            "l.id=? AND l.account_key='device' AND l.sha256=? AND o.byte_length=? AND l.display_name=? AND l.source_kind=? "+
+            "AND (l.source_kind IN ('document','torrent-local') OR (l.source_kind='device-direct' AND "+DIRECT_INDEX_RECEIPT+")) "+
+            "AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=l.sha256)",
+            new String[]{Long.toString(item.locationId),item.sha256,Long.toString(item.length),item.displayName,item.sourceKind})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
 
     boolean directReady(Item item){
         if(item==null||!"downloader-direct".equals(item.sourceKind))return false;

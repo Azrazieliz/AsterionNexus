@@ -677,7 +677,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     return true;
                 });
             if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==2||mode==6)&&
-                NexusComicReviewDialog.available(this,canonicalSha))
+                NexusComicReviewDialog.supports(getIntent().getType()))
                 menu.getMenu().add("Review lettering").setOnMenuItemClickListener(item->{
                     NexusComicReviewDialog.show(this,source,current);return true;});
         }

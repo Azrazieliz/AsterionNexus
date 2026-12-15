@@ -20,16 +20,31 @@ import kotlin.math.*
 /** Review the actual original and independent translated page in reader
  * context. Retained region decisions are immutable-artifact-bound. */
 internal object NexusComicReviewDialog{
-    @JvmStatic fun available(context:Context,sha:String):Boolean=runCatching{
-        val registry=NexusRegistry(context)
-        val item=registry.find(sha)?:return false
-        NexusComicEdition.supports(item.mime)&&registry.hasTranslationSource(sha)
-    }.getOrDefault(false)
+    @JvmStatic fun supports(mime:String?)=mime!=null&&NexusComicEdition.supports(mime)
+    private class NoEdition(message:String):IOException(message)
+    /** Source-side review is possible only for an issued, exact edition.
+     * Earlier digest-only drafts can still be selected directly for review. */
+    internal fun issuedDraft(registry:NexusRegistry,queue:NexusTranslationQueue,
+                             source:NexusRegistry.Item):NexusRegistry.Item {
+        val state=queue.cursorState(source.sha256)
+        if(state==null || state.state!="draft_verified" || state.model==null || state.output==null)
+            throw NoEdition("No completed English draft for this comic. Open Offline translation to start or check its progress.")
+        val pair=queue.issued(source.sha256,state.model,state.output)
+        if(pair==null || pair.source!=source.locationId || pair.source!=state.location)
+            throw NoEdition("This draft belongs to another or an earlier Library copy. Open its saved edition to review it.")
+        val draft=registry.findLocation(pair.draft,state.output)
+        check(draft!=null && supports(draft.mime) &&
+            registry.translationSourceMatches(draft.sha256,source.sha256,state.model)){
+            "The linked lettering or its original is unavailable."
+        }
+        return draft
+    }
     private data class Page(val source:String,val draft:String,val revision:String,val index:Int,
         val width:Int,val height:Int,val entries:List<NexusComicReviewPolicy.Entry>,val original:Bitmap,val translated:Bitmap,
         val decisions:Map<String,String>,val originalLocation:Long,val draftLocation:Long,val proof:String,
         val language:String,val order:List<String>,val orderStatus:String,
-        val scope:NexusComicAcceptance.Scope?,val status:NexusComicAcceptance.Status?){
+        val scope:NexusComicAcceptance.Scope?,val status:NexusComicAcceptance.Status?,
+        val fromOriginal:Boolean,val issued:Boolean){
         val dialogue=entries.filter{it.dialogueKey!=null}.groupBy{checkNotNull(it.dialogueKey)}
     }
     private fun digest(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString(""){"%02x".format(it.toInt() and 255)}
@@ -49,7 +64,12 @@ internal object NexusComicReviewDialog{
     }
     private fun load(context:Context,selected:Uri,page:Int,expectedSource:Long?,stop:AtomicBoolean):Page{
         val registry=NexusRegistry(context)
-        val item=NexusLibraryProvider.selectedOriginal(context,selected)
+        check(!NexusLibraryProvider.retainedPin(context,selected)){"Open the registered original before comparing editions."}
+        val opened=NexusLibraryProvider.selectedOriginal(context,selected)
+        check(supports(opened.mime))
+        val queue=NexusTranslationQueue(context)
+        val fromOriginal=!registry.hasTranslationSource(opened.sha256)
+        val item=if(fromOriginal)issuedDraft(registry,queue,opened) else opened
         val draft=item.sha256
         val sequence=NexusComicAcceptance.Sequence()
         var book:NexusComicArchiveReport.Summary?=null
@@ -94,7 +114,9 @@ internal object NexusComicReviewDialog{
             }
         }
         val (source,revision,proof)=evidence
-        val receipt=NexusTranslationQueue(context).issued(source,revision,draft)
+        val receipt=queue.issued(source,revision,draft)
+        if(fromOriginal)check(receipt?.source==opened.locationId && source==opened.sha256 &&
+            issuedDraft(registry,queue,opened).locationId==item.locationId){"This translation changed. Reopen it from the original."}
         check(receipt==null || receipt.draft==item.locationId){"Review the draft saved by Offline translation."}
         val bound=receipt?.source
         check(expectedSource==null || bound==null || expectedSource==bound){"The original for this draft changed."}
@@ -130,7 +152,7 @@ internal object NexusComicReviewDialog{
                 return Page(source,draft,revision,page,proof.getInt("width"),proof.getInt("height"),
                     entries,a,b,NexusTranslationQueue(context).comicDecisions(draft,page),
                     original.locationId,item.locationId,summary,language,NexusComicDialogue.keys(proof).orEmpty(),
-                    orderStatus,scope,scope?.let{NexusComicAcceptance.inspect(context,it)})
+                    orderStatus,scope,scope?.let{NexusComicAcceptance.inspect(context,it)},fromOriginal,receipt!=null)
             }catch(e:Throwable){b.recycle();throw e}
         }catch(e:Throwable){a.recycle();throw e}
     }
@@ -179,6 +201,43 @@ internal object NexusComicReviewDialog{
         var proposed:MutableList<String>?=null
         var position=0
         var wholePage=false
+        fun openPage(p:Page,english:Boolean){
+            if(stop.get() || !panel.isEnabled || !p.issued)return
+            panel.isEnabled=false
+            val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
+            controls.forEach{it.isEnabled=false}
+            work.submit{
+                val result=runCatching{
+                    val registry=NexusRegistry(app)
+                    check(queue.issued(p.source,p.revision,p.draft)==
+                        NexusTranslationQueue.Locations(p.originalLocation,p.draftLocation) &&
+                        registry.translationSourceMatches(p.draft,p.source,p.revision)){"The edition link changed."}
+                    val item=checkNotNull(if(english)registry.findLocation(p.draftLocation,p.draft)
+                        else registry.findLocation(p.originalLocation,p.source)){"Restore access to the selected edition."}
+                    check(supports(item.mime))
+                    android.content.Intent(activity,NexusReaderActivity::class.java)
+                        .setDataAndType(NexusLibraryProvider.uriForItem(app,item),item.mime)
+                        .putExtra("title",item.displayName).putExtra("chapter",p.index)
+                        .putExtra("reader_selected_identity",item.sha256)
+                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.runOnUiThread{
+                    if(stop.get()||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    panel.isEnabled=true
+                    controls.forEach{it.isEnabled=true}
+                    runCatching{activity.startActivity(result.getOrThrow());dialog.dismiss()}.onFailure{
+                        Toast.makeText(activity,it.message?:"Could not open this page.",Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        fun reviewPage(p:Page,index:Int){
+            // Carry forward the actual reviewed edition, not whichever
+            // translation happens to be current when another page opens.
+            val same=NexusLibraryProvider.uriForCollection(app,p.draft,p.draftLocation,false)
+            dialog.dismiss()
+            show(activity,same,index,p.originalLocation)
+        }
         fun saveOrder(p:Page,order:List<String>?){
             if(stop.get() || !panel.isEnabled)return
             val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
@@ -251,6 +310,14 @@ internal object NexusComicReviewDialog{
             if(wholePage || p.entries.isEmpty()){
                 if(p.entries.isEmpty())panel.addView(label("No recorded dialogue. Check the original for missed lettering."))
                 picture("Original",p.original);picture("English draft",p.translated)
+                if(p.issued){
+                    action("Read this page in English"){openPage(p,true)}
+                    action("Read this page in the original"){openPage(p,false)}
+                    if(scope!=null){
+                        if(page>0)action("Previous page"){reviewPage(p,page-1)}
+                        if(page+1<scope.book.count)action("Next page"){reviewPage(p,page+1)}
+                    }
+                }
                 if(state!=null && scope!=null){
                     fun decide(which:NexusComicAcceptance.Action){
                         if(stop.get() || !panel.isEnabled)return
@@ -286,11 +353,10 @@ internal object NexusComicReviewDialog{
                     }
                     val pending=state.missing
                     if(pending!=null && pending!=page && state.current)action("Check page "+(pending+1)){
-                        dialog.dismiss()
-                        show(activity,selectedUri,pending,p.originalLocation)
+                        reviewPage(p,pending)
                     }
                 }else panel.addView(label("No edition-wide evidence. Retained for review only."))
-                if(p.entries.isNotEmpty())action("Back to regions"){wholePage=false;render();scroll.scrollTo(0,0)}
+                if(p.entries.isNotEmpty())action("Review regions"){wholePage=false;render();scroll.scrollTo(0,0)}
                 return
             }
             selected=selected.coerceIn(0,p.entries.lastIndex)
@@ -383,7 +449,14 @@ internal object NexusComicReviewDialog{
             val result=runCatching{load(app,selectedUri,page,expectedSource,stop)}
             activity.runOnUiThread{
                 if(stop.get()||activity.isDestroyed){result.getOrNull()?.let{it.original.recycle();it.translated.recycle()};return@runOnUiThread}
-                result.onSuccess{data=it;render()}.onFailure{clear();panel.addView(label(it.message?:"Review evidence unavailable"))}
+                result.onSuccess{data=it;wholePage=it.fromOriginal;render()}.onFailure{
+                    clear()
+                    panel.addView(label(it.message?:"Review evidence unavailable"))
+                    if(it is NoEdition)action("Offline translation"){
+                        dialog.dismiss()
+                        NexusTranslationPanel(activity,selectedUri).show()
+                    }
+                }
             }
         }
     }
