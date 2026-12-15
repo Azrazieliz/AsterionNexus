@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.widget.*
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.asterion.nexus.NexusCloudTreeActions.literal
 import java.util.concurrent.Executors
 
 object NexusCloudActions {
@@ -28,7 +29,7 @@ object NexusCloudActions {
     }
     fun pin(a:Activity,uri:Uri,title:String,mime:String){
         run(a,"Pin offline",{NexusCloudOperations.pin(a.applicationContext,uri,title,mime)}){item->
-            AlertDialog.Builder(a).setTitle("Pinned offline").setMessage(item.displayName+"\nVerified local copy retained.")
+            AlertDialog.Builder(a).setTitle("Pinned offline").setMessage(literal(item.displayName)+"\nVerified local copy retained.")
                 .setPositiveButton("Open"){_,_->NexusFileOpen.open(a,NexusLibraryProvider.uriFor(a,item.sha256),item.mime,item.displayName)}
                 .setNegativeButton("Close",null).show()
         }
@@ -113,7 +114,7 @@ object NexusCloudActions {
                     if(target==remote.path){name.error="Choose a different destination";return@setOnClickListener}
                     dialog.dismiss()
                     AlertDialog.Builder(a).setTitle("Confirm cloud move")
-                        .setMessage(remote.path+"\n→ "+target+"\n\nNo overwrite. Nexus records a rollback receipt.")
+                        .setMessage(literal(remote.path)+"\n→ "+literal(target)+"\n\nNo overwrite. Nexus records a rollback receipt.")
                         .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
                             run(a,"Move verified file",{NexusCloudOperations.move(a.applicationContext,remote,folder,label)}){receipt->
                                 showMove(a,receipt)
@@ -129,7 +130,7 @@ object NexusCloudActions {
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.md5.isEmpty()){error(a,"Provider did not expose a verifiable checksum");return@run}
             AlertDialog.Builder(a).setTitle("Delete selected cloud original?")
-                .setMessage(remote.path+"\n"+android.text.format.Formatter.formatFileSize(a,remote.bytes)+
+                .setMessage(literal(remote.path)+"\n"+android.text.format.Formatter.formatFileSize(a,remote.bytes)+
                     "\n\nOnly this exact object in its authorized account is submitted. Recovery depends on the provider. Other originals and ratings are retained.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
                     run(a,"Delete selected cloud original",{NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)}){showMove(a,it)}
@@ -145,8 +146,8 @@ object NexusCloudActions {
             "CANCELLED"->"Move cancelled before dispatch"
             "PREPARED"->"Move interrupted before dispatch"
             else->if(receipt.kind=="DELETE")"Deletion outcome unresolved" else "Move outcome unresolved"
-        }).setMessage(receipt.original.path+(if(receipt.kind=="DELETE")"" else "\n→ "+receipt.target)+"\n\n"+receipt.state+
-            if(receipt.error.isEmpty())"" else "\n"+receipt.error).setPositiveButton(if(back==null)"Close" else "Back"){_,_->back?.invoke()}
+        }).setMessage(literal(receipt.original.path)+(if(receipt.kind=="DELETE")"" else "\n→ "+literal(receipt.target))+"\n\n"+receipt.state+
+            if(receipt.error.isEmpty())"" else "\n"+literal(receipt.error)).setPositiveButton(if(back==null)"Close" else "Back"){_,_->back?.invoke()}
         if(receipt.state=="MOVED")d.setNeutralButton("Undo"){_,_->
             AlertDialog.Builder(a).setTitle("Restore original location?")
                 .setMessage("The exact moved file will be returned without overwriting an existing file.")
@@ -178,15 +179,15 @@ object NexusCloudActions {
                     val time=java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,java.text.DateFormat.SHORT)
                         .format(java.util.Date(row.updated))
                     val action=if(row.kind=="DELETE")"Delete" else "Move"
-                    row.original.path+"\n"+action+" · "+row.state.lowercase().replace('_',' ')+" · "+time+
-                        (if(page.labels.size>1)" · "+label else "")
+                    literal(row.original.path)+"\n"+action+" · "+row.state.lowercase().replace('_',' ')+" · "+time+
+                        (if(page.labels.size>1)" · "+literal(label) else "")
                 }.toMutableList()
                 if(page.previous&&page.rows.isNotEmpty())options.add("Newer operations")
                 if(page.next&&page.rows.isNotEmpty())options.add("Older operations")
                 if(anchor!=null)options.add("Return to newest")
                 val title=if(needsReview)"Cloud activity · Needs attention" else "Cloud activity"
                 val dialog=AlertDialog.Builder(a).setTitle(title+
-                    (if(query.isEmpty())"" else "\nContains “"+query+"”")+
+                    (if(query.isEmpty())"" else "\nContains “"+literal(query)+"”")+
                     (if(page.unavailable==0)"" else "\n"+page.unavailable+" receipts unreadable"))
                     .setPositiveButton("Close",null)
                     .setNegativeButton(if(needsReview)"Show all" else "Needs attention"){_,_->
@@ -220,7 +221,7 @@ object NexusCloudActions {
     }
     fun pins(a:Activity,offset:Int=0){
         run(a,"Read offline pins",{NexusRegistry(a).pinned(80,offset)}){rows->
-            val options=rows.map{it.path.substringAfterLast('/')+" · "+android.text.format.Formatter.formatFileSize(a,it.length)}.toMutableList()
+            val options=rows.map{literal(it.path.substringAfterLast('/'))+" · "+android.text.format.Formatter.formatFileSize(a,it.length)}.toMutableList()
             if(rows.size==80)options.add("Next page")
             if(offset>0)options.add("Previous page")
             if(options.isEmpty()){
@@ -235,7 +236,7 @@ object NexusCloudActions {
                     val registry=NexusRegistry(a);val item=registry.find(remote.sha256)?:error("Original missing")
                     check(registry.verifyOriginal(item)){"Pinned bytes missing or changed"};item
                 }){item->
-                    AlertDialog.Builder(a).setTitle(item.displayName).setMessage(remote.path)
+                    AlertDialog.Builder(a).setTitle(literal(item.displayName)).setMessage(literal(remote.path))
                         .setPositiveButton("Open"){_,_->NexusFileOpen.open(a,NexusLibraryProvider.uriFor(a,item.sha256),item.mime,item.displayName)}
                         .setNeutralButton("Unpin"){_,_->
                             run(a,"Remove pin",{NexusRegistry(a).unpin(remote.account,remote.fsId)}){pins(a,offset)}

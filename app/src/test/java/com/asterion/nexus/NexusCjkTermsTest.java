@@ -19,6 +19,28 @@ public class NexusCjkTermsTest {
         assertFalse(terms(NexusCjkTerms.index("魔 法").text)
             .containsAll(terms(NexusCjkTerms.query("魔法"))));
     }
+    @Test public void segmentedInputPreservesSupplementaryBigramsAndScriptEvidence(){
+        NexusCjkTerms.Builder b=new NexusCjkTerms.Builder();
+        b.append("한𠀀");
+        b.append("국문あカ");
+        var actual=b.finish();
+        assertEquals(NexusCjkTerms.index("한𠀀국문あカ").text,actual.text);
+        assertEquals("한𠀀あカ",actual.scripts);
+        var old=new NexusCjkTerms.Scripts();
+        assertTrue(old.legacy(actual.text));
+        assertEquals(actual.scripts,old.text());
+        assertFalse(old.legacy("cz"));
+    }
+    @Test public void scriptsRemainVisibleAfterPostingListIsFull(){
+        StringBuilder text=new StringBuilder();
+        for(int cp=0x4e00;cp<=0x9fff;cp++)text.appendCodePoint(cp);
+        for(int cp=0x20000;cp<0x23000;cp++)text.appendCodePoint(cp);
+        text.append("かな한글");
+        var actual=NexusCjkTerms.index(text.toString());
+        assertFalse(actual.complete);
+        assertFalse(actual.text.contains("c304b"));
+        assertEquals("一か한",actual.scripts);
+    }
     @Test public void ftsSyntaxNeverPassedThrough(){
         String q=NexusCjkTerms.query("漢 OR * \"字\"");
         assertTrue(q.matches("[a-z0-9 ]+"));

@@ -11,29 +11,76 @@ public final class NexusCjkTerms {
     public static final class Terms{
         public final String text;
         public final boolean complete;
-        Terms(String text,boolean complete){this.text=text;this.complete=complete;}
+        final String scripts;
+        Terms(String text,boolean complete,String scripts){this.text=text;this.complete=complete;this.scripts=scripts;}
     }
     static boolean cjk(int cp){
-        Character.UnicodeScript script=Character.UnicodeScript.of(cp);
+        return eligible(Character.UnicodeScript.of(cp));
+    }
+    private static boolean eligible(Character.UnicodeScript script){
         return script==Character.UnicodeScript.HAN||script==Character.UnicodeScript.HIRAGANA
             ||script==Character.UnicodeScript.KATAKANA||script==Character.UnicodeScript.HANGUL;
     }
     public static boolean contains(String value){
         return value!=null&&value.codePoints().anyMatch(NexusCjkTerms::cjk);
     }
-    public static Terms index(String value){
-        if(value==null||value.isEmpty())return new Terms("",true);
-        Set<String> tokens=new LinkedHashSet<>();
-        int previous=-1;
-        for(int i=0;i<value.length();){
-            int cp=value.codePointAt(i);i+=Character.charCount(cp);
-            if(!cjk(cp)){previous=-1;continue;}
-            tokens.add("c"+Integer.toHexString(cp));
-            if(previous>=0)tokens.add("g"+Integer.toHexString(previous)+"x"+Integer.toHexString(cp));
-            previous=cp;
-            if(tokens.size()>CAP)return new Terms(String.join(" ",tokens),false);
+    /** Language evidence uses actual observed characters, not the
+     * potentially truncated posting list. At most one per script. */
+    static final class Scripts {
+        private final EnumSet<Character.UnicodeScript> seen=EnumSet.noneOf(Character.UnicodeScript.class);
+        private final StringBuilder sample=new StringBuilder();
+        boolean add(int cp){
+            if(!Character.isValidCodePoint(cp))return false;
+            Character.UnicodeScript script=Character.UnicodeScript.of(cp);
+            if(!eligible(script))return false;
+            if(seen.add(script))sample.appendCodePoint(cp);
+            return true;
         }
-        return new Terms(String.join(" ",tokens),true);
+        void add(String text){
+            for(int i=0;i<text.length();){
+                int cp=text.codePointAt(i);i+=Character.charCount(cp);
+                add(cp);
+            }
+        }
+        boolean legacy(String terms){
+            StringTokenizer tokens=new StringTokenizer(terms);
+            while(tokens.hasMoreTokens()){
+                String token=tokens.nextToken();
+                if(token.startsWith("g"))continue;
+                if(!token.startsWith("c"))return false;
+                try{if(!add(Integer.parseInt(token.substring(1),16)))return false;}
+                catch(NumberFormatException malformed){return false;}
+            }
+            return true;
+        }
+        String text(){return sample.toString();}
+    }
+
+    /** SQLite substr windows end on code-point boundaries. Keep the
+     * predecessor across windows for bigrams, but not across separators. */
+    static final class Builder {
+        private final Set<String> tokens=new LinkedHashSet<>();
+        private final Scripts scripts=new Scripts();
+        private int previous=-1;
+        private boolean complete=true;
+        void append(String value){
+            if(value==null)return;
+            for(int i=0;i<value.length();){
+                int cp=value.codePointAt(i);i+=Character.charCount(cp);
+                if(!scripts.add(cp)){previous=-1;continue;}
+                if(!complete)continue;
+                tokens.add("c"+Integer.toHexString(cp));
+                if(previous>=0)tokens.add("g"+Integer.toHexString(previous)+"x"+Integer.toHexString(cp));
+                previous=cp;
+                if(tokens.size()>CAP)complete=false;
+            }
+        }
+        Terms finish(){return new Terms(String.join(" ",tokens),complete,scripts.text());}
+    }
+    public static Terms index(String value){
+        Builder builder=new Builder();
+        builder.append(value);
+        return builder.finish();
     }
     public static String query(String value){
         // Generated terms contain only ASCII letters and digits, never user

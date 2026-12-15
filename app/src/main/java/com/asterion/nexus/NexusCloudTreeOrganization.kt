@@ -749,10 +749,19 @@ internal object NexusCloudTreeActions{
         }
     }
 
-    private fun literal(path:String):String=buildString {
-        for(ch in path)if(ch.isISOControl() || ch in '\u202a'..'\u202e' || ch in '\u2066'..'\u2069')
-            append("[U+"+ch.code.toString(16).uppercase(Locale.ROOT).padStart(4,'0')+"]")
-        else append(ch)
+    /** Display only. Make hidden controls visible in every review and escape
+     * the marker itself so two different provider names cannot look identical. */
+    internal fun literal(path:String):String=buildString {
+        var offset=0
+        while(offset<path.length){
+            val cp=path.codePointAt(offset)
+            val hidden=Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT.toInt()||
+                cp in 0x2028..0x2029||cp in 0xd800..0xdfff||cp in 0xfe00..0xfe0f||cp in 0xe0100..0xe01ef
+            if(hidden||cp=='['.code&&path.startsWith("[U+",offset))
+                append("[U+"+cp.toString(16).uppercase(Locale.ROOT).padStart(4,'0')+"]")
+            else appendCodePoint(cp)
+            offset+=Character.charCount(cp)
+        }
     }
 
     /** Recycle the visible rows rather than formatting all selected paths

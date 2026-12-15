@@ -84,7 +84,33 @@ public final class NexusIndexedPhraseFixture {
             check(NexusPlainBoundary.resolve(db,"x",0,"barley tea")==null);
         }
     }
+    private static void scriptWindows(){
+        try(SQLiteDatabase db=SQLiteDatabase.create(null)){
+            db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,translation_checked INTEGER)");
+            db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,cjk_full INTEGER,cjk_ready INTEGER)");
+            db.execSQL("INSERT INTO books VALUES('old-full',1),('old-part',1)");
+            db.execSQL("INSERT INTO chapters VALUES(2,'old-full',1,1),(3,'old-part',0,1)");
+            NexusBookIndex.addScriptEvidence(db);
+            try(Cursor c=db.rawQuery("SELECT translation_checked,cjk_ready,script_sample FROM books JOIN chapters USING(sha) ORDER BY chapters.rowid",null)){
+                check(c.moveToFirst()&&c.getInt(0)==1&&c.getInt(1)==1&&c.isNull(2));
+                check(c.moveToNext()&&c.getInt(0)==0&&c.getInt(1)==0&&c.isNull(2));
+            }
+            db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61)");
+            // More than 2 MiB of UTF-8. A supplementary Han at the end of
+            // the first 65536-scalar SQL window must join the next scalar.
+            StringBuilder body=new StringBuilder();
+            for(int i=0;i<65535;i++)body.append('漢');
+            body.append("𠀀字");
+            for(int i=0;i<680000;i++)body.append('漢');
+            body.append("かな한");
+            db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(3,3,'',?)",new Object[]{body.toString()});
+            check(NexusBookIndex.scanScripts(db,3,new AtomicBoolean(true))==null);
+            var actual=NexusBookIndex.scanScripts(db,3,new AtomicBoolean(false));
+            check(actual.complete&&actual.text.contains("g20000x5b57")&&actual.scripts.equals("漢か한"));
+        }
+    }
     public static void verify(){
+        scriptWindows();
         boundaries();
         String body="An early echo and a café, then echo again.";
         try(SQLiteDatabase db=SQLiteDatabase.create(null)){

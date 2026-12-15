@@ -7,6 +7,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.openlocal.office.core.FgTeraboxClient
+import com.asterion.nexus.NexusCloudTreeActions.literal
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -32,7 +33,7 @@ object NexusOrganizationActions{
                 0->AlertDialog.Builder(a).setMessage("Connect a TeraBox account in Library first.").setPositiveButton("Close",null).show()
                 1->account(a,accounts[0].scope,accounts[0].label)
                 else->AlertDialog.Builder(a).setTitle("Automatic cloud organization")
-                    .setItems(accounts.map{it.label}.toTypedArray()){_,i->account(a,accounts[i].scope,accounts[i].label)}
+                    .setItems(accounts.map{literal(it.label)}.toTypedArray()){_,i->account(a,accounts[i].scope,accounts[i].label)}
                     .setNegativeButton("Close",null).show()
             }
         }
@@ -41,7 +42,7 @@ object NexusOrganizationActions{
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
             val options=sources.map{it.name+" · "+(if(it.enabled)"Enabled" else "Paused")+(if(it.recursive)" · Nested folders" else "")}.toMutableList()
             options.add("Run enabled sources now");options.add("Move history and rollback");options.add("Last cycle status");options.add("Artwork identity routing · "+if(NexusArtworkOrganization.settings(a,scope).enabled)"Enabled" else "Paused")
-            AlertDialog.Builder(a).setTitle(label)
+            AlertDialog.Builder(a).setTitle(literal(label))
                 .setItems(options.toTypedArray()){_,i->
                     when(i){
                         sources.size->if(sources.any{it.enabled})cycle(a,scope,label)
@@ -76,7 +77,7 @@ object NexusOrganizationActions{
                 if(checked.isFailure){destination.error=checked.exceptionOrNull()?.message;return@setOnClickListener}
                 d.dismiss()
                 AlertDialog.Builder(a).setTitle("Enable verified artwork moves?")
-                    .setMessage(src+"\n→ "+dest+"\n\nOnly high-confidence Core routes; exact byte verification and reversible receipts.")
+                    .setMessage(literal(src)+"\n→ "+literal(dest)+"\n\nOnly high-confidence Core routes; exact byte verification and reversible receipts.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Enable"){_,_->run(a,"Enable artwork routing",{NexusArtworkOrganization.configure(a,scope,src,dest,true)}){account(a,scope,label)}}.show()
             }
@@ -101,7 +102,7 @@ object NexusOrganizationActions{
                 val nested=recursive.isChecked
                 d.dismiss()
                 AlertDialog.Builder(a).setTitle("Enable this source?")
-                    .setMessage(path+"\n"+(if(nested)"Include nested folders; move only independent book/document containers from nested folders. Dependency-sensitive groups stay intact." else "Direct standalone files only.")+"\nOnly this account. No overwrites or deletions. Verified moves can be undone in history.")
+                    .setMessage(literal(path)+"\n"+(if(nested)"Include nested folders; move only independent book/document containers from nested folders. Dependency-sensitive groups stay intact." else "Direct standalone files only.")+"\nOnly this account. No overwrites or deletions. Verified moves can be undone in history.")
                     .setNegativeButton("Cancel",null)
                     .setPositiveButton("Enable"){_,_->run(a,"Enable automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,path,true,nested)}){account(a,scope,label)}}.show()
             }

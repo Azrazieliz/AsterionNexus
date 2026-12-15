@@ -41,8 +41,17 @@ public final class NexusBookIndex {
             return chosen!=null && title.equals(chosen.displayName)?chosen:null;
         }
     }
+    static void addScriptEvidence(SQLiteDatabase db){
+        db.execSQL("ALTER TABLE chapters ADD COLUMN script_sample TEXT");
+        // Old complete postings contain the complete unigram evidence.
+        // Only truncated records need another pass over private text. Keep
+        // every original, FTS body, search hit and owner decision in place.
+        db.execSQL("UPDATE books SET translation_checked=0 WHERE translation_checked=1 AND "+
+            "sha IN (SELECT sha FROM chapters WHERE cjk_full=0 AND cjk_ready=1)");
+        db.execSQL("UPDATE chapters SET cjk_ready=0 WHERE cjk_full=0 AND cjk_ready=1");
+    }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,9);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,10);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -57,6 +66,7 @@ public final class NexusBookIndex {
             addV7(db);
             addV8(db);
             addV9(db);
+            addScriptEvidence(db);
         }
         private void addV9(SQLiteDatabase db){
             // Old jobs have no selected-row evidence. Do not invent it by
@@ -112,6 +122,7 @@ public final class NexusBookIndex {
             if(before==6&&after>=7){addV7(db);before=7;}
             if(before==7&&after>=8){addV8(db);before=8;}
             if(before==8&&after>=9){addV9(db);before=9;}
+            if(before==9&&after>=10){addScriptEvidence(db);before=10;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -180,8 +191,10 @@ public final class NexusBookIndex {
         try{seedMore|=NexusPlainBoundary.backfill(edgeDb.getWritableDatabase(),stop);}
         finally{edgeDb.close();}
         if(interrupted(stop))return true;
-        boolean cjkMore=backfillCjk();
-        boolean translationMore=seedTranslations();
+        boolean cjkMore=backfillCjk(stop);
+        if(interrupted(stop))return true;
+        boolean translationMore=seedTranslations(stop);
+        if(interrupted(stop))return true;
         Pending pending=nextPending();
         if(pending==null)return seedMore||cjkMore||translationMore;
         NexusRegistry registry=new NexusRegistry(app);
@@ -213,7 +226,7 @@ public final class NexusBookIndex {
                 mark(pending.sha,"failed",error.getClass().getSimpleName(),-1,-1);
             }
         }
-        return seedMore||cjkMore||translationMore||seedTranslations()||hasQueued();
+        return seedMore||cjkMore||translationMore||seedTranslations(stop)||hasQueued();
     }
     private static boolean interrupted(AtomicBoolean stop){
         return stop.get()||Thread.currentThread().isInterrupted();
@@ -516,19 +529,22 @@ public final class NexusBookIndex {
                 new Object[]{id,id,indexedTitle,body});
             db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=?,ocr_language=? WHERE rowid=?",
                 new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,language,id});
-            writeCjk(db,id,indexedTitle+"\n"+body);
+            NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+            terms.append(indexedTitle);terms.append("\n");terms.append(body);
+            writeCjk(db,id,terms.finish());
             if(total==0)NexusPlainBoundary.capture(db,id);
             db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
                 new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
     }
-    private static void writeCjk(SQLiteDatabase db,long id,String text){
-        NexusCjkTerms.Terms terms=NexusCjkTerms.index(text);
+    private static void writeCjk(SQLiteDatabase db,long id,NexusCjkTerms.Terms terms){
         db.execSQL("INSERT OR REPLACE INTO book_cjk(docid,terms) VALUES(?,?)",new Object[]{id,terms.text});
-        db.execSQL("UPDATE chapters SET cjk_ready=1,cjk_full=? WHERE rowid=?",new Object[]{terms.complete?1:0,id});
+        db.execSQL("UPDATE chapters SET cjk_ready=1,cjk_full=?,script_sample=? WHERE rowid=?",
+            new Object[]{terms.complete?1:0,terms.scripts,id});
     }
-    private boolean seedTranslations(){
+    private boolean seedTranslations(AtomicBoolean stop){
+        if(interrupted(stop))return true;
         DB helper=new DB(app);
         java.util.ArrayList<String[]> rows=new java.util.ArrayList<>();
         try{
@@ -539,6 +555,7 @@ public final class NexusBookIndex {
             NexusTranslationQueue queue=new NexusTranslationQueue(app);
             NexusRegistry registry=new NexusRegistry(app);
             for(String[] row:rows){
+                if(interrupted(stop))return true;
                 NexusRegistry.Item item=row[3]==null?registry.find(row[0]):
                     registry.findLocation(Long.parseLong(row[3]),row[0]);
                 if(item==null){
@@ -546,35 +563,71 @@ public final class NexusBookIndex {
                         "WHERE sha=? AND translation_checked=0 AND state IN ('complete','partial')",new Object[]{row[0]});
                     continue;
                 }
-                if(!"nexus-translation".equals(item.sourceKind)){
-                    StringBuilder sample=new StringBuilder();
-                    Set<Integer> unique=new HashSet<>();
-                    try(Cursor c=db.rawQuery("SELECT book_cjk.terms FROM chapters JOIN book_cjk ON book_cjk.docid=chapters.rowid WHERE chapters.sha=?",new String[]{row[0]})){
+                if(!"nexus-translation".equals(item.sourceKind)&&!"nexus-comic-release".equals(item.sourceKind)){
+                    NexusCjkTerms.Scripts sample=new NexusCjkTerms.Scripts();
+                    boolean lost=false;
+                    try(Cursor c=db.rawQuery("SELECT c.script_sample,CASE WHEN c.script_sample IS NULL AND c.cjk_full=1 "+
+                        "THEN (SELECT terms FROM book_cjk WHERE docid=c.rowid) END "+
+                        "FROM chapters c JOIN books b ON b.sha=c.sha WHERE c.sha=? AND c.chapter>=0 "+
+                        "AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)",new String[]{row[0]})){
                         while(c.moveToNext()){
-                            StringTokenizer tokens=new StringTokenizer(c.getString(0));
-                            while(tokens.hasMoreTokens()){
-                                String token=tokens.nextToken();
-                                if(token.startsWith("c")){
-                                    int cp=Integer.parseInt(token.substring(1),16);
-                                    if(Character.isValidCodePoint(cp)&&unique.add(cp))sample.appendCodePoint(cp);
-                                }
-                            }
+                            if(interrupted(stop))return true;
+                            if(!c.isNull(0))sample.add(c.getString(0));
+                            else if(c.isNull(1)||!sample.legacy(c.getString(1))){lost=true;break;}
                         }
                     }
-                    queue.enqueue(row[0],row[1],sample.toString(),row[2],item.locationId);
+                    if(interrupted(stop))return true;
+                    if(lost){
+                        // Keep other books moving. An incomplete language
+                        // sample must never launch an automatic edition.
+                        db.execSQL("UPDATE books SET state='failed',error='Missing private script evidence. Reindex this book.',"+
+                            "next_chapter=0 WHERE sha=? AND translation_checked=0 AND state IN ('complete','partial')",new Object[]{row[0]});
+                        continue;
+                    }
+                    queue.enqueue(row[0],row[1],sample.text(),row[2],item.locationId);
                 }
                 db.execSQL("UPDATE books SET translation_checked=1 WHERE sha=?",new Object[]{row[0]});
             }
         }finally{helper.close();}
         return rows.size()==8;
     }
-    private boolean backfillCjk(){
+    /** A two-million-character chapter may not fit in an Android cursor
+     * window. Read code-point slices, including the actual indexed title,
+     * without splitting a surrogate pair or losing a cross-slice bigram. */
+    static NexusCjkTerms.Terms scanScripts(SQLiteDatabase db,long id,AtomicBoolean stop){
+        final int width=65536;
+        NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+        for(String column:new String[]{"title","body"}){
+            if(column.equals("body"))terms.append("\n");
+            String sql="SELECT substr("+column+",?,"+width+") FROM book_text WHERE docid=?";
+            for(long offset=1;;offset+=width){
+                if(interrupted(stop))return null;
+                try(Cursor c=db.rawQuery(sql,new String[]{Long.toString(offset),Long.toString(id)})){
+                    if(!c.moveToFirst())throw new IllegalStateException("Indexed text changed");
+                    if(c.isNull(0))break;
+                    String text=c.getString(0);
+                    terms.append(text);
+                    if(text.codePointCount(0,text.length())<width)break;
+                }
+            }
+        }
+        return terms.finish();
+    }
+    private boolean backfillCjk(AtomicBoolean stop){
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         int n=0;
-        db.beginTransaction();
-        try(Cursor c=db.rawQuery("SELECT c.rowid,c.title,book_text.body FROM chapters c JOIN book_text ON book_text.docid=c.rowid WHERE c.cjk_ready=0 ORDER BY c.rowid LIMIT 8",null)){
-            while(c.moveToNext()){writeCjk(db,c.getLong(0),c.getString(1)+"\n"+c.getString(2));n++;}
+        db.beginTransactionNonExclusive();
+        try{
+            long[] ids=new long[8];
+            try(Cursor c=db.rawQuery("SELECT c.rowid FROM chapters c JOIN book_text ON book_text.docid=c.rowid WHERE c.cjk_ready=0 ORDER BY c.rowid LIMIT 8",null)){
+                while(c.moveToNext())ids[n++]=c.getLong(0);
+            }
+            for(int i=0;i<n;i++){
+                NexusCjkTerms.Terms terms=scanScripts(db,ids[i],stop);
+                if(terms==null)break;
+                writeCjk(db,ids[i],terms);
+            }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
         return n==8;

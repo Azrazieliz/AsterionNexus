@@ -448,7 +448,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onCategory=::changeCategory,
                     registeredView=registeredView,onRegisteredView=::changeRegisteredView,
                     cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
-                    onStorage=::changeStorage,showSearch=showSearch,onShowSearch={showSearch=it},
+                    onStorage=::changeStorage,searchSession=showSearch,onShowSearch={showSearch=it},
                     loading=loading,
                     hasMore=hasMore,
                     indexComplete=indexComplete,indexFailure=indexFailure,
@@ -774,7 +774,7 @@ private fun NexusHome(
     registeredView:NexusRegisteredView,onRegisteredView:(NexusRegisteredView)->Unit,
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,indexComplete:Boolean,indexFailure:Boolean,status:String,
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
-    showSearch:Boolean,onShowSearch:(Boolean)->Unit,
+    searchSession:Boolean,onShowSearch:(Boolean)->Unit,
     onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onLocalHomeReady:()->Unit,onOpenAt:(NexusRegistry.Item,Long)->Unit,
@@ -885,6 +885,10 @@ private fun NexusHome(
     }
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
+    // Editing occupies the keyboard. Looking at results does not: it must
+    // leave folder actions usable without clearing the selected query.
+    var editingSearch by rememberSaveable(section,searchSession){mutableStateOf(query.isEmpty())}
+    val showSearch=searchSession&&editingSearch
      // A disconnected explicit account never silently expands into all accounts.
     val effectiveCloudScope=cloudAccountScope
     val coreContext=section.startsWith("Core:")
@@ -922,21 +926,33 @@ private fun NexusHome(
             "Astra"->{astraContext=choice;route("Astra:"+choice)}
         }
     }
-    fun closeFolderSearch(){focus.clearFocus();onShowSearch(false);onQuery("")}
+    fun closeFolderSearch(){
+        focus.clearFocus();onShowSearch(false)
+        if(query.isNotEmpty())onQuery("")
+        requestChrome()
+    }
+    val currentReveal=rememberUpdatedState<()->Unit>{
+        if(showSearch){
+            focus.clearFocus()
+            if(query.isEmpty())onShowSearch(false) else editingSearch=false
+        }
+        requestChrome()
+    }
+    // Long-press callbacks can live across recompositions of the media grid.
+    val revealFolderActions=remember{ {currentReveal.value()} }
     // Close contextual navigation first. Back must not become a chrome toggle.
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
-            showSearch->closeFolderSearch()
+            searchSession->closeFolderSearch()
             else->if(!onReturn()){requestChrome();showMore=true}
         }
     }
     val navigationKey=(activity as? NexusPremiumHomeActivity)?.navigationKey?:0
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
-            if(showSearch)closeFolderSearch()
-            requestChrome();showTools=false;toolGroup="";showMore=!showMore
+            revealFolderActions();showTools=false;toolGroup="";showMore=!showMore
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
@@ -956,8 +972,8 @@ private fun NexusHome(
         }
     }
     LaunchedEffect(section){requestChrome();showMore=false;showTools=false;toolGroup=""}
-    LaunchedEffect(showSearch,section){
-        if(showSearch&&!librarySearch)onShowSearch(false)
+    LaunchedEffect(showSearch,section,searchSession){
+        if(searchSession&&!librarySearch)onShowSearch(false)
         if(showSearch){showMore=false;showTools=false;toolGroup="";requestChrome()}
     }
     // Settling a scroll is not a request to reopen the immersive controls.
@@ -1018,7 +1034,7 @@ private fun NexusHome(
                         else->"Search Library"
                     }){
                         if(destination!="Library")select("Downloading","Search")
-                        else if(librarySearch)onShowSearch(true)
+                        else if(librarySearch){editingSearch=true;onShowSearch(true)}
                         else onRoute("Library:Search")
                     }
                 }
@@ -1144,7 +1160,7 @@ private fun NexusHome(
         }
     }
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible),
-        LocalNexusRequestChrome provides requestChrome,
+        LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
             if(!searchOpen){
                 afterMovement=true
@@ -1187,12 +1203,10 @@ private fun NexusHome(
         }
         .semantics{customActions=buildList{
             add(CustomAccessibilityAction("Open navigation"){
-                if(showSearch)closeFolderSearch()
-                requestChrome();showTools=false;toolGroup="";showMore=true;true
+                revealFolderActions();showTools=false;toolGroup="";showMore=true;true
             })
             if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
-                if(showSearch)closeFolderSearch()
-                requestChrome();showMore=false;toolGroup="";showTools=true;true
+                revealFolderActions();showMore=false;toolGroup="";showTools=true;true
             })
         }}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
@@ -1206,11 +1220,26 @@ private fun NexusHome(
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
                     placeholder={Text("Search Library",fontSize=14.sp)},
-                    leadingIcon={NexusActionMark("Search",MutedColor,18)},
+                    keyboardOptions=KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions=KeyboardActions(onSearch={revealFolderActions()},onDone={revealFolderActions()}),
+                    leadingIcon={IconButton(onClick=revealFolderActions){
+                        NexusActionMark("Search",MutedColor,18,"Show results and folder actions")
+                    }},
                     trailingIcon={IconButton(onClick=::closeFolderSearch){
                         NexusActionMark("Close",MutedColor,18,"Close search")
                     }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
                     shape=RoundedCornerShape(15.dp))
+            }else if(librarySearch&&searchSession&&chromeVisible){
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Row(Modifier.weight(1f).heightIn(min=48.dp)
+                        .clickable(onClickLabel="Edit folder search"){editingSearch=true}
+                        .padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        NexusActionMark("Search",SilverColor,18)
+                        Text(query,Modifier.weight(1f),fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick=::closeFolderSearch){NexusActionMark("Close",MutedColor,18,"Clear folder search")}
+                }
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
@@ -1243,14 +1272,14 @@ private fun NexusHome(
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
-                        searchVisible=showSearch,onClearQuery=::closeFolderSearch){onRoute("Cloud")}
+                        searchVisible=searchSession,onClearQuery=::closeFolderSearch){onRoute("Cloud")}
                 }
             }else if(section=="Library:RetainedSearch"){
                 NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
             if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
             else NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
-                searchVisible=showSearch,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
+                searchVisible=searchSession,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             DisposableEffect(Unit){
                 registeredVisible=true
@@ -1286,7 +1315,7 @@ private fun NexusHome(
                     selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,indexComplete)
                 }
                 val choose:(NexusRegistry.Item)->Unit={item->
-                    requestChrome()
+                    revealFolderActions()
                     val version=registeredVersion(item)
                     selected=if(version in selected)selected-version else selected+version
                 }

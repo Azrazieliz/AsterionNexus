@@ -6,6 +6,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Exercises Android's streaming JSON reader, not an external provider. */
 object NexusOrganizationHistoryFixture {
     fun verify(){
+        val unsafe="/in/A\u202e\u200b📁.jpg"
+        val shown=NexusCloudTreeActions.literal(unsafe)
+        check(shown=="/in/A[U+202E][U+200B]📁.jpg")
+        check(NexusCloudTreeActions.literal(shown)!=shown)
+        check(NexusCloudTreeActions.literal("/日本/Présentation")=="/日本/Présentation")
         val receipt="""{"id":"one","version":1,"scope":"owner","source":"/a","target":"/b",
             "copy":false,"created":10,"nodes":[{"id":2,"scope":"ignored","state":"COMPLETED"}],
             "state":"UNKNOWN","error":"retry"}"""
