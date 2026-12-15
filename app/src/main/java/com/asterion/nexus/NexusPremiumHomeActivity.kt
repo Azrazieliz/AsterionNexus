@@ -320,8 +320,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
-        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.mapNotNull(NexusNavigationFrame.Companion::decode)
-            ?: NexusNavigationFrame.decodeTrail(navigation.getString("route_history","[]").orEmpty()))
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
+            ?.mapNotNull(NexusNavigationFrame.Companion::decode)
+            ?: NexusNavigationFrame.savedTrail(
+                savedInstanceState?.getString("nexus_trail_inline"),
+                savedInstanceState?.getString("nexus_trail_digest"),
+                navigation.getString("route_history","[]").orEmpty()))
         val previousCloud=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
         cloudMedia=true
         cloudAccountScope=if(previousCloud)
@@ -330,6 +334,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         category=savedInstanceState?.getString("nexus_category") ?:
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
+        if(!NexusNavigationFrame.validQuery(query)){
+            query=""
+            android.widget.Toast.makeText(this,"The previous folder search could not be restored. Enter a shorter search.",
+                android.widget.Toast.LENGTH_LONG).show()
+        }
         showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         directDialog=savedInstanceState?.getBoolean("nexus_direct_dialog",false)?:false
         // Capture the old destination before a notification changes it.
@@ -510,13 +519,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(activeSection=="Library:DeviceFolders"&&records.isNotEmpty())loadPage(reset=true,preserveWindow=true)
     }
 
-    private fun persistNavigation(){
+    private fun persistNavigation(trail:String=NexusNavigationFrame.encodeTrail(routeHistory)){
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
             .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
             .putString("website_focus",websiteFocus.takeIf{AcquisitionModule.forRoute(activeSection)!=null})
             .putString("download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
-            .putString("route_history",NexusNavigationFrame.encodeTrail(routeHistory)).apply()
+            .putString("route_history",trail).apply()
     }
     override fun onStop(){
         persistNavigation()
@@ -531,7 +540,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
         outState.putString("nexus_website_focus",websiteFocus)
         outState.putLong("nexus_download_open",downloadOpenVersion)
-        outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))
+        val trail=NexusNavigationFrame.encodeTrail(routeHistory)
+        if(trail.length<=NexusNavigationFrame.INLINE_TRAIL_CHARS){
+            outState.putString("nexus_trail_inline",trail)
+        }else{
+            persistNavigation(trail)
+            outState.putString("nexus_trail_digest",NexusCorpusProtocol.digest(trail))
+        }
         outState.putBoolean("nexus_cloud",cloudMedia)
         outState.putString("nexus_account",cloudAccountScope)
         outState.putBoolean("nexus_search",showSearch)
@@ -542,6 +557,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     /** Debounce library index queries: one SQLite lookup after typing, not every keypress. */
     private fun onQueryChanged(value:String){
+        if(!NexusNavigationFrame.validQuery(value)){
+            android.widget.Toast.makeText(this,
+                "Use up to ${NexusNavigationFrame.QUERY_CHARACTERS} characters of plain text. Search unchanged.",
+                android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         query=value
         queryTask?.let(queryHandler::removeCallbacks)
         generation.incrementAndGet() // stale async search cannot overwrite newer text

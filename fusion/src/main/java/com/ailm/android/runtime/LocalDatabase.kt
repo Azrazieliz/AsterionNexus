@@ -81,6 +81,62 @@ class LocalDatabase @JvmOverloads constructor(
         }
         if (oldVersion < 18) migrateSearchTriggers(db)
         if (oldVersion < 19) NexusArtworkCatalogStore.createSchema(db)
+        if (oldVersion < 20) migrateDuplicateComparisons(db)
+    }
+
+    /** One image can participate in several independent exact comparisons.
+     * A later pair must never overwrite an approved receipt or a pending
+     * restore. All non-duplicate review types retain their old unique key. */
+    private fun createReviews(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE review_items (
+            review_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            image_uri TEXT NOT NULL, image_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'pending',
+            review_type TEXT NOT NULL DEFAULT 'generic', reason TEXT,
+            payload_json TEXT NOT NULL DEFAULT '{}', correction_json TEXT NOT NULL DEFAULT '{}',
+            last_updated_ms INTEGER NOT NULL,
+            comparison_key TEXT NOT NULL DEFAULT '' CHECK(comparison_key='' OR
+                (review_type='duplicate_candidate' AND length(comparison_key)=64 AND comparison_key NOT GLOB '*[^0-9a-f]*')),
+            UNIQUE(image_uri,review_type,comparison_key))""")
+        db.execSQL("CREATE INDEX idx_review_status ON review_items(status)")
+    }
+
+    /** SQLiteOpenHelper wraps the complete upgrade in one transaction. Keep
+     * every review ID, original payload, note and the allocation high water.
+     * No JSON1 dependency and no materialised catalogue during migration. */
+    private fun migrateDuplicateComparisons(db:SQLiteDatabase) {
+        if(!columnMissing(db,"review_items","comparison_key"))return
+        val watermark=db.rawQuery("SELECT seq FROM sqlite_sequence WHERE name='review_items'",null)
+            .use{if(it.moveToFirst())it.getLong(0) else 0L}
+        db.execSQL("ALTER TABLE review_items RENAME TO review_items_before_pairs")
+        db.execSQL("DROP INDEX IF EXISTS idx_review_status")
+        createReviews(db)
+        db.execSQL("""INSERT INTO review_items(review_id,image_uri,image_id,status,review_type,
+                reason,payload_json,correction_json,last_updated_ms)
+            SELECT review_id,image_uri,image_id,status,review_type,reason,payload_json,correction_json,last_updated_ms
+            FROM review_items_before_pairs""")
+        var after=0L
+        while(true){
+            val page=db.rawQuery("""SELECT review_id,payload_json FROM review_items
+                WHERE review_type='duplicate_candidate' AND review_id>? ORDER BY review_id LIMIT 64""",
+                arrayOf(after.toString())).use{rows->buildList{
+                while(rows.moveToNext())add(rows.getLong(0) to rows.getString(1))
+            }}
+            if(page.isEmpty())break
+            for((id,payload) in page){
+                val key=runCatching{org.json.JSONObject(payload).optString("pair_revision")}.getOrNull()
+                if(key!=null && key.matches(Regex("[0-9a-f]{64}")))
+                    db.execSQL("UPDATE review_items SET comparison_key=? WHERE review_id=?",arrayOf(key,id))
+            }
+            after=page.last().first
+        }
+        check(db.rawQuery("""SELECT (SELECT count(*) FROM review_items)=
+            (SELECT count(*) FROM review_items_before_pairs)""",null).use{it.moveToFirst() && it.getInt(0)==1})
+        db.execSQL("DROP TABLE review_items_before_pairs")
+        db.execSQL("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='review_items'",arrayOf(watermark))
+        db.execSQL("""INSERT INTO sqlite_sequence(name,seq) SELECT 'review_items',?
+            WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='review_items')""",arrayOf(watermark))
+        FusionDatabaseSchema.recordSchemaHistory(db, schemaVersion=20,notes="Independent revision-bound duplicate comparisons")
     }
 
     /**
@@ -305,23 +361,7 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("CREATE INDEX idx_scan_runs_folder ON scan_runs(folder_uri)")
         db.execSQL("CREATE INDEX idx_scan_runs_started ON scan_runs(started_at_ms)")
 
-        db.execSQL(
-            """
-            CREATE TABLE review_items (
-                review_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                image_uri TEXT NOT NULL,
-                image_id INTEGER,
-                status TEXT NOT NULL DEFAULT 'pending',
-                review_type TEXT NOT NULL DEFAULT 'generic',
-                reason TEXT,
-                payload_json TEXT NOT NULL DEFAULT '{}',
-                correction_json TEXT NOT NULL DEFAULT '{}',
-                last_updated_ms INTEGER NOT NULL,
-                UNIQUE(image_uri, review_type)
-            )
-            """.trimIndent(),
-        )
-        db.execSQL("CREATE INDEX idx_review_status ON review_items(status)")
+        createReviews(db)
         createAutomationV10Artifacts(db, ifNotExists = false)
 
         db.execSQL(
@@ -809,6 +849,6 @@ class LocalDatabase @JvmOverloads constructor(
     companion object {
         private const val DB_TAG = "AilmLocalDatabase"
         private const val DB_NAME = "ailm_android.sqlite"
-        private const val DB_VERSION = 19
+        private const val DB_VERSION = 20
     }
 }

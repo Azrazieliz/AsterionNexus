@@ -881,8 +881,11 @@ def automation_execution_regression():
     runtime=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text(encoding="utf-8")
     inspection=runtime.split("private fun applyAutomationImageInspection(",1)[1].split("private data class NativeTaggerModel",1)[0]
     duplicate=inspection.split("if (duplicate != null)",1)[1].split("\n        resolutionStore.upsertImageFingerprint(",1)[0]
-    assert 'reviewType = "duplicate_candidate"' in duplicate
-    assert '"owner_approval_required" to true' in duplicate
+    assert 'queueExactComparison(imageId,first,duplicate.imageId,second)' in duplicate
+    notice=inspection.split("internal fun queueExactComparison(",1)[1]
+    assert 'reviewType = "duplicate_candidate"' in notice and 'comparison_key=?' in notice
+    assert '"owner_approval_required" to true' in notice
+    assert "nexusRatingSource(firstId)!=first" in notice and "nexusRatingSource(secondId)!=second" in notice
     assert 'state = "review_pending"' in duplicate
     assert 'pipelineComplete = false, organizationComplete = false' in duplicate
     assert not any(token in inspection for token in (

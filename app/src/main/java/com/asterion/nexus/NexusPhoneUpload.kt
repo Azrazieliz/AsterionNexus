@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduCloudScheduler
@@ -22,7 +23,7 @@ internal object NexusPhoneUpload {
     const val CATEGORY="phone-upload"
     const val KIND="downloader/phone-upload"
     class Refused(val reason:String):Exception(reason)
-    data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long)
+    data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,val libraryId:Long?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
@@ -47,20 +48,23 @@ internal object NexusPhoneUpload {
         val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}
         if(account==null||!NduSettings.stillAuthorized(c,account))
             throw Refused("Connect this account for uploads in Manage TeraBox. Browsing alone cannot send files.")
-        if(!NduCloudScheduler.allowed(c))throw Refused("Automatic saving is off. Turn on Nexus and TeraBox saving before uploading.")
+        if(!AppPower.enabled(c)||!NduSettings.cloudOnly(c))throw Refused("Nexus is powered off. Turn it back on before uploading.")
         return account
     }
     fun folder(c:Context,browser:String,path:String):Folder {
         if(path=="/")throw Refused("Open or create a folder first, then choose Upload from phone inside it.")
         require(NduSettings.validateDirectory(path)==path)
+        val policy=NduSettings.policyEpoch(c)
         val owner=account(c,browser)
         val label=FgTeraboxClient.accounts(c).single{it.scope==browser}.label
         val cloud=FgTeraboxClient.forScope(c,browser)
         cloud.requireScope(browser)
+        check(cloud.sameAuthorizedSession(browser,owner.token))
         val id=cloud.directoryIdentity(browser,path)
         cloud.requireScope(browser)
         check(id>0&&NduSettings.stillAuthorized(c,owner))
-        return Folder(browser,label,owner.scope,path,id)
+        check(NduSettings.policyEpoch(c)==policy)
+        return Folder(browser,label,owner.scope,path,id,policy)
     }
 
     /** EXTRA_LOCAL_ONLY alone is advisory. Accept local system document
@@ -104,7 +108,7 @@ internal object NexusPhoneUpload {
     }
 
     fun review(c:Context,folder:Folder,originals:List<Original>):Request{
-        require(originals.isNotEmpty())
+        require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
         val names=hashSetOf<String>()
         var total=0L
         for(item in originals){
@@ -140,7 +144,8 @@ internal object NexusPhoneUpload {
         val registry=NexusRegistry(c)
         fun checkGrant(){
             active(stopped)
-            check(NduCloudScheduler.allowed(c)&&NduSettings.stillAuthorized(c,owner))
+            check(AppPower.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.policyEpoch(c)==folder.policy&&
+                NduSettings.stillAuthorized(c,owner))
         }
         checkGrant()
         try{
@@ -158,11 +163,22 @@ internal object NexusPhoneUpload {
                     check(library(c,item.uri).copy(name=item.name)==item)
                     val uri=NexusLibraryProvider.uriFor(c,item.sha)
                     return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
+                        queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)
+                        checkGrant()
+                        runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
                         queue.enqueueScoped(CATEGORY,item.name,uri,owner.scope,folder.path,folder.id)
                         checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id))
                     }
                 }
                 if(item.bytes>NexusPhoneBudget.spendable(c.filesDir))throw Refused("Free more space for the private upload copy.")
+                // Record only the explicit SHA/name/destination authorization.
+                // This cannot create a runnable job. A crash before verified
+                // intake leaves no source to recover or upload.
+                NduCloudQueue(c).use{queue->
+                    queue.approvePhoneUpload(owner.scope,NexusLibraryProvider.uriFor(c,item.sha),
+                        item.name,folder.path,folder.id,folder.policy)
+                }
+                checkGrant()
                 registry.reservePhoneUpload(source,folder.browser,folder.upload,folder.path,folder.id)
                 val input=checkNotNull(c.contentResolver.openInputStream(item.uri))
                 val copied=object:FilterInputStream(input){
@@ -186,6 +202,7 @@ internal object NexusPhoneUpload {
                 }
                 // The exact approved location and its durable hold now exist.
                 // Finish admission even if the sheet closes between these writes.
+                runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
                 val route=checkNotNull(registry.galleryRouteForLocation(copied.locationId))
                 NduCloudQueue(c).use{queue->handoff(c,registry,queue,owner,copied,route)}
             }

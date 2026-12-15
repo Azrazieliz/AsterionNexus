@@ -227,7 +227,7 @@ internal class FusionResolutionStore(
                    f.pixel_width, f.pixel_height, f.source_size_bytes
             FROM ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} f
             JOIN images i ON i.image_id = f.image_id
-            WHERE f.sha256 = ? AND f.image_id < ? AND i.active = 1
+            WHERE f.sha256 = ? AND f.image_id <> ? AND i.active = 1
               AND ${FusionArtworkOrder.currentFingerprint}
               AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
             ORDER BY f.image_id ASC
@@ -856,9 +856,31 @@ internal class FusionResolutionStore(
             val uri = db.rawQuery("SELECT uri FROM images WHERE image_id=?", arrayOf(imageId.toString()))
                 .use { if (it.moveToFirst()) it.getString(0) else null } ?: return@transaction
             val args = arrayOf(imageId.toString(), reviewType)
+            val comparison=if(reviewType=="duplicate_candidate"){
+                val revision=requireNotNull(payload["pair_revision"] as? String)
+                require(revision.matches(Regex("[a-f0-9]{64}")) && payload["duplicate_kind"]=="exact")
+                // A pre-revision *pending* notice can acquire its exact key
+                // only for the same two IDs and original URIs. An old answer
+                // is never treated as approval for newly observed bytes.
+                db.rawQuery("""SELECT review_id,payload_json FROM review_items
+                    WHERE image_id=? AND image_uri=? AND review_type='duplicate_candidate'
+                    AND comparison_key='' AND status='pending'""",arrayOf(args[0],uri)).use { old ->
+                    if(old.moveToFirst()){
+                        val prior=runCatching{JSONObject(old.getString(1))}.getOrNull()
+                        if(prior!=null && prior.optString("pair_revision").isBlank() &&
+                            prior.optString("duplicate_kind")=="exact" &&
+                            prior.optInt("duplicate_of_image_id")==payload["duplicate_of_image_id"] &&
+                            prior.optString("duplicate_of_uri")==payload["duplicate_of_uri"])
+                            db.execSQL("UPDATE OR IGNORE review_items SET comparison_key=? WHERE review_id=?",
+                                arrayOf(revision,old.getLong(0)))
+                    }
+                }
+                revision
+            }else ""
             val values = ContentValues().apply {
                 put("image_id", imageId)
                 put("review_type", reviewType)
+                put("comparison_key",comparison)
                 put("reason", reason)
                 put("status", "pending")
                 put("payload_json", JSONObject(payload).toString())
@@ -868,9 +890,9 @@ internal class FusionResolutionStore(
             // adopt a legacy URI-only notice without allocating a second ID.
             db.rawQuery(
                 """SELECT review_id,status,reason,correction_json,payload_json FROM review_items
-                    WHERE review_type=? AND (image_id=? OR image_uri=?)
+                    WHERE review_type=? AND comparison_key=? AND (image_id=? OR image_uri=?)
                     ORDER BY CASE WHEN image_id=? THEN 0 ELSE 1 END, review_id DESC LIMIT 1""",
-                arrayOf(reviewType, args[0], uri, args[0]),
+                arrayOf(reviewType, comparison, args[0], uri, args[0]),
             ).use { row ->
                 if (!row.moveToFirst()) {
                     values.put("image_uri", uri)
@@ -883,10 +905,9 @@ internal class FusionResolutionStore(
                         // a new comparison. Never carry over an old decision.
                         val prior=runCatching { JSONObject(row.getString(4)).optString("pair_revision") }.getOrNull()
                         val incoming=payload["pair_revision"]?.toString()
-                        if (!incoming.isNullOrBlank() && prior==incoming) {
-                            if (status !in setOf("pending","auto_resolved")) return@transaction
-                            if (status=="pending") values.remove("last_updated_ms")
-                        } else values.put("correction_json","{}")
+                        check(!incoming.isNullOrBlank() && (prior.isNullOrBlank() || prior==incoming))
+                        if (status !in setOf("pending","auto_resolved")) return@transaction
+                        if (status=="pending" && prior==incoming) values.remove("last_updated_ms")
                         values.put("image_uri",uri)
                         db.update("review_items",values,"review_id=?",arrayOf(id.toString()))
                         return@transaction

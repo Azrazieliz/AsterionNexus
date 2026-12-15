@@ -138,4 +138,26 @@ class NexusNavigationFrameTest {
         val mixed = org.json.JSONArray().put("broken").put(frames.last().encode()).toString()
         assertEquals(listOf(frames.last()), NexusNavigationFrame.decodeTrail(mixed))
     }
+
+    @Test fun restoreLongFolderSearchHistoryOnlyFromItsExactPrivateSnapshot(){
+        val frames=List(40){index->NexusNavigationFrame("Library","Images","🎞".repeat(4096),true,"account-$index",true)}
+        val stored=NexusNavigationFrame.encodeTrail(frames)
+        assertTrue(stored.length>NexusNavigationFrame.INLINE_TRAIL_CHARS)
+        val digest=NexusCorpusProtocol.digest(stored)
+        val shorter=NexusNavigationFrame.encodeTrail(frames.take(1))
+        assertEquals(frames,NexusNavigationFrame.savedTrail(null,digest,stored))
+        assertTrue(NexusNavigationFrame.savedTrail(null,digest,shorter).isEmpty())
+        assertEquals(frames.take(1),NexusNavigationFrame.savedTrail(shorter,null,stored))
+        assertEquals(frames,NexusNavigationFrame.savedTrail(null,null,stored))
+    }
+
+    @Test fun pastedDocumentsAndInvalidPrivateFiltersAreNeverTruncatedToOtherSearches(){
+        val term="🎞".repeat(4096)
+        assertTrue(NexusNavigationFrame.validQuery(term))
+        for(text in listOf(term+"x","a\u0000b","a\uD800","\uDC00b")){
+            assertFalse(NexusNavigationFrame.validQuery(text))
+        }
+        val old=NexusNavigationFrame("Library","Books",term+"x",true,"mine",true)
+        assertNull(NexusNavigationFrame.decode(old.encode()))
+    }
 }

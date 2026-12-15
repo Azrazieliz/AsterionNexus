@@ -60,6 +60,7 @@ internal object AcquisitionRecoverySimulation {
             comicSelection(context)
             publicationHistory(context)
             publicationIntake(context)
+            confirmedPhoneOnly(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
@@ -189,6 +190,51 @@ internal object AcquisitionRecoverySimulation {
             check(queue.nexusPublications().any{it.scope==scope&&it.state=="VERIFIED"})
         }
     }
+    /** Private DB only: no scheduler, account request, provider or owner
+     * preferences. Same SHA, same folder and even same name do not widen consent. */
+    private fun confirmedPhoneOnly(context:IsolatedContext){
+        val scope=UUID.randomUUID().toString()
+        val other=UUID.randomUUID().toString()
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,"d".repeat(64))
+        val name="Only this.mp4"
+        val epoch=NduSettings.policyEpoch(context)
+        check(context.getSharedPreferences("nocturne_ndus_cloud",0).edit().putBoolean("enabled",false).commit())
+        check(!NduSettings.enabled(context))
+        NduCloudQueue(context).use{queue->
+            queue.enqueueScoped("originals",name,uri,scope,"/Films",40L)
+            queue.enqueueScoped("phone-upload",name,uri,scope,"/Films",40L)
+            queue.enqueueScoped("phone-upload",name,uri,scope,"/Other",41L)
+            queue.enqueueScoped("phone-upload","Not this.mp4",uri,scope,"/Films",40L)
+            queue.enqueueScoped("phone-upload",name,uri,other,"/Films",40L)
+            check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
+            queue.approvePhoneUpload(scope,uri,name,"/Films",40L,epoch)
+            check(NduSettings.allowsPass(context,epoch)&&!NduSettings.enabled(context))
+        }
+        NduCloudQueue(context).use{queue->
+            val permitted=queue.nextBatchScoped(scope,10,true,epoch).single()
+            check(permitted.name==name&&permitted.category=="phone-upload"&&permitted.destinationFolderId==40L)
+            check(queue.nextBatchScoped(other,10,true,epoch).isEmpty())
+            check(queue.pendingScoped(scope,true,epoch)==1&&queue.pendingScoped(scope,true)==4)
+            fun shown()=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))
+            val first=shown()
+            check(first.oneOffEpoch==epoch&&queue.command(first,NduCloudQueue.PublicationAction.PAUSE))
+            check(!queue.isRunnable(permitted,epoch)&&queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
+            check(queue.command(shown(),NduCloudQueue.PublicationAction.RESUME,epoch))
+            check(!queue.isRunnable(permitted,epoch))
+            val restarted=queue.nextBatchScoped(scope,10,true,epoch).single()
+            check(queue.isRunnable(restarted,epoch))
+            // Model a settings revocation locally, never touch JobScheduler.
+            check(context.getSharedPreferences("nocturne_ndus_cloud",0).edit()
+                .putLong("publication-epoch",epoch+1).remove("confirmed-phone-wake").commit())
+            check(!NduSettings.allowsPass(context,epoch))
+            check(queue.nextBatchScoped(scope,10,true,epoch+1).isEmpty())
+            check(queue.command(shown(),NduCloudQueue.PublicationAction.RETRY,epoch+1))
+            check(queue.nextBatchScoped(scope,10,true,epoch+1).single().name==name)
+            check(queue.command(shown(),NduCloudQueue.PublicationAction.CANCEL))
+            check(queue.nextBatchScoped(scope,10,true,epoch+1).isEmpty())
+        }
+    }
+
     private fun comicSelection(context:IsolatedContext){
         ChapterQueue(context).use{queue->
             val address="https://toonily.com/serie/isolated-neutral-title/"

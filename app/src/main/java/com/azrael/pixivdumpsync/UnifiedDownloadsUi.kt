@@ -1422,21 +1422,29 @@ object UnifiedDownloadsUi {
         val browsers=publications.map{it.scope}.distinct().associateWith{NduSettings.browserForReceipt(activity,it)}
         val hashes=publications.filter{it.state=="VERIFIED"&&it.receiptValid}.mapNotNull{it.sha256}
         val cleanup=com.asterion.nexus.NexusRegistry(activity).publicationCleanups(hashes).associateBy{it.sha256}
+        val automatic=NduSettings.enabled(activity)
+        val epoch=NduSettings.policyEpoch(activity)
+        val powered=AppPower.enabled(activity)
         return publications.map{row->
             val complete=row.state=="VERIFIED"&&row.receiptValid
+            val phone=row.obligationKey.startsWith("phone-upload:")&&row.folderId!=null&&row.destination!=null
+            val manual=phone&&!automatic
+            val permissionNeeded=manual&&row.oneOffEpoch!=epoch
             val browser=browsers[row.scope]?.takeIf{it in labels}
             val pendingCleanup=row.sha256?.let{cleanup[it]}?.takeIf{it.account==browser&&it.fsId==row.fsId}
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
-            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered
             val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
                 complete&&browser!=null&&pendingCleanup!=null->"Retry temporary cleanup"
                 complete||row.state=="CANCELLED"->null
                 browser==null->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
+                phone&&!powered->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 row.state=="PAUSED"->"Resume saving"
                 mappingNeeded->"Map destination"
                 providerHold||row.error=="Waiting for source authorization"->"Pause saving"
+                permissionNeeded->"Upload once"
                 row.error!=null||row.state=="VERIFIED"->"Retry saving"
                 else->"Pause saving"
             }
@@ -1446,6 +1454,9 @@ object UnifiedDownloadsUi {
                 browser==null->"Original TeraBox account unavailable. Reconnect it to continue."
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
+                phone&&!powered->"Nexus is powered off. The request is retained."
+                permissionNeeded->"Automatic saving is off. Approve only this request to continue."
+                manual&&row.error==null&&row.state=="PENDING"->"One-time upload queued · automatic saving stays off"
                 providerHold->"TeraBox asked Nexus to wait before trying again."
                 mappingNeeded->"Choose an existing TeraBox folder for this category."
                 row.error=="Waiting for source authorization"->if(row.obligationKey.startsWith("kuroha:"))
@@ -1479,7 +1490,8 @@ object UnifiedDownloadsUi {
                         else->NduCloudQueue.PublicationAction.RETRY
                     }
                     if(action!="Pause saving")requireAccount()
-                    NduCloudQueue(activity).use{queue->check(queue.command(row,command)){"Saving changed. Refresh and try again."}}
+                    val approval=if(manual&&action!="Pause saving")epoch else 0L
+                    NduCloudQueue(activity).use{queue->check(queue.command(row,command,approval)){"Saving changed. Refresh and try again."}}
                     if(action!="Pause saving")NduCloudScheduler.requestImmediate(activity);Unit
                 }),if(complete||row.state !in setOf("PENDING","VERIFY_PENDING","PAUSED"))null else ({
                     NduCloudQueue(activity).use{check(it.command(row,NduCloudQueue.PublicationAction.CANCEL)){"Saving changed. Refresh and try again."}};Unit

@@ -75,7 +75,18 @@ public final class SeekableZip implements Closeable {
             if(data<0||r.packed>length-data)throw new IOException("ZIP member is incomplete");
             InputStream packed=new RangeStream(memberFd,data,r.packed);
             if(r.method==0)return packed;
-            return new InflaterInputStream(packed,new Inflater(true),64*1024);
+            // The caller supplies raw DEFLATE, so it also owns the
+            // inflater. Do not retain native buffers for thousands of pages
+            // until the VM eventually finalizes each stream.
+            final Inflater decoder=new Inflater(true);
+            return new InflaterInputStream(packed,decoder,64*1024){
+                private boolean released;
+                @Override public synchronized void close() throws IOException{
+                    if(released)return;
+                    released=true;
+                    try{super.close();}finally{decoder.end();}
+                }
+            };
         }catch(IOException|RuntimeException failure){
             try{Os.close(memberFd);}catch(ErrnoException ignored){}
             throw failure;
@@ -86,16 +97,63 @@ public final class SeekableZip implements Closeable {
     }
     private byte[] readFrom(java.io.FileDescriptor source,long off,int n) throws IOException {
         if(off<0||n<0||off>length||n>length-off)throw new EOFException("ZIP exceeds available bytes");
-        byte[] b=new byte[n];int total=0;
+        byte[] b=new byte[n];
+        fill(source,off,b,n);
+        return b;
+    }
+    private static void checkInterrupted() throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Opening this archive was cancelled");
+    }
+    private static void fill(java.io.FileDescriptor source,long off,byte[] b,int n) throws IOException{
+        int total=0;
         while(total<n){
+            checkInterrupted();
             final int got;
             try{got=Os.pread(source,b,total,n-total,off+total);}
             catch(ErrnoException e){throw new IOException("Cannot seek inside this document provider",e);}
             if(got<=0)throw new EOFException("ZIP entry was truncated");
             total+=got;
         }
-        return b;
     }
+
+    /** Fetch adjacent ranges, not a byte array the size of the central
+     * directory or a provider round trip per field. Neither read nor skip
+     * owns the descriptor. Handles fields split over window boundaries. */
+    private final class Directory {
+        final long start;
+        final int size;
+        final byte[] window;
+        int pos,base,limit;
+        Directory(long start,int size,long budget){
+            this.start=start;
+            this.size=size;
+            long target=Math.max(64L*1024,Math.min(1024L*1024,budget/32));
+            window=new byte[(int)Math.min(size,target)];
+        }
+        void requireBytes(int count) throws IOException{
+            if(count<0||count>size-pos)throw new EOFException("ZIP index member exceeds directory");
+        }
+        void skip(int count) throws IOException{
+            requireBytes(count);
+            pos+=count;
+        }
+        void take(byte[] out) throws IOException{
+            requireBytes(out.length);
+            int copied=0;
+            while(copied<out.length){
+                if(pos>=limit){
+                    base=pos;
+                    limit=base+Math.min(window.length,size-base);
+                    fill(fd,start+base,window,limit-base);
+                }
+                int n=Math.min(limit-pos,out.length-copied);
+                System.arraycopy(window,pos-base,out,copied,n);
+                pos+=n;
+                copied+=n;
+            }
+        }
+    }
+
     private static int u16(byte[] b,int at){
         return (b[at]&255)|((b[at+1]&255)<<8);
     }
@@ -130,27 +188,38 @@ public final class SeekableZip implements Closeable {
             throw new IOException("Archive index exceeds supported safety limits");
         if(dirOffset<0||dirSize<0||dirOffset>length||dirSize>length-dirOffset)
             throw new IOException("Archive central directory is incomplete");
-        // Remote SAF providers can turn every pread into a network range call.
-        // Fetch the bounded central directory once, then parse entries in memory.
-        // This avoids 2–3 remote reads per ZIP member (hundreds for webtoons).
-        byte[] directory=read(dirOffset,(int)dirSize);
-        int p=0,endAt=directory.length;
+        if(entries>dirSize/46)throw new IOException("Truncated ZIP central header");
+        // Account for the retained records, member map, decoded names and
+        // Reader ordering lists. Leave at least half the current headroom
+        // free for parsing the spine, page decoding and other active work.
+        Runtime vm=Runtime.getRuntime();
+        long budget=Math.max(0L,vm.maxMemory()-(vm.totalMemory()-vm.freeMemory()))/2;
+        long retained=entries*448L;
+        String lowMemory="Not enough memory to index this book. Close other pages and reopen it.";
+        if(retained+256L*1024>budget)throw new IOException(lowMemory);
+        Directory directory=new Directory(dirOffset,(int)dirSize,budget);
+        retained+=directory.window.length;
+        byte[] header=new byte[46];
         for(long i=0;i<entries;i++){
-            if(p>endAt-46)throw new IOException("Truncated ZIP central header");
-            byte[] header=Arrays.copyOfRange(directory,p,p+46);
+            checkInterrupted();
+            directory.take(header);
             if(u32(header,0)!=CENTRAL_SIG)throw new IOException("Damaged ZIP central directory");
             int flags=u16(header,8),method=u16(header,10);
             long packed=u32(header,20),unpacked=u32(header,24),local=u32(header,42);
             int nameLength=u16(header,28),extraLength=u16(header,30),commentLength=u16(header,32);
-            long next=(long)p+46L+nameLength+extraLength+commentLength;
-            if(next>endAt||next<0)throw new IOException("ZIP index member exceeds directory");
-            byte[] nameBytes=Arrays.copyOfRange(directory,p+46,p+46+nameLength);
+            directory.requireBytes(nameLength+extraLength+commentLength);
+            if(nameLength==0)throw new IOException("Empty ZIP member name");
+            retained+=2L*nameLength;
+            if(retained>budget)throw new IOException(lowMemory);
+            byte[] nameBytes=new byte[nameLength];
+            directory.take(nameBytes);
             String name=new String(nameBytes,(flags&0x800)!=0?StandardCharsets.UTF_8:CP437);
             if(name.indexOf('\0')>=0||name.contains("\\")||name.startsWith("/")||
                name.equals("..")||name.startsWith("../")||name.contains("/../"))
                 throw new IOException("Invalid archive path");
             if(packed==0xffffffffL||unpacked==0xffffffffL||local==0xffffffffL){
-                byte[] extras=Arrays.copyOfRange(directory,p+46+nameLength,p+46+nameLength+extraLength);
+                byte[] extras=new byte[extraLength];
+                directory.take(extras);
                 int cursor=0; boolean resolved=false;
                 while(cursor+4<=extras.length){
                     int id=u16(extras,cursor),size=u16(extras,cursor+2);
@@ -166,9 +235,16 @@ public final class SeekableZip implements Closeable {
                     cursor+=size;
                 }
                 if(!resolved)throw new IOException("Missing ZIP64 member metadata");
-            }
+            }else directory.skip(extraLength);
+            directory.skip(commentLength);
             if(local<0||local>=length||packed<0||unpacked<0)
                 throw new IOException("Invalid ZIP member offsets");
+            if(records.containsKey(name)){
+                if(name.endsWith("/"))continue;
+                throw new IOException("This archive has two files with the same path");
+            }
+            if(method==ZipEntry.STORED&&packed!=unpacked&&(flags&1)==0)
+                throw new IOException("Stored ZIP member lengths do not agree");
             Record r=new Record();r.name=name;r.flags=flags;r.method=method;
             r.packed=packed;r.unpacked=unpacked;r.localOffset=local;
             r.entry=new ZipEntry(name);
@@ -180,7 +256,6 @@ public final class SeekableZip implements Closeable {
             r.entry.setSize(unpacked);
             r.entry.setCompressedSize(packed);
             records.put(name,r);order.add(r.entry);
-            p=(int)next;
         }
         if(records.isEmpty())throw new IOException("Archive has no files");
     }
@@ -204,6 +279,7 @@ public final class SeekableZip implements Closeable {
         }
         @Override public int read(byte[] buffer,int start,int len) throws IOException {
             if(memberClosed)throw new IOException("ZIP image stream is closed");
+            checkInterrupted();
             if(len==0)return 0;
             if(remaining<=0)return -1;
             int n=(int)Math.min(len,remaining);

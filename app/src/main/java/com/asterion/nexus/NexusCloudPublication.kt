@@ -147,16 +147,17 @@ object NexusCloudPublication {
      * only an inspection position; never infer upload or permission from
      * it. Account selection and renewal must not walk or hash the Library. */
     internal fun recoverUnassigned(context:Context,queue:NduCloudQueue,kind:NduCloudQueue.RecoveryKind,
-                                  accounts:List<NduSettings.UploadAccount>,stop:()->Boolean):Boolean {
+                                  accounts:List<NduSettings.UploadAccount>,oneOff:Long=0L,stop:()->Boolean):Boolean {
         require(kind!=NduCloudQueue.RecoveryKind.STAGING)
+        require(oneOff==0L||kind==NduCloudQueue.RecoveryKind.GALLERY)
         val gallery=kind==NduCloudQueue.RecoveryKind.GALLERY
         val registry=NexusRegistry(context)
         val limit=if(gallery)32 else 128
         if(stop())return true
-        var sweep=queue.sweep(kind,"library-intake"){
+        var sweep=queue.sweep(kind,if(oneOff==0L)"library-intake" else "phone-intake"){
             registry.publicationCeiling(gallery)
         }?:return false
-        val page=if(gallery)registry.pendingGalleryPublications(sweep.visited,sweep.ceiling,limit+1)
+        val page=if(gallery)registry.pendingGalleryPublications(sweep.visited,sweep.ceiling,limit+1,oneOff>0L)
             else registry.pendingAcquisitions(sweep.visited,sweep.ceiling,limit+1)
         for(item in page.take(limit)){
             if(stop())return true
@@ -164,7 +165,7 @@ object NexusCloudPublication {
             // between reservation and acknowledgement re-enters the exact
             // idempotent reservation, not the next location.
             try {
-                recoverLocation(context,registry,queue,accounts,item,gallery,stop)
+                recoverLocation(context,registry,queue,accounts,item,gallery,oneOff,stop)
             } catch(failure:Exception){
                 if(stop()||failure is InterruptedException||Thread.currentThread().isInterrupted)return true
                 // Leave the actual owner ledger unacknowledged, never
@@ -181,7 +182,8 @@ object NexusCloudPublication {
 
     private fun recoverLocation(context:Context,registry:NexusRegistry,queue:NduCloudQueue,
                                 accounts:List<NduSettings.UploadAccount>,item:NexusRegistry.Item,
-                                gallery:Boolean,stop:()->Boolean){
+                                gallery:Boolean,oneOff:Long,stop:()->Boolean){
+        if(oneOff>0L&&item.sourceKind!=NexusPhoneUpload.KIND)return
         if(!registry.localPresent(item))return
         val route=registry.galleryRouteForLocation(item.locationId)
         if((route!=null)!=gallery)return
@@ -192,6 +194,11 @@ object NexusCloudPublication {
         val category=category(item)
         fun active()=!stop()&&NduSettings.stillAuthorized(context,account)
         if(!active())return
+        if(oneOff>0L){
+            val pin=checkNotNull(route)
+            if(!queue.approvedIntake(account.scope,uri,item.displayName,pin.destination,
+                    registry.phoneUploadFolder(pin,account.browserScope),oneOff))return
+        }
         if(gallery&&!NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){
                 if(!active())throw java.io.InterruptedIOException("Gallery recovery paused")
             })return
@@ -211,7 +218,12 @@ object NexusCloudPublication {
             if(category=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{
                     it.publicationAllowed(key,scope,item.displayName)})return@withArtworkIntakeLock
             if(category==NexusPhoneUpload.CATEGORY){
-                if(active())NexusPhoneUpload.handoff(context,registry,queue,account,item,checkNotNull(current))
+                if(active()){
+                    val pin=checkNotNull(current)
+                    if(oneOff>0L&&!queue.approvedIntake(account.scope,uri,item.displayName,pin.destination,
+                            registry.phoneUploadFolder(pin,account.browserScope),oneOff))return@withArtworkIntakeLock
+                    NexusPhoneUpload.handoff(context,registry,queue,account,item,pin)
+                }
                 return@withArtworkIntakeLock
             }
             // Existing paused/cancelled jobs, including another account's
@@ -644,19 +656,22 @@ object NexusCloudPublication {
      * completion between remote verification and the outbox transaction. */
     internal fun publishScopedRecorded(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit,
-                destinationFolderId:Long?,bind:()->Long?,record:(NduRemoteReceipt)->Unit):NduRemoteReceipt{
-        fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
+                destinationFolderId:Long?,bind:()->Long?,record:(NduRemoteReceipt)->Unit,
+                oneOff:Long=0L,phoneSource:Boolean=false):NduRemoteReceipt{
+        require(oneOff==0L||phoneSource&&destinationFolderId!=null)
+        fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,folder,{stop()}){
             val id=bind()
             check(destinationFolderId==null||id==destinationFolderId){"Reserved folder changed"}
-            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id).also(record)
+            publishRegisteredLocked(context,client,uri,name,folder,account,::stop,progress,id,phoneSource).also(record)
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
         return com.azrael.pixivdumpsync.NduBoundUpload.folderStageName(folderId,sha,name)
     }
     private fun publishRegisteredLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
-                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,destinationFolderId:Long?):NduRemoteReceipt{
+                account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,
+                destinationFolderId:Long?,phoneSource:Boolean):NduRemoteReceipt{
         check(!stop()){"TeraBox publication account not aligned"}
         val sha=uri.lastPathSegment?:throw IllegalArgumentException("Original identity missing")
         val item=NexusRegistry(context).find(sha)?:throw IllegalArgumentException("Original unavailable")
@@ -687,6 +702,9 @@ object NexusCloudPublication {
                 recordLocation(context,item,account.browserScope,existing,at)
                 return existing.withReadback(item.sha256,at)
             }
+            // A manual upload approved only the reviewed local bytes. Never
+            // substitute a remote alias through the Library provider here.
+            check(!phoneSource){"Reopen the selected local original to upload it"}
         }
         val plan=com.azrael.pixivdumpsync.NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
@@ -808,8 +826,8 @@ object NexusCloudPublication {
      * that the owner moved after publication. */
     internal fun reverifyRetained(context:Context,uri:Uri,account:NduSettings.UploadAccount,
             retained:NduCloudQueue.RetainedPublication,cancelled:()->Boolean,
-            record:(NduRemoteReceipt)->Unit={}):NduRemoteReceipt{
-        fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||!NduSettings.stillAuthorized(context,account)
+            record:(NduRemoteReceipt)->Unit={},oneOff:Long=0L):NduRemoteReceipt{
+        fun stop()=cancelled()||!NduSettings.allowsPass(context,oneOff)||!NduSettings.stillAuthorized(context,account)
         return NexusPublicationLock.withFolderLock(context.filesDir,account.browserScope,retained.remote.path.substringBeforeLast('/').ifEmpty{"/"},{stop()}){
             check(!stop()){"Publication authorization changed"}
             val cloud=FgTeraboxClient.forScope(context,account.browserScope)

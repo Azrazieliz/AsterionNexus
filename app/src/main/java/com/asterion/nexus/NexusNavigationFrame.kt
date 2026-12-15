@@ -21,6 +21,33 @@ internal data class NexusNavigationFrame(
     enum class FolderBack { CLOSE_SEARCH, UP, DEFER }
 
     companion object{
+        // A pasted document is not a folder query. Refuse it as a whole,
+        // never search for an unintended prefix or persist invalid XML text.
+        const val QUERY_CHARACTERS=4096
+        fun validQuery(value:String):Boolean{
+            if(value.length>2*QUERY_CHARACTERS)return false
+            var characters=0
+            var i=0
+            while(i<value.length){
+                val code=value.codePointAt(i)
+                characters++
+                if((code<32&&code!=9&&code!=10&&code!=13)||code in 0xD800..0xDFFF||
+                    code==0xFFFE||code==0xFFFF||characters>QUERY_CHARACTERS)return false
+                i+=Character.charCount(code)
+            }
+            return true
+        }
+
+        // Android shares a limited Binder buffer with other activity state.
+        // Large trails already live in private navigation preferences. A second
+        // window writing those preferences must not substitute a different trail.
+        const val INLINE_TRAIL_CHARS=16*1024
+        fun savedTrail(inline:String?,digest:String?,stored:String):List<NexusNavigationFrame> = when{
+            inline!=null->decodeTrail(inline)
+            digest!=null&&NexusCorpusProtocol.digest(stored)!=digest->emptyList()
+            else->decodeTrail(stored)
+        }
+
         // These are view selectors, never a provider request, a signed URL
         // or authority to (re)start a transfer. Unknown selectors are dropped.
         private val website=Regex("[0-9a-f]{64}")
@@ -104,8 +131,10 @@ internal data class NexusNavigationFrame(
         fun decode(raw:String):NexusNavigationFrame?=runCatching{
             val row=JSONObject(raw)
             val section=row.getString("section")
+            val query=row.optString("query","")
+            if(!validQuery(query))return null
             NexusNavigationFrame(section,row.optString("category","All"),
-                row.optString("query",""),row.optBoolean("cloud",true),row.optString("account",""),
+                query,row.optBoolean("cloud",true),row.optString("account",""),
                 row.optBoolean("search",false),checkedFocus(section,row.optString("focus")))
         }.getOrNull()
     }

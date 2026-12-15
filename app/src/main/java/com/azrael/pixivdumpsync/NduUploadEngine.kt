@@ -9,9 +9,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
     private val recoveredGallery=AtomicBoolean(false)
+    private val recoveredPhone=AtomicBoolean(false)
     private val recoveredAcquisition=AtomicBoolean(false)
     internal fun reconsiderUnassigned(){
         recoveredGallery.set(false)
+        recoveredPhone.set(false)
         recoveredAcquisition.set(false)
     }
     private fun observePublication(context:Context,scope:String,receipt:NduRemoteReceipt){
@@ -28,14 +30,16 @@ object NduUploadEngine {
 
     fun drain(context:Context, maximum:Int, durationMs:Long,
               stop:()->Boolean={false}, report:(String)->Unit={},
-              manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false):Result {
-        if(!manual && !AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
-        if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
+              manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false,oneOff:Long=0L):Result {
+        if(!AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
+        if(oneOff!=0L){
+            if(!scopedAll||manual||!NduSettings.allowsPass(context,oneOff))return Result(0,0,0,"One-time upload authorization unavailable")
+        }else if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
         if(!inProgress.compareAndSet(false,true))
             return Result(0,0,0,"Another direct upload is active",continuation=true)
         try {
             if(nexusOnly||scopedAll||context.packageName.startsWith("com.asterion.nexus"))
-                return drainScopedNexus(context,maximum,durationMs,stop,report,nexusOnly&&!scopedAll)
+                return drainScopedNexus(context,maximum,durationMs,stop,report,oneOff!=0L||nexusOnly&&!scopedAll,oneOff)
             val begin=SystemClock.elapsedRealtime()
             val session=NduSettings.session(context)
                 ?: return Result(0,0,0,"NDUS unavailable")
@@ -117,29 +121,29 @@ object NduUploadEngine {
      * Browsing or selecting a new destination cannot strand previous jobs.
      * Revoked or ambiguous accounts keep their existing receipts and pending rows. */
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
-                                 stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean):Result{
+                                 stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean,oneOff:Long):Result{
         val begin=SystemClock.elapsedRealtime()
-        fun cancelled()=stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)||
-            !NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||SystemClock.elapsedRealtime()-begin>=durationMs
+        fun cancelled()=stop()||Thread.currentThread().isInterrupted||
+            !NduSettings.allowsPass(context,oneOff)||SystemClock.elapsedRealtime()-begin>=durationMs
         if(cancelled())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
-        com.asterion.videoflow.VideoPublication.repair(context,videos)
+        if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
         ChapterQueue(context).use{chapters->
-        ChapterPublication.repair(context,chapters)
+        if(oneOff==0L)ChapterPublication.repair(context,chapters)
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
         var attempted=0
         var error:String?=null
         runCatching{NduBoundUpload.Session.reapScratch(context,32)}
         NduCloudQueue(context).use{queue->
-            queue.reconcileReceiptEvidence()
+            if(oneOff==0L)queue.reconcileReceiptEvidence()
             // Keep each lane's continuation independent. Reconsideration
             // during a pass leaves its flag clear for the following wake.
             var continuation=false
             fun recover(kind:NduCloudQueue.RecoveryKind,done:AtomicBoolean){
                 if(!done.compareAndSet(false,true))return
                 val more=try{
-                    com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context,queue,kind,accounts){
+                    com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context,queue,kind,accounts,oneOff){
                         cancelled()||SystemClock.elapsedRealtime()-begin>=durationMs/4
                     }
                 }catch(failure:Exception){
@@ -150,8 +154,11 @@ object NduUploadEngine {
                 if(!done.get())continuation=true
             }
             if(accounts.isNotEmpty()){
-                recover(NduCloudQueue.RecoveryKind.GALLERY,recoveredGallery)
-                recover(NduCloudQueue.RecoveryKind.ACQUISITION,recoveredAcquisition)
+                if(oneOff>0L)recover(NduCloudQueue.RecoveryKind.GALLERY,recoveredPhone)
+                else{
+                    recover(NduCloudQueue.RecoveryKind.GALLERY,recoveredGallery)
+                    recover(NduCloudQueue.RecoveryKind.ACQUISITION,recoveredAcquisition)
+                }
             }
             val clients=mutableMapOf<String,NduTeraboxClient>()
             val failedAccounts=mutableSetOf<String>()
@@ -160,7 +167,7 @@ object NduUploadEngine {
                 for(account in accounts){
                     if(attempted>=maximum||cancelled())break
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
-                    var job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
+                    var job=queue.nextBatchScoped(account.scope,1,nexusOnly,oneOff).firstOrNull()?:continue
                     advanced=true;attempted++
                     val attachmentOwner by lazy{CreatorTransferGrant.publicationOwner(context,videos,job)}
                     fun sourceAllowed():Boolean{
@@ -174,8 +181,15 @@ object NduUploadEngine {
                             else->true
                         }
                     }
-                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job)||!sourceAllowed()
+                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job,oneOff)||!sourceAllowed()
                     try{
+                        if(oneOff>0L)check(job.category=="phone-upload")
+                        if(job.category=="phone-upload"){
+                            check(job.destinationFolderId!=null&&job.destination!=null)
+                            if(stopped())continue
+                            check(com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
+                                .sameAuthorizedSession(account.browserScope,account.token)){"Renew TeraBox access for this destination"}
+                        }
                         if(!sourceAllowed()){
                             queue.deferSource(job)
                             continue
@@ -220,9 +234,9 @@ object NduUploadEngine {
                             }
                         }
                         if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped,::record)
+                            context,uri,account,retained,::stopped,::record,oneOff)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
-                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record)
+                            context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,oneOff,job.category=="phone-upload")
                         else com.asterion.nexus.NexusCloudPublication.publishDonorRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,::bind,::record)
                         if(!accepted)continue
@@ -251,7 +265,8 @@ object NduUploadEngine {
                 if(cancelled()){continuation=true;break}
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
                 if(stopped())continue
-                var sweep=queue.sweep(NduCloudQueue.RecoveryKind.STAGING,account.browserScope){
+                val sweepOwner=if(oneOff==0L)account.browserScope else "phone:"+account.browserScope
+                var sweep=queue.sweep(NduCloudQueue.RecoveryKind.STAGING,sweepOwner){
                     registry.stagingCeiling(account.browserScope)
                 }?:continue
                 val page=registry.stagedLocations(account.browserScope,sweep.visited,sweep.ceiling,33)
@@ -267,7 +282,7 @@ object NduUploadEngine {
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
                     fun allReceiptsVerified():Boolean =
                         location.account==account.browserScope&&NduSettings.browserForReceipt(context,account.scope)==location.account&&
-                            queue.exactStagingReceipt(uri,account.scope,location)&&!queue.hasPendingPublication(uri)&&
+                            queue.exactStagingReceipt(uri,account.scope,location,oneOff)&&!queue.hasPendingPublication(uri)&&
                             registry.recordedPublicationAccounts(location.sha256).all{scope->
                                 val receipt=queue.receiptForScoped(uri,scope)
                                 receipt!=null&&receipt.fullReadbackVerified&&receipt.size==location.length&&
@@ -276,7 +291,7 @@ object NduUploadEngine {
                     if(location.sha256 in inspected||!allReceiptsVerified())continue
                     inspected+=location.sha256
                     try{
-                        videos.markPublished(uri,account.scope)
+                        if(oneOff==0L)videos.markPublished(uri,account.scope)
                         com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
                     }catch(failure:Exception){
                         if(stopped()||failure is InterruptedException||Thread.currentThread().isInterrupted){
@@ -290,7 +305,8 @@ object NduUploadEngine {
                 }
                 if(interrupted||page.size>32)continuation=true else queue.finish(sweep)
             }
-            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)+registry.cleanupOutstanding(it.browserScope)}
+            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly,oneOff)+
+                (if(oneOff==0L)registry.cleanupOutstanding(it.browserScope) else 0)}
             return Result(uploaded,attempted,pending,error,continuation)
         }
         }

@@ -14,7 +14,7 @@ import com.azrael.galleryflow.GalleryDb
  * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,9) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,10) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
                    val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
@@ -25,6 +25,7 @@ class NduCloudQueue(context: Context) :
     override fun onCreate(db:SQLiteDatabase) {
         createBase(db)
         installHistory(db)
+        installPhoneApprovals(db)
     }
     private fun createBase(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE jobs(
@@ -47,9 +48,40 @@ class NduCloudQueue(context: Context) :
         db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..8&&newVersion==9){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..9&&newVersion==10){"Unsupported upload ledger migration"}
         if(oldVersion<8)upgradeToEight(db,oldVersion)
-        installHistory(db)
+        if(oldVersion<9)installHistory(db)
+        installPhoneApprovals(db)
+    }
+    private fun installPhoneApprovals(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE confirmed_phone_uploads(
+            account_scope TEXT NOT NULL, content_uri TEXT NOT NULL, obligation_key TEXT NOT NULL,
+            folder_id INTEGER NOT NULL CHECK(folder_id>0), policy_epoch INTEGER NOT NULL CHECK(policy_epoch>0),
+            PRIMARY KEY(account_scope,content_uri,obligation_key))""")
+    }
+    /** The digest in obligation_key binds the exact name, path and provider
+     * folder ID. No migrated, automatically routed or donor job is granted. */
+    private fun phoneFilter(epoch:Long):String{
+        require(epoch>=0L)
+        if(epoch==0L)return ""
+        return " AND jobs.category='phone-upload' AND jobs.destination_folder_id>0 AND EXISTS ("+
+            "SELECT 1 FROM confirmed_phone_uploads a WHERE a.account_scope=jobs.account_scope "+
+            "AND a.content_uri=jobs.content_uri AND a.obligation_key=jobs.obligation_key "+
+            "AND a.folder_id=jobs.destination_folder_id AND a.policy_epoch="+epoch+")"
+    }
+    internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
+        require(scope.matches(Regex("[0-9a-f-]{36}"))&&folder>0&&path==NduSettings.validateDirectory(path)&&
+            name==NduTeraboxClient.safeFileName(name)&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
+        NduSettings.requestPhoneWake(app,epoch)
+        if(NduSettings.enabled(app))return
+        check(NduSettings.allowsPass(app,epoch))
+        writableDatabase.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
+            arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder,epoch))
+    }
+    internal fun approvedIntake(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long):Boolean{
+        require(epoch>0L)
+        return readableDatabase.rawQuery("SELECT 1 FROM confirmed_phone_uploads WHERE account_scope=? AND content_uri=? AND obligation_key=? AND folder_id=? AND policy_epoch=?",
+            arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder.toString(),epoch.toString())).use{it.moveToFirst()}
     }
     /** Stable page identity survives VACUUM. UI revisions cover all writes
      * including late evidence, while worker epochs change only when the
@@ -180,16 +212,16 @@ class NduCloudQueue(context: Context) :
     }
     @Synchronized fun nextBatch(limit:Int=100,nexusOnly:Boolean=false):List<Job> =
         nextBatchScoped(NduSettings.accountScope(app),limit,nexusOnly)
-    @Synchronized internal fun nextBatchScoped(scope:String,limit:Int,nexusOnly:Boolean):List<Job> {
+    @Synchronized internal fun nextBatchScoped(scope:String,limit:Int,nexusOnly:Boolean,oneOff:Long=0L):List<Job> {
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
         val now=System.currentTimeMillis().toString()
         readableDatabase.query("jobs",
             arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id","authority_generation"),
             "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND provider_hold<=? AND account_scope=?"+
-                (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else ""),
+                (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else "")+phoneFilter(oneOff),
             arrayOf(now,now,scope),null,null,
-            "CASE WHEN state='VERIFY_PENDING' THEN 0 ELSE 1 END, attempts ASC,category ASC,name ASC",
+            "CASE WHEN category='phone-upload' AND attempts=0 THEN 0 WHEN state='VERIFY_PENDING' THEN 1 ELSE 2 END, attempts ASC,category ASC,name ASC",
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
@@ -343,8 +375,8 @@ class NduCloudQueue(context: Context) :
             put("last_error","Waiting for source authorization")
         },runnable,worker(job))
     }
-    internal fun isRunnable(job:Job):Boolean=readableDatabase.rawQuery(
-        "SELECT destination_folder,destination_folder_id FROM jobs WHERE "+runnable,worker(job)).use{
+    internal fun isRunnable(job:Job,oneOff:Long=0L):Boolean=readableDatabase.rawQuery(
+        "SELECT destination_folder,destination_folder_id FROM jobs WHERE "+runnable+phoneFilter(oneOff),worker(job)).use{
         it.moveToFirst()&&(job.destination==null||job.destination==it.getString(0))&&
             (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
     }
@@ -434,7 +466,7 @@ class NduCloudQueue(context: Context) :
         val error:String?,val size:Long,val path:String?,val scope:String,val obligationKey:String,
         val receiptValid:Boolean,val destination:String?,val ledgerId:Long,val revision:Long,
         val folderId:Long?,val fsId:Long?,val verifiedAt:Long,val md5:String?,val sha256:String?,
-        val retryAt:Long,val providerHold:Long,val attempts:Int)
+        val retryAt:Long,val providerHold:Long,val attempts:Int,val oneOffEpoch:Long=0L)
     internal enum class PublicationAction{PAUSE,RESUME,CANCEL,RETRY}
     internal data class PublicationEdge(val id:Long,val newer:Boolean)
     internal data class PublicationPage(val rows:List<NexusPublication>,val before:PublicationEdge?,val after:PublicationEdge?)
@@ -445,14 +477,17 @@ class NduCloudQueue(context: Context) :
         readableDatabase.rawQuery(
             "SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,"+
             "CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END,destination_folder,ledger_id,row_revision,"+
-            "destination_folder_id,remote_fs_id,verified_at,remote_md5,remote_sha256,retry_after,provider_hold,attempts "+
+            "destination_folder_id,remote_fs_id,verified_at,remote_md5,remote_sha256,retry_after,provider_hold,attempts,"+
+            "CASE WHEN category='phone-upload' THEN (SELECT policy_epoch FROM confirmed_phone_uploads a "+
+            "WHERE a.account_scope=jobs.account_scope AND a.content_uri=jobs.content_uri AND a.obligation_key=jobs.obligation_key "+
+            "AND a.folder_id=jobs.destination_folder_id) ELSE 0 END "+
             "FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+where+
             " ORDER BY ledger_id "+(if(newer)"ASC" else "DESC")+" LIMIT "+limit,
             (listOf(originalPrefix)+values).toTypedArray()).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
                 c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9),
                 c.getLong(10),c.getLong(11),if(c.isNull(12))null else c.getLong(12),if(c.isNull(13))null else c.getLong(13),
-                c.getLong(14),c.getString(15),c.getString(16),maxOf(c.getLong(17),c.getLong(18)),c.getLong(18),c.getInt(19)))
+                c.getLong(14),c.getString(15),c.getString(16),maxOf(c.getLong(17),c.getLong(18)),c.getLong(18),c.getInt(19),if(c.isNull(20))0L else c.getLong(20)))
         }
         return if(newer)rows.asReversed() else rows
     }
@@ -507,7 +542,13 @@ class NduCloudQueue(context: Context) :
     /** A retry applies to one shown obligation, never to every publication
      * of the same bytes in this account. The compare and transition occur
      * under one writer lock, including the original URI and destination. */
-    @Synchronized internal fun command(row:NexusPublication,action:PublicationAction):Boolean{
+    @Synchronized internal fun command(row:NexusPublication,action:PublicationAction,oneOff:Long=0L):Boolean{
+        if(oneOff!=0L){
+            if(action !in setOf(PublicationAction.RESUME,PublicationAction.RETRY)||
+                !row.obligationKey.startsWith("phone-upload:")||row.folderId==null||row.folderId<=0L||row.destination==null)return false
+            // No settings monitor may be acquired under a SQLite write lock.
+            NduSettings.requestPhoneWake(app,oneOff)
+        }
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -540,6 +581,11 @@ class NduCloudQueue(context: Context) :
                 arrayOf(row.ledgerId.toString(),row.revision.toString(),row.uri,row.scope,row.obligationKey.substringBefore(':'),
                     row.obligationKey.substringAfter(':'),row.state))
             if(updated!=1)return false
+            if(oneOff!=0L){
+                if(!NduSettings.allowsPass(app,oneOff))return false
+                db.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
+                    arrayOf(row.scope,row.uri,row.obligationKey.substringAfter(':'),checkNotNull(row.folderId),oneOff))
+            }
             db.setTransactionSuccessful()
             return true
         }finally{db.endTransaction()}
@@ -577,12 +623,12 @@ class NduCloudQueue(context: Context) :
     }
     /** Multiple destinations can share one library URI. Cleanup must name
      * the actual remote object in a valid readback receipt for this scope. */
-    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation):Boolean{
+    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,oneOff:Long=0L):Boolean{
         if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
             uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
         return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
             " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
-            " AND NOT ("+invalidReceipt("")+") LIMIT 1",
+            " AND NOT ("+invalidReceipt("")+")"+phoneFilter(oneOff)+" LIMIT 1",
             arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
     }
     /** A manual selection is never silently reported as a new transfer if
@@ -628,8 +674,8 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(scope,category))
     }
-    internal fun pendingScoped(scope:String,nexusOnly:Boolean):Int=readableDatabase.rawQuery(
-        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+
+    internal fun pendingScoped(scope:String,nexusOnly:Boolean,oneOff:Long=0L):Int=readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+phoneFilter(oneOff)+
             if(nexusOnly)" AND content_uri LIKE ?" else "",
         if(nexusOnly)arrayOf(scope,"content://"+app.packageName+".library/original/%") else arrayOf(scope)
     ).use{if(it.moveToFirst())it.getInt(0)else 0}

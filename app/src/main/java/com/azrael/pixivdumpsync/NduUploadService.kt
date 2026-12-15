@@ -60,7 +60,7 @@ class NduUploadService : Service() {
         }
         val manual=intent?.action==ACTION_MANUAL_UPLOAD
         if(!NduSettings.cloudOnly(this) ||
-            (!manual && !AppPower.enabled(this))){
+            !AppPower.enabled(this)){
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             return START_NOT_STICKY
@@ -77,7 +77,7 @@ class NduUploadService : Service() {
                 // uploads remain readable and may finish separately.
                 val remote=runCatching{
                     TeraBoxRemoteQueue(this).use{q->q.drain(this,24){
-                        stop || (!manual && !AppPower.enabled(this)) ||
+                        stop || !AppPower.enabled(this) ||
                         Thread.currentThread().isInterrupted
                     }}
                 }
@@ -87,7 +87,7 @@ class NduUploadService : Service() {
                     notifyNow()
                 }
                 val outcome=NduUploadEngine.drain(this,20000,12*60_000L,
-                    stop={stop || (!manual && !AppPower.enabled(this)) ||
+                    stop={stop || !AppPower.enabled(this) ||
                         Thread.currentThread().isInterrupted},
                     report={status->
                         currentStatus=status

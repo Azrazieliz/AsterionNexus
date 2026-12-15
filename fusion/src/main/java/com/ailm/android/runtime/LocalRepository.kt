@@ -854,7 +854,7 @@ class LocalRepository(
                 put("reason", "Visually similar artwork, not an exact duplicate. " +
                     "Describe the difference or confirm it is a distinct variant.")
             },
-            "status = 'pending' AND review_type = 'duplicate_candidate' " +
+            "status = 'pending' AND review_type = 'duplicate_candidate' AND comparison_key='' " +
                 "AND payload_json LIKE ?",
             arrayOf("%conservative_visual%"),
         )

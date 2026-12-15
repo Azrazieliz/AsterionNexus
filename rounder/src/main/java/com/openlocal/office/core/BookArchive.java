@@ -103,8 +103,7 @@ public final class BookArchive implements Closeable {
                 boolean seekable;
                 try{Os.lseek(handle.getFileDescriptor(),0L,OsConstants.SEEK_CUR);seekable=true;}
                 catch(Exception notSeekable){seekable=false;}
-                if(seekable)throw new IOException(
-                    "Unable to read ZIP index directly. The archive may be incomplete or damaged.",indexError);
+                if(seekable||indexError instanceof InterruptedIOException)throw indexError;
                 // A pipe-only cloud source requires a disk copy for ZIP random
                 // access. Share one completed copy across readers and prevent
                 // concurrent downloads of the same cloud book.
@@ -119,10 +118,11 @@ public final class BookArchive implements Closeable {
             temporary=temp;
             tempDescriptor=spoolHandle;
             Enumeration<? extends ZipEntry> entries=zip.entries();
-            int index=0;
+            // The common SeekableZip admission already checked the complete
+            // entry count and retained metadata against the current heap.
             while(entries.hasMoreElements()){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
                 ZipEntry entry=entries.nextElement();
-                if(++index>150000)throw new IOException("Archive index is unusually large");
                 String name=entry.getName();
                 if(!entry.isDirectory()){
                     archiveAll.add(name);

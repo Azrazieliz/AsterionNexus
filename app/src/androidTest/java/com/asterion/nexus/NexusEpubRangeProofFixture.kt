@@ -20,6 +20,16 @@ object NexusEpubRangeProofFixture {
             val digest=body.inputStream().use{NexusTranslationCheckpoint.sha(it){false}}
             val methods=listOf(ZipEntry.STORED,ZipEntry.DEFLATED)
             ZipOutputStream(source.outputStream()).use{zip->
+                // At the largest window the first chapter's 46-byte
+                // directory header starts 32 bytes before a range boundary.
+                // The smaller preview budget must still refuse this index.
+                val comment="x".repeat(32717)
+                repeat(32){index->
+                    val filler=ZipEntry(index.toString().padStart(4,'0'))
+                    filler.comment=comment
+                    zip.putNextEntry(filler)
+                    zip.closeEntry()
+                }
                 methods.forEach{method->
                     val member=ZipEntry("OPS/$method.xhtml")
                     member.method=method
@@ -34,6 +44,7 @@ object NexusEpubRangeProofFixture {
                 }
             }
             ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
+                check(runCatching{SeekableZip(fd,40,65536L).use{}}.isFailure)
                 SeekableZip(fd).use{zip->
                     methods.forEach{method->
                         val name="OPS/$method.xhtml"

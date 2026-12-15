@@ -1031,12 +1031,16 @@ public final class NexusRegistry {
         return pendingGalleryPublications(afterId,Long.MAX_VALUE,limit);
     }
     public List<Item> pendingGalleryPublications(long afterId,long ceiling,int limit){
+        return pendingGalleryPublications(afterId,ceiling,limit,false);
+    }
+    List<Item> pendingGalleryPublications(long afterId,long ceiling,int limit,boolean phoneOnly){
         if(afterId<0||ceiling<afterId||limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
             "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader-direct') "+
+            (phoneOnly?"AND l.source_kind='downloader/phone-upload' ":"")+
             "AND q.location_id>? AND q.location_id<=? ORDER BY q.location_id LIMIT ?",
             new String[]{Long.toString(afterId),Long.toString(ceiling),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));

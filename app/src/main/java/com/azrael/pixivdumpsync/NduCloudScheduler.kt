@@ -51,7 +51,8 @@ object NduCloudScheduler {
     private const val CONTINUE_ID=9323
     private const val DUE="saving-wake-at"
     private val wakes=SavingWakeOrder()
-    internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&NduSettings.enabled(ctx)&&AppPower.enabled(ctx)
+    internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&AppPower.enabled(ctx)&&
+        (NduSettings.enabled(ctx)||NduSettings.oneOffEpoch(ctx)>0L)
     fun requestImmediate(ctx:Context):Boolean=requestAfter(ctx,1_000L)
     @Synchronized fun requestAfter(ctx:Context,delayMs:Long):Boolean{
         if(!allowed(ctx))return false
@@ -84,9 +85,15 @@ object NduCloudScheduler {
     @Synchronized internal fun retire(lease:SavingWakeOrder.Lease)=wakes.retire(lease)
     @Synchronized fun configure(ctx:Context,enabled:Boolean){
         val scheduler=ctx.getSystemService(JobScheduler::class.java)
-        if(!enabled||!allowed(ctx)){
+        if(!allowed(ctx)){
             wakes.revoke()
             for(id in listOf(JOB_ID,NOW_ID,CONTINUE_ID))scheduler.cancel(id)
+            return
+        }
+        if(!enabled){
+            // After a reboot or emergency stop, restore a single constrained
+            // wake for expressly approved rows. No periodic automatic work.
+            requestImmediate(ctx)
             return
         }
         if(scheduler.getPendingJob(JOB_ID)!=null)return
@@ -114,21 +121,22 @@ class NduCloudJobService : JobService() {
         active=run
         run.future=executor.submit{
             var next:Long?=null
-            fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!NduCloudScheduler.allowed(this)
+            val oneOff=NduSettings.oneOffEpoch(this)
+            fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!NduSettings.allowsPass(this,oneOff)
             fun sooner(delay:Long){next=minOf(next?:delay,delay)}
             try{
-                if(!stopped())try{
+                if(oneOff==0L&&!stopped())try{
                     TeraBoxRemoteQueue(this).use{queue->
                         queue.drain(this,24,::stopped)
                         if(!stopped())queue.nextDueDelayMs()?.let(::sooner)
                     }
                 }catch(_:Exception){if(!stopped())sooner(120_000L)}
                 if(!stopped()&&NduSettings.uploadAccounts(this).isNotEmpty()){
-                    val staged=NduUploadEngine.drain(this,8,8*60_000L,stop=::stopped,scopedAll=true)
+                    val staged=NduUploadEngine.drain(this,8,8*60_000L,stop=::stopped,scopedAll=true,oneOff=oneOff)
                     if(staged.continuation)sooner(30_000L)
                     else if(staged.pending>0)sooner(120_000L)
-                    if(!stopped())runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
-                    if(!stopped())runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
+                    if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
+                    if(oneOff==0L&&!stopped())runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
                 }
             }catch(_:Exception){if(!stopped())sooner(120_000L)}
             finally{

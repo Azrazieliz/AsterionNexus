@@ -28,8 +28,9 @@ internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
     var upload by rememberSaveable{mutableStateOf("")}
     var path by rememberSaveable{mutableStateOf("")}
     var id by rememberSaveable{mutableLongStateOf(0L)}
+    var policy by rememberSaveable{mutableLongStateOf(0L)}
     val launcher=rememberLauncherForActivityResult(PhoneDocuments()){selection->
-        val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id)
+        val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id,policy)
         browser="";label="";upload="";path="";id=0L
         if(selection.isNotEmpty()){
             if(folder.id>0)NexusPhoneUploadActions.selected(a,folder,selection.distinct())
@@ -38,7 +39,7 @@ internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
     }
     return {owner,target,expected->
         if(id<=0L)NexusPhoneUploadActions.destination(a,owner,target,expected){folder->
-            browser=folder.browser;label=folder.label;upload=folder.upload;path=folder.path;id=folder.id
+            browser=folder.browser;label=folder.label;upload=folder.upload;path=folder.path;id=folder.id;policy=folder.policy
             try{launcher.launch(arrayOf("*/*"))}
             catch(_:Exception){id=0L;NexusPhoneUploadActions.notice(a,"The system file picker is unavailable.")}
         }
@@ -158,7 +159,8 @@ internal object NexusPhoneUploadActions {
             for(file in files)append(file.name).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
                 else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
-            append("No overwrites, automatic folder changes or new sync rules. Saved means the remote bytes were verified.")
+            append("Only these files may be sent and retried in the background. Automatic saving settings stay unchanged. ")
+            append("No overwrites. Saved means the remote bytes were verified.")
         }
         AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)
             .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request)}.show()

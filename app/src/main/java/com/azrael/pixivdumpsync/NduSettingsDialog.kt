@@ -23,11 +23,12 @@ object NduSettingsDialog {
         fun explanation(t:String) { body.addView(ui.text(activity,t,12f,ui.secondary),
             ui.lp(activity,5)) }
         val enable=CheckBox(activity).apply {
-            text="Enable TeraBox publication"
+            text="Enable automatic TeraBox publication"
             isChecked=NduSettings.enabled(activity)
             setTextColor(ui.secondary)
         }
         body.addView(enable)
+        explanation("Turning off automatic saving stops current uploads. You can still approve individual uploads from the Library without turning it back on.")
         title("Your NDUS cookie")
         val cookie=EditText(activity).apply {
             hint=if(NduSettings.cookie(activity)!=null)

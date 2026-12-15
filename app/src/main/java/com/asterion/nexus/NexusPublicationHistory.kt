@@ -145,7 +145,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                     TextButton(enabled=canAct,onClick={move(before)}){Text("Newer requests")}
                 }
             }
-            if(observed?.enabled==false)Text("Automatic saving is off. Resuming a request does not turn it on.",
+            if(observed?.enabled==false)Text("Automatic saving is off. Approved one-time uploads can run while Nexus is on. Other requests stay held.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             problem?.let{Text(it,color=NexusVisual.error)}
             when{

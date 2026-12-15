@@ -37,8 +37,33 @@ object NduSettings {
     /** A legacy testing preference must never choose the storage destination. */
     @Suppress("UNUSED_PARAMETER")
     fun cloudOnly(ctx:Context):Boolean = true
-    fun setEnabled(ctx: Context, yes: Boolean) {
-        ctx.getSharedPreferences(PREF,0).edit().putBoolean(ENABLE,yes).apply()
+    // A generation is a revocation boundary, not a transfer grant. The
+    // outbox separately binds each one-off approval to one exact request.
+    private const val UPLOAD_POLICY="publication-epoch"
+    private const val PHONE_WAKE="confirmed-phone-wake"
+    internal fun policyEpoch(ctx:Context):Long=ctx.getSharedPreferences(PREF,0).getLong(UPLOAD_POLICY,1L)
+    internal fun oneOffEpoch(ctx:Context):Long{
+        val state=ctx.getSharedPreferences(PREF,0)
+        if(state.getBoolean(ENABLE,false))return 0L
+        return state.getLong(PHONE_WAKE,0L).takeIf{it>0L&&it==state.getLong(UPLOAD_POLICY,1L)}?:0L
+    }
+    internal fun allowsPass(ctx:Context,oneOff:Long):Boolean=
+        cloudOnly(ctx)&&AppPower.enabled(ctx)&&
+            (if(oneOff==0L)enabled(ctx) else oneOff>0L&&oneOffEpoch(ctx)==oneOff)
+    @Synchronized internal fun requestPhoneWake(ctx:Context,epoch:Long){
+        check(epoch>0L&&epoch==policyEpoch(ctx)&&AppPower.enabled(ctx)&&cloudOnly(ctx))
+        if(!enabled(ctx)&&oneOffEpoch(ctx)!=epoch)
+            check(ctx.getSharedPreferences(PREF,0).edit().putLong(PHONE_WAKE,epoch).commit())
+    }
+    private fun disable(ctx:Context,forget:Boolean){
+        val edit=ctx.getSharedPreferences(PREF,0).edit().putBoolean(ENABLE,false)
+            .putLong(UPLOAD_POLICY,Math.incrementExact(policyEpoch(ctx))).remove(PHONE_WAKE)
+        if(forget)edit.remove(SECRET).remove(ACCOUNT_SCOPE)
+        check(edit.commit()){"Could not persist the upload stop"}
+    }
+    @Synchronized fun setEnabled(ctx: Context, yes: Boolean) {
+        if(yes)check(ctx.getSharedPreferences(PREF,0).edit().putBoolean(ENABLE,true).commit())
+        else disable(ctx,false)
         NduCloudScheduler.configure(ctx,yes)
     }
     fun domain(ctx: Context) = ctx.getSharedPreferences(PREF,0)
@@ -277,9 +302,8 @@ object NduSettings {
         }.getOrNull()
     }
     @Synchronized fun clear(ctx: Context) {
+        disable(ctx,true)
         NduCloudScheduler.configure(ctx,false)
-        ctx.getSharedPreferences(PREF,0).edit().remove(SECRET).remove(ACCOUNT_SCOPE)
-            .putBoolean(ENABLE,false).apply()
     }
     fun configured(ctx: Context) = enabled(ctx) && cookie(ctx)!=null
 }

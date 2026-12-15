@@ -8,6 +8,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import android.os.SystemClock
+import androidx.core.database.sqlite.transaction
 import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -3002,28 +3003,11 @@ object StandaloneRuntime {
             )
             val first=nexusRatingSource(imageId) ?: return automationFingerprintSourceChanged()
             val second=nexusRatingSource(duplicate.imageId) ?: return automationFingerprintSourceChanged()
-            val revision=FusionDuplicateConsolidation.revision(imageId,first,duplicate.imageId,second)
-            // Q32: exact bytes require a choice, not a move. Once this exact
-            // comparison is acknowledged, do not report a phantom pending review.
-            resolutionStore.queueReview(
-                imageId = imageId, reviewType = "duplicate_candidate",
-                reason = "Exact bytes also exist as image ${duplicate.imageId}; both originals retained for your decision.",
-                payload = mapOf(
-                    "duplicate_kind" to "exact",
-                    "duplicate_of_image_id" to duplicate.imageId,
-                    "duplicate_of_uri" to duplicate.uri,
-                    "pair_revision" to revision,
-                    "action" to "compare_originals",
-                    "owner_approval_required" to true,
-                ),
-            )
-            val acknowledged=database.readableDatabase.rawQuery(
-                "SELECT status,payload_json FROM review_items WHERE image_id=? AND review_type='duplicate_candidate' AND image_uri=?",
-                arrayOf(imageId.toString(),first.uri)).use { row ->
-                row.moveToFirst() && row.getString(0) !in setOf("pending","auto_resolved") &&
-                    JSONObject(row.getString(1)).optString("pair_revision")==revision
-            }
-            if(acknowledged)return null
+            if(first.sha256!=fingerprint.sha256 || second.uri!=duplicate.uri)
+                return automationFingerprintSourceChanged()
+            val notice=queueExactComparison(imageId,first,duplicate.imageId,second)
+                ?:return automationFingerprintSourceChanged()
+            if(!notice.pending)return null
             resolutionStore.markAutomationState(
                 imageId = imageId, state = "review_pending",
                 pipelineComplete = false, organizationComplete = false,
@@ -3052,6 +3036,45 @@ object StandaloneRuntime {
             sourceModifiedMs=selected.modified,capturedLocal=fingerprint.capturedLocal,
         )
         return null
+    }
+
+    internal data class ExactNotice(val id:Long,val pending:Boolean)
+
+    /** A late fingerprint of the older image and a later re-scan of the
+     * newer image must identify the same pair. Keep the existing high-ID
+     * first order so already confirmed decisions still match. */
+    internal fun queueExactComparison(leftId:Int,left:NexusRatingSource,
+                                      rightId:Int,right:NexusRatingSource):ExactNotice? {
+        ensureInitialized()
+        if(leftId==rightId || left.uri==right.uri || left.sha256?.matches(Regex("[a-f0-9]{64}"))!=true ||
+            left.sha256!=right.sha256 || (left.bytes?:0L)<=0L || left.bytes!=right.bytes ||
+            (left.account!=null && left.account==right.account && left.remoteId==right.remoteId))return null
+        val firstId=maxOf(leftId,rightId)
+        val secondId=minOf(leftId,rightId)
+        val first=if(firstId==leftId)left else right
+        val second=if(firstId==leftId)right else left
+        val revision=FusionDuplicateConsolidation.revision(firstId,first,secondId,second)
+        return database.writableDatabase.transaction(exclusive=false) {
+            if(nexusRatingSource(firstId)!=first || nexusRatingSource(secondId)!=second)return@transaction null
+            resolutionStore.queueReview(
+                imageId = firstId, reviewType = "duplicate_candidate",
+                reason = "Exact bytes also exist as image $secondId; both originals retained for your decision.",
+                payload = mapOf(
+                    "duplicate_kind" to "exact",
+                    "duplicate_of_image_id" to secondId,
+                    "duplicate_of_uri" to second.uri,
+                    "pair_revision" to revision,
+                    "action" to "compare_originals",
+                    "owner_approval_required" to true,
+                ),
+            )
+            rawQuery("""SELECT review_id,status,payload_json FROM review_items WHERE image_id=?
+                AND review_type='duplicate_candidate' AND image_uri=? AND comparison_key=?""",
+                arrayOf(firstId.toString(),first.uri,revision)).use{r->
+                check(r.moveToFirst() && JSONObject(r.getString(2)).optString("pair_revision")==revision)
+                ExactNotice(r.getLong(0),r.getString(1)=="pending")
+            }
+        }
     }
 
     private data class NativeTaggerModel(
