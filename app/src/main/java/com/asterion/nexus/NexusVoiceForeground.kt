@@ -58,12 +58,14 @@ internal class NexusVoiceForeground private constructor(
             return Review(owner,sheet,speech,singing,permission,NexusVoiceIntake.inspect(sources,permission)).start(signal)
         }
 
-        fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal): Review {
+        fun inspect(c: Context, sheet: Uri, owner: String, speech: Uri, singing: Uri, signal: CancellationSignal,
+            previewedSheetSha: String? = null): Review {
             val files = listOf(sheet, speech, singing)
             require(files.distinct().size == 3 && files.all { NexusCreatorWriting.local(c, it) })
             signal.throwIfCanceled()
             NexusRetainedRead.retain(c, sheet)
             val permission = permit(c, sheet, owner, signal)
+            NexusAudioStudySheet.recheck(previewedSheetSha, permission.sheetSha)
             for (uri in listOf(speech, singing)) {
                 signal.throwIfCanceled()
                 NexusRetainedRead.retain(c, uri)

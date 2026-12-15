@@ -82,7 +82,8 @@ private suspend fun listen(clip:NexusAudioExcerpt.Clip){
     }finally{track.release()}
 }
 
-@Composable internal fun NexusAudioExcerptEditor(draft:NexusAudioExcerptDraft,protect:(Uri)->Unit){
+@Composable internal fun NexusAudioExcerptEditor(draft:NexusAudioExcerptDraft,protect:(Uri)->Unit,
+    preview:NexusAudioStudySheet.Preview? = null){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     val lifecycle=LocalLifecycleOwner.current.lifecycle
@@ -201,6 +202,7 @@ private suspend fun listen(clip:NexusAudioExcerpt.Clip){
                         finally{listening=null}
                     }
                 }){Text("Play this excerpt once")}
+                preview?.let { Text(it.excerptLabel(clip.range.kind, clip.sha, System.currentTimeMillis())) }
                 Text("Keep the full original’s fingerprint in the signed lineage. The excerpt has its own fingerprint. Performer consent is separate.")
                 SelectionContainer{Text("Original SHA-256\n${clip.originalSha}\nNew WAV SHA-256\n${clip.sha}",style=MaterialTheme.typography.bodySmall)}
                 Button(enabled=idle,onClick={

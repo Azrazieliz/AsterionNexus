@@ -86,7 +86,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     // owns the live stage, previews, stop target and eventual receipt.
     if (activeJob != null) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp)) {
-            AssemblyStatus(activeJob, onStop = { manager.cancelWorkById(activeJob.id) }, onOpen = {})
+            AssemblyStatus(activeJob, onStop = { manager.cancelWorkById(activeJob.id) })
             if (operationProblem.isNotBlank()) Text(operationProblem, color = MaterialTheme.colorScheme.error)
         }
         return
@@ -154,9 +154,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (job != null && job.state.isFinished && !starting) item {
-                AssemblyStatus(job, onStop = {}, onOpen = { sha ->
-                    NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
-                }, onReview = { episodes, reviewTitle, automatic, selectedLocations ->
+                AssemblyStatus(job, onStop = {}, onReview = { episodes, reviewTitle, automatic, selectedLocations ->
                     NexusVideoEditActivity.openSelection(activity,episodes,reviewTitle,selectedLocations,automatic)
                 }, onRetry = { retained -> enqueue { retained } })
             }
@@ -287,7 +285,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 }
 
 @Composable
-internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
+internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit,
                            onReview: ((List<String>, String, Boolean,List<Long>) -> Unit)? = null,
                            onRetry: ((NexusAssemblyRequest) -> Unit)? = null) {
     val app = LocalContext.current.applicationContext
@@ -391,13 +389,39 @@ internal fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) 
                 }
             }
             job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            output?.let { sha ->
+            if(output!=null)key(job.id,job.outputData){
+                val activity=LocalContext.current as Activity
+                var checkAgain by remember{mutableIntStateOf(0)}
+                var checking by remember{mutableStateOf(true)}
+                var issued by remember{mutableStateOf<NexusRegistry.Item?>(null)}
+                LaunchedEffect(checkAgain){
+                    checking=true
+                    try{
+                        issued=runInterruptible(Dispatchers.IO){
+                            NexusEpisodeOutput.resolve(NexusRegistry(app),job)
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){issued=null}
+                    finally{checking=false}
+                }
+                val item=issued
                 val selected=retained
                 val journal=job.outputData.getString("assembly_journal")
-                if(selected!=null && journal!=null)
-                    NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),sha,selected,
-                        selectedLocations,job.outputData.getString("join_binding"))
-                TextButton(onClick = { onOpen(sha) }) { Text("Open assembled video") }
+                when {
+                    checking -> Text("Checking saved MP4…",style=MaterialTheme.typography.bodySmall)
+                    item==null -> {
+                        Text("This job can’t identify its saved MP4. Look in Library under the series title before assembling again.")
+                        TextButton(onClick={checkAgain++}){Text("Check saved file again")}
+                    }
+                    else -> {
+                        if(selected!=null && journal!=null)
+                            NexusEpisodeJoinPanel(journal,job.outputData.getBoolean("transcoded",false),item,selected,
+                                selectedLocations,job.outputData.getString("join_binding"))
+                        TextButton(onClick={
+                            NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,item),"video/mp4",item.displayName)
+                        }) { Text("Open assembled video") }
+                    }
+                }
             }
         }
     }

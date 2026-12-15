@@ -73,7 +73,7 @@ internal fun NexusEpisodeRun(selection:NexusAssemblyRequest,recreated:Boolean,on
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Confirming ${selection.count} episodes…")
         }else key(id){
-            EpisodeObserver(UUID.fromString(id),null,selection.title,
+            EpisodeObserver(UUID.fromString(id),null,
                 onMissing={retry()},onRetry={retained->if(retained==selection)retry()})
         }
     }
@@ -89,12 +89,12 @@ internal fun NexusEpisodeReturn(id:UUID,pin:String,onClose:()->Unit){
             Text("Episode assembly",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
             TextButton(onClick=onClose){Text("Back")}
         }
-        EpisodeObserver(id,pin,"Assembled episodes")
+        EpisodeObserver(id,pin)
     }
 }
 
 @Composable
-private fun EpisodeObserver(id:UUID,pin:String?,title:String,onMissing:(()->Unit)?=null,
+private fun EpisodeObserver(id:UUID,pin:String?,onMissing:(()->Unit)?=null,
                             onRetry:((NexusAssemblyRequest)->Unit)?=null){
     val activity=LocalContext.current as Activity
     val app=activity.applicationContext
@@ -112,9 +112,7 @@ private fun EpisodeObserver(id:UUID,pin:String?,title:String,onMissing:(()->Unit
         pin!=null && !NexusAssemblyAdmission.matchesNotice(id,pin,NexusAssemblyAdmission.Seen(
             job.id,NexusEpisodeAssemblyWorker.requestPin(job.tags),job.state.isFinished)) ->
             Text("This notification no longer matches its episode order.",color=MaterialTheme.colorScheme.error)
-        else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onOpen={sha->
-            NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,sha),"video/mp4",title)
-        },onReview={episodes,reviewTitle,automatic,locations->
+        else -> AssemblyStatus(job,onStop={manager.cancelWorkById(job.id)},onReview={episodes,reviewTitle,automatic,locations->
             NexusVideoEditActivity.openSelection(activity,episodes,reviewTitle,locations,automatic)
         },onRetry=onRetry)
     }

@@ -602,27 +602,34 @@ internal object NexusMediaSimulation{
         val episodeA=ingest("clip-a-assembly.mp4","video/mp4")
         val episodeB=ingest("clip-b-assembly.mp4","video/mp4")
         val stages=mutableListOf<Pair<String,Int>>()
-        val assembled=NexusEpisodeAssembly.assemble(context,"CI episode assembly",listOf(episodeA.sha256,episodeB.sha256)) {
-            stage,episode,total,_ ->
+        val order=NexusAssemblyRequest("CI episode assembly",listOf(episodeA.sha256,episodeB.sha256),
+            locations=listOf(episodeA.locationId,episodeB.locationId))
+        val assembled=NexusEpisodeAssembly.assemble(context,order.title,order.ids,{stage,episode,total,_ ->
             check(total==2)
             stages.add(stage to episode)
-        }
+        },order.ids.zip(order.locations).toMap(),null)
         check(registry.verifyOriginal(assembled) && registry.verifyOriginal(episodeA) && registry.verifyOriginal(episodeB))
         check(stages.containsAll(listOf("checking" to 1,"checking" to 2,"assembling" to 1,
             "assembling" to 2,"verifying" to 2,"saving" to 2)))
         check(registry.related(assembled.sha256,10).map{it.sha256}.toSet()==setOf(episodeA.sha256,episodeB.sha256))
         val work=androidx.work.WorkManager.getInstance(context)
-        NexusEpisodeAssemblyWorker.enqueue(context,"CI episode assembly",listOf(episodeA.sha256,episodeB.sha256))
-            .result.get(10,TimeUnit.SECONDS)
+        val job=NexusEpisodeAssemblyWorker.submit(context,order,java.util.UUID.randomUUID(),true)
         val assemblyDeadline=SystemClock.elapsedRealtime()+45_000L
         var finished:androidx.work.WorkInfo?=null
         while(finished==null && SystemClock.elapsedRealtime()<assemblyDeadline){
-            finished=work.getWorkInfosForUniqueWork(NexusEpisodeAssemblyWorker.WORK).get(5,TimeUnit.SECONDS)
-                .firstOrNull{it.state.isFinished}
+            finished=work.getWorkInfoById(job).get(5,TimeUnit.SECONDS)?.takeIf{it.state.isFinished}
             if(finished==null)Thread.sleep(150)
         }
         check(finished!=null && finished.state==androidx.work.WorkInfo.State.SUCCEEDED &&
             finished.outputData.getString("original")==assembled.sha256){"Assembly worker finished as $finished"}
+        val delivered=NexusEpisodeOutput.resolve(registry,finished)
+        check(delivered.locationId==assembled.locationId)
+        val data=finished.outputData
+        val review=NexusEpisodeJoinReview.read(context,requireNotNull(data.getString("assembly_journal")),
+            false,delivered,order,requireNotNull(data.getLongArray("source_locations")).toList(),
+            data.getString("join_binding"))
+        check(review.clips.map{it.sha}.distinct()==order.ids && order.ids.map{review.originals[it]?.locationId}==order.locations)
+        check(review.output.locationId==assembled.locationId)
         status("EPISODE_ASSEMBLY_ORIGINAL_AND_PROGRESS_OK")
         registry.notePlaybackProgress(a.sha256, 750L, 2000L)
         check(registry.recentContinuation(true, 4).any { row ->

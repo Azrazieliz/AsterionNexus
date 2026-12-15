@@ -1,7 +1,5 @@
 package com.asterion.nexus
 
-import android.graphics.Bitmap
-import android.os.CancellationSignal
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,47 +13,17 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.*
 
 @Composable internal fun AnimationRepairEditor(pin:NexusPrivateReviewSource.Binding,parent:String,shot:E04Shot,
     repair:E04Repair?,enabled:Boolean,update:(E04Repair?)->Unit){
     var expanded by remember{mutableStateOf(repair!=null)}
-    val app=LocalContext.current.applicationContext
     var frame by remember{mutableIntStateOf(repair?.first?:0)}
-    var picture by remember(frame){mutableStateOf<Bitmap?>(null)}
-    var error by remember(frame){mutableStateOf(false)}
     OutlinedButton(enabled=enabled,onClick={expanded=!expanded}){
         Text(if(expanded)"Hide area controls" else if(repair==null)"Protect part of this shot" else "Review protected area")
     }
     if(!expanded)return
-    val signal=remember(frame){CancellationSignal()}
-    DisposableEffect(signal){onDispose{signal.cancel()}}
-    LaunchedEffect(signal){
-        try{
-            picture=withContext(Dispatchers.IO){
-                val saved=NexusIntegratedResults.sequence(app,pin,parent)
-                val index=saved.take.shots.indexOfFirst{it.id==shot.id}
-                require(index>=0&&saved.take.shots[index].frames==shot.frames&&frame in 0 until shot.frames)
-                val first=saved.take.shots.take(index).sumOf{it.frames}
-                val codec=saved.codec
-                NexusIntegratedResults.verify(saved.file,saved.saved,signal)
-                codec.open(saved.file,saved.digest).use{reader->
-                    repeat(first+frame){signal.throwIfCanceled();reader.next()}
-                    val row=reader.next()
-                    val pixels=IntArray(row.size/4){i->
-                        val at=i*4
-                        ((row[at+3].toInt() and 255) shl 24) or ((row[at].toInt() and 255) shl 16) or
-                            ((row[at+1].toInt() and 255) shl 8) or (row[at+2].toInt() and 255)
-                    }
-                    Bitmap.createBitmap(pixels,codec.w,codec.h,Bitmap.Config.ARGB_8888)
-                }
-            }
-        }catch(e:CancellationException){throw e}
-        catch(_:Exception){error=true}
-        catch(_:OutOfMemoryError){error=true}
-    }
+    val preview=animationFrame(pin,parent,shot,frame,enabled)
     Text("Parent frame "+frame+" of 0–"+(shot.frames-1)+". Tap opposite corners of the area that can change. All other output pixels must stay identical.")
     if(repair!=null)TextButton(enabled=enabled,onClick={update(null);expanded=false}){Text("Allow the entire shot")}
     var seek by remember(frame){mutableStateOf(frame.toString())}
@@ -65,9 +33,9 @@ import kotlinx.coroutines.*
         val target=seek.toIntOrNull()
         TextButton(enabled=enabled&&target!=null&&target in 0 until shot.frames,onClick={frame=checkNotNull(target)}){Text("Show")}
     }
-    val image=picture
+    val image=preview.visible?.picture
     if(image==null){
-        Text(if(error)"Unable to verify the original shot." else "Reopening the protected original…")
+        if(enabled)Text(if(preview.error)"Unable to verify the original shot." else "Reopening the protected original…")
         return
     }
     val w=image.width;val h=image.height

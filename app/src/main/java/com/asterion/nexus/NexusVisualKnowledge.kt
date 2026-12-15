@@ -661,6 +661,9 @@ internal object NexusVisualKnowledge {
             NexusCreatorReview.check(c,reviewed,signal)
             NexusIntegratedExecutables.retained(c,reviewed.pin)
         }else checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
+        signal.throwIfCanceled()
+        val studyBase=prior?.let{files.requireStudySelection(c,it)}
+        reuse.forEach{files.requireStudySelection(c,it)}
         val base=if(type=="K01")canonical(c,requireNotNull(prior){"Select a retained signed Character"},signal)else null
         val predecessor=prior?.takeIf{it.optBoolean("visual")}?.let{require(it.getString("profile")==type);study(c,it,signal)}
         val previous=predecessor?.record
@@ -704,7 +707,7 @@ internal object NexusVisualKnowledge {
                 if(prior!=null)candidate["expectedRevision"]=JsonPrimitive(prior.getString("revision"))
                 progress("Signing and reopening the complete Artist study")
                 files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,JSONArray(),
-                    NexusIntegratedResults.Delivery(creator.binding,project),artist=sources)
+                    NexusIntegratedResults.Delivery(creator.binding,project),artist=sources,studyBase=studyBase)
             }
         }
         val inherited=previous?.getJSONArray("parents")?:JSONArray()
@@ -796,6 +799,7 @@ internal object NexusVisualKnowledge {
             NexusCreatorReview.check(c,reviewed,signal)
         }
         progress("Signing and reopening the native candidate")
-        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,NexusIntegratedResults.Delivery(creator.binding,project,reviewed))
+        return files.materialize(c,creator.binding,JsonObject(candidate),raw,signal,parents,
+            NexusIntegratedResults.Delivery(creator.binding,project,reviewed),studyBase=studyBase)
     }
 }

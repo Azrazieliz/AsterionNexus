@@ -7,6 +7,8 @@ internal object NexusAudioReadiness {
         var next:Throwable?=error
         repeat(12) {
             val cause=next?:return@repeat
+            if(cause is NexusAudioStudySheet.Changed)
+                return "The sheet changed after preview. Check it again before selecting the signed recordings."
             if(cause is NexusCreatorSpans.StorageUnavailable)return cause.message
             if(cause is android.database.sqlite.SQLiteFullException||
                 cause is android.system.ErrnoException&&cause.errno==android.system.OsConstants.ENOSPC)

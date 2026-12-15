@@ -46,6 +46,19 @@ class NexusAssemblyRequestTest {
         assertNotEquals(bound,binding(order.ids,locations,true))
     }
 
+    @Test fun publishedMp4IsBoundToOneJobLocationRendererAndJournal(){
+        val join=NexusAssemblyAdmission.joinBinding(pin,order.ids,listOf(11L,22L),a,b,false)
+        fun receipt(id:UUID=mine,location:Long=42L,journal:String=b,encoded:Boolean=false)=
+            NexusEpisodeOutput.binding(id,pin,join,a,location,journal,encoded)
+        val saved=receipt()
+        assertNotEquals(saved,receipt(previous))
+        assertNotEquals(saved,receipt(location=43L))
+        assertNotEquals(saved,receipt(journal=a))
+        assertNotEquals(saved,receipt(encoded=true))
+        assertTrue(runCatching{receipt(location=0)}.isFailure)
+        assertTrue(runCatching{NexusEpisodeOutput.binding(mine,pin,null,a,42L,b,false)}.isFailure)
+    }
+
     @Test fun noTruncatedTrailingOrReplacedBytes(){
         val bytes=order.bytes()
         val changed=bytes.clone().also{it[it.lastIndex]='f'.code.toByte()}

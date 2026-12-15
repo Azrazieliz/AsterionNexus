@@ -21,6 +21,8 @@ internal class NexusSoundApproval private constructor(
 
     fun current(now: Long) = now >= start && now < end
 
+    fun expectedRecordings() = rows.map { it.role.title to it.sha }
+
     /** Picker order cannot silently move an observation to another role. */
     fun ordered(inputs: List<Source>): List<Study> {
         require(inputs.size == rows.size && inputs.map { it.reference }.distinct().size == rows.size)

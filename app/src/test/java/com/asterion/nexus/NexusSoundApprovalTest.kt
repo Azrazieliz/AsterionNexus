@@ -52,6 +52,26 @@ class NexusSoundApprovalTest {
         catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun inspectionShowsOnlyAuthenticatedStudyHashesAndDoesNotRebindAfterReplacement() {
+        val raw = sheet()
+        val preview = NexusAudioStudySheet.inspect("E05", raw, pin, 1000)
+        assertEquals(fixture.map { it.role.title to it.waveSha256 }, preview.recordings)
+        assertEquals(p.hex(MessageDigest.getInstance("SHA-256").digest(raw)), preview.sheetSha)
+        assertEquals("Generated fixture only", preview.boundaries)
+        val sha = fixture.first().waveSha256
+        assertTrue(preview.excerptLabel(NexusAudioExcerpt.Kind.SOUND, sha, 1999).contains("Exact WAV match"))
+        assertFalse(preview.excerptLabel(NexusAudioExcerpt.Kind.SOUND, sha, 2000).contains("Exact WAV match"))
+        assertFalse(preview.excerptLabel(NexusAudioExcerpt.Kind.SINGING, sha, 1999).contains("Exact WAV match"))
+        assertFalse(preview.excerptLabel(NexusAudioExcerpt.Kind.SOUND, p.digest("sha:9"), 1999).contains("Exact WAV match"))
+        rejected { NexusAudioStudySheet.inspect("E05", raw, p.digest("another"), 1000) }
+        rejected { NexusAudioStudySheet.inspect("E05", raw, pin, 2000) }
+        rejected { NexusAudioStudySheet.inspect("E05", sheet { it.put("boundaries","false\u202eorder") }, pin, 1000) }
+        val replacement = NexusAudioStudySheet.inspect("E05",
+            sheet { it.put("boundaries","Changed approval") }, pin, 1000)
+        NexusAudioStudySheet.recheck(preview.sheetSha, preview.sheetSha)
+        rejected { NexusAudioStudySheet.recheck(preview.sheetSha, replacement.sheetSha) }
+    }
+
     @Test fun exactSignatureAndRoleHashesBindIndependentOfPickerOrder() {
         val permission = NexusSoundApproval.read(sheet(),pin,1000)
         val roles = permission.ordered(sources.reversed())

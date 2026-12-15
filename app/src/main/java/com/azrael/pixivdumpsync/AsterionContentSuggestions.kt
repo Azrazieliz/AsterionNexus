@@ -211,15 +211,29 @@ object AsterionContentSuggestions {
         val library:List<String>,val feedback:List<Choice>)
     private var coreCache:List<String> = emptyList()
     private var coreCacheAt = -1L
+    private var coreCacheRevision:String?=null
 
     @Synchronized private fun coreTerms():List<String>{
         // Core already has a managed startup. Do not initialize the neural
         // runtime concurrently from a catalogue page or trigger model loading.
         if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return emptyList()
         val now=android.os.SystemClock.elapsedRealtime()
-        if(coreCacheAt>=0L && now-coreCacheAt<120_000L)return coreCache
-        return runCatching{com.ailm.android.runtime.StandaloneRuntime.nexusRecommendationTerms()}
-            .fold({ terms->coreCache=terms;coreCacheAt=now;terms },{coreCache})
+        return runCatching{
+            val runtime=com.ailm.android.runtime.StandaloneRuntime
+            val revision=runtime.nexusRecommendationRevision()
+            if(coreCacheRevision==revision&&coreCacheAt>=0L&&now-coreCacheAt<120_000L)return coreCache
+            val terms=runtime.nexusRecommendationTerms()
+            check(revision==runtime.nexusRecommendationRevision())
+            coreCache=terms
+            coreCacheAt=now
+            coreCacheRevision=revision
+            terms
+        }.getOrElse{
+            coreCacheRevision=null
+            coreCache=emptyList()
+            if(it is InterruptedException)throw it
+            emptyList()
+        }
     }
 
     private fun preferenceEvidence(a:Activity):Evidence{

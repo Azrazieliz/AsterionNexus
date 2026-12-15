@@ -29,6 +29,22 @@ class NexusEpisodeJoinReadbackTest {
         clocks.observe(1_000_000L,false)
         assertEquals(3,clocks.finish(listOf(false,true,false),100_000L).size)
     }
+    @Test fun journalPinsUseTheRendererOrderAndMustNameTheSameLocations() {
+        val ids=listOf("f".repeat(64),"a".repeat(64))
+        val locations=listOf(10L,14L)
+        fun row(indices:List<Int>)=JSONObject().put("source_locations",JSONArray(indices.map{
+            JSONObject().put("sha256",ids[it]).put("location",locations[it])
+        }))
+        val direct=row(listOf(0,1))
+        val encoded=row(listOf(1,0))
+        NexusEpisodeJoinReview.requireLocations(direct,ids,locations,false)
+        NexusEpisodeJoinReview.requireLocations(encoded,ids,locations,true)
+        NexusEpisodeJoinReview.requireLocations(JSONObject(),ids,emptyList(),false)
+        assertTrue(runCatching{NexusEpisodeJoinReview.requireLocations(direct,ids,locations,true)}.isFailure)
+        assertTrue(runCatching{NexusEpisodeJoinReview.requireLocations(encoded,ids,locations.reversed(),true)}.isFailure)
+        assertTrue(runCatching{NexusEpisodeJoinReview.requireLocations(JSONObject(),ids,locations,false)}.isFailure)
+    }
+
     @Test fun reopenedJournalRejectsDiscontinuousOrUnobservedJoin() {
         val rows=JSONArray()
         val clips=JSONArray()

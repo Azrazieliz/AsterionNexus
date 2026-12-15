@@ -129,12 +129,16 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
         private val pixels=ByteArray(raw+1)
         private var sequence=0L
         private var frame=0
+        private var seeking=false
+        internal var offset=signature.size.toLong()
+            private set
         private fun chunk(tag:String,minimum:Int,maximum:Int=minimum):ByteArray {
             val n=input.readInt();require(n in minimum..maximum)
             val type=ByteArray(4).also{input.readFully(it)}
             require(type.contentEquals(tag.toByteArray(Charsets.US_ASCII)))
             val bytes=ByteArray(n).also{input.readFully(it)}
             require(input.readInt()==checksum(type,bytes))
+            offset=Math.addExact(offset,n.toLong()+12)
             return bytes
         }
         private fun fields(name:String,n:Int)=DataInputStream(ByteArrayInputStream(chunk(name,n)))
@@ -145,6 +149,20 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
                 repeat(3){require(readByte().toInt()==0)}
             }
             fields("acTL",8).run{require(readInt()==count&&readInt()==plays)}
+        }
+        /** Only for an in-process index made by a completed strict pass.
+         * A positioned reader cannot provide whole-take assurance. */
+        internal fun position(first:Int,at:Long,check:()->Unit){
+            require(!seeking&&frame==0&&first in 0 until count&&at in offset..limit)
+            seeking=true
+            while(offset<at){
+                check()
+                val n=input.skip(at-offset)
+                require(n in 1..at-offset){"The indexed frame no longer exists."}
+                offset+=n
+            }
+            frame=first
+            sequence=if(first==0)0L else 2L*first-1L
         }
         fun next(png:((ByteArray)->Unit)?=null):ByteArray {
             require(frame<count)
@@ -192,7 +210,7 @@ internal class NexusAnimationFrames(val w:Int,val h:Int,val count:Int,val fps:In
             return result
         }
         fun finish(){
-            require(frame==count)
+            require(!seeking&&frame==count)
             chunk("IEND",0);require(input.read()==-1)
             require(MessageDigest.isEqual(expected,digest.digest())){"Published animation differs from the directed frame sequence"}
         }

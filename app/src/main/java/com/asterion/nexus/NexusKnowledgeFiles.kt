@@ -67,6 +67,19 @@ internal object NexusKnowledgeFiles {
         return metadata(c,pin)
     }
 
+    /** Only explicit choices in the study form must still be selected.
+     * Inherited dependencies are historical pins and may be off the head. */
+    fun requireStudySelection(c:Context,row:JSONObject):NexusPrivateReviewSource.Binding{
+        val pin=binding(row)
+        NexusPrivateReviewSource.validate(pin)
+        val current=selected(c,folder(c,pin.namespace))
+        require(current!=null&&binding(current)==pin&&current.opt("manifestChunk")==row.opt("manifestChunk")&&
+            current.opt("project")==row.opt("project")){
+            "Knowledge selection changed. Refresh the list and review your choices."
+        }
+        return pin
+    }
+
     fun entries(c:Context,signal:CancellationSignal=CancellationSignal(),unavailable:()->Unit={}):List<JSONObject> =
         root(c).listFiles().orEmpty().filter{it.isDirectory&&it.canonicalFile==it&&p.sha.matches(it.name)}.mapNotNull{dir->
             signal.throwIfCanceled()
@@ -247,7 +260,9 @@ internal object NexusKnowledgeFiles {
     fun materialize(c:Context,producer:NexusPrivateReviewSource.Binding,literal:JsonObject,receipt:String,
                     signal:CancellationSignal=CancellationSignal(),parents:JSONArray?=null,
                     delivery:NexusIntegratedResults.Delivery=NexusIntegratedResults.Delivery(producer),
-                    proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null):JSONObject{
+                    proposal:ProposalSpan?=null,artist:NexusArtistOriginals?=null,
+                    studyBase:NexusPrivateReviewSource.Binding?=null):JSONObject{
+        require(studyBase==null||parents!=null)
         if(proposal!=null)require(parents==null&&proposal.ordinal in 0 until 256&&p.sha.matches(proposal.digest))
         require(producer.kind=="integrated"&&producer.profile=="E09")
         val candidate=JSONObject(literal.toString())
@@ -280,6 +295,12 @@ internal object NexusKnowledgeFiles {
                 "Knowledge changed; reconstruct against its exact current revision"
             }
             require(old==null||old.getString("profile")==profile)
+            // A study may spend considerable time on originals. Under the
+            // namespace writer lock compare its exact file again, not just
+            // the revision string, before using that file as a signing base.
+            if(parents!=null)require(old?.let(::binding)==studyBase){
+                "The selected Knowledge file changed during the study. Refresh and review it before retrying."
+            }
             NexusPhoneBudget.ready(c,signal)
             val creator=NexusIntegratedExecutables.retained(c,producer).admission
             val remaining=delivery.remaining(c,producer)

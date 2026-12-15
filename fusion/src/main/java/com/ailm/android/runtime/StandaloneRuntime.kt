@@ -884,33 +884,72 @@ object StandaloneRuntime {
         return ViewerDetails(favorite,subjects,evidence)
     }
 
-    /** Read explicit positive preference evidence locally. Sampling bounds CPU work,
-     * not the library size or which files the owner can access. No remote search. */
+    fun nexusRecommendationRevision():String=artworkViewStamp()
+
+    /** Bound the number of positive examples, not the number of rows inspected:
+     * neither revoked folders nor an automatic score can occupy a preference slot.
+     * Read persisted observations in batches, never open the original, resolve a
+     * reference identity, run inference or load the viewer from this path. */
     fun nexusRecommendationTerms(): List<String> {
         ensureInitialized()
-        val ids = database.readableDatabase.rawQuery(
-            """SELECT i.image_id,i.favorite,p.metadata_json FROM images i
-                LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
-                WHERE i.active=1 AND (i.favorite=1 OR p.rating>50)
-                ORDER BY i.favorite DESC,p.rating DESC,i.image_id DESC LIMIT 200""", null
-        ).use { rows -> buildList {
-            while (rows.moveToNext()) {
-                val json = runCatching { JSONObject(rows.getString(2).orEmpty()) }.getOrNull()
-                val manual = json?.optBoolean("precision_overall_set",false)==true &&
-                    json.optInt("precision_overall_score",-1)>50
-                if (rows.getInt(1)!=0 || manual) add(rows.getInt(0))
-            }
-        } }
-        val counts=linkedMapOf<String,Int>()
-        for(id in ids) {
-            val labels=linkedSetOf<String>()
-            viewerDetails(id)?.subjects?.mapNotNullTo(labels){it.identity}
-            for(tag in resolutionStore.currentImageCanonicalTags(id)) {
-                if(tag.tagId.take(2)=="RT" || (tag.source!="manual" && tag.confidence<0.65)) continue
-                fusionTaxonomy.tagById(tag.tagId)?.name?.let{labels.add(it)}
-            }
-            for(label in labels) if(label.isNotBlank()) counts[label]=(counts[label]?:0)+1
+        val db=database.readableDatabase
+        val stamp=FusionCollectionRevision.stamp(db)
+        fun checkCurrent() {
+            if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
+            check(FusionCollectionRevision.stamp(db)==stamp){"Artwork preferences changed"}
         }
+        val positives=linkedMapOf<Int,Boolean>()
+        db.rawQuery(
+            """SELECT i.image_id,i.favorite,p.metadata_json,p.rating,
+                    a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed'
+                    AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+                FROM images i LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                LEFT JOIN fusion_automation_state a ON a.image_id=i.image_id
+                WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+                AND (i.favorite=1 OR p.rating BETWEEN 51 AND 100)
+                ORDER BY i.favorite DESC,p.rating DESC,i.image_id DESC""",null
+        ).use { rows ->
+            while(positives.size<200&&rows.moveToNext()) {
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
+                if(rows.getInt(1)!=1){
+                    val json=runCatching{JSONObject(rows.getString(2).orEmpty())}.getOrNull()?:continue
+                    if(!json.optBoolean("precision_overall_set",false)||
+                        json.optInt("precision_overall_score",rows.getInt(3))!=rows.getInt(3))continue
+                }
+                positives[rows.getInt(0)]=rows.getInt(4)==1
+            }
+        }
+        if(positives.isEmpty())return emptyList()
+        checkCurrent()
+        val labels=positives.keys.associateWith{linkedSetOf<String>()}
+        val slots=positives.keys.joinToString(","){"?"}
+        val args=positives.keys.map{it.toString()}.toTypedArray()
+        db.rawQuery("""SELECT s.image_id,c.canonical_name FROM fusion_image_subjects s
+                JOIN fusion_characters c ON c.character_id=s.resolved_character_id
+                WHERE s.image_id IN ($slots)""",args).use { rows ->
+            while(rows.moveToNext()){
+                val id=rows.getInt(0)
+                if(positives[id]!=true)continue
+                val name=rows.getString(1)?.trim()?.takeIf{it.isNotEmpty()}?:continue
+                labels.getValue(id).add(name)
+            }
+        }
+        checkCurrent()
+        db.rawQuery("""SELECT image_id,tag_id,source FROM fusion_image_canonical_tags
+                WHERE image_id IN ($slots) AND tag_scope!='character_reference'
+                AND (source='manual' OR confidence>=0.65)""",args).use{rows->
+            while(rows.moveToNext()){
+                val id=rows.getInt(0)
+                if(rows.getString(2)!="manual"&&positives[id]!=true)continue
+                val tag=rows.getString(1)?:continue
+                if(tag.startsWith("RT"))continue
+                val name=fusionTaxonomy.tagById(tag)?.name?.trim()?.takeIf{it.isNotEmpty()}?:continue
+                labels.getValue(id).add(name)
+            }
+        }
+        val counts=linkedMapOf<String,Int>()
+        for(group in labels.values)for(label in group)counts[label]=(counts[label]?:0)+1
+        checkCurrent()
         return counts.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}
             .thenBy{it.key}).take(100).map{it.key}
     }

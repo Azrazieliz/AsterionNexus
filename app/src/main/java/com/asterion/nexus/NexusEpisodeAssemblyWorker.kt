@@ -103,15 +103,19 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     NexusVideoInputs.end(app)
                 }
             }
+            val journal=runInterruptible(Dispatchers.IO){
+                NexusEpisodeOutput.journal(NexusRegistry(app),result,encodedJournal)
+            }
             val publication = runInterruptible(Dispatchers.IO) {
                 runCatching {
                     NexusCloudPublication.enqueueIfConnected(app, result)
                     NexusCloudPublication.status(app, result)
                 }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
             }
-            val journal=encodedJournal?:NexusOriginalStore.sourceKey("assembly-v2:"+title.trim()+":"+ids.joinToString(","))
             val binding=pin?.let{NexusAssemblyAdmission.joinBinding(it,ids,locations,result.sha256,journal,encodedJournal!=null)}
+            val issued=NexusEpisodeOutput.binding(id,pin,binding,result.sha256,result.locationId,journal,encodedJournal!=null)
             return Result.success(workDataOf("original" to result.sha256,"order" to pin,
+                "output_location" to result.locationId,"output_binding" to issued,
                 "source_locations" to locations.toLongArray(),"join_binding" to binding,
                 "assembly_journal" to journal,"transcoded" to (encodedJournal!=null),
                 "publication" to publication.take(500)))

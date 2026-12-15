@@ -29,6 +29,7 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val scope = rememberCoroutineScope()
     var owner by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf(List<Uri?>(3) { null }) }
+    var preview by remember(owner, selected[0]) { mutableStateOf<NexusAudioStudySheet.Preview?>(null) }
     var picking by remember { mutableStateOf(-1) }
     var review by remember { mutableStateOf<NexusVoiceForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -57,22 +58,37 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         }
     }
 
-    fun run(approved: NexusVoiceForeground.Review?) {
+    fun run(approved: NexusVoiceForeground.Review?, sheetOnly: Boolean = false) {
+        if (sheetOnly && (approved != null || !integrated)) return
         val sheet = selected[0] ?: return
-        val speech = selected[1] ?: return
-        val singing = selected[2] ?: return
+        val speech = selected[1]
+        val singing = selected[2]
+        if (!sheetOnly && (speech == null || singing == null)) return
+        val previewed = preview?.sheetSha
         val fingerprint = owner
         if (approved !== review || active != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
         review = null
-        message = if (approved == null) "Checking permission and labels…" else "Rechecking both recordings…"
+        message = when {
+            sheetOnly -> "Checking the owner signature and study limits…"
+            approved == null -> "Checking permission and labels…"
+            else -> "Rechecking both recordings…"
+        }
         scope.launch {
             try {
-                if (approved == null) {
+                if (sheetOnly) {
+                    val read = withContext(Dispatchers.IO) {
+                        NexusAudioStudySheet.read(app, "E06", sheet, fingerprint, signal)
+                    }
+                    signal.throwIfCanceled()
+                    preview = read
+                    message = ""
+                } else if (approved == null) {
                     val checked = withContext(Dispatchers.IO) {
-                        NexusVoiceForeground.inspect(app, sheet, fingerprint, speech, singing, signal)
+                        NexusVoiceForeground.inspect(app, sheet, fingerprint, requireNotNull(speech),
+                            requireNotNull(singing), signal, previewed)
                     }
                     signal.throwIfCanceled()
                     review = checked
@@ -113,7 +129,10 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                message = if (signal.isCanceled) "Stopped. Review the same inputs to resume."
+                message = if (sheetOnly) {
+                    if (signal.isCanceled) "Sheet check stopped."
+                    else "Could not verify this sheet. Check the independent owner fingerprint, dates and Voice study format."
+                } else if (signal.isCanceled) "Stopped. Review the same inputs to resume."
                     else NexusAudioReadiness.advice(failure) ?: when {
                     approved == null -> "Check the owner fingerprint, performer permissions, WAVE clock and signed labels."
                     else -> "Could not verify or advance Voice. Review the recordings and current permission before resuming."
@@ -132,7 +151,7 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val available = remember { NexusCreatorTraining.fullAvailable("E06") }
     val editor = if (integrated) rememberAudioDraft("E06") else null
     if (editor != null && editor.open) {
-        NexusAudioExcerptEditor(editor, protect)
+        NexusAudioExcerptEditor(editor, protect, preview)
         return
     }
     Column {
@@ -158,6 +177,11 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                     picking = index
                     picker.launch(if (index == 0) arrayOf("application/json", "text/plain") else arrayOf("audio/*"))
                 }) { Text((if (selected[index] == null) "Choose " else "Change ") + name) }
+                if (integrated && index == 0 && selected[0] != null) {
+                    AudioStudyPreview(preview, free && NexusCorpusProtocol.sha.matches(owner)) {
+                        run(null, sheetOnly = true)
+                    }
+                }
             }
             Button(enabled = free && NexusCorpusProtocol.sha.matches(owner) && selected.none { it == null },
                 onClick = { run(null) }) { Text("Inspect signed studies") }

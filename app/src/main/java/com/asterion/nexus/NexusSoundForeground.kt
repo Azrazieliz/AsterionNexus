@@ -56,13 +56,15 @@ internal class NexusSoundForeground private constructor(private val selected: Re
             return Review(owner,sheet,recordings,sources.map{it.reference},permit,pin).start()
         }
 
-        fun inspect(c: Context, sheet: Uri, owner: String, originals: List<Uri>, signal: CancellationSignal): Review {
+        fun inspect(c: Context, sheet: Uri, owner: String, originals: List<Uri>, signal: CancellationSignal,
+            previewedSheetSha: String? = null): Review {
             val selected = originals.toList()
             require(selected.size == 6 && (selected + sheet).distinct().size == 7 &&
                 (selected + sheet).all { NexusCreatorWriting.local(c, it) })
             signal.throwIfCanceled()
             NexusRetainedRead.retain(c, sheet)
             val permit = permission(c, sheet, owner, signal)
+            NexusAudioStudySheet.recheck(previewedSheetSha, permit.sheetSha)
             for (uri in selected) {
                 signal.throwIfCanceled()
                 NexusRetainedRead.retain(c, uri)

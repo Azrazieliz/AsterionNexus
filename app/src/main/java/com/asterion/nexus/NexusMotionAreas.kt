@@ -36,12 +36,19 @@ internal data class NexusMotionAreas(val sha:String,val rgba:String,val mask:Int
 
 @Composable
 internal fun MotionRegionPicker(c:Context,uri:Uri,state:NexusMotionAreas?,enabled:Boolean,
+                                restored:NexusKnowledgeDraft.Regions?,
                                 pending:(Boolean)->Unit,update:(NexusMotionAreas?)->Unit){
     var opened by remember{mutableStateOf(state!=null)}
     var problem by remember{mutableStateOf<String?>(null)}
     if(!opened){
-        OutlinedButton(enabled=enabled,onClick={opened=true;problem=null;pending(true)}){Text("Choose motion regions")}
-        Text("All 16 regions are included by default.")
+        OutlinedButton(enabled=enabled,onClick={opened=true;problem=null;pending(true)}){
+            Text(if(restored==null)"Choose motion regions" else "Reopen ${Integer.bitCount(restored.mask)} saved regions")
+        }
+        if(restored==null)Text("All 16 regions are included by default.")
+        else{
+            Text("Check the original frame again to recover the exact selection.")
+            TextButton(enabled=enabled,onClick={update(null);pending(false)}){Text("Use full frame instead")}
+        }
         return
     }
     val signal=remember(uri){CancellationSignal()}
@@ -50,7 +57,9 @@ internal fun MotionRegionPicker(c:Context,uri:Uri,state:NexusMotionAreas?,enable
         if(state==null)try{
             val frame=withContext(Dispatchers.IO){NexusVisualKnowledge.projection(c,uri,signal)}
             signal.throwIfCanceled()
-            update(NexusMotionAreas(frame.getString("sha256"),frame.getString("rgba"),65535))
+            val sha=frame.getString("sha256")
+            val rgba=frame.getString("rgba")
+            update(restored?.reopen(uri.toString(),sha,rgba)?:NexusMotionAreas(sha,rgba,65535))
             pending(false)
         }catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){problem=e.message?:"Cannot open this frame."}

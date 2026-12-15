@@ -91,8 +91,26 @@ internal object NexusEpisodeJoinReview {
         return spans
     }
 
-    fun read(app:Context,id:String,encoded:Boolean,output:String,order:NexusAssemblyRequest,
+    /** Remux journals retain playback order; transcode journals store
+     * source pins in SHA order. Compare the relation, not array offsets. */
+    fun requireLocations(row:JSONObject,ids:List<String>,locations:List<Long>,encoded:Boolean){
+        val pins=row.optJSONArray("source_locations")
+        if(locations.isEmpty()){
+            require(pins==null || pins.length()==0)
+            return
+        }
+        requireNotNull(pins)
+        require(ids.size==locations.size && pins.length()==ids.size)
+        val expected=ids.zip(locations).let{if(encoded)it.sortedBy{pair->pair.first} else it}
+        expected.forEachIndexed{index,(sha,location)->
+            val source=pins.getJSONObject(index)
+            require(location>0 && source.getString("sha256")==sha && source.getLong("location")==location)
+        }
+    }
+
+    fun read(app:Context,id:String,encoded:Boolean,issued:NexusRegistry.Item,order:NexusAssemblyRequest,
              locations:List<Long>,binding:String?):Review {
+        val output=issued.sha256
         require(NexusAssemblyRequest.HEX.matches(id) && NexusAssemblyRequest.HEX.matches(output))
         val parent=File(app.filesDir,if(encoded)"nexus-video-projects" else "nexus-assemblies")
         val row=AtomicFile(File(parent,id+".json")).openRead().use {
@@ -112,6 +130,7 @@ internal object NexusEpisodeJoinReview {
             // Cloud names and counts alone never establish the resolved SHA.
             require(order.ids==ids && order.locations.isEmpty() && locations.isEmpty())
         }
+        requireLocations(row,ids,locations,encoded)
         val identity=if(encoded)"video-edl-v2:"+id else {
             val value=NexusEpisodeAssembly.identity(order.title,ids,row.optJSONArray("source_locations"))
             require(row.getString("project_id")==id && NexusOriginalStore.sourceKey(value)==id)
@@ -121,7 +140,8 @@ internal object NexusEpisodeJoinReview {
         val item=requireNotNull(registry.findSourceIdentity(
             if(encoded)"nexus-video-edit" else "nexus-assembly","device",identity))
         val proof=NexusMediaOutputProof.read(row)
-        require(item.sha256==output && proof.sha256()==output && proof.bytes()==item.length)
+        require(item.locationId==issued.locationId && item.sha256==output && proof.sha256()==output &&
+            proof.bytes()==item.length && item.length==issued.length)
         val originals=ids.mapIndexed{index,sha->
             val location=locations.getOrNull(index)
             val selected=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
@@ -136,16 +156,16 @@ private fun joinTime(micros:Long):String {
     return String.format(Locale.ROOT,"%d:%02d:%02d.%03d",ms/3600000,ms/60000%60,ms/1000%60,ms%1000)
 }
 
-@Composable internal fun NexusEpisodeJoinPanel(id:String,encoded:Boolean,sha:String,order:NexusAssemblyRequest,
+@Composable internal fun NexusEpisodeJoinPanel(id:String,encoded:Boolean,issued:NexusRegistry.Item,order:NexusAssemblyRequest,
         locations:List<Long>,binding:String?) {
     val activity=LocalContext.current as Activity
     val app=activity.applicationContext
-    var open by rememberSaveable(id,sha,binding){mutableStateOf(false)}
-    var position by rememberSaveable(id,sha,binding){mutableIntStateOf(1)}
-    var result by remember(id,sha,order,locations,binding){mutableStateOf<NexusEpisodeJoinReview.Review?>(null)}
-    var unavailable by remember(id,sha,order,locations,binding){mutableStateOf(false)}
-    LaunchedEffect(id,sha,order,locations,binding) {
-        try { result=runInterruptible(Dispatchers.IO){NexusEpisodeJoinReview.read(app,id,encoded,sha,order,locations,binding)} }
+    var open by rememberSaveable(id,issued.locationId,binding){mutableStateOf(false)}
+    var position by rememberSaveable(id,issued.locationId,binding){mutableIntStateOf(1)}
+    var result by remember(id,issued,order,locations,binding){mutableStateOf<NexusEpisodeJoinReview.Review?>(null)}
+    var unavailable by remember(id,issued,order,locations,binding){mutableStateOf(false)}
+    LaunchedEffect(id,issued,order,locations,binding) {
+        try { result=runInterruptible(Dispatchers.IO){NexusEpisodeJoinReview.read(app,id,encoded,issued,order,locations,binding)} }
         catch(e:CancellationException){throw e}
         catch(_:Exception){unavailable=true}
     }

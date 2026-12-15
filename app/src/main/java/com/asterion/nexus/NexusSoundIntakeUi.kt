@@ -44,6 +44,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     var expanded by remember { mutableStateOf(false) }
     var owner by remember { mutableStateOf("") }
     var sheet by remember { mutableStateOf<Uri?>(null) }
+    var preview by remember(owner, sheet) { mutableStateOf<NexusAudioStudySheet.Preview?>(null) }
     var originals by remember { mutableStateOf(emptyList<Uri>()) }
     var review by remember { mutableStateOf<NexusSoundForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -94,7 +95,8 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         }
     }
 
-    fun run(training: Boolean) {
+    fun run(training: Boolean, sheetOnly: Boolean = false) {
+        if (sheetOnly && (training || !integrated)) return
         val source = sheet ?: return
         val checked = review
         if (active != null || picker.isNotEmpty() || training != (checked != null) || (training && !confirm) ||
@@ -102,15 +104,27 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         confirm = false
         val documents = originals.toList()
         val fingerprint = owner
+        val previewed = preview?.sheetSha
         val signal = CancellationSignal()
         active = signal
         failure = ""
-        status = if (training) "Rechecking study rights and recordings…" else "Checking the signed sheet and recordings…"
+        status = when {
+            sheetOnly -> "Checking the owner signature and study limits…"
+            training -> "Rechecking study rights and recordings…"
+            else -> "Checking the signed sheet and recordings…"
+        }
         scope.launch {
             try {
-                if (checked == null) {
+                if (sheetOnly) {
+                    val read = withContext(Dispatchers.IO) {
+                        NexusAudioStudySheet.read(app, "E05", source, fingerprint, signal)
+                    }
+                    signal.throwIfCanceled()
+                    preview = read
+                    status = ""
+                } else if (checked == null) {
                     val opened = withContext(Dispatchers.IO) {
-                        NexusSoundForeground.inspect(app, source, fingerprint, documents, signal)
+                        NexusSoundForeground.inspect(app, source, fingerprint, documents, signal, previewed)
                     }
                     signal.throwIfCanceled()
                     review = opened
@@ -136,7 +150,10 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 throw e
             } catch (error: Exception) {
                 status = ""
-                failure = if (signal.isCanceled) "Stopped. Recheck the same inputs to reopen a saved checkpoint."
+                failure = if (sheetOnly) {
+                    if (signal.isCanceled) "Sheet check stopped."
+                    else "Could not verify this sheet. Check the independent owner fingerprint, dates and Sound study format."
+                } else if (signal.isCanceled) "Stopped. Recheck the same inputs to reopen a saved checkpoint."
                     else NexusAudioReadiness.advice(error) ?: when {
                     checked == null -> "Check the owner fingerprint, signed study dates, recording hashes and WAVE format. No training started."
                     else -> "Sound could not verify the next step. Recheck the same inputs and current permission before resuming."
@@ -159,7 +176,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val available = remember { NexusCreatorTraining.fullAvailable("E05") }
     val editor = if (integrated) rememberAudioDraft("E05") else null
     if (editor != null && editor.open) {
-        NexusAudioExcerptEditor(editor, protect)
+        NexusAudioExcerptEditor(editor, protect, preview)
         return
     }
     OutlinedCard(Modifier.fillMaxWidth()) {
@@ -189,6 +206,9 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                         picker = "sheet"
                         permitPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                     }) { Text(if (sheet == null) "Choose signed study sheet" else "Replace study sheet") }
+                    if (integrated && sheet != null) {
+                        AudioStudyPreview(preview, idle && owner.length == 64) { run(false, sheetOnly = true) }
+                    }
                     OutlinedButton(enabled = idle, onClick = {
                         picker = "waves"
                         wavePicker.launch(arrayOf("audio/*", "application/octet-stream"))

@@ -6,6 +6,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAnimationSequenceTest {
+    @Test fun changingAFrameOutsideSelectionStillInvalidatesItsIndexedPage(){
+        val codec=NexusAnimationFrames(2,2,7,30)
+        val file=File.createTempFile("take-strip-", ".apng").canonicalFile
+        val frames=List(codec.count){n->ByteArray(codec.stride){(n+1).toByte()}}
+        try{
+            val proof=codec.write(file){out->frames.forEach(out::frame)}
+            val onePage=NexusAnimationStrip.index(codec,file,proof,2,4,128){}
+            val pairs=NexusAnimationStrip.index(codec,file,proof,2,4,256){}
+            val single=NexusAnimationStrip.index(codec,file,proof,0,1,128){}
+            for(i in listOf(3,0,1,2)){
+                val old=onePage.frame(i,true){}
+                val current=pairs.frame(i,true){}
+                assertArrayEquals(frames[i+2],current.rgba)
+                assertArrayEquals(old.rgba,current.rgba)
+                assertArrayEquals(checkNotNull(old.png),checkNotNull(current.png))
+            }
+            assertArrayEquals(frames.first(),single.frame(0){}.rgba)
+            assertThrows(IllegalArgumentException::class.java){onePage.frame(4){}}
+            assertThrows(IllegalArgumentException::class.java){NexusAnimationStrip.index(codec,file,ByteArray(32),2,4){}}
+            val stamp=file.lastModified()
+            codec.write(file){out->frames.forEachIndexed{n,b->out.frame(if(n==5)frames[4] else b)}}
+            file.setLastModified(stamp)
+            assertTrue(runCatching{onePage.frame(0){}}.isFailure)
+            file.appendBytes(byteArrayOf(1))
+            assertTrue(runCatching{NexusAnimationStrip.index(codec,file,proof,0,1,128){}}.isFailure)
+        }finally{file.delete()}
+    }
+
     @Test fun exactClockAndActualRgbaAreBothRequired(){
         val movie=NexusAnimationFrames(11,7,5,24)
         val frames=List(5){i->ByteArray(movie.stride){j->(i*7+j*3).toByte()}}

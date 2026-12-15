@@ -27,24 +27,39 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
     val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val restricted=permit!=null
     val scope=rememberCoroutineScope()
-    var artist by remember{mutableStateOf("")}
-    var fps by remember{mutableStateOf("")}
-    var brief by remember{mutableStateOf("")}
-    var uris by remember{mutableStateOf(emptyList<Uri>())}
-    var documents by remember{mutableStateOf(emptyList<Uri>())}
-    var shapes by remember{mutableStateOf(emptyList<Uri>())}
-    var prior by remember{mutableStateOf<JSONObject?>(null)}
-    var motionAreas by remember(uris.firstOrNull(),prior){mutableStateOf<NexusMotionAreas?>(null)}
-    var openingAreas by remember(uris.firstOrNull(),prior){mutableStateOf(false)}
-    var reuse by remember{mutableStateOf(emptyList<JSONObject>())}
+    val draft = remember(activity, type) {
+        androidx.lifecycle.ViewModelProvider(activity)["study:$type", NexusKnowledgeDraft::class.java]
+    }
+    var artist by draft.artist
+    var fps by draft.fps
+    var brief by draft.purpose
+    var uris by draft.originals
+    var documents by draft.documents
+    var shapes by draft.shapes
+    var base by draft.previous
+    var links by draft.links
+    var picking by draft.picker
+    var lastStudy by draft.completed
+    var interrupted by draft.interrupted
+    var regionPin by draft.regions
+    val first = uris.firstOrNull()
+    val restore = regionPin?.takeIf { it.document == first?.toString() && base == null }
+    SideEffect { if (base != null || regionPin?.document != uris.firstOrNull()?.toString()) regionPin = null }
+    var motionAreas by remember(first, base) { mutableStateOf<NexusMotionAreas?>(null) }
+    var openingAreas by remember(first, base) { mutableStateOf(false) }
+    val checkRegions = restore != null && motionAreas == null
     var available by remember{mutableStateOf(emptyList<JSONObject>())}
+    val heads = remember(available) { available.associateBy { NexusStudyChoice.from(it) } }
+    val prior = base?.let { heads[it] }
+    val reuse = links.mapNotNull { heads[it] }
     var result by remember{mutableStateOf<JSONObject?>(null)}
     var message by remember{mutableStateOf("")}
     var active by remember{mutableStateOf<CancellationSignal?>(null)}
-    val enabled=active==null
+    val enabled=active==null&&picking==null
     DisposableEffect(Unit){onDispose{active?.cancel()}}
     var catalogIssue by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    var loaded by remember { mutableStateOf(restricted) }
     LaunchedEffect(result, reload){
         if (restricted) return@LaunchedEffect
         try {
@@ -54,25 +69,41 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 saved to incomplete
             }
             available = items
-            prior = prior?.let { old -> items.find { it.getString("sha256") == old.getString("sha256") } ?: old }
             catalogIssue = if (omitted) "Some retained revisions are unavailable. Check Results before continuing." else ""
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) {
             available = emptyList()
             catalogIssue = "The selected Knowledge list could not be opened."
         }
+        loaded = true
+    }
+    val staleBase = base != null && prior == null
+    val staleReuse = links.size != reuse.size
+    val currentChoices = !staleBase && !staleReuse
+    fun accept(slot: NexusKnowledgeDraft.Picker, more: List<Uri>): Boolean {
+        if (picking != slot || active != null) return false
+        picking = null
+        if (more.isEmpty()) return false
+        if (more.any { it.scheme != "content" || it.authority.isNullOrBlank() }) {
+            message = "Choose readable documents. No files were added."
+            return false
+        }
+        return true
     }
     val geometry=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
+        if (!accept(NexusKnowledgeDraft.Picker.GEOMETRY, more)) return@rememberLauncherForActivityResult
         val requested=shapes+more
         if(requested.toSet().size==requested.size)shapes=requested
         else message="One or more OBJ files were already selected. No pair order was changed."
     }
     val writings=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
+        if (!accept(NexusKnowledgeDraft.Picker.WRITING, more)) return@rememberLauncherForActivityResult
         val merged=(documents+more).distinct()
         if(merged.size-documents.size<more.size)message="Repeated selections were not added twice."
         documents=merged
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){more->
+        if (!accept(NexusKnowledgeDraft.Picker.ORIGINAL, more)) return@rememberLauncherForActivityResult
         if(type=="K06")uris=uris+more
         else if(type=="K05"){
             val next=uris+more
@@ -81,6 +112,20 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
             val next=uris+more
             if(next.toSet().size==next.size)uris=next
             else message="Repeated selections were not added. The original order is unchanged."
+        }
+    }
+    fun choose(slot: NexusKnowledgeDraft.Picker) {
+        if (picking != null || active != null) return
+        picking = slot
+        try {
+            when (slot) {
+                NexusKnowledgeDraft.Picker.ORIGINAL -> picker.launch(arrayOf(if (type == "K05") "audio/*" else "image/*"))
+                NexusKnowledgeDraft.Picker.WRITING -> writings.launch(arrayOf("text/plain"))
+                NexusKnowledgeDraft.Picker.GEOMETRY -> geometry.launch(arrayOf("*/*"))
+            }
+        } catch (_: Exception) {
+            picking = null
+            message = "The document picker is unavailable. Your selection has not changed."
         }
     }
     Surface(Modifier.fillMaxSize()){
@@ -97,36 +142,89 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
             })
             if(type=="K05")OutlinedTextField(value=artist,onValueChange={artist=it.take(256)},
-                label={Text("Artist credited by the supplied source")},enabled=enabled&&prior==null)
+                label={Text("Artist credited by the supplied source")},enabled=enabled&&base==null)
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
-                label={Text("Source frames per second (1–240)")},enabled=enabled&&prior==null)
+                label={Text("Source frames per second (1–240)")},enabled=enabled&&base==null)
             else if(type!="K01")Text("Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair.")
             if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
             else TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
+            if (interrupted && active == null) {
+                Text("The last attempt was not confirmed. Check Results before repeating it. Nothing resumes automatically.")
+                OutlinedButton(enabled = enabled, onClick = {
+                    activity.startActivity(NexusExecutableResultsActivity.intent(activity, "E09", activity.intent.getStringExtra("project")))
+                }) { Text("Check retained results") }
+            }
+            if (result == null) lastStudy?.let { exact ->
+                OutlinedButton(enabled = enabled, onClick = {
+                    if (active != null || picking != null || lastStudy != exact) return@OutlinedButton
+                    val project = activity.intent.getStringExtra("project").orEmpty()
+                    val signal = CancellationSignal()
+                    active = signal
+                    message = "Checking the saved study…"
+                    scope.launch {
+                        try {
+                            val next = withContext(Dispatchers.IO) {
+                                require(exact.pin.profile == type && exact.project == project)
+                                val row = NexusKnowledgeFiles.metadata(c, exact.pin)
+                                require(NexusStudyChoice.from(row) == exact)
+                                NexusKnowledgeCreationActivity.review(c, row)
+                            }
+                            signal.throwIfCanceled()
+                            message = ""
+                            activity.startActivity(next)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) {
+                            message = if (signal.isCanceled) "Inspection cancelled."
+                                else "The exact saved study is unavailable. No other revision was substituted."
+                        } finally { active = null }
+                    }
+                }) { Text("Review last saved study · " + exact.label) }
+            }
             if (catalogIssue.isNotEmpty()) {
                 Text(catalogIssue, color = MaterialTheme.colorScheme.error)
-                TextButton(enabled = enabled, onClick = { reload++ }) { Text("Retry saved revisions") }
+            }
+            if (!restricted) {
+                TextButton(enabled = enabled, onClick = { reload++ }) { Text("Refresh saved revisions") }
+                if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (!currentChoices) {
+                    Text("A selected file is no longer current. Refresh or reselect before constructing.",
+                        color = MaterialTheme.colorScheme.error)
+                    if (staleBase) Text("Previous choice · " + checkNotNull(base).label)
+                    if (staleReuse) for (choice in links.filterNot { it in heads })
+                        Text("Dependency · " + choice.label)
+                    OutlinedButton(enabled = enabled, onClick = {
+                        links = emptyList()
+                        if (staleBase) {
+                            base = null
+                            brief = ""
+                            fps = ""
+                            artist = ""
+                        }
+                    }) { Text(if (staleBase) "Clear revision and dependency choices" else "Clear dependency choices") }
+                }
             }
             for(row in available.filter{it.getString("profile")==type}){
                 OutlinedButton(enabled=enabled,onClick={
                     result=null
                     message=""
-                    prior=if(prior===row)null else row
-                    brief=prior?.getString("title").orEmpty()
-                    if(type=="K05")artist=prior?.getString("artist").orEmpty()
-                    if(type=="K06")fps=prior?.let{item->
+                    val picked=if(prior===row)null else row
+                    base=picked?.let { NexusStudyChoice.from(it) }
+                    brief=picked?.optString("title").orEmpty()
+                    if(type=="K05")artist=picked?.optString("artist").orEmpty()
+                    if(type=="K06")fps=picked?.let{item->
                         item.optInt("clockHz").takeIf{it>0}?:item.optJSONObject("comparison")?.optJSONObject("motion")?.optInt("clockHz")
                     }?.toString().orEmpty()
-                    reuse=emptyList()
+                    links=emptyList()
                 }){Text((if(prior===row)"Adding to " else "Improve ")+studies.label(row))}
             }
-            if(prior==null&&type in setOf("K02","K04"))for(row in available.filter{
+            if(base==null&&type in setOf("K02","K04"))for(row in available.filter{
                 it.getString("profile")=="K03"||(type=="K02"&&it.getString("profile")=="K04")
             }){
                 Row{
                     Checkbox(checked=row in reuse,enabled=enabled,onCheckedChange={on->
-                        reuse=if(on)reuse.filter{it.getString("profile")!=row.getString("profile")}+row else reuse-row
+                        val picked = NexusStudyChoice.from(row)
+                        links = if (on) links.filter { it.pin.profile != picked.pin.profile } + picked else links - picked
                     })
                     Text("Apply first · "+studies.label(row))
                 }
@@ -141,9 +239,10 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     available.singleOrNull{it.getString("namespace")==name&&it.getString("profile")==role&&
                         it.getString("revision")!=old.getString("revision")}?.let{replacement->
                         Row{
-                            Checkbox(checked=reuse.any{it.getString("namespace")==name},enabled=enabled,
+                            Checkbox(checked=replacement in reuse,enabled=enabled,
                                 onCheckedChange={on->
-                                    reuse=reuse.filter{it.getString("namespace")!=name}+if(on)listOf(replacement)else emptyList()
+                                    links = links.filter { it.pin.namespace != name } +
+                                        if (on) listOf(NexusStudyChoice.from(replacement)) else emptyList()
                                 })
                             Text("Compare with selected version · "+studies.label(replacement))
                         }
@@ -157,9 +256,16 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 if(prior!=null)Text(if(earlier>0)"$earlier earlier pairs · comparison stays separate" else "Your saved comparison pair stays separate.")
                 if(uris.isNotEmpty())MeshOrder(uris,earlier,enabled,artist=true,continuing=prior!=null){uris=it}
             }else if(type=="K06"){
-                if(prior!=null)Text("These frames follow the saved sequence. Its frame order, rate and selected regions stay fixed.")
-                else uris.firstOrNull()?.let{uri->
-                    key(uri){MotionRegionPicker(c,uri,motionAreas,enabled,{openingAreas=it}){motionAreas=it}}
+                if(base!=null)Text("These frames follow the saved sequence. Its frame order, rate and selected regions stay fixed.")
+                else first?.let{uri->
+                    key(uri){
+                        MotionRegionPicker(c,uri,motionAreas,enabled,restore,{openingAreas=it}){selection->
+                            motionAreas=selection
+                            regionPin=selection?.let {
+                                NexusKnowledgeDraft.Regions(uri.toString(),it.sha,NexusCorpusProtocol.digest(it.rgba),it.mask)
+                            }
+                        }
+                    }
                 }
                 val oldCount=prior?.optInt("motionFrames")?:0
                 var page by remember(prior){mutableStateOf(0)}
@@ -210,7 +316,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 }
             }
             Row{
-                OutlinedButton(onClick={picker.launch(arrayOf(if(type=="K05")"audio/*" else "image/*"))},enabled=enabled){Text("Add originals")}
+                OutlinedButton(onClick={choose(NexusKnowledgeDraft.Picker.ORIGINAL)},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
             if(!restricted&&type in setOf("K01","K02","K03")){
@@ -220,7 +326,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     row.optJSONObject("comparison")?.optJSONObject("relations")?.optJSONArray("originals")?.length()?:0)}?:0
                 if(retained>0)Text("$retained earlier observations will stay in the study.")
                 Row{
-                    OutlinedButton(enabled=enabled,onClick={writings.launch(arrayOf("text/plain"))}){Text("Add texts · ${documents.size}")}
+                    OutlinedButton(enabled=enabled,onClick={choose(NexusKnowledgeDraft.Picker.WRITING)}){Text("Add texts · ${documents.size}")}
                     TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
                 }
             }
@@ -232,36 +338,57 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                 if(oldPairs>0)Text("$oldPairs retained pairs · comparison pair $held")
                 if(shapes.isNotEmpty())MeshOrder(shapes,oldPairs,enabled){shapes=it}
                 Row{
-                    OutlinedButton(enabled=enabled,onClick={geometry.launch(arrayOf("*/*"))}){Text("Add OBJ files")}
+                    OutlinedButton(enabled=enabled,onClick={choose(NexusKnowledgeDraft.Picker.GEOMETRY)}){Text("Add OBJ files")}
                     TextButton(enabled=enabled&&shapes.isNotEmpty(),onClick={shapes=shapes.dropLast(1)}){Text("Remove last")}
                 }
             }
-            if(enabled){
+            if(active==null){
                 val inputProblem = NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size,
                     shapes.size, reuse.size, artist, fps.toIntOrNull() ?: 0)
                 if (inputProblem != null) Text(inputProblem, style = MaterialTheme.typography.bodySmall)
-                Button(enabled = !openingAreas && inputProblem == null && (!restricted || type == "K03" && prior == null), onClick = {
+                Button(enabled = enabled && currentChoices && !openingAreas && !checkRegions && inputProblem == null && (!restricted || type == "K03" && prior == null), onClick = {
+                    if (active != null || picking != null || openingAreas || checkRegions || !currentChoices ||
+                        base != prior?.let { NexusStudyChoice.from(it) } ||
+                        links != reuse.map { NexusStudyChoice.from(it) }) return@Button
+                    // Freeze precisely what is visible on the tap. Clearing
+                    // result triggers a catalog reload; never read evolving
+                    // Compose selections or an Activity from the IO worker.
+                    val purpose = brief
+                    val originals = uris.toList()
+                    val previous = prior
+                    val chosen = reuse.toList()
+                    val clock = fps.toIntOrNull() ?: 0
+                    val credit = artist
+                    val writing = documents.toList()
+                    val meshes = shapes.toList()
+                    val regions = motionAreas
+                    val project = activity.intent.getStringExtra("project")
+                    val requested = activity.intent.data
                     val signal=CancellationSignal()
                     active=signal
                     message=""
                     result=null
+                    interrupted=true
                     scope.launch{
                         try{
                             val row=withContext(Dispatchers.IO){
                                 val route=if(permit==null)null else {
-                                    val pin=NexusPrivateReviewSource.parse(c,requireNotNull(activity.intent.data))
+                                    val pin=NexusPrivateReviewSource.parse(c,requireNotNull(requested))
                                     checkNotNull(NexusMeasuredProduction.current(c,pin,permit))
                                 }
-                                studies.create(c,type,brief,uris,prior,reuse,signal,fps.toIntOrNull()?:0,artist,documents,shapes,
-                                    project=activity.intent.getStringExtra("project"),reviewed=route,motion=motionAreas){step->
-                                scope.launch(Dispatchers.Main){if(active===signal)message=step}
-                            }}
+                                studies.create(c,type,purpose,originals,previous,chosen,signal,clock,credit,writing,meshes,
+                                    project=project,reviewed=route,motion=regions){step->
+                                    scope.launch(Dispatchers.Main){if(active===signal&&!signal.isCanceled)message=step}
+                                }
+                            }
                             result=row
-                            if(!restricted&&row.getBoolean("selected"))prior=row
+                            lastStudy=NexusStudyChoice.from(row)
+                            interrupted=false
+                            if(!restricted&&row.getBoolean("selected"))base=lastStudy
                             uris=emptyList()
                             documents=emptyList()
                             shapes=emptyList()
-                            reuse=emptyList()
+                            links=emptyList()
                             val comparison=row.getJSONObject("comparison")
                             if(type=="K01")message="Appearance comparison retained. Canonical identity and original representations are unchanged."
                             else if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
@@ -276,7 +403,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                         catch(problem:Exception){message=if(signal.isCanceled)"Cancelled" else problem.message?:"Construction incomplete"}
                         finally{active=null}
                     }
-                }){Text(if(prior==null)"Construct Knowledge" else "Construct next revision")}
+                }){Text(if(base==null)"Construct Knowledge" else "Construct next revision")}
             }else{
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton(onClick={active?.cancel()}){Text("Cancel")}
@@ -321,7 +448,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                                 for(name in row.keys())put(name,row.get(name))
                                 put("selected",true)
                             }
-                            prior=result
+                            base=NexusStudyChoice.from(row)
                             message="Revision selected. Independent quality remains unevaluated."
                         }catch(cancel:CancellationException){throw cancel}
                         catch(e:Exception){message=e.message?:"Revision unavailable"}
@@ -809,7 +936,10 @@ private fun KnowledgePreview(activity:ComponentActivity,row:JSONObject,enabled:B
             }
         }
     }
-    if(active==null)OutlinedButton(enabled=enabled,onClick={pick.launch(arrayOf("image/*"))}){
+    if(active==null)OutlinedButton(enabled=enabled,onClick={
+        try { pick.launch(arrayOf("image/*")) }
+        catch (_: Exception) { detail = "The document picker is unavailable." }
+    }){
         Text("Compare on another image")
     }else TextButton(onClick={active?.cancel()}){Text("Cancel preview")}
     if(detail.isNotEmpty())Text(detail)
