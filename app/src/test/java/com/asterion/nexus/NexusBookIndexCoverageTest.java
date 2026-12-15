@@ -6,6 +6,17 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class NexusBookIndexCoverageTest {
+    @Test public void languageSelectionDoesNotCertifyEarlierOcrOrTranslateIt() {
+        assertEquals("",NexusBookIndex.ocrStatus(null,4));
+        assertEquals("",NexusBookIndex.ocrStatus("zh",0));
+        String warning=NexusBookIndex.ocrStatus("zh",2);
+        assertTrue(warning.contains("2 OCR"));
+        assertTrue(warning.contains("Chinese"));
+        assertTrue(warning.contains("searchable"));
+        assertFalse(warning.contains("translated"));
+        assertFalse(warning.contains("verified"));
+    }
+
     @Test public void queuedNoTextIsNotZeroOfZero() {
         String summary = NexusBookIndex.coverageStatus("queued", 0, 0, 0, "");
         assertTrue(summary.contains("No searchable sections yet"));

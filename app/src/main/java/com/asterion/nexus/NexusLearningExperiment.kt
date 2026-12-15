@@ -20,7 +20,10 @@ internal object NexusLearningExperiment {
     private const val BASE=16_000_000_000L
     private val pending=MutableStateFlow<Map<String,Long>>(emptyMap())
     private val paired=MutableStateFlow<Map<String,String>>(emptyMap())
+    private val matrices=MutableStateFlow<Map<String,String>>(emptyMap())
+    private val settingsKeys=listOf(WORK,FIELD,NexusMatrixDeviceCheck.FIELD)
     @Composable fun choices(profile:String){
+        val checks by matrices.collectAsState()
         val budgets by pending.collectAsState()
         val investigations by paired.collectAsState()
         var units by remember(profile){mutableStateOf("16")}
@@ -33,6 +36,15 @@ internal object NexusLearningExperiment {
             TextButton(onClick={work(profile,null)}){Text("Use default limit")}
         }else Button(enabled=increment!=null,onClick={work(profile,requireNotNull(increment)*1_000_000_000L)}){
             Text("Authorize larger work limit once")
+        }
+        Text("Check phone GPU results on the next new learning job")
+        Switch(checked=profile in checks,onCheckedChange={matrix(profile,if(it)NexusMatrixDeviceCheck.GPU else null)})
+        if(profile in checks){
+            Text("Try the licensed NPU first, then GPU if needed")
+            Switch(checked=checks[profile]==NexusMatrixDeviceCheck.BOTH,onCheckedChange={
+                matrix(profile,if(it)NexusMatrixDeviceCheck.BOTH else NexusMatrixDeviceCheck.GPU)
+            })
+            Text("Each slice can check one linear and one batched matrix against the CPU, bit for bit. Only exact device results with a driver receipt can be used. Low headroom or an unavailable backend leaves the CPU in charge. Extra checks consume the approved budget and may take longer. Gradients and updates stay on CPU.")
         }
         Text("Compare optimizer steps on the next new acquisition")
         Switch(checked=profile in investigations,onCheckedChange={arm(profile,it)})
@@ -49,27 +61,38 @@ internal object NexusLearningExperiment {
         require(profile in NexusIntegratedExecutables.profiles)
         paired.value=if(on)paired.value+(profile to if(component)COMPONENT else MODE) else paired.value-profile
     }
+    @Synchronized fun matrix(profile:String,mode:String?){
+        require(profile in NexusIntegratedExecutables.profiles)
+        require(mode==null||mode==NexusMatrixDeviceCheck.GPU||mode==NexusMatrixDeviceCheck.BOTH)
+        matrices.value=if(mode==null)matrices.value-profile else matrices.value+(profile to mode)
+    }
+    @Synchronized fun campaignSettings(profile:String)=settings(profile).also{matrix(profile,null)}
     @Synchronized fun settings(profile:String)=JSONObject().apply{
+        matrices.value[profile]?.let{put(NexusMatrixDeviceCheck.FIELD,it)}
         paired.value[profile]?.let{put(FIELD,it)}
         pending.value[profile]?.let{put(WORK,it)}
     }
     @Synchronized fun bind(request:JSONObject,signed:JSONObject?,campaign:JSONObject?=null){
         val auth=request.getJSONObject("authority")
-        require(!auth.has(FIELD)&&!auth.has(WORK))
+        require(settingsKeys.none{auth.has(it)})
         val profile=request.getString("profile")
         val existing=signed?.getJSONObject("authority")
         if(existing!=null){
             validate(existing)
-            for(key in listOf(WORK,FIELD))if(existing.has(key))auth.put(key,existing.get(key))
+            for(key in settingsKeys)if(existing.has(key))auth.put(key,existing.get(key))
+            NexusMatrixDeviceCheck.bindPlan(request,signed)
             return
         }
         val granted=campaign?:settings(profile)
-        for(key in listOf(WORK,FIELD))if(granted.has(key))auth.put(key,granted.get(key))
+        for(key in settingsKeys)if(granted.has(key))auth.put(key,granted.get(key))
+        NexusMatrixDeviceCheck.bindPlan(request,null)
+        matrix(profile,null)
         validate(auth)
         work(profile,null)
         arm(profile,false)
     }
     fun validate(auth:JSONObject){
+        NexusMatrixDeviceCheck.mode(auth)
         if(auth.has(FIELD))require(auth.get(FIELD)==MODE||auth.get(FIELD)==COMPONENT)
         if(auth.has(WORK)){
             val maximum=if(auth.has("maximumStorageBytes"))NexusCreatorSpans.scopeMaximum(auth) else NexusCreatorSpans.LEGACY_BYTES
@@ -173,7 +196,7 @@ internal object NexusLearningExperiment {
 internal fun NexusLearningExperimentUi(profile:String){
     val c=LocalContext.current.applicationContext
     var history by remember(profile){mutableStateOf("")}
-    DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false);NexusLearningExperiment.work(profile,null)}}
+    DisposableEffect(profile){onDispose{NexusLearningExperiment.arm(profile,false);NexusLearningExperiment.work(profile,null);NexusLearningExperiment.matrix(profile,null)}}
     LaunchedEffect(profile,NexusPhoneBudget.version(profile)){
         history=withContext(Dispatchers.IO){
             val learned=NexusIntegratedExecutables.acquisition(c,profile)
@@ -181,6 +204,7 @@ internal fun NexusLearningExperimentUi(profile:String){
             val transfer=learned?.optJSONObject("responseSummary")
             listOfNotNull(summary?.let{"Last acquisition · ${it.getInt("observed")} paired experiments · ${it.getInt("reduced")} whole updates slowed · ${it.getInt("guarded")} cross-role checks"+
                 (if(it.optInt("isolatedTrials")>0)"\nSingle tensor · ${it.getInt("isolatedChosen")} selected from ${it.getInt("isolatedTrials")} comparisons · latest ${it.getString("latestParameter")}" else "")},
+                learned?.optJSONObject("matrixDeviceSummary")?.let(NexusMatrixDeviceCheck::describe),
                 transfer?.let{"${it.getString("graph")} · ${it.getLong("visits")} response matches against ${it.getString("operator")} · total weighted loss ${it.getDouble("sumWeightedLoss")}. Independent preservation remains unverified."}
             ).joinToString("\n")
         }

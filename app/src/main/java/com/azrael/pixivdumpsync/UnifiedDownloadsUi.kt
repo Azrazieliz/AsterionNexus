@@ -2178,15 +2178,15 @@ object UnifiedDownloadsUi {
                     }
                 }
                 if(source=="Pixiv"){
-                    val sync=SyncControl.snapshot()
-                    if(sync.running && !sync.stopping){
+                    val (sync,address)=SyncControl.notice()
+                    if(address!=null && sync.mode!=SyncMode.CLOUD){
                         card.addView(ui.action(a,
                             if(sync.paused)"RESUME PIXIV SYNC" else
                                 "PAUSE PIXIV SYNC",false){
-                            if(sync.paused)SyncControl.resume()
-                            else SyncControl.pause()
-                            DownloadStateSignals.changed(a)
-                            refresh()
+                            runCatching{a.startService(Intent(a,SyncForegroundService::class.java)
+                                .setAction(if(sync.paused)SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE)
+                                .setData(android.net.Uri.parse(address)))}
+                                .onFailure{Toast.makeText(a,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
                         },ui.lp(a,7))
                     }
                 }

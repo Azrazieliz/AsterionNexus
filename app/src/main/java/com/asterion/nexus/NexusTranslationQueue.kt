@@ -110,7 +110,7 @@ class NexusTranslationQueue(context:Context){
                 put("declared_languages",raw.toString());put("language_authority",evidence.authority)
                 put("state",state);put("updated",System.currentTimeMillis());putNull("error")
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
-                if(state=="deferred_language")put("error","Chinese translation is deferred; original and OCR index retained")
+                if(state=="deferred_language")put("error","Chinese translation deferred. Private indexing is separate.")
                 if(state=="language_review")put("error",if(evidence.authority=="conflicting-source-evidence")
                     "Declared source language and script evidence are conflicting; confirm the original language"
                     else "Source language ambiguous; confirm Japanese, Korean or deferred Chinese")
@@ -159,11 +159,20 @@ class NexusTranslationQueue(context:Context){
         }finally{helper.close()}
         return rows.map{row->row.copy(name=registry.find(row.sha)?.displayName?:"Unavailable original")}
     }
+    /** Han alone isn't language evidence. Only a confirmed language on
+     * this exact original may suppress automatic OCR language selection. */
+    fun ownerOcrLanguage(sha:String):String?=DB(app).use { helper->
+        helper.readableDatabase.rawQuery("""SELECT language FROM jobs WHERE sha=?
+            AND language_authority='owner' AND language IN ('ja','ko','zh')""",arrayOf(sha)).use {
+            if(it.moveToFirst())it.getString(0) else null
+        }
+    }
     fun status(sha:String):String{
         val helper=DB(app)
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
-            if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred · original and OCR index retained"
+            if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred.\n"+
+                runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
             if(c.getString(0)=="draft_verified" && !c.isNull(4) &&
                 NexusComicAcceptance.accepted(helper.readableDatabase,c.getString(4)))return "Owner accepted the lettering of this independent edition"
             return c.getString(0)+" · "+c.getInt(1)+" / "+c.getInt(2)+
@@ -196,7 +205,7 @@ class NexusTranslationQueue(context:Context){
                     put("language_authority","owner");put("state",state)
                     put("updated",System.currentTimeMillis());putNull("run_token")
                     put("error",when(state){
-                        "deferred_language"->"Chinese translation deferred; original and OCR index retained"
+                        "deferred_language"->"Chinese translation deferred. Private indexing is separate."
                         "blocked_layout"->"Native edition adapter unavailable"
                         else->null
                     })
@@ -217,7 +226,7 @@ class NexusTranslationQueue(context:Context){
         val helper=DB(app)
         try{
             val db=helper.writableDatabase
-            db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred' WHERE language='zh' AND state<>'draft_verified'")
+            db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred' WHERE sha=? AND language='zh' AND state<>'draft_verified'",arrayOf(sha))
             db.rawQuery("SELECT mime,language FROM jobs WHERE sha=? AND state='blocked_layout'",arrayOf(sha)).use{c->
                 if(c.moveToFirst()&&c.getString(1) in setOf("ja","ko")&&supportsEdition(c.getString(0)))
                     db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND state='blocked_layout'",arrayOf(System.currentTimeMillis(),sha))

@@ -676,7 +676,8 @@ internal object NexusCreatorTraining {
     fun fullWritingAvailable(): Boolean = NexusGenesisInput.available() && storedAvailable()
 
     private data class WritingHead(val approved: Signed, val request: JSONObject,
-                                   val step: Int, val previous: Signed?)
+                                   val step: Int, val previous: Signed?,
+                                   val matrices: NexusMatrixDeviceCheck.Ledger)
 
     private fun writingHead(journal: Journal, id: String, expected: JSONObject?,
                             signal: CancellationSignal): WritingHead {
@@ -690,18 +691,19 @@ internal object NexusCreatorTraining {
         val requestSha = sha(approved.raw)
         val signer = sha(journal.publicKey().encoded)
         var previous: Signed? = null
+        val matrices=NexusMatrixDeviceCheck.Ledger()
         for (step in NexusGenesisWriting.SLICE..latest step NexusGenesisWriting.SLICE) {
             signal.throwIfCanceled()
             val signed = journal.read(step)
             NexusGenesisWriting.checkpoint(request, signed.json(), step, requestSha, signer,
-                previous?.let { sha(it.raw) })
+                previous?.let { sha(it.raw) },matrices)
             previous = signed
         }
         // Only the newest signed spans are expected to remain resident.
         // Historical receipts above are verified as a signed predecessor chain.
         if (previous != null) verifyStored(journal, approved, previous)
         signal.throwIfCanceled()
-        return WritingHead(approved, request, latest, previous)
+        return WritingHead(approved, request, latest, previous, matrices)
     }
 
     private fun writingInput(journal: Journal, head: WritingHead): NexusGenesisInput {
@@ -817,7 +819,7 @@ internal object NexusCreatorTraining {
             require(bytes.size in 1..RESULT)
             signal.throwIfCanceled()
             NexusGenesisWriting.checkpoint(head.request, NexusJournalWire.decode(bytes, RESULT),
-                next, requestSha, signer, previous?.let { sha(it.raw) })
+                next, requestSha, signer, previous?.let { sha(it.raw) },head.matrices)
             approve()
             val signed = pending ?: sign(bytes)
             NexusLearningExperiment.record(head.request,next,signed.json())
@@ -839,6 +841,7 @@ internal object NexusCreatorTraining {
             val window=NexusWritingWindows.dimensions(head.request)
             put("contextWindow",window.first).put("decoderWindow",window.second)
             put("comparison",journal.frozenComparison())
+            head.matrices.summary()?.let{put("matrixDeviceSummary",it)}
             put("optimizerExperiments",journal.experiments(head.request,step))
             put("responseSummary",journal.responseSummary(previous,step))
             previous?.json()?.optJSONObject("refinementBase")?.optString("optimizerRestart")?.takeIf{it.isNotBlank()}?.let{put("optimizerRestart",it)}
@@ -906,15 +909,16 @@ internal object NexusCreatorTraining {
         val requestSha = sha(approved.raw)
         val signer = sha(journal.publicKey().encoded)
         var previous: Signed? = null
+        val matrices=NexusMatrixDeviceCheck.Ledger()
         for (step in route.slice..latest step route.slice) {
             signal.throwIfCanceled()
             val signed = journal.read(step)
-            NexusFullAcquisition.checkpoint(route, request, signed.json(), step, requestSha, signer, previous?.let { sha(it.raw) })
+            NexusFullAcquisition.checkpoint(route, request, signed.json(), step, requestSha, signer, previous?.let { sha(it.raw) },matrices)
             previous = signed
         }
         if (previous != null) verifyStored(journal, approved, previous)
         signal.throwIfCanceled()
-        return WritingHead(approved, request, latest, previous)
+        return WritingHead(approved, request, latest, previous, matrices)
     }
 
     fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
@@ -1028,7 +1032,7 @@ internal object NexusCreatorTraining {
                 val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
                 signal.throwIfCanceled()
                 NexusFullAcquisition.checkpoint(route, head.request, NexusJournalWire.decode(bytes, RESULT),
-                    next, requestSha, signerSha, previous?.let { sha(it.raw) })
+                    next, requestSha, signerSha, previous?.let { sha(it.raw) },head.matrices)
                 authorize()
                 val signed = pending ?: sign(bytes)
                 NexusLearningExperiment.record(head.request,next,signed.json())
@@ -1068,6 +1072,7 @@ internal object NexusCreatorTraining {
                     checked.previous?.json()?.optJSONObject("refinementBase")?.optJSONObject("capacityMigration")?.let{put("capacityMigration",it)}
                     if(scope!=null)put("visualScope",scope)
                     put("comparison",journal.frozenComparison())
+                    checked.matrices.summary()?.let{put("matrixDeviceSummary",it)}
                     put("optimizerExperiments",journal.experiments(checked.request,step))
                     put("responseSummary",journal.responseSummary(checked.previous,step))
                     if(parentSha!=null)put("parentCheckpoint",parentSha)

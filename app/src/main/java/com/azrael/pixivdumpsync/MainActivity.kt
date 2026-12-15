@@ -284,7 +284,6 @@ class MainActivity : Activity() {
         pauseButton = Button(this).apply {
             text = "Pause"
             UiKit.styleSecondaryButton(this@MainActivity, this)
-            setOnClickListener { togglePause() }
         }
         transport.addView(
             pauseButton,
@@ -698,7 +697,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateSyncControls() {
-        val s = SyncControl.snapshot()
+        val (s,address) = SyncControl.notice()
 
         runStatus.text = when {
             s.stopping -> "Stopping safely…"
@@ -717,7 +716,15 @@ class MainActivity : Activity() {
         )
 
         pauseButton.text = if (s.paused) "Resume" else "Pause"
-        pauseButton.isEnabled = s.running && !s.stopping
+        pauseButton.isEnabled = address!=null
+        pauseButton.setOnClickListener {
+            if(address!=null){
+                val action=if(s.paused)SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE
+                runCatching{startService(Intent(this,SyncForegroundService::class.java)
+                    .setAction(action).setData(android.net.Uri.parse(address)))}
+                    .onFailure{Toast.makeText(this,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
+            }
+        }
         stopButton.isEnabled = s.running && !s.stopping
         checkNowButton.isEnabled = !s.running
         backfillButton.isEnabled = !s.running
@@ -1375,19 +1382,6 @@ class MainActivity : Activity() {
                 Toast.makeText(this,message,Toast.LENGTH_LONG).show()
             }
         }
-    }
-
-    private fun togglePause() {
-        val s = SyncControl.snapshot()
-        if (!s.running) return
-
-        val action = if (s.paused) {
-            SyncForegroundService.ACTION_RESUME
-        } else {
-            SyncForegroundService.ACTION_PAUSE
-        }
-        startService(Intent(this, SyncForegroundService::class.java).setAction(action))
-        updateSyncControls()
     }
 
     private fun requestStop() {

@@ -18,6 +18,21 @@ object SyncControl {
     )
 
     private val lock = Any()
+    // The address is the identity of one displayed pause/resume action. Unlike
+    // a process-local counter it cannot target another run after a cold start.
+    private var ticket:String?=null
+    private fun rotateTicket(){ ticket="nexus-sync-command:"+java.util.UUID.randomUUID() }
+
+    internal fun notice():Pair<Snapshot,String?> = synchronized(lock){
+        snapshot() to ticket?.takeIf{active&&!stopRequested}
+    }
+
+    internal fun applyNotice(address:String,wantPause:Boolean,verified:String?):Boolean = synchronized(lock){
+        if(!active||stopRequested||ticket!=address||paused==wantPause)return@synchronized false
+        if(mode!=SyncMode.CLOUD&&(verified.isNullOrBlank()||accountScope!=verified))return@synchronized false
+        if(wantPause)pause() else resume()
+        true
+    }
 
     @Volatile private var active = false
     private var accountScope:String?=null
@@ -43,6 +58,7 @@ object SyncControl {
         }
 
         leaseSequence++
+        rotateTicket()
         active = true
         accountScope=scope
         paused = false
@@ -91,6 +107,7 @@ object SyncControl {
             false
         } else {
             pendingLive = false
+            rotateTicket()
             true
         }
     }
@@ -101,6 +118,7 @@ object SyncControl {
             if (active && !stopRequested && pendingLive) {
                 pendingLive = false
                 paused = false
+                rotateTicket()
                 mode = SyncMode.LIVE
                 message = "Queued Live Sync starting…"
                 true
@@ -111,24 +129,30 @@ object SyncControl {
                 pendingLive = false
                 mode = null
                 active = false
+                ticket=null
                 accountScope=null
                 false
             }
         }
 
-    fun setMode(value: SyncMode) {
-        if (active) mode = value
+    fun setMode(value: SyncMode):Unit = synchronized(lock) {
+        if (active && !stopRequested && mode!=value) {
+            rotateTicket()
+            mode=value
+        }
     }
 
-    fun pause() {
-        if (active && !stopRequested) {
+    fun pause():Unit = synchronized(lock) {
+        if (active && !stopRequested && !paused) {
+            rotateTicket()
             paused = true
             message = "Paused"
         }
     }
 
-    fun resume() {
-        if (active && !stopRequested) {
+    fun resume():Unit = synchronized(lock) {
+        if (active && !stopRequested && paused) {
+            rotateTicket()
             paused = false
             message = "Resuming…"
         }
@@ -138,6 +162,7 @@ object SyncControl {
         synchronized(lock) {
             if (active) {
                 stopRequested = true
+                ticket=null
                 pendingLive = false
                 paused = false
                 message = "Stopping…"
@@ -159,6 +184,7 @@ object SyncControl {
         pendingLive = false
         mode = null
         active = false
+        ticket=null
         accountScope=null
     }
 

@@ -45,7 +45,7 @@ public final class NexusBookIndex {
         }
     }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,7);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,8);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -58,6 +58,12 @@ public final class NexusBookIndex {
             addV5(db);
             NexusPlainBoundary.install(db);
             addV7(db);
+            addV8(db);
+        }
+        private void addV8(SQLiteDatabase db){
+            // NULL: no owner-language receipt (including historical OCR).
+            // Keep the indexed words, never relabel observations retroactively.
+            db.execSQL("ALTER TABLE chapters ADD COLUMN ocr_language TEXT");
         }
         private void addV7(SQLiteDatabase db){
             // NULL is an older index whose display label has no origin
@@ -101,6 +107,7 @@ public final class NexusBookIndex {
             if(before==4&&after>=5){addV5(db);before=5;}
             if(before==5&&after>=6){NexusPlainBoundary.install(db);before=6;}
             if(before==6&&after>=7){addV7(db);before=7;}
+            if(before==7&&after>=8){addV8(db);before=8;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -344,7 +351,7 @@ public final class NexusBookIndex {
                     else{
                         byte[] image=renderPdfPage(page);
                         try(InputStream input=new ByteArrayInputStream(image)){
-                            recordOcr(p.sha,i,"Page "+(i+1),count,NexusBookOcr.recognize(app,input));
+                            recordOcr(p.sha,i,"Page "+(i+1),count,input);
                         }
                         ocrPages++;
                     }
@@ -379,7 +386,7 @@ public final class NexusBookIndex {
                 android.webkit.WebResourceResponse response=archive.response(path);
                 if(response==null||response.getData()==null)throw new IOException("Comic page unavailable");
                 try(InputStream page=response.getData()){
-                    recordOcr(p.sha,i,"Page "+(i+1),count,NexusBookOcr.recognize(app,page));
+                    recordOcr(p.sha,i,"Page "+(i+1),count,page);
                 }
                 if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
@@ -397,18 +404,24 @@ public final class NexusBookIndex {
             for(int i=p.next;i<count;i++){
                 if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
                 try(InputStream page=new ByteArrayInputStream(book.page(i))){
-                    recordOcr(p.sha,i,"Page "+(i+1),count,NexusBookOcr.recognize(app,page));
+                    recordOcr(p.sha,i,"Page "+(i+1),count,page);
                 }
                 if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
             finishCoverage(p.sha,count,stop);
         }
     }
-    private void recordOcr(String sha,int page,String title,int count,NexusBookOcr.Result result){
+    private void recordOcr(String sha,int page,String title,int count,InputStream input)throws Exception{
+        NexusTranslationQueue queue=new NexusTranslationQueue(app);
+        String language=queue.ownerOcrLanguage(sha);
+        NexusBookOcr.Result result=NexusBookOcr.recognize(app,input,language);
+        if(!Objects.equals(language,queue.ownerOcrLanguage(sha)))
+            throw new IOException("OCR language changed during recognition");
+
         String coverage=result.getText().isBlank()?"ocr_no_text":
             result.getLinesRecognized()<result.getBoxesDetected()?"ocr_partial_regions":"ocr_unvalidated";
         if(result.getText().length()>MAX_TEXT_CHARS)throw new IllegalArgumentException("OCR text budget exceeded");
-        record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage,false);
+        record(sha,page,title,result.getText(),count,"native_ocr",result.getModelId(),result.getModelVersion(),coverage,false,language);
     }
     private void finishCoverage(String sha,int count,AtomicBoolean stop)throws IOException{
         if(interrupted(stop))throw new InterruptedIOException("Book index cancelled before coverage");
@@ -489,6 +502,10 @@ public final class NexusBookIndex {
         record(sha,chapter,title,body,total,"native_text","","",body.isBlank()?"empty":"native_text",false);
     }
     private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,String coverage,boolean declaredTitle){
+        record(sha,chapter,title,body,total,method,model,version,coverage,declaredTitle,null);
+    }
+    private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
+                        String coverage,boolean declaredTitle,String language){
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
@@ -506,8 +523,8 @@ public final class NexusBookIndex {
             String indexedTitle=declaredTitle?title:"";
             db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",
                 new Object[]{id,id,indexedTitle,body});
-            db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=? WHERE rowid=?",
-                new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,id});
+            db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=?,ocr_language=? WHERE rowid=?",
+                new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,language,id});
             writeCjk(db,id,indexedTitle+"\n"+body);
             if(total==0)NexusPlainBoundary.capture(db,id);
             db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
@@ -578,11 +595,14 @@ public final class NexusBookIndex {
         NexusRegistry.Item item=new NexusRegistry(app).find(sha);
         if(item==null||!supported(item.mime))throw new IllegalStateException("Book original unavailable");
         enqueueRecord(item);
+        String language=new NexusTranslationQueue(app).ownerOcrLanguage(sha);
         DB helper=new DB(app);
         try{helper.getWritableDatabase().execSQL(
             "UPDATE books SET state='queued',error=NULL,translation_checked=0,"+
-            "next_chapter=CASE WHEN state='partial' THEN 0 ELSE next_chapter END WHERE sha=? "+
-            "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{sha});}
+            "next_chapter=CASE WHEN state='partial' OR (? IS NOT NULL AND EXISTS("+
+            "SELECT 1 FROM chapters c WHERE c.sha=books.sha AND c.source_method='native_ocr' "+
+            "AND c.ocr_language IS NOT ?)) THEN 0 ELSE next_chapter END WHERE sha=? "+
+            "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{language,language,sha});}
         finally{helper.close();}
         schedule();
         return status(sha);
@@ -604,16 +624,26 @@ public final class NexusBookIndex {
         String progress="running".equals(state)&&next>0?"\n"+next+" sections processed":"";
         return label+"\n"+count+progress+(reason==null||reason.isBlank()?"":"\n"+reason);
     }
+    static String ocrStatus(String language,int previous){
+        if(language==null || previous==0)return "";
+        String name=switch(language){case "zh" -> "Chinese";case "ja" -> "Japanese";case "ko" -> "Korean";default -> throw new IllegalArgumentException();};
+        return "\n"+previous+" OCR section(s) used a different or unconfirmed language. "+
+            "Earlier results stay searchable. Retry the private index after this run to apply "+name+".";
+    }
     public String status(String sha){
+        String language=new NexusTranslationQueue(app).ownerOcrLanguage(sha);
         DB helper=new DB(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT b.state,b.next_chapter,b.chapter_count,b.error,"+
             "(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid WHERE c.sha=b.sha "+
             "AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND c.characters>0),"+
-            "EXISTS(SELECT 1 FROM chapters c JOIN book_plain_pending p ON p.right_id=c.rowid WHERE c.sha=b.sha) "+
-            "FROM books b WHERE b.sha=?",new String[]{sha})){
+            "EXISTS(SELECT 1 FROM chapters c JOIN book_plain_pending p ON p.right_id=c.rowid WHERE c.sha=b.sha),"+
+            "(SELECT count(*) FROM chapters c WHERE c.sha=b.sha AND c.source_method='native_ocr' "+
+            "AND c.ocr_language IS NOT ? AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)) "+
+            "FROM books b WHERE b.sha=?",new String[]{language==null?"":language,sha})){
             if(!c.moveToFirst())return "This original has not been queued for private indexing.";
             return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3))+
-                (c.getInt(5)==0?"":"\nCross-section phrase indexing is still in progress.");
+                (c.getInt(5)==0?"":"\nCross-section phrase indexing is still in progress.")+
+                ocrStatus(language,c.getInt(6));
         }finally{helper.close();}
     }
     /** Exact private index pages may back a plain-text reader only after

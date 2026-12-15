@@ -63,6 +63,19 @@ class SyncForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId=startId
+        // A service command is never a start request. Validate the displayed
+        // transition before foreground promotion or any queue mutation.
+        if(intent!=null&&(intent.data?.scheme=="nexus-sync-command"||
+            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+            val address=intent.dataString
+            if(address!=null&&(intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+                SyncControl.applyNotice(address,intent.action==ACTION_PAUSE)
+            }
+            com.azrael.pixivdumpsync.DownloadStateSignals.changed(this)
+            if(currentRun==null)stopSelfResult(startId)
+            else notifyNow()
+            return START_NOT_STICKY
+        }
         // A scheduled background restart can be denied foreground-service
         // promotion by Android. Preserve the durable queue and return safely:
         // an uncaught exception here used to kill the whole app in background.
@@ -75,8 +88,6 @@ class SyncForegroundService : Service() {
             return START_NOT_STICKY
         }
         when(intent?.action){
-            ACTION_PAUSE->{SyncControl.pause();notifyNow();return START_NOT_STICKY}
-            ACTION_RESUME->{SyncControl.resume();notifyNow();return START_NOT_STICKY}
             ACTION_STOP->{
                 synchronized(pending){workerGeneration++;pending.clear()}
                 GalleryRequestLedger.clear(this)
@@ -220,23 +231,31 @@ class SyncForegroundService : Service() {
     }
 
     private fun notification(): Notification {
-        val s = SyncControl.snapshot()
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
-        val toggleAction = if (s.paused) ACTION_RESUME else ACTION_PAUSE
-        val toggleLabel = if (s.paused) "Resume" else "Pause"
-        val toggle = PendingIntent.getService(
-            this, 1, Intent(this, SyncForegroundService::class.java).setAction(toggleAction), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(this)
-        return Notification.Builder(this, CHANNEL_ID)
+        val (s,address)=SyncControl.notice()
+        val source=com.asterion.nexus.NexusNoticeSource.GALLERY
+        val title="Nexus · Gallery sync"
+        val builder=Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Nexus · Gallery sync")
+            .setContentTitle(title)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentText(s.message.take(180))
-            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setContentText(when {
+                !s.running->"Preparing…"
+                s.stopping->"Stopping safely…"
+                s.paused->"Paused"
+                else->s.message.take(180)
+            })
+            .setContentIntent(com.asterion.nexus.NexusDownloadNotice.source(this,source))
             .setOngoing(s.running)
-            .addAction(Notification.Action.Builder(null, toggleLabel, toggle).build())
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
-            .build()
+        if(address!=null){
+            val toggle=Intent(this,SyncForegroundService::class.java)
+                .setAction(if(s.paused)ACTION_RESUME else ACTION_PAUSE)
+                .setData(android.net.Uri.parse(address))
+            builder.addAction(Notification.Action.Builder(null,if(s.paused)"Resume" else "Pause",
+                PendingIntent.getService(this,1,toggle,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+        }
+        return builder.addAction(Notification.Action.Builder(null,"Power off Nexus",
+            com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(this)).build()).build()
     }
 }

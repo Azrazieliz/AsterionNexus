@@ -43,6 +43,8 @@ internal object NexusFullAcquisition {
         val fields=mutableSetOf("partition","learningAllowed","sealedTruth","originals")
         if(stored||auth.has("maximumStorageBytes"))fields.add("maximumStorageBytes")
         NexusLearningExperiment.validate(auth)
+        NexusMatrixDeviceCheck.validatePlan(request)
+        if(auth.has(NexusMatrixDeviceCheck.FIELD))fields.add(NexusMatrixDeviceCheck.FIELD)
         if(auth.has("maximumSliceWork"))fields.add("maximumSliceWork")
         if(auth.has("optimizerInvestigation"))fields.add("optimizerInvestigation")
         if(auth.has("refinementFocus")){
@@ -177,7 +179,8 @@ internal object NexusFullAcquisition {
     /** Every port has one ordered observation. A global optimizer step or a
      * graph-node traversal counter cannot substitute for its local ordinal. */
     fun checkpoint(route: Route, request: JSONObject, row: JSONObject, step: Int,
-                   requestSha: String, signer: String, previous: String?) {
+                   requestSha: String, signer: String, previous: String?,
+                   matrices: NexusMatrixDeviceCheck.Ledger = NexusMatrixDeviceCheck.Ledger()) {
         require(step in route.slice..route.steps && step % route.slice == 0)
         require(row.get("schema") == "asterion.initial-native-progress/2" && row.get("storage") == "native-spans" &&
             row.get("phase") == "private-component-acquisition" && row.get("job") == request.get("job") &&
@@ -189,6 +192,7 @@ internal object NexusFullAcquisition {
         p.integer(row,"maximumStorageBytes",maximum,maximum)
         for (flag in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(flag) == false)
+        matrices.observe(request,row)
         val checked = row.getJSONObject("checkpoint")
         val last = row.getJSONObject("last")
         integer(checked,"step",step)

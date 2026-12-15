@@ -294,9 +294,9 @@ internal object NexusImprovementCampaign {
                 require(originals.length()>0&&(0 until originals.length()).none{originals.getString(it) in excluded}){
                     "Use fresh teaching originals outside the earlier experiment."
                 }
-                // One-use optimizer and larger-work grants cannot spill
+                // One-use matrix, optimizer and larger-work grants cannot spill
                 // into a second acquisition, even inside one campaign.
-                if(s.getInt("round")>1)s.put("settings",NexusLearningExperiment.settings(profile))
+                if(s.getInt("round")>1)s.put("settings",NexusLearningExperiment.campaignSettings(profile))
                 val comparison=suite(c,profile)
                 val planned=s.optJSONArray("previousTrials")
                 if(comparison.isNotEmpty()&&planned!=null)require((0 until planned.length()).none{
@@ -328,7 +328,7 @@ internal object NexusImprovementCampaign {
             val origin=s.getJSONObject("origin")
             val auth=q.getJSONObject("authority")
             val settings=s.getJSONObject("settings")
-            for(key in listOf("optimizerInvestigation","maximumSliceWork"))require(auth.opt(key)==settings.opt(key))
+            for(key in listOf("optimizerInvestigation","maximumSliceWork",NexusMatrixDeviceCheck.FIELD))require(auth.opt(key)==settings.opt(key))
             require(s.getString("phase") in setOf("claimed","learning")&&s.getString("job")==q.getString("job")&&
                 s.getString("approval")==q.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source").getString("approvalBinding")&&
                 auth.optString("refinementFocus")==origin.getString("focus")&&s.getLong("storage")==NexusCreatorSpans.maximum(q)&&
@@ -633,10 +633,10 @@ internal fun NexusImprovementCampaignUi(profile:String){
         }
         TextButton(onClick={run{campaign.close(c,profile,current.id,it)}}){Text("End campaign and keep results")}
     }else{
-        Text("For seven days, link the next new approved acquisition to this baseline, the selected optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
+        Text("For seven days, link the next new approved acquisition to this baseline, the selected matrix and optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
         Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Allow up to 8 MiB of private workload recovery records for this intelligence. Scoped review keeps its own route choice.")
         Switch(checked=follow,onCheckedChange={follow=it})
-        Text("Select a follow-up only if the independent diagnosis uniquely supports one controlled intervention. Require new teaching originals and a fresh review each round. One-use optimizer grants are not reused.")
+        Text("Select a follow-up only if the independent diagnosis uniquely supports one controlled intervention. Require new teaching originals and a fresh review each round. Matrix checks, work increases and optimizer grants apply to one learning job only.")
         if(follow)OutlinedTextField(trials,{trials=it.take(2)},label={Text("Maximum trials including the first")},singleLine=true,
             supportingText={Text("Choose 2–${NexusImprovementCampaign.MAX_TRIALS}. This never approves another teaching dataset or independent review.")})
         Switch(checked=background,onCheckedChange={background=it})
@@ -646,7 +646,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
         val prepLimit=NexusCreatorSpans.fromMiB(prepMiB)
         val trialLimit=if(follow)trials.toIntOrNull()?.takeIf{it in 2..NexusImprovementCampaign.MAX_TRIALS}else 1
         Button(enabled=(prepMiB.isBlank()||prepLimit!=null)&&trialLimit!=null,onClick={
-            val options=NexusLearningExperiment.settings(profile)
+            val options=NexusLearningExperiment.campaignSettings(profile)
             val retry=follow
             val unattended=background
             run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit))}

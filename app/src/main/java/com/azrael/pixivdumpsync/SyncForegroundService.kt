@@ -97,6 +97,20 @@ class SyncForegroundService : Service() {
             if(currentRun==null)stopSelf(startId)
             return START_NOT_STICKY
         }
+        // A service command is never a start request. Validate the displayed
+        // transition before foreground promotion or any queue mutation.
+        if(intent!=null&&(intent.data?.scheme=="nexus-sync-command"||
+            intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+            val address=intent.dataString
+            if(address!=null&&(intent.action==ACTION_PAUSE||intent.action==ACTION_RESUME)){
+                val verified=runCatching{SessionStore.verifiedAccount(this)}.getOrNull()
+                SyncControl.applyNotice(address,intent.action==ACTION_PAUSE,verified)
+            }
+            com.azrael.pixivdumpsync.DownloadStateSignals.changed(this)
+            if(currentRun==null)stopSelfResult(startId)
+            else updateNotification(force=true)
+            return START_NOT_STICKY
+        }
         // Persist an explicit new manual request before attempting foreground
         // promotion. Android refusal must not drop an authorized request.
         val incomingBackfill=intent!=null&&intent.getStringExtra(EXTRA_MODE)==SyncMode.BACKFILL.name&&
@@ -149,16 +163,6 @@ class SyncForegroundService : Service() {
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()
                 }else if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf()}
-                return START_NOT_STICKY
-            }
-            ACTION_PAUSE -> {
-                SyncControl.pause()
-                updateNotification(force = true)
-                return START_NOT_STICKY
-            }
-            ACTION_RESUME -> {
-                SyncControl.resume()
-                updateNotification(force = true)
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
@@ -340,42 +344,33 @@ class SyncForegroundService : Service() {
     }
 
     private fun notification(): Notification {
-        val snapshot = SyncControl.snapshot()
-
-        val open = com.asterion.nexus.NexusDownloadNotice.open(this,history=true)
-
-        val toggleAction = if (snapshot.paused) ACTION_RESUME else ACTION_PAUSE
-        val toggleLabel = if (snapshot.paused) "Resume" else "Pause"
-        val toggleIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, SyncForegroundService::class.java).setAction(toggleAction),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = EmergencyBackfillStopReceiver.action(this)
-
-        return Notification.Builder(this, CHANNEL_ID)
+        val (s,address)=SyncControl.notice()
+        val uploading=s.mode==SyncMode.CLOUD
+        val source=if(uploading)com.asterion.nexus.NexusNoticeSource.UPLOADS
+            else com.asterion.nexus.NexusNoticeSource.PIXIV
+        val title=if(uploading)"Nexus · Saving to TeraBox" else "Nexus · Pixiv sync"
+        val builder=Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Nexus · Pixiv sync")
+            .setContentTitle(title)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentText(snapshot.message.take(180))
-            .setContentIntent(open)
-            .setOngoing(snapshot.running)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    toggleLabel,
-                    toggleIntent
-                ).build()
-            )
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    "Stop",
-                    stopIntent
-                ).build()
-            )
-            .build()
+            .setOnlyAlertOnce(true)
+            .setContentText(when {
+                !s.running->"Preparing…"
+                s.stopping->"Stopping safely…"
+                s.paused->"Paused"
+                else->s.message.take(180)
+            })
+            .setContentIntent(com.asterion.nexus.NexusDownloadNotice.source(this,source))
+            .setOngoing(s.running)
+        if(address!=null){
+            val toggle=Intent(this,SyncForegroundService::class.java)
+                .setAction(if(s.paused)ACTION_RESUME else ACTION_PAUSE)
+                .setData(android.net.Uri.parse(address))
+            builder.addAction(Notification.Action.Builder(null,if(s.paused)"Resume" else "Pause",
+                PendingIntent.getService(this,1,toggle,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
+        }
+        return builder.addAction(Notification.Action.Builder(null,"Power off Nexus",
+            com.azrael.pixivdumpsync.EmergencyBackfillStopReceiver.action(this)).build()).build()
     }
 }

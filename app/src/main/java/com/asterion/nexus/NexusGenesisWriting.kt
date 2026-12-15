@@ -31,10 +31,12 @@ internal object NexusGenesisWriting {
             (if(stored)NexusCreatorSpans.SCHEMA else "asterion.initial-native-acquisition/1"))
         val auth=request.getJSONObject("authority")
         NexusLearningExperiment.validate(auth)
+        NexusMatrixDeviceCheck.validatePlan(request)
         require(keys(auth)==setOf("partition","learningAllowed","sealedTruth","originals")+
             (if(stored||auth.has("maximumStorageBytes"))setOf("maximumStorageBytes")else emptySet())+
             (if(auth.has("maximumSliceWork"))setOf("maximumSliceWork")else emptySet())+
             (if(auth.has("optimizerInvestigation"))setOf("optimizerInvestigation")else emptySet())+
+            (if(auth.has(NexusMatrixDeviceCheck.FIELD))setOf(NexusMatrixDeviceCheck.FIELD)else emptySet())+
             (if(auth.has("refinementFocus"))setOf("refinementFocus")else emptySet()))
         if(auth.has("refinementFocus"))require(auth.getString("refinementFocus") in focuses)
         require(auth.get("partition")=="construction"&&auth.get("learningAllowed")==true&&auth.get("sealedTruth")==false)
@@ -116,7 +118,8 @@ internal object NexusGenesisWriting {
         require(step in SLICE..STEPS&&step%SLICE==0)
         return roles.indices.map{(step+roles.lastIndex-it)/roles.size}
     }
-    fun checkpoint(q:JSONObject,row:JSONObject,step:Int,requestSha:String,signer:String,prior:String?){
+    fun checkpoint(q:JSONObject,row:JSONObject,step:Int,requestSha:String,signer:String,prior:String?,
+                   matrices:NexusMatrixDeviceCheck.Ledger=NexusMatrixDeviceCheck.Ledger()){
         val counts=cursors(step)
         require(row.get("schema")=="asterion.initial-native-progress/2"&&row.get("storage")=="native-spans"&&
             row.get("phase")=="private-component-acquisition"&&row.get("profile")=="E07"&&row.get("job")==q.get("job")&&
@@ -125,6 +128,7 @@ internal object NexusGenesisWriting {
             row.get("sourceRevision")==requestSha&&row.get("previousSha256")== (prior?:JSONObject.NULL))
         for(field in listOf("qualityVerified","packageCreated","accepted","canonicalWrite","sealedTruthConsumed"))
             require(row.get(field)==false)
+        matrices.observe(q,row)
         val checkpoint=row.getJSONObject("checkpoint")
         val cursors=checkpoint.getJSONObject("cursors")
         val last=row.getJSONObject("last")

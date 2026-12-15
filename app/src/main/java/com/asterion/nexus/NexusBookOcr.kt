@@ -59,6 +59,7 @@ object NexusBookOcr {
         if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified offline Korean OCR model unavailable")
         StandaloneRuntime.initialize(app)
         val bundled=StandaloneRuntime.ensureBundledBookOcr()
+        if(language=="zh"&&!bundled)throw EngineUnavailable("The verified offline Chinese recognizer is unavailable")
         val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
         val answer=StandaloneRuntime.runOcrPipeline(preferred+mapOf(
             "image_path" to file.absolutePath,
@@ -80,6 +81,8 @@ object NexusBookOcr {
         val model=stage["model_id"]?.toString().orEmpty()
         val version=stage["model_version"]?.toString().orEmpty()
         if(model.isBlank()||version.isBlank())throw IOException("OCR model identity unavailable")
+        if(language=="zh" && (model!="asterion-ppocrv5-cjk"||version!="5.0.1"))
+            throw EngineUnavailable("Chinese OCR requires the admitted CJK recognizer")
         val lines=result["lines"] as? List<*>?:throw IOException("OCR region receipt unavailable")
         val boxes=(result["boxes_detected"] as? Number)?.toInt()
             ?:throw IOException("OCR detector receipt unavailable")

@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private var draft=""
     private var entered=false
     private var pause:TextView?=null
+    private var visibleToggle:Pair<String,Boolean>?=null
     private var stop:TextView?=null
     private lateinit var addressInput: EditText
     private var requestedSiteLayout: String = "auto"
@@ -54,12 +55,13 @@ class MainActivity : Activity() {
 
     private val poll = object : Runnable {
         override fun run() {
-            val snapshot = SyncControl.snapshot()
+            val (snapshot,address) = SyncControl.notice()
             if(page==Page.TRANSFERS){
                 status.text=snapshot.message
                 pause?.text=if(snapshot.paused)"Resume" else "Pause"
                 val visible=if(snapshot.running&&!snapshot.stopping)View.VISIBLE else View.GONE
                 pause?.visibility=visible
+                visibleToggle=address?.let{ it to snapshot.paused }
                 stop?.visibility=visible
             }
             handler.postDelayed(this, 500L)
@@ -648,11 +650,11 @@ class MainActivity : Activity() {
             { startSync(SyncMode.LIVE) }, { startSync(SyncMode.BACKFILL) }))
         hero.addView(ui.weighted(this@MainActivity,
             ui.action(this@MainActivity, "Pause") {
-                if(!SyncControl.snapshot().running)return@action
-                val action = if (SyncControl.snapshot().paused)
-                    SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE
-                startService(Intent(this, SyncForegroundService::class.java)
-                    .setAction(action))
+                val (address,paused)=visibleToggle?:return@action
+                val action=if(paused)SyncForegroundService.ACTION_RESUME else SyncForegroundService.ACTION_PAUSE
+                runCatching{startService(Intent(this@MainActivity,SyncForegroundService::class.java)
+                    .setAction(action).setData(android.net.Uri.parse(address)))}
+                    .onFailure{Toast.makeText(this@MainActivity,"Could not reach this sync. Try again.",Toast.LENGTH_LONG).show()}
             }.also{pause=it;it.visibility=View.GONE},
             ui.action(this@MainActivity, "Stop gallery sync") {
                 if(!SyncControl.snapshot().running)return@action

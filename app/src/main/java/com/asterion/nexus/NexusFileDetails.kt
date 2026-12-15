@@ -495,8 +495,23 @@ object NexusFileDetails {
                                     setOnClickListener { NexusProseReviewDialog(activity,uri).show() }
                                 })
                                 if(!derivative){
-                                    action("Retry / resume"){queue.retry(sha)}
-                                    action("Pause"){queue.pause(sha)}
+                                    action("Retry / resume translation"){queue.retry(sha)}
+                                    action("Pause translation"){queue.pause(sha)}
+                                    panel.addView(android.widget.Button(activity).apply{
+                                        text="Start / refresh private book index"
+                                        setOnClickListener{
+                                            isEnabled=false
+                                            worker.execute{
+                                                val result=runCatching{NexusBookIndex(activity).retry(sha)}
+                                                activity.runOnUiThread{
+                                                    if(!activity.isDestroyed&&!activity.isFinishing){
+                                                        isEnabled=true
+                                                        status.text=result.getOrElse{it.message?:"Private indexing unavailable"}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    })
                                     panel.addView(android.widget.Button(activity).apply{
                                         text="Confirm source language"
                                         setOnClickListener{
