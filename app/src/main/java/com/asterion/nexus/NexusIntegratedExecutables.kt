@@ -383,10 +383,10 @@ internal object NexusIntegratedExecutables {
         raw.put("revokedKeys",JSONArray(revoked.toList())).put("minimumEpochs",epochs)
         return NexusNativeTaskOptions.parse(raw.toString())
     }
-    private fun revision(directory: File, sha: String, profile: String): Revision {
-        require(p.sha.matches(sha))
+    private fun revision(directory: File, sha: String, profile: String,
+                         snapshot:JSONObject=state(directory,profile)): Revision {
+        require(p.sha.matches(sha)&&snapshot.getString("profile")==profile)
         val row = read(File(directory, "$sha.json"))
-        val snapshot = state(directory, profile)
         require(row.getString("schema") == "nexus.integrated-revision/1" &&
             row.getString("profile") == profile && row.getString("sha256") == sha &&
             row.getString("identity")==snapshot.getString("identity")&&
@@ -497,7 +497,7 @@ internal object NexusIntegratedExecutables {
         val options = p.copy(selected.admission.trust).put("revision", pin.revision)
             .put("preservedBaselineSha256", pin.sha).put("compute", false).put("edit", false)
         NexusNativeTaskOptions.applyOpeningGrant(options, selected.admission)
-        NexusResidentBudget.requireOpening(c,options)
+        NexusResidentBudget.requireInspection(c,options)
         NativePackage.openEmbedded(file, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
             try {
@@ -687,6 +687,21 @@ internal object NexusIntegratedExecutables {
         }
     }
 
+    private class NoIntactEdition:IllegalStateException("No retained learned revision passed integrity checks")
+
+    // Copy only the containers altered by restoreActivation or this recovery.
+    // Retained signed evidence can be much larger than a working JSON string.
+    private fun recoveryView(index:JSONObject):JSONObject {
+        fun shell(input:JSONObject)=JSONObject().also{copy->
+            input.keys().forEach{key->copy.put(key,input.get(key))}
+        }
+        return shell(index).also{out->
+            for(key in listOf("probeReview","imageReview"))index.optJSONObject(key)?.let{out.put(key,shell(it))}
+            val list=index.getJSONArray("revisions")
+            out.put("revisions",JSONArray().apply{for(i in 0 until list.length())put(list.get(i))})
+        }
+    }
+
     /** Learning, evaluation and monitoring head, not a general production
      * grant. Ordinary use must go through reconcile(), which retains the
      * previous producer for every unmeasured route. */
@@ -696,40 +711,47 @@ internal object NexusIntegratedExecutables {
         var damaged = false
         for (i in stored.length() - 1 downTo 0) {
             signal.throwIfCanceled()
-            try {
-                val selected = revision(directory, stored.getString(i), profile)
-                index.optJSONObject("activation")?.takeIf{(it.has("proof")||it.has("reportDigest"))&&it.optString("candidate")==selected.binding.sha}?.let{
-                    val report=activation(directory,index,selected.binding.sha)
+            var recovery:JSONObject?=null
+            val selected=try {
+                val candidate = revision(directory, stored.getString(i), profile, index)
+                index.optJSONObject("activation")?.takeIf{(it.has("proof")||it.has("reportDigest"))&&it.optString("candidate")==candidate.binding.sha}?.let{
+                    val report=activation(directory,index,candidate.binding.sha)
                     approvedKnowledge(index,report)?.let{pins->NexusJointActivation.validate(c,profile,pins,signal)}
                 }
-                inspect(c, File(directory, selected.binding.sha + ".asterion"), selected, signal)
+                inspect(c, File(directory, candidate.binding.sha + ".asterion"), candidate, signal)
+                signal.throwIfCanceled()
                 if(damaged){
+                    // A failed comparison against an older edition must not
+                    // leak its partially restored route into the next attempt.
+                    val next=recoveryView(index)
                     val displaced=stored.getString(stored.length()-1)
-                    val row=read(File(directory,selected.binding.sha+".json"))
-                    index.put("integrityRecovery",JSONObject().put("source",displaced).put("target",selected.binding.sha)
+                    val row=read(File(directory,candidate.binding.sha+".json"))
+                    restoreActivation(c,directory,next,candidate.binding,row,signal)
+                    next.put("integrityRecovery",JSONObject().put("source",displaced).put("target",candidate.binding.sha)
                         .put("time",System.currentTimeMillis()).put("reason","A later retained edition failed reopening checks"))
-                    restoreActivation(c,directory,index,selected.binding,row,signal)
-                    index.remove("monitorSuite");index.remove("monitorResult")
-                    index.remove("refinementFocus");index.remove("architectureExpansion");index.remove("retryBasis")
-                    index.put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
-                    for(key in listOf("probeReview","imageReview"))index.optJSONObject(key)?.apply{
-                        put("baseline",selected.binding.sha).put("automatic",false)
+                    next.remove("monitorSuite");next.remove("monitorResult")
+                    next.remove("refinementFocus");next.remove("architectureExpansion");next.remove("retryBasis")
+                    next.put("acquisition",row.optJSONObject("journal")?:JSONObject.NULL)
+                    for(key in listOf("probeReview","imageReview"))next.optJSONObject(key)?.apply{
+                        put("baseline",candidate.binding.sha).put("automatic",false)
                     }
-                    stored.remove(i);stored.put(selected.binding.sha)
-                    signal.throwIfCanceled()
-                    write(File(directory,"identity.json"),index)
+                    next.getJSONArray("revisions").apply{remove(i);put(candidate.binding.sha)}
+                    recovery=next
                 }
-                return@locked selected
-            } catch (cancel: android.os.OperationCanceledException) { throw cancel }
-            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
-            catch (failure: Exception) {
-                // A competing native lease can win after our live check.
-                // A resource refusal is not a damaged signed edition.
-                if(failure.message.orEmpty().contains("E_RESOURCE_EXHAUSTED"))throw NexusResidentBudget.MemoryPressure()
+                candidate
+            } catch (failure: Exception) {
+                signal.throwIfCanceled()
+                NexusResidentBudget.preserveJournal(failure)
                 damaged = true
+                continue
             }
+            // Failure to persist a repair is not evidence against the
+            // replacement. Never advance to a third revision on a write error.
+            signal.throwIfCanceled()
+            recovery?.let{write(File(directory,"identity.json"),it)}
+            return@locked selected
         }
-        check(!damaged) { "No retained learned revision passed integrity checks" }
+        if(damaged)throw NoIntactEdition()
         null
     }
     fun status(c: Context, profile: String, signal: CancellationSignal): Status {
@@ -854,7 +876,7 @@ internal object NexusIntegratedExecutables {
         // then requires both the exact discovered revision and the file SHA.
         val options = p.copy(opening.trust).put("compute", false).put("edit", false)
         NexusNativeTaskOptions.applyOpeningGrant(options, opening)
-        NexusResidentBudget.requireOpening(c,options)
+        NexusResidentBudget.requireInspection(c,options)
         val checkedFile=if(adopt)source else target
         val observed = NativePackage.openEmbedded(checkedFile, options.toString(), NexusNativeHost.workspaceLibrary(c)).use { native ->
             signal.setOnCancelListener(native::cancel)
@@ -1522,36 +1544,49 @@ internal object NexusIntegratedExecutables {
     /** Reconcile existing trusted editions without requiring a user to import
      * them a second time. No ordinary Library file is adopted automatically. */
     fun reconcile(c: Context, profile: String, signal: CancellationSignal, allowCampaignBudget:Boolean=true): Revision? {
+        var pending:Exception?=null
         try{NexusIntegratedLearning.reconcile(c,profile,signal,allowCampaignBudget=allowCampaignBudget)}
         catch(cancel:android.os.OperationCanceledException){throw cancel}
-        catch(failure:Exception){acquisition(c,profile)?.let{learning(c,profile,it.getString("job"),"learned",
-            "New learned state preparation is pending. The previous usable state is retained.",it)}}
+        catch(failure:Exception){
+            signal.throwIfCanceled()
+            // A candidate may be too expensive to prepare right now while
+            // the existing signed producer is still perfectly usable. Do
+            // not rewrite the interrupted acquisition or adopt a new pack.
+            when(NexusResidentBudget.journalRefusal(failure)){
+                NexusResidentBudget.Refusal.CANCELLED->throw failure
+                null->acquisition(c,profile)?.let{learning(c,profile,it.getString("job"),"learned",
+                    "New learned state preparation is pending. The previous usable state is retained.",it)}
+                else->pending=failure
+            }
+        }
         catch(_:LinkageError){/* A current revision still must pass native admission below. */}
         val head=try{current(c,profile,signal)}
-        catch(cancel:android.os.OperationCanceledException){throw cancel}
-        catch(pressure:NexusResidentBudget.MemoryPressure){throw pressure}
-        catch(_:Exception){null /* Recover through existing authenticated originals below. */}
+        catch(_:NoIntactEdition){null /* Recover through existing authenticated originals below. */}
         if(head!=null)return generalUse(c,head,signal)
+        pending?.let{throw it}
         for (edition in NexusExecutablePack.installed(c)) {
             signal.throwIfCanceled()
             val entry = edition.files.singleOrNull { it.profile == profile } ?: continue
             val pin = NexusPrivateReviewSource.Binding("pack", edition.id, entry.namespace, profile,
                 entry.revision, entry.sha256, entry.bytes)
             try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusExecutablePack.admission(c,pin),signal),signal) }
-            catch (cancel: android.os.OperationCanceledException) { throw cancel }
-            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
-            catch (_: Exception) { /* Another independently valid retained edition may recover this role. */ }
+            catch (failure: Exception) {
+                signal.throwIfCanceled()
+                NexusResidentBudget.preserveJournal(failure)
+            }
         }
         for (row in NexusFirstFiles.entries(c)) {
+            signal.throwIfCanceled()
             if (row.optBoolean("incomplete") || row.optString("profile") != profile) continue
             val pin = NexusFirstFiles.binding(row)
             val grant = row.optJSONObject("opening") ?: p.copy(row.getJSONObject("trust"))
                 .put("resources", NexusNativeTaskOptions.defaultResources())
                 .put("maximumStoreBytes", maxOf(pin.bytes, 256L shl 20))
             try { return generalUse(c,install(c,profile,NexusPrivateReviewSource.file(c,pin),NexusNativeTaskOptions.parse(grant.toString()),signal),signal) }
-            catch (cancel: android.os.OperationCanceledException) { throw cancel }
-            catch (pressure:NexusResidentBudget.MemoryPressure) { throw pressure }
-            catch (_: Exception) { }
+            catch (failure: Exception) {
+                signal.throwIfCanceled()
+                NexusResidentBudget.preserveJournal(failure)
+            }
         }
         return null
     }

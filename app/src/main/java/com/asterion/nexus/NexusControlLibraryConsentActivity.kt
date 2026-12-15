@@ -182,6 +182,9 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         "\nIntegration "+feedback.getString("integration"))
                     Text(feedback.getString("diagnostics")+"\nObserved: "+feedback.getString("observed")+
                         "\nViolated: "+feedback.getString("violated")+"\nRequested change: "+feedback.getString("correction"))
+                    feedback.optJSONObject("voiceEdit")?.let{edit->
+                        Text("Only phrase ${edit.getInt("phrase")} may change. Nexus checks the actual retained samples and keeps original pauses and unselected phrases private until separately approved.")
+                    }
                 }
                 val motion = NexusControlRigClip.requested(body)
                 if (motion) {
@@ -209,6 +212,8 @@ class NexusControlLibraryConsentActivity : ComponentActivity() {
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) { error = if (motion)
                             "Choose the matching completed sequence after preparing its joint clip. Check the project, shot, rig and frame rate."
+                            else if(q.feedback?.has("voiceEdit")==true)
+                                "Choose the retained edit that changes only the signed phrase. The earlier delivery and untouched samples must still verify."
                             else "This item does not match the project, requested format, dimensions or exact revision." }
                         finally { busy = false }
                     }

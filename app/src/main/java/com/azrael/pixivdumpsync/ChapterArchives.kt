@@ -99,7 +99,7 @@ object ChapterArchives {
                                         ?:run{
                                             val target=ChapterPublication.bindDestination(context,db,job,edition)
                                             if(stopped())throw java.util.concurrent.CancellationException("Archive paused")
-                                            val chapters=ChapterScraper.chapters(job.url,context)
+                                            val chapters=ChapterScraper.chapters(job.url,context,::stopped)
                                             val digest=MessageDigest.getInstance("SHA-256")
                                             for(chapter in chapters){
                                                 for(value in listOf(chapter.url,chapter.title)){
@@ -299,8 +299,11 @@ object ChapterArchives {
                     for((chapterIndex,chapter) in chapters.withIndex()){
                         if(stopped())
                             throw java.util.concurrent.CancellationException("Archive paused")
-                        val images=ChapterScraper.pageImages(chapter.url,context)
+                        val images=ChapterScraper.pageImages(chapter.url,context,stopped)
                         require(images.isNotEmpty()){"No complete pages for "+chapter.title}
+                        require(chapter.declaredPages==null||images.size==chapter.declaredPages){
+                            "The publisher chapter inventory changed. Retry to verify the current edition."
+                        }
                         index.beginObject().name("chapter").value(chapterIndex+1L).name("title").value(chapter.title)
                             .name("source_id").value(com.asterion.nexus.NexusOriginalStore.sourceKey(chapter.url))
                             .name("pages").beginArray()

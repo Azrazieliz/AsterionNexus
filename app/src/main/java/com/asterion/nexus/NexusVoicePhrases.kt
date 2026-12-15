@@ -248,6 +248,7 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
     var script by remember{mutableStateOf("")}
     var suggested by remember(pin.sha){mutableStateOf<Pair<String,NexusVoicePhrasePlan.Draft>?>(null)}
     var planning by remember(pin.sha){mutableStateOf(false)}
+    var retaking by remember(pin.sha){mutableStateOf(false)}
     val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val measured=permit!=null
     var seed by remember{mutableStateOf(if(measured)"0" else "1")}
@@ -271,13 +272,13 @@ internal fun NexusVoicePhraseEditor(activity:NexusArrangementActivity,pin:NexusP
         }catch(e:CancellationException){throw e}
         catch(e:Exception){status=e.message?:"Voice inventory unavailable"}
     }
-    val idle=active==null&&!planning
+    val idle=active==null&&!planning&&!retaking
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
         TextButton(onClick={activity.finish()}){Text("‹  Workspace")}
         Text("Voice phrases",style=MaterialTheme.typography.headlineSmall)
         Text("Enter one short phrase per line. For a pronunciation correction use language | words | phone IDs. Add a fourth field for singing with one Hz/samples pair per phone. Separate numbers and notes with spaces.")
         NexusVoiceInventoryPanel(inventory)
-        if(!measured)NexusAssetBriefPanel(activity,pin,idle)
+        if(!measured)NexusAssetBriefPanel(activity,pin,idle,allowScopedVoice=true,voiceBusyChanged={retaking=it})
         Text(if(measured)"Reviewed production: one stereo phrase, fixed seed 0 and only the reviewed Knowledge. Listen to check meaning, identity and performance. For a sequence or other controls, use the general edition." else
             "Only listed languages and phones can be selected. A language label gives no assurance of intelligibility. Each line is synthesized separately with the chosen pause.")
         OutlinedTextField(script,{next->

@@ -34,7 +34,7 @@ internal object MangaDexChapters {
     private fun path(url:String):String?=runCatching{
         val u=URI(url)
         val host=u.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
-        if(u.scheme!="https" || host!="mangadex.org" ||
+        if(u.scheme!="https" || host!="mangadex.org" || u.port !in setOf(-1,443) ||
             u.userInfo!=null || u.fragment!=null || u.query!=null)
             null else u.path
     }.getOrNull()
@@ -76,7 +76,10 @@ internal object MangaDexChapters {
         require(result.optString("result")=="ok"){"MangaDex title search unavailable"}
         val records=result.getJSONArray("data")
         val total=result.optLong("total",-1)
-        require(total>=0&&result.optLong("offset",-1)==offset){"MangaDex returned an invalid title page"}
+        require(total>=0&&result.optLong("offset",-1)==offset&&records.length()<=TITLE_PAGE_SIZE&&
+            (records.length()==0&&offset>=total||records.length()>0&&total-offset>=records.length())){
+            "MangaDex returned an incomplete or changed title page"
+        }
         val titles=buildList{
             for(i in 0 until records.length()){
                 val record=records.optJSONObject(i)?:continue
@@ -128,7 +131,7 @@ internal object MangaDexChapters {
         }
         try {
             val code=conn.responseCode
-            if(code !in 200..299)
+            if(code!=200)
                 throw java.io.IOException("MangaDex API HTTP $code")
             val contentType=conn.contentType.orEmpty()
             require(contentType.startsWith("application/json",true)){
@@ -168,7 +171,7 @@ internal object MangaDexChapters {
             if(!uuid.matches(id))continue
             val attr=row.optJSONObject("attributes")?:continue
             if(attr.optString("translatedLanguage")!="en")continue
-            if(attr.optString("externalUrl").isNotBlank())continue
+            if(!attr.isNull("externalUrl")&&attr.optString("externalUrl").isNotBlank())continue
             val number=attr.optString("chapter").take(25)
                 .takeIf{it.matches(Regex("""\d{1,5}(?:\.\d{1,4})?"""))}
             val volume=attr.optString("volume").take(16)
@@ -176,43 +179,84 @@ internal object MangaDexChapters {
             val label=buildString{
                 if(volume!=null)append("Volume $volume · ")
                 if(number!=null)append("Chapter $number")
-                else append("Chapter ").append(i+1)
-                val title=attr.optString("title").trim().take(110)
+                else append("Unnumbered chapter")
+                val title=if(attr.isNull("title"))"" else attr.optString("title").trim().take(110)
                 if(title.isNotEmpty())append(" · ").append(title)
             }
             val address="https://mangadex.org/chapter/"+id.lowercase(Locale.ROOT)
-            found.putIfAbsent(address,ChapterLink(address,label))
+            found.putIfAbsent(address,ChapterLink(address,label,attr.optInt("pages",0).takeIf{it>0}))
         }
         return found.values.toList()
     }
 
-    fun chapters(seriesUrl:String):List<ChapterLink>{
-        val id=mangaId(seriesUrl)
+    /** Keep the offset, count, language and exact publisher membership
+     * coherent across pages. A shifted or partial feed is not a complete
+     * English title. External chapters cannot be filled with a preview. */
+    internal fun enumerate(id:String,stop:()->Boolean,load:(Long,Int)->JSONObject):List<ChapterLink>{
+        require(uuid.matches(id))
         val found=LinkedHashMap<String,ChapterLink>()
+        val allowance=ChapterInventory.Allowance()
         val limit=100
-        var offset=0
+        var offset=0L
+        var expected:Long?=null
         while(true){
-            require(offset<=20_000){
-                "MangaDex English chapter index exceeded safe pagination; no partial ZIP"
+            if(stop()||Thread.currentThread().isInterrupted)
+                throw java.util.concurrent.CancellationException("Archive paused")
+            val page=load(offset,limit)
+            val data=page.optJSONArray("data")?:error("MangaDex returned an incomplete chapter page")
+            val returned=data.length()
+            val total=page.optLong("total",-1L)
+            require(total>=0L&&page.optLong("offset",-1L)==offset&&returned<=limit&&
+                total-offset>=returned&&(expected==null||expected==total)){
+                "MangaDex chapter inventory changed during pagination; retry this title"
             }
-            val route="/manga/$id/feed?translatedLanguage%5B%5D=en&"+
-                "order%5Bchapter%5D=asc&limit=$limit&offset=$offset"
-            val page=json(route)
-            for(item in parseFeed(page))found.putIfAbsent(item.url,item)
-            val returned=page.optJSONArray("data")?.length()
-                ?:error("MangaDex returned an incomplete chapter page")
-            val total=page.optInt("total",-1)
-            require(total>=0){"MangaDex did not provide the chapter count"}
-            offset+=returned
-            if(offset>=total)break
-            require(returned>0){
-                "MangaDex pagination ended before all English chapters were enumerated"
+            expected=total
+            for(i in 0 until returned){
+                val row=data.getJSONObject(i)
+                require(row.optString("type")=="chapter"){"MangaDex returned a non-chapter feed item"}
+                val relationships=row.optJSONArray("relationships")
+                if(relationships!=null){
+                    val bindings=buildSet{
+                        for(n in 0 until relationships.length()){
+                            val rel=relationships.getJSONObject(n)
+                            if(rel.optString("type")=="manga")add(rel.optString("id").lowercase(Locale.ROOT))
+                        }
+                    }
+                    require(bindings.isEmpty()||bindings==setOf(id)){"MangaDex feed belongs to another title"}
+                }
+                val attr=row.getJSONObject("attributes")
+                require(attr.optString("translatedLanguage")=="en"){
+                    "MangaDex returned a different language; refusing a mixed edition"
+                }
+                require(attr.isNull("externalUrl")||attr.optString("externalUrl").isBlank()){
+                    "MangaDex lists an externally hosted chapter; complete English archive unavailable"
+                }
+                require(!attr.has("pages")||attr.optInt("pages",0)>0){
+                    "MangaDex lists a chapter without accessible pages"
+                }
             }
+            val parsed=parseFeed(page)
+            require(parsed.size==returned){"Incomplete or duplicate chapter identities in the MangaDex feed"}
+            for(item in parsed){
+                allowance.add(item.url,item.title)
+                require(found.putIfAbsent(item.url,item)==null){
+                    "MangaDex repeated a chapter across pages; retry this title"
+                }
+            }
+            offset=Math.addExact(offset,returned.toLong())
+            if(offset==total)break
+            require(returned>0){"MangaDex pagination ended before all English chapters were enumerated"}
         }
-        require(found.isNotEmpty()){
-            "MangaDex title has no publicly readable English chapters"
-        }
+        require(found.isNotEmpty()){"MangaDex title has no publicly readable English chapters"}
         return ChapterScraper.sort(found.values.toList())
+    }
+
+    fun chapters(seriesUrl:String,stop:()->Boolean={false}):List<ChapterLink>{
+        val id=mangaId(seriesUrl)
+        return enumerate(id,stop){offset,limit->
+            json("/manga/$id/feed?translatedLanguage%5B%5D=en&"+
+                "order%5Bchapter%5D=asc&limit=$limit&offset=$offset")
+        }
     }
 
     /** Require the exact original-resolution filenames in the selected
@@ -225,7 +269,7 @@ internal object MangaDexChapters {
         val base=response.optString("baseUrl").trimEnd('/')
         val remote=URI(base)
         val h=remote.host.orEmpty().lowercase(Locale.ROOT)
-        require(remote.scheme=="https" && remote.userInfo==null &&
+        require(remote.scheme=="https" && remote.port in setOf(-1,443) && remote.userInfo==null &&
             remote.query==null && remote.fragment==null &&
             remote.path.orEmpty() in listOf("","/") &&
             (h=="mangadex.network" || h.endsWith(".mangadex.network") ||
@@ -238,7 +282,7 @@ internal object MangaDexChapters {
         require(hash.matches(mdHash)){"Invalid MangaDex chapter hash"}
         val originals=chapter.optJSONArray("data")
             ?:error("MangaDex offered no full-resolution image list")
-        require(originals.length() in 1..1000){
+        require(originals.length()>0){
             "MangaDex original chapter has no valid page count"
         }
         val result=ArrayList<String>(originals.length())

@@ -122,19 +122,16 @@ internal object NexusImprovementCampaign {
         var cursor:Throwable?=cause
         repeat(12){
             val item=cursor?:return BackgroundStop.REVIEW
-            when(item){
-                is android.os.OperationCanceledException,is java.util.concurrent.CancellationException,is Busy->return null
-                is NexusResidentBudget.MemoryPressure->return BackgroundStop.MEMORY
-                is NexusPhoneBudget.NotReady->return when(item.reason){
-                    NexusPhoneBudget.Readiness.MEMORY->BackgroundStop.MEMORY
-                    NexusPhoneBudget.Readiness.HEAT->BackgroundStop.HEAT
-                    NexusPhoneBudget.Readiness.POWER->BackgroundStop.POWER
-                }
-                is LinkageError->return BackgroundStop.UNAVAILABLE
+            if(item is Busy)return null
+            when(NexusResidentBudget.refusal(item)){
+                NexusResidentBudget.Refusal.MEMORY->return BackgroundStop.MEMORY
+                NexusResidentBudget.Refusal.HEAT->return BackgroundStop.HEAT
+                NexusResidentBudget.Refusal.POWER->return BackgroundStop.POWER
+                NexusResidentBudget.Refusal.CANCELLED,NexusResidentBudget.Refusal.BUSY->return null
+                NexusResidentBudget.Refusal.UNAVAILABLE->return BackgroundStop.UNAVAILABLE
+                NexusResidentBudget.Refusal.REVIEW->return BackgroundStop.REVIEW
+                null->Unit
             }
-            if(item is IllegalStateException&&item.message in setOf(
-                    "This intelligence is already learning",
-                    "Another learning or preparation job is using the phone. Resume when it finishes."))return null
             cursor=item.cause
         }
         return BackgroundStop.REVIEW

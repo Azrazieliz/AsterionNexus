@@ -114,6 +114,56 @@ public class NexusRepeatedEdgesTest {
         for(List<NexusRepeatedEdges.Cut> ep:uncertain)assertEquals(1,ep.size());
     }
 
+    private static NexusRepeatedEdges.Episode variant(String id,String edition){
+        NexusRepeatedEdges.Episode e=internal(id,3_000_000L,5_000_000L);
+        ArrayList<NexusRepeatedEdges.Span> spans=new ArrayList<>();
+        for(NexusRepeatedEdges.Span s:e.spans)spans.add(new NexusRepeatedEdges.Span(
+            s.start,s.end,s.digest==null?null:edition+s.digest));
+        return new NexusRepeatedEdges.Episode(e.duration,spans);
+    }
+
+    @Test public void twoDistinctSeasonVersionsRetainTheirOwnFirstOpeningAndLastEnding(){
+        NexusRepeatedEdges.Plan plan=NexusRepeatedEdges.planWithWitnesses(Arrays.asList(
+            variant("a","S1"),variant("b","S1"),variant("c","S1"),variant("d","S1"),
+            variant("e","S2"),variant("f","S2"),variant("g","S2")));
+        assertEquals(10,plan.removals.size());
+        for(NexusRepeatedEdges.Removal r:plan.removals){
+            boolean first=r.source<4,opening=r.removed.start<30_000_000L;
+            assertEquals(first?(opening?0:3):(opening?4:6),r.witness);
+            assertTrue(plan.kept.get(r.witness).stream().anyMatch(c->c.start<=r.retained.start&&c.end>=r.retained.end));
+        }
+        for(List<NexusRepeatedEdges.Cut> kept:plan.kept){
+            assertEquals(0,kept.get(0).start);
+            assertEquals(120_000_000L,kept.get(kept.size()-1).end);
+        }
+    }
+
+    @Test public void missingEvidenceDoesNotBridgeAnIsolatedPairOrDisableLaterCompleteGroups(){
+        NexusRepeatedEdges.Plan plan=NexusRepeatedEdges.planWithWitnesses(Arrays.asList(
+            variant("a","S1"),variant("b","S1"),new NexusRepeatedEdges.Episode(120_000_000L,Collections.emptyList()),
+            variant("d","S1"),variant("e","S1"),variant("f","S1")));
+        assertEquals(4,plan.removals.size());
+        for(NexusRepeatedEdges.Removal r:plan.removals)assertTrue(r.source>=3&&r.witness>=3);
+    }
+
+    @Test public void overlappingSeasonVersionsThatDisagreeOnOneEpisodeDoNotProposeAnOpeningCut(){
+        List<NexusRepeatedEdges.Episode> sequence=new ArrayList<>();
+        for(int i=0;i<5;i++){
+            List<NexusRepeatedEdges.Span> spans=new ArrayList<>();
+            spans.add(new NexusRepeatedEdges.Span(0,2_000_000L,"cold"+i));
+            if(i<=2){
+                spans.add(new NexusRepeatedEdges.Span(2_000_000L,7_000_000L,"A1"));
+                spans.add(new NexusRepeatedEdges.Span(7_000_000L,12_000_000L,"A2"));
+            }
+            if(i>=2){
+                spans.add(new NexusRepeatedEdges.Span(12_000_000L,17_000_000L,"B1"));
+                spans.add(new NexusRepeatedEdges.Span(17_000_000L,22_000_000L,"B2"));
+            }
+            sequence.add(new NexusRepeatedEdges.Episode(120_000_000L,spans));
+        }
+        assertTrue(NexusRepeatedEdges.planWithWitnesses(sequence).removals.isEmpty());
+    }
+
     @Test public void uncertainAdjacentFootagePreserved(){
         List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(Arrays.asList(
             neighbor("op1","e1","story1","l1","a"),neighbor("b","e2","story2","l2","ed2")));

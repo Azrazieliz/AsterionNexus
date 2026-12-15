@@ -133,60 +133,101 @@ final class NexusRepeatedEdges {
      * break the run. There is no inferred semantic score. */
     private static CommonRun commonRun(List<Episode> episodes,List<Cut> kept,boolean early){
         if(episodes.size()<3)return null;
-        ArrayList<Map<String,Integer>> positions=new ArrayList<>();
+        // Intersect unique positions one episode at a time. In a long
+        // selection, do not retain every episode's packet-key map or an
+        // occurrence array for every possible starting packet.
+        Episode first=episodes.get(0);
+        int size=first.spans.size();
+        String[] candidates=new String[size];
+        boolean[] continuous=new boolean[size];
+        Arrays.fill(continuous,true);
+        for(int i=0;i<size;i++){
+            Span s=first.spans.get(i);
+            if(eligible(s,kept.get(0),first,early))candidates[i]=key(s);
+        }
         for(int i=0;i<episodes.size();i++){
-            Episode ep=episodes.get(i);Map<String,Integer> index=new HashMap<>();
+            if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+            Episode ep=episodes.get(i);
+            Map<String,Integer> positions=new HashMap<>();
             for(int j=0;j<ep.spans.size();j++){
                 Span s=ep.spans.get(j);
-                if(eligible(s,kept.get(i),ep,early)){
-                    String k=key(s);
-                    index.put(k,index.containsKey(k)?-1:j);
-                }
+                if(!eligible(s,kept.get(i),ep,early))continue;
+                String k=key(s);
+                positions.put(k,positions.containsKey(k)?-1:j);
             }
-            positions.add(index);
+            int previous=-1,matched=0;
+            for(int j=0;j<size;j++){
+                int current=candidates[j]==null?-1:positions.getOrDefault(candidates[j],-1);
+                if(current<0||!first.spans.get(j).same(ep.spans.get(current))){
+                    candidates[j]=null;previous=-1;continue;
+                }
+                continuous[j]&=previous>=0 && current==previous+1 &&
+                    ep.spans.get(previous).end==ep.spans.get(current).start;
+                previous=current;matched++;
+            }
+            if(matched<2)return null;
         }
-        Episode first=episodes.get(0);
-        int n=episodes.size();
-        int[] previous=new int[n],start=new int[n];
-        Arrays.fill(previous,-1);
-        int count=0;long length=0;
-        CommonRun best=null;
+        int start=0,best=-1;
+        long length=0,bestLength=0;
         boolean tied=false;
-        for(int j=0;j<first.spans.size();j++){
-            Span candidate=first.spans.get(j);
-            int[] current=new int[n];
-            boolean match=eligible(candidate,kept.get(0),first,early);
-            if(match)for(int i=0;i<n;i++){
-                current[i]=positions.get(i).getOrDefault(key(candidate),-1);
-                if(current[i]<0||!candidate.same(episodes.get(i).spans.get(current[i]))){match=false;break;}
-            }
-            if(!match){count=0;length=0;Arrays.fill(previous,-1);continue;}
-            boolean contiguous=count>0;
-            if(contiguous)for(int i=0;i<n;i++){
-                List<Span> spans=episodes.get(i).spans;
-                if(current[i]!=previous[i]+1||spans.get(previous[i]).end!=spans.get(current[i]).start){
-                    contiguous=false;break;
+        for(int j=0;j<size;j++){
+            if(candidates[j]==null){length=0;start=j+1;continue;}
+            if(!continuous[j]){length=0;start=j;}
+            length+=first.spans.get(j).length();
+            if(j==start||length<MIN||length>MAX||length<bestLength)continue;
+            if(length==bestLength)tied=true;
+            else{best=start;bestLength=length;tied=false;}
+        }
+        if(best<0||tied)return null;
+        ArrayList<Cut> copies=new ArrayList<>();
+        for(int i=0;i<episodes.size();i++){
+            Episode ep=episodes.get(i);
+            for(Span s:ep.spans){
+                if(eligible(s,kept.get(i),ep,early)&&first.spans.get(best).same(s)){
+                    copies.add(new Cut(s.start,Math.addExact(s.start,bestLength)));break;
                 }
             }
-            if(!contiguous){count=0;length=0;start=current.clone();}
-            count++;length+=candidate.length();previous=current;
-            // Unique positions exclude repeated identical span tokens. Two
-            // different consecutive exact spans are required for new cuts.
-            if(count<2||length<MIN||length>MAX)continue;
-            if(best!=null&&length<best.length)continue;
-            ArrayList<Cut> copies=new ArrayList<>();
-            for(int i=0;i<n;i++){
-                List<Span> spans=episodes.get(i).spans;
-                copies.add(new Cut(spans.get(start[i]).start,spans.get(current[i]).end));
-            }
-            if(best!=null&&length==best.length){
-                boolean same=true;
-                for(int i=0;i<n;i++)if(best.occurrences.get(i).start!=copies.get(i).start||
-                    best.occurrences.get(i).end!=copies.get(i).end){same=false;break;}
-                if(!same)tied=true;
-            }else{best=new CommonRun(copies,length);tied=false;}
+            if(copies.size()!=i+1)return null;
         }
-        return tied?null:best;
+        return new CommonRun(copies,bestLength);
+    }
+
+    private static final class Edition {
+        final int from;
+        final List<Cut> copies;
+        boolean ambiguous;
+        Edition(int from,CommonRun run){this.from=from;copies=run.occurrences;}
+        int after(){return from+copies.size();}
+        Cut at(int episode){return copies.get(episode-from);}
+    }
+    /** A season change, uncredited special or unobserved episode must not
+     * hide independent versions elsewhere. Require the same unique packet
+     * proof across three consecutive episodes. Fuse overlapping windows only
+     * when every shared episode agrees on precisely the same interval. */
+    private static List<Edition> editions(List<Episode> episodes,List<Cut> base,boolean early){
+        CommonRun all=commonRun(episodes,base,early);
+        if(all!=null)return Collections.singletonList(new Edition(0,all));
+        if(episodes.size()<4)return Collections.emptyList();
+        ArrayList<Edition> result=new ArrayList<>();
+        Edition current=null;
+        for(int start=0;start+3<=episodes.size();start++){
+            CommonRun triple=commonRun(episodes.subList(start,start+3),base.subList(start,start+3),early);
+            if(triple==null)continue;
+            if(current==null||current.after()<=start){
+                current=new Edition(start,triple);result.add(current);continue;
+            }
+            for(int j=0;j<3;j++){
+                Cut suggestion=triple.occurrences.get(j);
+                int episode=start+j;
+                if(episode==current.after())current.copies.add(suggestion);
+                else{
+                    Cut known=current.at(episode);
+                    if(known.start!=suggestion.start||known.end!=suggestion.end)current.ambiguous=true;
+                }
+            }
+        }
+        result.removeIf(group->group.ambiguous);
+        return result;
     }
     private static List<Cut> subtract(List<Cut> input,Cut removal){
         ArrayList<Cut> out=new ArrayList<>();
@@ -213,17 +254,18 @@ final class NexusRepeatedEdges {
         List<Cut> base=basePlan(episodes,protections,removals);
         List<List<Cut>> kept=new ArrayList<>();
         for(Cut range:base)kept.add(new ArrayList<>(Collections.singletonList(range)));
-        for(boolean early:new boolean[]{true,false}){
-            CommonRun run=commonRun(episodes,base,early);
-            if(run==null)continue;
-            int witness=early?0:episodes.size()-1;
-            Cut proof=run.occurrences.get(witness);
+        for(boolean early:new boolean[]{true,false})for(Edition run:editions(episodes,base,early)){
+            int witness=early?run.from:run.after()-1;
+            Cut proof=run.at(witness);
+            // The shared remux/editor/transcode receipt admits 400 exact
+            // proofs. Keep this entire group if it would exceed that scope.
+            if(removals.size()+run.copies.size()-1>400)continue;
             if(kept.get(witness).stream().noneMatch(r->r.start<=proof.start&&r.end>=proof.end))continue;
             ArrayList<List<Cut>> proposed=new ArrayList<>(kept);
             boolean valid=true;
-            for(int i=0;i<episodes.size();i++){
+            for(int i=run.from;i<run.after();i++){
                 if(i==witness)continue;
-                Cut remove=run.occurrences.get(i);
+                Cut remove=run.at(i);
                 if(protections.get(i).stream().anyMatch(p->overlaps(p,remove))||
                     kept.get(i).stream().noneMatch(r->r.start<=remove.start&&r.end>=remove.end)){
                     valid=false;break;
@@ -236,8 +278,8 @@ final class NexusRepeatedEdges {
             }
             if(valid){
                 kept=proposed;protections.get(witness).add(proof);
-                for(int i=0;i<episodes.size();i++)if(i!=witness)
-                    removals.add(new Removal(i,run.occurrences.get(i),witness,proof));
+                for(int i=run.from;i<run.after();i++)if(i!=witness)
+                    removals.add(new Removal(i,run.at(i),witness,proof));
             }
         }
         // Verify the exact complement and every surviving witness before

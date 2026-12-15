@@ -7,6 +7,7 @@ import org.json.JSONObject
  * Version one receipts lacked witness bounds; do not silently certify them. */
 internal object NexusSceneCutReceipt {
     const val METHOD="visual-edge-review-v2"
+    const val OWNER_METHOD="visual-edge-review-v3"
     const val DECODED_METHOD="decoded-av-repeat-v1"
     fun decode(log:JSONArray):List<NexusSceneCutPolicy.Cut>{
         require(log.length()<=600&&log.toString().length<=NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){"Review log too large"}
@@ -16,12 +17,22 @@ internal object NexusSceneCutReceipt {
             val method=row.optString("method")
             if(method=="visual-edge-review-v1")
                 throw IllegalArgumentException("Historical scene review has no exact witness bounds; reset and review the retained timeline again")
-            if(method!=METHOD&&method!=DECODED_METHOD)continue // Exact-packet automatic receipts retain their own policy.
-            require(row.getString("decision")==if(method==METHOD)"OWNER_CUT" else "VERIFIED_REPEAT")
+            val owner=method==METHOD || method==OWNER_METHOD
+            if(!owner&&method!=DECODED_METHOD)continue // Exact-packet automatic receipts retain their own policy.
+            require(row.getString("decision")==if(owner)"OWNER_CUT" else "VERIFIED_REPEAT")
             val removed=NexusSceneCutPolicy.Range(row.getString("source_sha"),row.getLong("start_ms"),row.getLong("end_ms"))
             val witness=NexusSceneCutPolicy.Range(row.getString("retained_source_sha"),
                 row.getLong("retained_start_ms"),row.getLong("retained_end_ms"))
-            if(method==METHOD){
+            if(owner){
+                if(method==OWNER_METHOD){
+                    val muted=row.getBoolean("owner_muted")
+                    val sourceTrack=row.getInt("source_audio_track")
+                    val witnessTrack=row.getInt("retained_audio_track")
+                    require(sourceTrack>=-1 && witnessTrack>=-1 &&
+                        (!muted || (sourceTrack==-1 && witnessTrack==-1)))
+                    require(row.getInt("source_ordinal") in 0 until 100 && row.getInt("retained_ordinal") in 0 until 100 &&
+                        row.getInt("source_ordinal")!=row.getInt("retained_ordinal"))
+                }
                 val samples=row.getInt("matched_samples")
                 val step=row.getLong("sample_interval_ms")
                 require(samples in 8..1000&&step in 1..5000&&
@@ -54,8 +65,23 @@ internal object NexusSceneCutReceipt {
         if(cuts.isNotEmpty())require(NexusSceneCutPolicy.valid(timeline.map{
             NexusSceneCutPolicy.Range(it.sha,it.startMs,it.endMs)
         },cuts)){"An approved removed scene was reintroduced or its exact retained witness was removed. Restore the reviewed timeline or reset and review it again."}
+        val order=timeline.filterIndexed{i,clip->i==0 || timeline[i-1].sha!=clip.sha}.map{it.sha}
         for(i in 0 until log.length()){
             val row=log.getJSONObject(i)
+            if(row.optString("method")==OWNER_METHOD){
+                require(order.distinct().size==order.size){"The reviewed episode order changed."}
+                fun bound(key:String,ordinal:String,track:String):Boolean {
+                    val sha=row.getString(key)
+                    return order.getOrNull(row.getInt(ordinal))==sha &&
+                        (muted || timeline.filter{it.sha==sha}.all{it.audioTrack==row.getInt(track)})
+                }
+                require(muted==row.getBoolean("owner_muted") &&
+                    bound("source_sha","source_ordinal","source_audio_track") &&
+                    bound("retained_source_sha","retained_ordinal","retained_audio_track")){
+                    "Order or audio changed after scene review. Restore the reviewed settings or reset and inspect again."
+                }
+                continue
+            }
             if(row.optString("method")!=DECODED_METHOD)continue
             val source=row.getString("source_sha")
             val witness=row.getString("retained_source_sha")

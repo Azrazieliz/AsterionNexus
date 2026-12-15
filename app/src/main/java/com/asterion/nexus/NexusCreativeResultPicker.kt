@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
  * even if an indexed row no longer resolves to a supported asset. */
 @Composable internal fun CreativeResultPicker(
     profiles:List<String>,mime:String,enabled:Boolean,project:String?=null,
+    eligible:(NexusIntegratedResults.Saved)->Boolean={true},
     onSelected:(NexusIntegratedResults.Saved)->Unit
 ){
     val app=LocalContext.current.applicationContext
@@ -37,7 +38,7 @@ import kotlinx.coroutines.*
     else if(current==null)Text("Checking retained results…")
     if(current!=null){
         if(current.incomplete)Text("Some retained items could not be checked. Refresh to recover them.")
-        val rows=current.items.mapNotNull{it.media}.filter{it.mime==mime}
+        val rows=current.items.mapNotNull{it.media}.filter{it.mime==mime&&eligible(it)}
         if(!current.incomplete&&rows.isEmpty())Text("No matching retained result on this page.")
         for(item in rows)OutlinedButton(modifier=Modifier.fillMaxWidth(),enabled=enabled,onClick={onSelected(item)}){
             Text(item.profile+" · "+item.name.take(40)+" · "+item.sha.take(12))

@@ -410,14 +410,18 @@ internal object NexusProgressiveCanvas {
     }
 
     fun run(c:Context,pin:NexusPrivateReviewSource.Binding,brief:String,width:Int,height:Int,seed:String,
-            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,progress:(String)->Unit){
+            selected:List<JSONObject>,uri:Uri?,rect:Rect?,signal:CancellationSignal,measurement:((File,JSONObject)->Unit)?=null,review:((JSONObject)->Unit)?=null,approved:NexusCanvasCapacity.Plan?=null,project:String?=null,permit:String?=null,
+            retainedEdit:NexusCanvasOriginal?=null,progress:(String)->Unit){
+        require(retainedEdit==null||(uri==null&&measurement==null))
         require(pin.profile in setOf("E01","E02")&&brief.isNotBlank()&&seed.isNotBlank())
         NexusCanvasCapacity.pixels(width,height)
         if(width>4096||height>4096)require(approved!=null&&measurement==null){"Review a large canvas plan before starting"}
         val oneCopy=NexusCanvasCapacity.samePrivateVolume(c)
         approved?.let{
-            require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null))
-            it.admit(c.noBackupFilesDir,it.original,oneCopy)
+            require(it.grid.revision==pin.revision&&width==it.width&&height==it.height&&it.edit==(uri!=null||retainedEdit!=null))
+            // Retained inputs were admitted at selection and already count
+            // against free space. A fresh import still reserves the full copy.
+            it.admit(c.noBackupFilesDir,if(retainedEdit==null)it.original else 0L,oneCopy)
             NexusPhoneBudget.ready(c,signal)
         }
         // Development measurements use their own explicitly paired arms.
@@ -427,7 +431,8 @@ internal object NexusProgressiveCanvas {
             "Open the general canvas for other dimensions, inputs, scene markup, seeds or whole-image edits."
         }
         val scene=NexusSceneGoals.parse(brief)
-        val source=uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
+        val source=retainedEdit?.verified(c,width,height,signal)
+            ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
         if(rect!=null)require(!rect.isEmpty&&Rect(0,0,width,height).contains(rect))
         val rules=route?.operators(c,signal)?:NexusVisualKnowledge.production(c,pin.profile,selected,signal)

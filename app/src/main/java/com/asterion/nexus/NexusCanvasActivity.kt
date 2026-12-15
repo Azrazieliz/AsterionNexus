@@ -1,6 +1,5 @@
 package com.asterion.nexus
 
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
@@ -14,93 +13,176 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
+/** Keep owner directions and selected Knowledge in memory during rotation,
+ * not in a potentially large Android state parcel or an exported Intent. */
+internal class NexusCanvasDraft:androidx.lifecycle.ViewModel(){
+    val brief=mutableStateOf("")
+    val selected=mutableStateOf(emptyList<JSONObject>())
+    val privateEdit=mutableStateOf<String?>(null)
+}
+
 class NexusCanvasActivity:ComponentActivity(){
+    private val draft by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusCanvasDraft::class.java]}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        val pin=NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))
-        require(pin.kind=="integrated"&&pin.profile in setOf("E01","E02"))
-        setContent{NexusSkin{CanvasForm(pin)}}
+        val pin=runCatching{NexusPrivateReviewSource.parse(this,requireNotNull(intent.data))}
+            .getOrNull()?.takeIf{it.kind=="integrated"&&it.profile in setOf("E01","E02")}
+        setContent{NexusSkin{
+            if(pin!=null)CanvasForm(pin)
+            else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp)){
+                Text("This edition could not be reopened. Select the image tool from your workspace.")
+                TextButton(onClick={finish()}){Text("Back")}
+            }
+        }}
     }
     @Composable private fun CanvasForm(pin:NexusPrivateReviewSource.Binding){
         val scope=rememberCoroutineScope()
-        var brief by remember{mutableStateOf("")}
+        var brief by draft.brief
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
-        var seed by remember{mutableStateOf(if(permit==null)"1" else "0")}
-        var width by remember{mutableStateOf(if(permit==null)"512" else "1536")}
-        var height by remember{mutableStateOf(if(permit==null)"512" else "1024")}
-        var source by remember{mutableStateOf<Uri?>(null)}
-        var box by remember{mutableStateOf("0 0 0 0")}
+        var seed by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"1" else "0")}
+        var width by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"512" else "1536")}
+        var height by rememberSaveable(pin.sha){mutableStateOf(if(permit==null)"512" else "1024")}
+        val ordinaryKey=rememberSaveable(pin.sha){mutableStateOf<String?>(null)}
+        var sourceKey by (if(intent.hasExtra(NexusControlAssetWork.EXTRA))draft.privateEdit else ordinaryKey)
+        var source by remember{mutableStateOf<NexusCanvasOriginal?>(null)}
+        var pending by remember{mutableStateOf<Uri?>(null)}
+        var box by rememberSaveable(pin.sha){mutableStateOf("")}
+        var options by rememberSaveable(pin.sha){mutableStateOf(false)}
+        val editing=sourceKey!=null
+        val area=source?.let{NexusCanvasCrop.parse(box,it.width,it.height)}
+        val pixels=source?.let{it.width.toLong()*it.height}
+        val validArea=!editing||area!=null&&(permit==null||area.area!=pixels)
         var status by remember{mutableStateOf("")}
-        var selected by remember{mutableStateOf(emptyList<JSONObject>())}
+        var selected by draft.selected
         var available by remember{mutableStateOf(emptyList<JSONObject>())}
         var job by remember{mutableStateOf<CancellationSignal?>(null)}
         var grid by remember(pin.sha){mutableStateOf<NexusCanvasCapacity.Grid?>(null)}
-        var opening by remember{mutableStateOf(false)}
-        val idle=job==null&&!opening
+        var intake by remember{mutableStateOf<CancellationSignal?>(null)}
+        val idle=job==null&&intake==null
+        var knowledgeError by remember{mutableStateOf(false)}
         val oneCopy=remember{NexusCanvasCapacity.samePrivateVolume(applicationContext)}
         val extended=(width.toIntOrNull()?:0)>4096||(height.toIntOrNull()?:0)>4096
+        val validDimensions=runCatching{NexusCanvasCapacity.pixels(width.toInt(),height.toInt())}.getOrNull()
+        val enoughPixels=permit==null||(validDimensions?:0L)>=1048576L
         val plan=if(extended)grid?.let{tile->runCatching{
-            NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),source!=null)
+            NexusCanvasCapacity.Plan(tile,width.toInt(),height.toInt(),editing)
         }.getOrNull()}else null
-        DisposableEffect(Unit){onDispose{job?.cancel()}}
-        LaunchedEffect(Unit){
-            if(permit==null)available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
+        DisposableEffect(Unit){onDispose{intake?.cancel();job?.cancel()}}
+        LaunchedEffect(pin.sha){
+            if(permit==null)try{
+                available=withContext(Dispatchers.IO){NexusVisualKnowledge.list(applicationContext,pin.profile)}
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){knowledgeError=true}
         }
-        fun openOriginal(uri:Uri?){
-            if(uri!=null&&idle)scope.launch{
-                opening=true
+        fun bind(uri:Uri?,key:String?,limit:Long=0L){
+            if(!idle)return
+            val signal=CancellationSignal()
+            intake=signal
+            status=if(uri!=null)"Retaining the chosen original…" else "Checking the saved original…"
+            scope.launch{
                 try{
-                    val bounds=withContext(Dispatchers.IO){
-                        val b=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,b)}
-                        NexusCanvasCapacity.pixels(b.outWidth,b.outHeight)
-                        b
+                    val original=withContext(Dispatchers.IO){
+                        if(uri!=null)NexusCanvasOriginal.retain(applicationContext,uri,limit,signal)
+                        else NexusCanvasOriginal.restore(applicationContext,checkNotNull(key),signal)
                     }
-                    source=uri;width=bounds.outWidth.toString();height=bounds.outHeight.toString()
-                    box="0 0 $width $height"
+                    signal.throwIfCanceled()
+                    if(uri!=null)box=""
+                    source=original;sourceKey=original.sha
+                    width=original.width.toString();height=original.height.toString()
                     selected=selected.filter{it.getString("profile") in setOf("K02","K04")}
+                    status=""
                 }catch(e:CancellationException){throw e}
-                catch(e:Exception){status=e.message?:"Image unavailable"}
-                finally{opening=false}
+                catch(_:Exception){
+                    status=if(signal.isCanceled)"Image opening stopped. No edit started."
+                        else if(uri==null)"The retained original did not reopen. Retry or choose another image."
+                        else "Could not retain this original. Check access, available storage and native still-image support."
+                }catch(_:OutOfMemoryError){status="Not enough space in memory to open the image. Try again later."}
+                finally{intake=null}
             }
         }
-        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){openOriginal(it)}
+        LaunchedEffect(Unit){sourceKey?.let{bind(null,it)}}
+        val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){if(idle)pending=it}
+        pending?.let{uri->
+            val capacity by produceState<Long?>(null,uri){
+                value=withContext(Dispatchers.IO){NexusPhoneBudget.spendable(noBackupFilesDir)}
+            }
+            val room=capacity
+            AlertDialog(onDismissRequest={pending=null},title={Text("Keep this original for editing?")},
+                text={Text("Nexus will keep a private copy on this phone so the preview and the edit use exactly the same pixels. Nothing is trained or shared. Clearing the selection does not delete the retained original. "+
+                    when{room==null->"Checking storage…";room<=0->"No room beyond the storage reserve."
+                        else->NexusDownloadMeter.size(room)+" available beyond the storage reserve."})},
+                confirmButton={TextButton(enabled=room!=null&&room>0,onClick={
+                    pending=null;bind(uri,null,checkNotNull(room))
+                }){Text("Retain and open")}},
+                dismissButton={TextButton(onClick={pending=null}){Text("Cancel")}})
+        }
         Surface(Modifier.fillMaxSize()){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
-                Text("Progressive canvas",style=MaterialTheme.typography.headlineSmall)
+                Text(if(pin.profile=="E01")"Anime canvas" else "Realistic canvas",style=MaterialTheme.typography.headlineSmall)
+                Text(if(editing)"Original-resolution edit" else "Progressive generation",
+                    color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge)
                 if(permit==null)NexusAssetBriefPanel(this@NexusCanvasActivity,pin,idle,
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
-                    useSize=if(source==null)({w:Int,h:Int->width=w.toString();height=h.toString()})else null,
-                    usePrevious=if(source==null)({prior:NexusControlAssets.Selected->
-                        openOriginal(NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved))
+                    useSize=if(!editing)({w:Int,h:Int->width=w.toString();height=h.toString()})else null,
+                    usePrevious=if(!editing)({prior:NexusControlAssets.Selected->
+                        pending=NexusIntegratedResults.uri(this@NexusCanvasActivity,prior.saved)
                     })else null)
-                Text("Each enlargement runs the acquired source encoder, flow and decoder. Large canvases can require thousands of windows. Repeat the same settings to resume.")
-                OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Visual brief")})
-                if(permit==null)Text(NexusSceneGoals.help)
-                else Text("Reviewed canvas · plain instructions, opaque images of at least one megapixel and partial rectangular edits only. Seed 0 and pinned Knowledge. No scene markup or calibrated reference work.")
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Width")})
-                    OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),enabled=idle&&source==null,label={Text("Height")})
+                OutlinedTextField(brief,{brief=it},Modifier.fillMaxWidth(),enabled=idle,
+                    minLines=2,maxLines=8,label={Text(if(editing)"Describe the change" else "Visual brief")})
+                if(permit!=null)Text("Reviewed canvas · plain instructions, opaque images of at least one megapixel and partial rectangular edits only. Seed 0 and pinned Knowledge. No scene markup or calibrated reference work.")
+                if(!editing)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    OutlinedTextField(width,{width=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Width")})
+                    OutlinedTextField(height,{height=it.take(8)},Modifier.weight(1f),singleLine=true,enabled=idle,label={Text("Height")})
                 }
-                OutlinedTextField(seed,{seed=it.take(128)},enabled=idle&&permit==null,label={Text("Seed")})
-                OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){Text("Edit an original at its own dimensions")}
-                if(source!=null){
-                    Text("Outside this rectangle, decoded RGBA values remain unchanged. The right and bottom edges are exclusive.")
-                    OutlinedTextField(box,{box=it},enabled=idle,label={Text("Left  top  right  bottom")})
-                    TextButton(enabled=idle,onClick={source=null}){Text("Return to generation")}
+                val visible=source
+                if(visible!=null){
+                    Text(visible.width.toString()+" × "+visible.height+" px · "+NexusDownloadMeter.size(visible.bytes)+" · private original")
+                    NexusCanvasSelection(visible,area,box,idle,permit==null){box=it}
+                    if(area!=null&&!validArea)Text("This edition requires a partial edit. Leave some pixels protected.")
                 }
-                for(row in available.filter{source==null||it.getString("profile") in setOf("K02","K04")}){
-                    Row{
-                        Checkbox(row in selected,{on->selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row else selected-row},enabled=idle)
-                        Text(NexusVisualKnowledge.label(row))
+                OutlinedButton(enabled=idle,onClick={pick.launch(arrayOf("image/*"))}){
+                    Text(if(editing)"Choose a different original" else "Edit an original at its own dimensions")
+                }
+                if(editing){
+                    if(visible==null&&idle)TextButton(onClick={bind(null,sourceKey)}){Text("Retry opening original")}
+                    TextButton(enabled=idle,onClick={source=null;sourceKey=null;box="";status=""}){Text("Return to generation")}
+                }
+                if(intake!=null){
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton(onClick={intake?.cancel()}){Text("Stop opening image")}
+                }
+                if(permit==null){
+                    TextButton(onClick={options=!options}){
+                        Text(if(options)"Hide scene controls" else "Seed and scene controls")
                     }
+                    if(options){
+                        OutlinedTextField(seed,{seed=it.take(128)},Modifier.fillMaxWidth(),enabled=idle,label={Text("Seed")})
+                        Text(NexusSceneGoals.help,style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(knowledgeError)Text("Some Knowledge could not be read. Reopen the workspace to retry.")
+                    val rows=available.filter{!editing||it.getString("profile") in setOf("K02","K04")}
+                    if(rows.isNotEmpty())Text("Knowledge",style=MaterialTheme.typography.titleMedium)
+                    fun id(row:JSONObject)=listOf("profile","namespace","revision","sha256").map{row.optString(it)}
+                    for(row in rows){
+                        val checked=selected.any{id(it)==id(row)}
+                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Checkbox(checked,{on->selected=if(on)selected.filter{it.getString("profile")!=row.getString("profile")}+row
+                                else selected.filterNot{id(it)==id(row)}},enabled=idle)
+                            Text(NexusVisualKnowledge.label(row))
+                        }
+                    }
+                    if(selected.any{old->rows.none{id(it)==id(old)}})
+                        TextButton(enabled=idle,onClick={selected=selected.filter{old->rows.any{id(it)==id(old)}}}){
+                            Text("Clear unavailable Knowledge selections")
+                        }
                 }
                 if(extended&&grid==null){
                     OutlinedButton(enabled=idle,onClick={
@@ -118,29 +200,33 @@ class NexusCanvasActivity:ComponentActivity(){
                         }
                     }){Text("Calculate large canvas requirements")}
                 }
-                if(extended&&grid!=null&&plan==null)Text("Use at least 16 pixels per side and no more than 536,870,911 pixels in total.")
+                if(validDimensions==null)Text("Use at least 16 pixels per side and no more than 536,870,911 pixels in total.")
+                else if(!enoughPixels)Text("This reviewed edition needs at least 1,048,576 pixels.")
+                if(seed.isBlank())Text("Choose a seed under Seed and scene controls.")
                 if(plan!=null){
                     fun mib(bytes:Long)=(bytes+1048575)/1048576
                     Text("Up to ${plan.windows} windows of ${plan.grid.w} × ${plan.grid.h} pixels. Allow ${mib(plan.peakFor(oneCopy))} MiB for layers, journal and the verified PNG${if(oneCopy)"" else " plus its retained copy"}. Up to ${mib(plan.output)} MiB per PNG. Scanline workspace estimate · ${mib(plan.band)} MiB.")
-                    if(plan.edit)Text("Retain up to ${mib(plan.original)} MiB more for the selected original.")
+                    if(plan.edit)Text("The private original is already retained. No additional original copy is needed.")
                     Text("The phone may pause between windows for heat, power or memory. A larger frame does not establish finer learned detail.")
                 }
-                if(idle)Button(enabled=brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
+                Text("Use the same inputs and settings to resume interrupted windows.",style=MaterialTheme.typography.bodySmall)
+                if(idle)Button(enabled=validArea&&validDimensions!=null&&enoughPixels&&brief.isNotBlank()&&seed.isNotBlank()&&(!extended||plan!=null),onClick={
                     val signal=CancellationSignal()
                     job=signal;status="Opening the signed image intelligence"
-                    val uri=source
+                    val original=source
+                    val captured=area
+                    val direction=brief
+                    val chosen=selected.toList()
+                    val fixedSeed=seed
                     var findings=""
                     scope.launch{
                         try{
-                            val rect=if(uri==null)null else{
-                                val q=box.trim().split(Regex("\\s+")).map{it.toInt()}
-                                require(q.size==4)
-                                Rect(q[0],q[1],q[2],q[3])
-                            }
+                            val rect=captured?.let{Rect(it.left,it.top,it.right,it.bottom)}
+                            require((rect==null)==(original==null))
                             val w=width.toInt();val h=height.toInt()
                             NexusCanvasCapacity.pixels(w,h)
                             withContext(Dispatchers.IO){
-                                NexusProgressiveCanvas.run(applicationContext,pin,brief,w,h,seed,selected,uri,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project"),permit=permit){step->
+                                NexusProgressiveCanvas.run(applicationContext,pin,direction,w,h,fixedSeed,chosen,null,rect,signal,review={findings=NexusSceneGoals.summary(it)},approved=plan,project=intent.getStringExtra("project"),permit=permit,retainedEdit=original){step->
                                     scope.launch(Dispatchers.Main){if(job===signal)status=step}
                                 }
                             }
@@ -150,8 +236,13 @@ class NexusCanvasActivity:ComponentActivity(){
                         catch(_:LinkageError){status="Native runtime unavailable"}
                         finally{job=null}
                     }
-                }){Text(if(extended)"Authorize this canvas and generate or resume" else "Generate or resume")}
-                else{
+                }){Text(when{
+                    extended&&editing->"Authorize and apply this edit"
+                    extended->"Authorize this canvas and generate or resume"
+                    editing->"Apply or resume edit"
+                    else->"Generate or resume"
+                })}
+                else if(job!=null){
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     TextButton(onClick={job?.cancel()}){Text("Stop and keep progress")}
                 }

@@ -17,7 +17,7 @@ class WorkingComicsZipFreezeTest {
     )
     // Source-only OP007 candidate. The original owner-accepted hash above
     // remains authoritative for acceptance until exact physical requalification.
-    private val sourceOnlyPageBinding="36f30046f0298c1b16521d3a3aa28c6a155c247d"
+    private val sourceOnlyPageBinding="494e777a15a93a4267fbc55bc3d7fd499f27d8a0"
     @Test fun ownerApprovedComicsZipTransferStaysFrozen(){
         assertEquals(2,frozen.size)
         val cwd=File(System.getProperty("user.dir") ?: ".")

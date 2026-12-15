@@ -22,4 +22,16 @@ class NexusCampaignBackgroundDispositionTest {
         assertTrue(checkNotNull(campaign.backgroundStop(IllegalArgumentException("stale authority"))).suspendBackground)
         assertNull(campaign.backgroundStop(java.util.concurrent.CancellationException()))
     }
+
+    @Test fun onlyLiveNativePressureCanRetryWithTheSameSignedGrant(){
+        fun stop(message:String)=campaign.backgroundStop(
+            java.lang.reflect.InvocationTargetException(java.io.IOException(message)))
+        assertEquals(NexusImprovementCampaign.BackgroundStop.MEMORY,
+            stop("E_RESOURCE_EXHAUSTED: aggregate native host handle memory"))
+        assertEquals(NexusImprovementCampaign.BackgroundStop.HEAT,stop("E_THERMAL: acquisition"))
+        assertNull(stop("E_CANCELLED: request"))
+        for(message in listOf("E_BUDGET: owned inference work","E_LIMIT: shape overflow",
+            "E_RESOURCE_EXHAUSTED: grant depleted","E_INTEGRITY: E_THERMAL: acquisition"))
+            assertEquals(NexusImprovementCampaign.BackgroundStop.REVIEW,stop(message))
+    }
 }

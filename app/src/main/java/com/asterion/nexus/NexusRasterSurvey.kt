@@ -48,7 +48,9 @@ internal object NexusRasterSurvey {
             require(it.isFile&&it.canonicalFile==it.absoluteFile&&hash(it,signal)==digest){"Original is unavailable or changed"}
         }
     }
-    fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false):File{
+    fun capture(c:Context,uri:Uri,signal:CancellationSignal,limit:Long=Long.MAX_VALUE,review:Boolean=false,
+                beforeRetain:((File)->Unit)?=null):File{
+        require(!review||beforeRetain==null)
         val dir=root(c,review)
         val tmp=File.createTempFile("capture-",".partial",dir)
         try{
@@ -74,6 +76,9 @@ internal object NexusRasterSurvey {
                 }
                 out.fd.sync()
             }
+            signal.throwIfCanceled()
+            beforeRetain?.invoke(tmp)
+            signal.throwIfCanceled()
             val key=p.hex(digest.digest())
             val target=File(dir,"$key.source")
             synchronized(this){

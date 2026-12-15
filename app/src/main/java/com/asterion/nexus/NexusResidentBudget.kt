@@ -14,20 +14,79 @@ internal object NexusResidentBudget {
         "Not enough working memory for this session. Close other tasks and retry the same edition."
     )
 
+    // Only known *live* pressure can keep an automatic campaign retrying.
+    // Reaching an immutable work/read/output limit is not a memory shortage;
+    // it needs an amended grant, not a retry or a replacement edition.
+    internal enum class Refusal { MEMORY, HEAT, POWER, BUSY, CANCELLED, UNAVAILABLE, REVIEW }
+
+    private val competingMemory=setOf(
+        "E_RESOURCE_EXHAUSTED: host process opening memory",
+        "E_RESOURCE_EXHAUSTED: aggregate native host handle memory",
+        "E_RESOURCE_EXHAUSTED: Android process memory headroom",
+        "E_RESOURCE_EXHAUSTED: foreign host memory overlaps retained native state",
+        "E_RESOURCE_EXHAUSTED: private learning workspace"
+    )
+
+    internal fun refusal(item:Throwable):Refusal? {
+        when(item){
+            is MemoryPressure, is android.database.sqlite.SQLiteOutOfMemoryException -> return Refusal.MEMORY
+            is NexusPhoneBudget.NotReady -> return when(item.reason){
+                NexusPhoneBudget.Readiness.MEMORY->Refusal.MEMORY
+                NexusPhoneBudget.Readiness.HEAT->Refusal.HEAT
+                NexusPhoneBudget.Readiness.POWER->Refusal.POWER
+            }
+            is android.os.OperationCanceledException, is java.util.concurrent.CancellationException,
+            is InterruptedException, is java.nio.channels.ClosedByInterruptException -> return Refusal.CANCELLED
+            is java.nio.channels.OverlappingFileLockException, is android.database.sqlite.SQLiteDatabaseLockedException,
+            is android.database.sqlite.SQLiteTableLockedException -> return Refusal.BUSY
+            is NexusCreatorSpans.StorageUnavailable, is android.database.sqlite.SQLiteFullException,
+            is java.io.InterruptedIOException -> return Refusal.REVIEW
+            is LinkageError -> return Refusal.UNAVAILABLE
+            is android.system.ErrnoException -> return when(item.errno){
+                android.system.OsConstants.ENOMEM -> Refusal.MEMORY
+                android.system.OsConstants.EBUSY, android.system.OsConstants.EAGAIN -> Refusal.BUSY
+                android.system.OsConstants.ENOSPC, android.system.OsConstants.EMFILE,
+                android.system.OsConstants.ENFILE, android.system.OsConstants.EINTR,
+                android.system.OsConstants.EIO, android.system.OsConstants.EROFS -> Refusal.REVIEW
+                else -> null
+            }
+        }
+        val message=item.message.orEmpty()
+        if(message in competingMemory)return Refusal.MEMORY
+        if(item is IllegalStateException && message in setOf(
+                "This intelligence is updating its state",
+                "This intelligence is already learning",
+                "Another learning or preparation job is using the phone. Resume when it finishes."))return Refusal.BUSY
+        // JNI emits a leading wire code, not an arbitrary embedded string.
+        // Never reclassify e.g. an E_INTEGRITY diagnostic quoting a limit.
+        return when(message.substringBefore(':')){
+            "E_CANCELLED","E_INTERRUPTED" -> Refusal.CANCELLED
+            "E_BUSY" -> Refusal.BUSY
+            "E_THERMAL" -> Refusal.HEAT
+            "E_POWER" -> Refusal.POWER
+            "E_UNAVAILABLE" -> Refusal.UNAVAILABLE
+            "E_RESOURCE","E_RESOURCE_EXHAUSTED","E_LIMIT","E_BUDGET","E_STORAGE",
+            "E_QUOTA","E_TIMEOUT","E_CAPACITY","E_INTERNAL" -> Refusal.REVIEW
+            else -> null
+        }
+    }
+
     /** Reflection wraps JNI errors, sometimes more than once. A transient
      * refusal must not turn a verified optimizer into a weights-only parent
      * or select an older signed edition. Preserve the underlying diagnostic. */
-    fun preserveJournal(failure: Exception) {
-        var next: Throwable? = failure
+    internal fun journalRefusal(failure:Exception):Refusal? {
+        var next:Throwable?=failure
         repeat(12) {
-            val cause = next ?: return
-            if (cause is MemoryPressure || cause is android.os.OperationCanceledException) throw cause
-            val message = cause.message.orEmpty()
-            if (message.startsWith("E_RESOURCE") || message.startsWith("E_LIMIT")) throw failure
-            next = cause.cause
+            val cause=next?:return null
+            refusal(cause)?.let{return it}
+            next=cause.cause
         }
         // A cyclic or abnormally deep cause chain is not proof of damage.
-        if (next != null) throw failure
+        return if(next!=null)Refusal.REVIEW else null
+    }
+
+    fun preserveJournal(failure: Exception) {
+        if(journalRefusal(failure)!=null)throw failure
     }
 
     /** The UI can use this estimate before the native runtime has started.
@@ -64,6 +123,29 @@ internal object NexusResidentBudget {
         if(result<NexusCreatorSpans.MIN_BYTES)throw MemoryPressure()
         return result
     }
+    /** Only the dedicated, already grant-checked revision inspection may
+     * borrow a smaller window. Frozen source rosters, review, preparation,
+     * editing and production all continue to use their own exact envelopes. */
+    internal fun inspectionWindow(options:JSONObject,available:Long) {
+        require(options.get("compute")==false && options.get("edit")==false &&
+            options.keys().asSequence().all{it in inspectionFields} &&
+            options.has("revision")==options.has("preservedBaselineSha256"))
+        options.getJSONObject("trustedKeys")
+        val budget=options.getJSONObject("budget")
+        val ceiling=NexusNativeTaskOptions.positiveInteger(budget,"memory_bytes")
+        if(ceiling>available){
+            val window=preparationWindow(ceiling,available)
+            options.put("budget",JSONObject(budget.toString()).put("memory_bytes",window))
+        }
+    }
+    private val inspectionFields=setOf("compute","edit","trustedKeys","minimumEpochs","revokedKeys",
+        "revision","preservedBaselineSha256","accelerationQualifications","budget")
+
+    fun requireInspection(c: Context, options: JSONObject) {
+        inspectionWindow(options,unclaimed(c))
+        requireOpening(c,options)
+    }
+
     /** Recheck immediately before a trusted opening. A competing operation
      * may consume a reservation after this snapshot; native admission still
      * arbitrates the final claim atomically, including the process registry. */

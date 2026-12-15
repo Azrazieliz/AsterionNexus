@@ -50,7 +50,14 @@ class NexusArrangementActivity:ComponentActivity(){
                     useDirection=if(brief.isBlank())({text:String->
                         if(NexusCorpusProtocol.utf8(text).size<=94)brief=text
                         else status="The full direction exceeds 94 UTF-8 bytes. Write a shorter sound brief."
-                    })else null)
+                    })else null,
+                    useScore={old->
+                        if(brief.isBlank()&&score.isBlank()){
+                            brief=old.brief;score=old.parts;tempo=old.bpm.toString()
+                            beats=old.beats.toString();bars=old.bars.toString()
+                            status="Score and timing copied into this draft. Choose the seed and any approved Knowledge yourself."
+                        }else status="Your current draft is not blank. It was kept."
+                    })
                 OutlinedTextField(brief,{brief=it},enabled=idle,label={Text("Sound brief · up to 94 UTF-8 bytes")})
                 OutlinedTextField(score,{score=it},enabled=idle,minLines=3,label={Text("Score sections")})
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){

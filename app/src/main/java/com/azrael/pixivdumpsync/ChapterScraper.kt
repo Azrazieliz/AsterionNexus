@@ -5,9 +5,9 @@ import android.webkit.WebSettings
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
-import java.util.Locale
+import com.azrael.galleryflow.AdaptiveProviderUrl
 
-data class ChapterLink(val url:String,val title:String)
+data class ChapterLink(val url:String,val title:String,val declaredPages:Int?=null)
 
 /** Chapter lists and readers: preserve chapter numbers, fractions and original page order. */
 object ChapterScraper {
@@ -23,14 +23,31 @@ object ChapterScraper {
     fun naturalKey(text:String):Double=
         numberFrom(text)?:pathChapter.find(text)?.groupValues?.get(1)
             ?.replace('_','.')?.toDoubleOrNull()?:Double.MAX_VALUE
-    fun sort(items:List<ChapterLink>):List<ChapterLink> =
-        SequenceOrder.arrange(items.distinctBy{it.url.trimEnd('/')},
-            SequenceOrder.Kind.CHAPTER,{it.title},{it.url})
+    fun sort(items:List<ChapterLink>):List<ChapterLink>{
+        val unique=items.distinctBy{ChapterInventory.linkKey(it.url)}
+        // Some publishers restart chapter numbering in each volume. Never
+        // interleave Volume 2 Chapter 1 before Volume 1 Chapter 2.
+        val qualified=Regex("""(?i)\bvol(?:ume)?[. ]*([0-9]+(?:[._][0-9]+)?).*?\bch(?:apter|apitre)?[. ]*([0-9]+(?:[._][0-9]+)?)""")
+        val keyed=unique.map{link->
+            val match=qualified.find(link.title)?:return SequenceOrder.arrange(unique,
+                SequenceOrder.Kind.CHAPTER,{it.title},{it.url})
+            Triple(match.groupValues[1].replace('_','.').toBigDecimal(),
+                match.groupValues[2].replace('_','.').toBigDecimal(),link)
+        }
+        return keyed.sortedWith(compareBy({it.first},{it.second})).map{it.third}
+    }
     fun isSingleChapter(url:String):Boolean =
         pathChapter.containsMatchIn(URI(url).path.orEmpty()) ||
             SushiScanChapters.isReader(url) ||
             MangaDexChapters.isReader(url)
-    private fun read(url:String,context:Context?=null):Document{
+    private fun read(url:String,context:Context?=null,redirects:Set<String> = emptySet()):Document{
+        require(AdaptiveProviderUrl.parse(url)!=null){"Comic pages require a valid HTTPS URL"}
+        if(context!=null){
+            check(!com.azrael.galleryflow.SiteSession.explicitlyDisconnected(context,url)){
+                "Reconnect the selected comic source before retrying"
+            }
+            com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
+        }
         val agent=context?.let{runCatching{WebSettings.getDefaultUserAgent(it)}
             .getOrNull()}?.takeIf{it.isNotBlank()}
             ?: "Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36 Chrome/131.0"
@@ -38,11 +55,12 @@ object ChapterScraper {
         val session=context!=null && com.azrael.galleryflow.SiteSession.bound(context,url)
         if(session && (browserOnlyUntil[host]?:0L)>System.currentTimeMillis())
             return Jsoup.parse(BrowserPageFetch.html(requireNotNull(context),url),url)
+        val capacity=(Runtime.getRuntime().maxMemory()/24).coerceIn(64*1024L,16_000_000L).toInt()
         val connection=Jsoup.connect(url)
             .userAgent(agent)
             .header("Accept","text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language","en-US,en;q=0.9")
-            .timeout(30000).maxBodySize(16_000_000).followRedirects(true)
+            .timeout(30000).maxBodySize(capacity+1).followRedirects(false)
             .ignoreHttpErrors(true)
         com.azrael.galleryflow.SiteSession.cookie(url)?.let { requestCookie ->
             connection.header("Cookie", requestCookie)
@@ -54,8 +72,16 @@ object ChapterScraper {
             }
             throw network
         }
+        if(result.statusCode() in setOf(301,302,303,307,308)){
+            val redirect=AdaptiveProviderUrl.resolve(url,result.header("Location").orEmpty())
+            require(redirect!=null&&ChapterInventory.sameSelection(url,redirect)&&redirect !in redirects&&redirect!=url&&redirects.size<6){
+                "Comic selection redirected outside its original title or page"
+            }
+            return read(redirect,context,redirects+url)
+        }
+        require(result.bodyAsBytes().size<=capacity){"Comic page exceeds available parser memory; no partial archive saved"}
         val doc=result.parse()
-        val accessible=result.statusCode() in 200..299 &&
+        val accessible=result.statusCode()==200 &&
             !doc.title().contains("Just a moment",true) &&
             !doc.title().contains("Attention required",true) &&
             !doc.text().contains("Enable JavaScript and cookies to continue",true)
@@ -70,15 +96,17 @@ object ChapterScraper {
         throw IllegalStateException("Series page returned HTTP "+result.statusCode())
     }
     private fun allowed(raw:String):Boolean=SearchRanking.validUrl(raw)
-    private fun clean(u:String):String=u.substringBefore('#').trimEnd('/')+"/"
     private fun chapterTitle(anchor:org.jsoup.nodes.Element,url:String):String{
         val label=anchor.text().trim().ifBlank{anchor.attr("title").trim()}
+        if(SequenceOrder.index(SequenceOrder.Kind.VOLUME,label)!=null&&
+            Regex("""(?i)\bch(?:apter|apitre)?[. ]*[0-9]""").containsMatchIn(label))return label.take(180)
         val num=numberFrom(label) ?: pathChapter.find(URI(url).path.orEmpty())
             ?.groupValues?.get(1)?.replace('_','.')?.toDoubleOrNull()
         return if(num!=null) "Chapter "+num.toString().removeSuffix(".0") else label.ifBlank{"Chapter"}
     }
-    fun chapters(seriesUrl:String,context:Context?=null):List<ChapterLink>{
-        require(allowed(seriesUrl)){"Provide an HTTP(S) chapter or series URL"}
+    fun chapters(seriesUrl:String,context:Context?=null,stop:()->Boolean={false}):List<ChapterLink>{
+        require(allowed(seriesUrl)&&BookEntryPolicy.host(seriesUrl)!=null){"Provide a secure chapter or series URL"}
+        if(stop())throw java.util.concurrent.CancellationException("Archive paused")
         if(NhentaiChapters.isGallery(seriesUrl)){
             val gallery=read(seriesUrl,context)
             val full=NhentaiChapters.pages(gallery,seriesUrl)
@@ -88,97 +116,89 @@ object ChapterScraper {
             return full
         }
         if(MangaDexChapters.isSeries(seriesUrl))
-            return MangaDexChapters.chapters(seriesUrl)
+            return MangaDexChapters.chapters(seriesUrl,stop)
         if(MangaDexChapters.isReader(seriesUrl))
             return listOf(ChapterLink(seriesUrl,"Selected English chapter"))
-        if(SushiScanChapters.isSeries(seriesUrl)){
-            val page=read(seriesUrl,context)
-            val chapters=SushiScanChapters.chapters(page,seriesUrl)
-            require(chapters.isNotEmpty()){
-                "SushiScan series index did not expose its chapter/volume links; no partial ZIP"
-            }
-            return chapters
-        }
         if(isSingleChapter(seriesUrl))
             return listOf(ChapterLink(seriesUrl,"Chapter "+
                 (pathChapter.find(URI(seriesUrl).path.orEmpty())
                     ?.groupValues?.get(1)?.replace('_','.')?:"1")))
-        // The old /series/ URL redirects to /serie/ on Toonily; use
-        // the resolved canonical URL for the prefix, not the user's old link.
-        val initial=read(seriesUrl,context)
-        val base=URI(initial.location())
-        val prefix=base.path.orEmpty().trimEnd('/')+"/"
-        val root=base.host?.removePrefix("www.")
+        return ChapterInventory.series(seriesUrl,stop){read(it,context)}
+    }
+    internal fun seriesLinks(doc:Document,prefix:String):List<ChapterLink>{
+        val root=BookEntryPolicy.host(doc.location())?:return emptyList()
         val collected=linkedMapOf<String,ChapterLink>()
-        var next:String?=initial.location()
-        var first:Document?=initial
-        val visited=mutableSetOf<String>()
-        while(next!=null){
-            if(!visited.add(clean(next)))break
-            require(visited.size<=150){"Over 150 index pages; cannot establish full chapter list"}
-            val doc=first ?: read(next,context)
-            first=null
-            for(a in doc.select("a[href], option[value]")){
-                val href=if(a.tagName()=="option")a.attr("value")else a.attr("href")
-                val link=runCatching{URI(doc.location()).resolve(href).toString()}
-                    .getOrNull()?:continue
-                if(!allowed(link))continue
-                val uri=URI(link)
-                if(uri.host?.removePrefix("www.")!=root)continue
-                if(!uri.path.orEmpty().startsWith(prefix) ||
-                    !pathChapter.containsMatchIn(uri.path.orEmpty()))continue
-                val canonical=clean(link)
-                collected.putIfAbsent(canonical,
-                    ChapterLink(canonical,chapterTitle(a,link)))
-            }
-            val nextTag=doc.selectFirst(
-                ".pagination a.next[href], a.page-numbers.next[href], a[rel=next][href]"
-            )
-            val found=nextTag?.let{
-                runCatching{URI(doc.location()).resolve(it.attr("href")).toString()}.getOrNull()
-            }
-            next=found?.takeIf{allowed(it)&&URI(it).host?.removePrefix("www.")==root &&
-                !visited.contains(clean(it))}
+        for(a in doc.select("a[href], option[value]")){
+            if(a.closest("aside,.related,.recommendations,.ads,.advertisement")!=null)continue
+            val href=if(a.tagName()=="option")a.attr("value")else a.attr("href")
+            val link=AdaptiveProviderUrl.resolve(doc.location(),href.trim())?:continue
+            if(!allowed(link)||BookEntryPolicy.host(link)!=root)continue
+            val uri=URI(link)
+            val path=uri.rawPath.orEmpty()
+            if(!path.startsWith(prefix)||!pathChapter.containsMatchIn("/"+path.removePrefix(prefix)))continue
+            collected.putIfAbsent(ChapterInventory.linkKey(link),ChapterLink(link,chapterTitle(a,link)))
         }
-        require(collected.isNotEmpty()){
-            "No chapter links found on the series page; refusing to create an incomplete ZIP."
-        }
-        return sort(collected.values.toList())
+        return collected.values.toList()
     }
     fun parsePageImages(doc:Document):List<String>{
         val nodes=doc.select(".reading-content img, .chapter-content img, #reader img, "+
             ".page-chapter img, .container-chapter-reader img, #readerarea img, "+
-            ".chapter-images img, img.wp-manga-chapter-img, "+
-            "img[data-original], img[data-src], img[data-lazy-src]")
-        val fallback=if(nodes.isEmpty())doc.select("article img, main img")else nodes
-        val urls=linkedSetOf<String>()
+            ".chapter-images img, img.wp-manga-chapter-img")
+        // Do not silently append a cover, related titles and navigation
+        // artwork merely because they also use a lazy image attribute.
+        val fallback=if(nodes.isEmpty())doc.select(
+            "article img, main img, img[data-original], img[data-src], img[data-lazy-src]") else nodes
+        val urls=ArrayList<String>()
+        val numbered=sortedMapOf<Int,String>()
+        val decoration=Regex("""(?i)(?:^|[./_-])(?:avatar|icon|emoji|logo|loading|spinner|placeholder|thumb(?:nail)?s?|banner|preview)(?:[./_-]|$)""")
+        val responsive=Regex("""^(\S+)\s+([0-9]+(?:\.[0-9]+)?)(w|x)$""")
         for(node in fallback){
-            val raw=listOf("data-original","data-src","data-lazy-src",
-                "data-lazy","data-full","data-cfsrc","src")
-                .map{node.attr(it)}.firstOrNull{
-                    it.isNotBlank() && !it.startsWith("data:") && !it.startsWith("blob:")
-                }?:node.attr("srcset").split(',').lastOrNull()?.trim()?.substringBefore(' ')
-                ?:continue
-            val resolved=runCatching{URI(doc.location()).resolve(raw.trim()).toString()}
-                .getOrNull()?:continue
-            if(allowed(resolved) &&
-                !Regex("(?i)(avatar|icon|emoji|logo|loading|spinner)").containsMatchIn(resolved))
-                urls.add(resolved)
+            if(node.closest("aside,nav,header,footer,.related,.recommendations,.preview,.ads,.advertisement,.thumbnail,.cover,[data-ad]")!=null)continue
+            fun source(raw:String):String?{
+                val resolved=AdaptiveProviderUrl.resolve(doc.location(),raw.trim())?:return null
+                return resolved.takeIf{allowed(it)&&!decoration.containsMatchIn(URI(it).path.orEmpty())}
+            }
+            val explicit=listOf("data-original","data-full-src","data-full").firstNotNullOfOrNull{source(node.attr(it))}
+            val variant=listOf("data-srcset","srcset").flatMap{node.attr(it).split(',')}.mapNotNull{raw->
+                val match=responsive.matchEntire(raw.trim())?:return@mapNotNull null
+                val width=match.groupValues[2].toDoubleOrNull()?.takeIf{it.isFinite()&&it>0}?:return@mapNotNull null
+                source(match.groupValues[1])?.let{width to it}
+            }.maxByOrNull{it.first}?.second
+            val resolved=explicit?:variant?:listOf("data-src","data-lazy-src","data-lazy","data-cfsrc","src")
+                .firstNotNullOfOrNull{source(node.attr(it))}
+            val ordinal=node.attr("data-page-number").ifBlank{node.attr("data-page")}.trim().toIntOrNull()
+            if(resolved==null){
+                val raw=node.attr("src").trim().substringBefore('?')
+                if(ordinal!=null||nodes.isNotEmpty()&&(!decoration.containsMatchIn(raw)||
+                        raw.contains("loading",true)||raw.contains("placeholder",true)||raw.contains("thumb",true)))
+                    error("A comic page has no accessible original; archive incomplete")
+                continue
+            }
+            if(ordinal!=null){
+                require(ordinal>=0){"Invalid reader page number"}
+                val previous=numbered.putIfAbsent(ordinal,resolved)
+                require(previous==null||previous==resolved){"Conflicting originals for one comic page"}
+                if(previous!=null)continue
+            }
+            urls.add(resolved)
         }
-        return SequenceOrder.comicPages(urls.toList())
+        if(numbered.isNotEmpty()&&numbered.size==urls.size){
+            require(numbered.lastKey().toLong()-numbered.firstKey()+1L==numbered.size.toLong()){
+                "Reader omitted a numbered comic page; archive incomplete"
+            }
+            return numbered.values.toList()
+        }
+        return SequenceOrder.comicPages(urls)
     }
-    fun pageImages(chapterUrl:String,context:Context?=null):List<String>{
+    fun pageImages(chapterUrl:String,context:Context?=null,stop:()->Boolean={false}):List<String>{
+        if(stop())throw java.util.concurrent.CancellationException("Archive paused")
         // Canonical NHentai gallery metadata may already list full original
         // image files: do not treat them as HTML chapter-reader pages.
         if(NhentaiChapters.isOriginalImage(chapterUrl))
             return listOf(chapterUrl)
         if(MangaDexChapters.isReader(chapterUrl))
             return MangaDexChapters.pageImages(chapterUrl)
-        val doc=read(chapterUrl,context)
-        val images=if(NhentaiChapters.isPage(chapterUrl))
-            NhentaiChapters.pageImage(doc)
-        else parsePageImages(doc)
-        require(images.isNotEmpty()){"No readable chapter images at $chapterUrl"}
-        return images
+        if(NhentaiChapters.isPage(chapterUrl))return NhentaiChapters.pageImage(read(chapterUrl,context))
+        return ChapterInventory.reader(chapterUrl,stop){read(it,context)}
     }
 }

@@ -99,4 +99,43 @@ class NexusNativeResourcePolicyTest {
         assertEquals(520*mib,NexusPhoneBudget.privateAudioPeak(512*mib,8*mib,true))
         assertEquals(1032*mib,NexusPhoneBudget.privateAudioPeak(512*mib,8*mib,false))
     }
+
+    @Test fun inspectionShrinksOnlyTheObservedMemoryAndKeepsTheSignedPolicyIntact(){
+        val original=NexusNativeTaskOptions.sessionBudget(grant())
+        val options=JSONObject().put("compute",false).put("edit",false).put("trustedKeys",JSONObject())
+            .put("revision","a".repeat(64)).put("preservedBaselineSha256","b".repeat(64))
+            .put("budget",original)
+        NexusResidentBudget.inspectionWindow(options,128*mib)
+        val reduced=options.getJSONObject("budget")
+        assertEquals(112*mib,reduced.getLong("memory_bytes"))
+        assertEquals(256*mib,original.getLong("memory_bytes"))
+        for(key in listOf("work","read_bytes","output_bytes","depth","branches"))
+            assertEquals(original.getLong(key),reduced.getLong(key))
+        assertEquals("a".repeat(64),options.getString("revision"))
+        assertEquals("b".repeat(64),options.getString("preservedBaselineSha256"))
+        NexusResidentBudget.inspectionWindow(options,1024*mib)
+        assertSame(reduced,options.getJSONObject("budget"))
+        assertTrue(runCatching{NexusResidentBudget.inspectionWindow(options,1*mib)}.exceptionOrNull()
+            is NexusResidentBudget.MemoryPressure)
+    }
+
+    @Test fun onlySealedReadOnlyRevisionInspectionCanUseTheAdaptiveWindow(){
+        val options=JSONObject().put("compute",false).put("edit",false).put("trustedKeys",JSONObject())
+            .put("budget",NexusNativeTaskOptions.sessionBudget(grant()))
+        for(key in listOf("developmentAudio","artistOriginals","learning","revision","compute","edit")){
+            val request=JSONObject(options.toString()).put(key,true)
+            assertTrue(key,runCatching{NexusResidentBudget.inspectionWindow(request,32*mib)}.isFailure)
+            assertEquals(256*mib,request.getJSONObject("budget").getLong("memory_bytes"))
+        }
+    }
+
+    @Test fun wrappedRefusalCannotResetOptimizerHistoryOrOverwriteQualifiedRoutes(){
+        for(code in listOf("E_RESOURCE_EXHAUSTED","E_LIMIT","E_BUDGET","E_THERMAL","E_CANCELLED","E_UNAVAILABLE")){
+            val failure=java.lang.reflect.InvocationTargetException(RuntimeException(java.io.IOException("$code: opening")))
+            assertSame(code,failure,runCatching{NexusResidentBudget.preserveJournal(failure)}.exceptionOrNull())
+        }
+        for(damage in listOf("E_INTEGRITY: E_RESOURCE_EXHAUSTED","E_AUTHORITY: expired",
+            "E_LIMITED_SECRET: not a resource code","E_EVIDENCE: comparison digest mismatch"))
+            assertNull(NexusResidentBudget.journalRefusal(java.io.IOException(damage)))
+    }
 }

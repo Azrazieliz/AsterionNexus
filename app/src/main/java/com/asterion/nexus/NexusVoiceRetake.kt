@@ -18,6 +18,7 @@ import org.json.JSONObject
 /** A local operation over explicitly selected native performances. It
  * neither regenerates unrelated phrases nor grants voice identities. */
 internal object NexusVoiceRetake {
+    const val EDIT_POLICY="replace-one-keep-original-pauses/1"
     private val p=NexusCorpusProtocol
     private val store=NexusIntegratedExecutables
     data class Phrase(val offset:Long,val pause:Int,val frames:Int,val row:JSONObject)
@@ -73,6 +74,50 @@ internal object NexusVoiceRetake {
     fun matching(a:Take,b:Take):Boolean=a.saved.revision==b.saved.revision&&a.saved.producer==b.saved.producer&&
         a.saved.namespace==b.saved.namespace&&a.saved.project==b.saved.project&&a.rate==b.rate&&a.channels==b.channels&&
         p.canonical(a.data.get("knowledge"))==p.canonical(b.data.get("knowledge"))
+
+    /** Compare the actual delivered samples, not only their claimed lineage.
+     * The byte comparison follows each phrase's own offset after duration edits. */
+    fun verifyScopedEdit(base:Take,result:Take,target:Int,signal:CancellationSignal){
+        require(matching(base,result)&&base.phrases.size==result.phrases.size&&target in base.phrases.indices)
+        val origin=result.data.getJSONObject("nativeRetakeSources")
+        require(origin.getString("base")==base.saved.sha&&origin.getInt("basePhrase")==target+1)
+        val old=ByteArray(32768);val updated=ByteArray(old.size)
+        val stride=3L*base.channels
+        RandomAccessFile(base.wave,"r").use{a->RandomAccessFile(result.wave,"r").use{b->
+            var changed=false
+            fun compare(first:Long,second:Long,bytes:Long,mayChange:Boolean){
+                require(first>=44L&&second>=44L&&bytes>=0&&first<=a.length()-bytes&&second<=b.length()-bytes)
+                a.seek(first);b.seek(second);var left=bytes
+                while(left>0){
+                    signal.throwIfCanceled()
+                    val n=minOf(left,old.size.toLong()).toInt()
+                    a.readFully(old,0,n);b.readFully(updated,0,n)
+                    if(!java.util.Arrays.equals(old,0,n,updated,0,n)){
+                        require(mayChange){"An unselected phrase or original pause changed."}
+                        changed=true
+                    }
+                    left-=n
+                }
+            }
+            for(i in base.phrases.indices){
+                signal.throwIfCanceled()
+                val x=base.phrases[i];val y=result.phrases[i]
+                require(x.pause==y.pause)
+                val pause=stride*x.pause
+                compare(x.offset,y.offset,pause,false)
+                if(i==target){
+                    require(origin.getInt("deltaFrames")==y.frames-x.frames)
+                    val differentDuration=x.frames!=y.frames
+                    if(differentDuration)changed=true else
+                        compare(x.offset+pause,y.offset+pause,stride*x.frames,true)
+                }else{
+                    require(x.frames==y.frames)
+                    compare(x.offset+pause,y.offset+pause,stride*x.frames,false)
+                }
+            }
+            require(changed){"The specified phrase has not changed."}
+        }}
+    }
 
     fun render(c:Context,base:Take,donor:Take,targetIndex:Int,donorIndex:Int,signal:CancellationSignal,
                status:(String)->Unit)=store.learningLease(c,"E06"){
@@ -180,7 +225,8 @@ internal object NexusVoiceRetake {
 }
 
 @Composable
-internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:NexusIntegratedResults.Saved){
+internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:NexusIntegratedResults.Saved,
+                                lockedTarget:Int?=null,allowEdit:Boolean=true,busyChanged:(Boolean)->Unit={}){
     if(first.project==null||first.project!=second.project||first.producer!=second.producer||
         first.profile!="E06"||second.profile!="E06"||first.mime!="audio/wav"||second.mime!="audio/wav")return
     val c=LocalContext.current.applicationContext
@@ -191,15 +237,15 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
     val check=remember(first,second){CancellationSignal()}
     var takes by remember(check){mutableStateOf<Pair<NexusVoiceRetake.Take,NexusVoiceRetake.Take>?>(null)}
     var message by remember(check){mutableStateOf("")}
-    var left by remember(check){mutableIntStateOf(0)}
+    var left by remember(check,lockedTarget){mutableIntStateOf(lockedTarget?:0)}
     var right by remember(check){mutableIntStateOf(0)}
     var action by remember(check){mutableStateOf<CancellationSignal?>(null)}
-    DisposableEffect(check){onDispose{check.cancel();action?.cancel()}}
+    DisposableEffect(check){onDispose{check.cancel();action?.cancel();busyChanged(false)}}
     LaunchedEffect(check){
         try{
             takes=runInterruptible(Dispatchers.IO){
                 val a=NexusVoiceRetake.inspect(c,first,check);val b=NexusVoiceRetake.inspect(c,second,check)
-                require(NexusVoiceRetake.matching(a,b))
+                require(NexusVoiceRetake.matching(a,b)&&(lockedTarget==null||lockedTarget in a.phrases.indices))
                 a to b
             }
         }catch(e:CancellationException){throw e}
@@ -210,19 +256,20 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
     val (a,b)=ready
     @Composable fun controls(label:String,index:Int,max:Int,set:(Int)->Unit){
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            TextButton(enabled=index>0&&action==null,onClick={set(index-1)}){Text("Previous")}
+            TextButton(enabled=allowEdit&&index>0&&action==null,onClick={set(index-1)}){Text("Previous")}
             Text(label+" "+(index+1)+" / "+max,modifier=Modifier.padding(top=13.dp))
-            TextButton(enabled=index+1<max&&action==null,onClick={set(index+1)}){Text("Next")}
+            TextButton(enabled=allowEdit&&index+1<max&&action==null,onClick={set(index+1)}){Text("Next")}
         }
     }
-    controls("A phrase",left,a.phrases.size){left=it}
+    if(lockedTarget==null)controls("A phrase",left,a.phrases.size){left=it}
+    else Text("Requested earlier phrase ${left+1} of ${a.phrases.size} · locked to the signed request")
     controls("B phrase",right,b.phrases.size){right=it}
     val delta=b.phrases[right].frames-a.phrases[left].frames
     Text(if(delta==0)"Later phrases keep their positions." else
         "Later phrases move by "+String.format(java.util.Locale.ROOT,"%+.3f s",delta.toDouble()/a.rate)+
         ". Neither original changes.",style=MaterialTheme.typography.bodySmall)
-    if(action==null)OutlinedButton(onClick={
-        val signal=CancellationSignal();action=signal
+    if(action==null)OutlinedButton(enabled=allowEdit,onClick={
+        val signal=CancellationSignal();action=signal;busyChanged(true)
         val oldIndex=left;val newIndex=right
         scope.launch{
             try{
@@ -232,7 +279,7 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
                 message="Voice edit saved as a separate result. Reopen Outputs to listen."
             }catch(e:CancellationException){throw e}
             catch(_:Exception){message=if(signal.isCanceled)"Phrase edit stopped." else "Could not keep the exact phrase edit. The original recordings are unchanged."}
-            finally{if(action===signal)action=null}
+            finally{if(action===signal){action=null;busyChanged(false)}}
         }
     }){Text("Keep this phrase edit")}
     else TextButton(onClick={action?.cancel()}){Text("Stop phrase edit")}

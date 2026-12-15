@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import java.io.File
 import org.json.JSONObject
 
 /** A private note, not a production request, project link, delivery, or
@@ -22,6 +23,36 @@ internal object NexusControlAssetWork {
     private val assets=NexusControlAssets
     private val p=NexusCorpusProtocol
     data class Note(val request:NexusControlAssets.Request,val previous:NexusControlAssets.Selected?)
+    data class Score(val brief:String,val parts:String,val bpm:Int,val beats:Int,val bars:Int)
+
+    fun score(c:Context,note:Note,local:String,signal:CancellationSignal):Score{
+        val selection=checkNotNull(note.previous).saved
+        require(note.request.profile=="E05"&&selection.project==local)
+        val (saved,file)=NexusIntegratedResults.resolve(c,NexusIntegratedResults.uri(c,selection))
+        require(saved==selection)
+        NexusIntegratedResults.verify(file,saved,signal)
+        val path=File(file.parentFile,"receipt.json")
+        require(path.canonicalFile==path&&path.length() in 1..8L*1024*1024)
+        val root=JSONObject(path.readText())
+        require(root.getString("id")==saved.id&&root.getString("project")==local&&root.getString("profile")=="E05")
+        return readScore(root.getJSONObject("nativeResult"),saved.revision,saved.producer)
+    }
+
+    internal fun readScore(record:JSONObject,revision:String,producer:String):Score{
+        require(record.getString("schema")=="nexus.sound-arrangement/3"&&record.getString("revision")==revision&&
+            record.getString("executable")==producer&&!record.has("measuredProduction"))
+        val choices=record.getJSONArray("choices")
+        require(choices.length() in 1..128)
+        val parts=List(choices.length()){choices.get(it) as String}
+        require(parts.all{it.isNotBlank()&&it.none(Char::isISOControl)})
+        val bars=record.getInt("bars")
+        val beats=record.getInt("beats")
+        val bpm=record.getInt("bpm")
+        require(bars>0&&bars%choices.length()==0&&bars/choices.length() in 1..128&&bpm in 30..300&&beats in 1..16)
+        val brief=record.getString("brief")
+        require(brief.isNotBlank()&&p.utf8(brief).size<=94)
+        return Score(brief,parts.joinToString("\n"),bpm,beats,bars/choices.length())
+    }
 
     internal fun binding(q:NexusControlAssets.Request,local:String,pin:NexusPrivateReviewSource.Binding):JSONObject{
         NexusPrivateReviewSource.validate(pin)
@@ -84,7 +115,10 @@ internal object NexusControlAssetWork {
 @Composable internal fun NexusAssetBriefPanel(
     activity:ComponentActivity,pin:NexusPrivateReviewSource.Binding,enabled:Boolean,
     useDirection:((String)->Unit)?=null,useSize:((Int,Int)->Unit)?=null,
-    usePrevious:((NexusControlAssets.Selected)->Unit)?=null
+    usePrevious:((NexusControlAssets.Selected)->Unit)?=null,
+    useScore:((NexusControlAssetWork.Score)->Unit)?=null,
+    allowScopedVoice:Boolean=false,
+    voiceBusyChanged:(Boolean)->Unit={}
 ){
     val task=NexusControlAssetWork
     val id=activity.intent.getStringExtra(task.EXTRA)?:return
@@ -92,6 +126,11 @@ internal object NexusControlAssetWork {
     var note by remember(id){mutableStateOf<NexusControlAssetWork.Note?>(null)}
     var status by remember(id){mutableStateOf("Checking the signed request…")}
     var preview by remember(id){mutableStateOf(false)}
+    var opening by remember(id){mutableStateOf(false)}
+    var voiceChoices by remember(id){mutableStateOf(false)}
+    var voiceDonor by remember(id){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
+    var actionInfo by remember(id){mutableStateOf("")}
+    val scope=rememberCoroutineScope()
     val signal=remember(id){CancellationSignal()}
     DisposableEffect(signal){
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -141,6 +180,40 @@ internal object NexusControlAssetWork {
                         Text(if(preview)"Hide previous result" else "Review previous result")
                     }
                     if(preview)NexusResultPreview(prior.saved,compact=true)
+                    if(useScore!=null&&pin.profile=="E05")OutlinedButton(enabled=enabled&&!opening,onClick={
+                        opening=true;actionInfo=""
+                        scope.launch{
+                            try{
+                                val score=runInterruptible(Dispatchers.IO){task.score(activity.applicationContext,loaded,local,signal)}
+                                useScore(score)
+                            }catch(e:CancellationException){throw e}
+                            catch(_:Exception){actionInfo="A verified editable general-edition score is not available."}
+                            finally{opening=false}
+                        }
+                    }){Text(if(opening)"Checking earlier score…" else "Reopen score and clock without changing the original")}
+                    val voiceTarget=f.optJSONObject("voiceEdit")?.getInt("phrase")?.minus(1)
+                    if(allowScopedVoice&&pin.profile=="E06"&&voiceTarget!=null){
+                        Text("Brief limits revision to phrase ${voiceTarget+1}. Original pauses and all other phrases must remain unchanged.")
+                        if(prior.saved.producer!=pin.sha)Text("The earlier Voice edition differs from this workspace. A new render here cannot replace only that phrase.")
+                        else{
+                            TextButton(enabled=enabled,onClick={voiceChoices=!voiceChoices;if(!voiceChoices)voiceDonor=null}){
+                                Text(if(voiceChoices)"Close replacement recordings" else "Choose a saved replacement recording")
+                            }
+                            if(voiceChoices){
+                                CreativeResultPicker(listOf("E06"),"audio/wav",enabled,local,
+                                    eligible={it!=prior.saved&&it.producer==prior.saved.producer&&it.revision==prior.saved.revision}){
+                                    voiceDonor=it
+                                }
+                                voiceDonor?.let{donor->
+                                    Text("Replacement recording · "+donor.sha.take(16))
+                                    key(prior.saved.id,donor.id){
+                                        NexusVoiceRetakePanel(prior.saved,donor,voiceTarget,enabled,voiceBusyChanged)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if(actionInfo.isNotEmpty())Text(actionInfo)
                     val action=when{
                         pin.profile in setOf("E01","E02")->"Edit the previous image"
                         prior.saved.producer!=pin.sha->null

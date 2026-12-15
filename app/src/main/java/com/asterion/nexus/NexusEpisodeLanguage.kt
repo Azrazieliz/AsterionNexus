@@ -27,6 +27,24 @@ internal object NexusEpisodeLanguage {
         return sources.mapIndexed { i,source -> source.audioTracks.firstOrNull{it.index==tracks[i]}?.language }
     }
 
+    /** MediaPlayer indices are not MediaExtractor indices. Admit one
+     * unambiguous language mapping across the two reported inventories, or
+     * the sole track when the declarations do not contradict one another.
+     * Duplicate-language commentary and unknown dubs cannot be guessed. */
+    fun previewIndex(available:List<NexusVideoExport.AudioTrack>,selected:Int,
+                     player:Map<Int,String?>):Int? {
+        if(selected<0 || available.size!=player.size || player.keys.any{it<0})return null
+        val track=available.singleOrNull{it.index==selected}?:return null
+        if(player.size==1)return player.keys.single().takeUnless{
+            mixed(listOf(track.language,player.getValue(it)))
+        }
+        val language=declared(track.language)?:return null
+        val indexed=available.map{declared(it.language)}
+        if(indexed.count{it==language}!=1 ||
+            indexed.groupingBy{it}.eachCount()!=player.values.map(::declared).groupingBy{it}.eachCount())return null
+        return player.entries.singleOrNull{declared(it.value)==language}?.key
+    }
+
     /** Track position is not evidence of the main dub. A manual
      * selection can still use any supported track from the exact original. */
     fun uniqueMain(available:List<NexusVideoExport.AudioTrack>,index:Int):Boolean =

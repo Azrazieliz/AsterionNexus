@@ -531,7 +531,9 @@ class NexusVideoEditActivity:ComponentActivity(){
         panel.addView(video,LinearLayout.LayoutParams(-1,(240*resources.displayMetrics.density).toInt()))
         val position=TextView(this)
         panel.addView(position)
-        if(source.audioTracks.size>1)panel.addView(TextView(this).apply{text="Preview uses the device's default audio. Export uses the selected timeline track."})
+        val selectedTrack=if(mute.isChecked)-1 else row.audioTrack
+        val listening=TextView(this).apply{text=if(selectedTrack<0)"Silent preview" else "Checking selected audio…"}
+        panel.addView(listening)
         val seek=SeekBar(this).apply{max=1000;isEnabled=false}
         panel.addView(seek)
         val controls=LinearLayout(this)
@@ -572,12 +574,31 @@ class NexusVideoEditActivity:ComponentActivity(){
         video.setOnPreparedListener{media->
             detachAudio()
             media.setVolume(0f,0f)
-            audioSubscription=runCatching{com.openlocal.office.core.FgApplicationAudio.observe(this){muted->
-                if(dialog.isShowing)runCatching{
-                    val level=com.openlocal.office.core.FgApplicationAudio.volume(muted,false)
-                    media.setVolume(level,level)
+            val kind=android.media.MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
+            if(selectedTrack>=0 && dialog.isShowing){
+                audioSubscription=runCatching{
+                    val available=media.trackInfo.mapIndexedNotNull{index,info->
+                        if(info.trackType==kind)index to info.language else null
+                    }.toMap()
+                    val playerTrack=checkNotNull(NexusEpisodeLanguage.previewIndex(source.audioTracks,selectedTrack,available))
+                    if(media.getSelectedTrack(kind)!=playerTrack)media.selectTrack(playerTrack)
+                    check(media.getSelectedTrack(kind)==playerTrack)
+                    listening.text="Preview · selected track "+selectedTrack+
+                        (if(available.size>1)" by declared language" else "")
+                    com.openlocal.office.core.FgApplicationAudio.observe(this){muted->
+                        if(dialog.isShowing)runCatching{
+                            val current=media.getSelectedTrack(kind)==playerTrack
+                            val level=if(current)com.openlocal.office.core.FgApplicationAudio.volume(muted,false) else 0f
+                            media.setVolume(level,level)
+                            if(!current)listening.text="Audio selection changed · silent preview"
+                        }
+                    }
+                }.getOrElse{
+                    media.setVolume(0f,0f)
+                    listening.text="Silent preview · cannot identify track "+selectedTrack+" in the player. Export choice unchanged."
+                    null
                 }
-            }}.getOrNull()
+            }
             prepared=true;seek.isEnabled=true;video.seekTo(start.toInt());display()
         }
         video.setOnErrorListener{_,_,_->detachAudio();prepared=false;seek.isEnabled=false;position.text="Preview decoder unavailable; numerical trim remains available";true}
@@ -587,9 +608,20 @@ class NexusVideoEditActivity:ComponentActivity(){
     }
     override fun onPause(){saveDraft(true);super.onPause()}
     private fun reviewRepeats(){
-        val sources=initialRows.map{it.source}.distinctBy{it.item.sha256}
-        if(running||!ready||sources.size !in 2..100)return
+        if(running||!ready)return
         sync()
+        val ordered=rows.map{it.source}.filterIndexed { i,source->
+            i==0 || rows[i-1].source.item.sha256!=source.item.sha256
+        }
+        if(ordered.size !in 2..100 || ordered.map{it.item.sha256}.distinct().size!=ordered.size){
+            status.text="Keep each episode’s clips together in the intended order before comparing scenes.";return
+        }
+        val sources=ordered.toList()
+        val selected=rows.map{it.copy()}
+        val muted=mute.isChecked
+        if(!muted && selected.groupBy{it.source.item.sha256}.any{(_,clips)->clips.map{it.audioTrack}.distinct().size!=1}){
+            status.text="Choose one audio track per episode before comparing scenes.";return
+        }
         cancel.set(false);reviewingScenes=true
         running=true;renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         status.text="Comparing decoded edge scenes across ${sources.size} episodes…"
@@ -604,7 +636,8 @@ class NexusVideoEditActivity:ComponentActivity(){
                 if(cancel.getAndSet(false)){status.text="Scene review cancelled; timeline unchanged";return@runOnUiThread}
                 result.onFailure{status.text="Scene review unavailable: "+it.message}.onSuccess{groups->
                     status.text=if(groups.isEmpty())"No reliable repeated visual scene candidates found; footage retained" else "Review suggested scenes before choosing cuts"
-                    if(groups.isNotEmpty())showRepeatReview(sources,groups)
+                    if(selected!=rows || muted!=mute.isChecked)status.text="Timeline or track selection changed. Compare again."
+                    else if(groups.isNotEmpty())showRepeatReview(sources,groups)
                 }
             }
         }
@@ -613,6 +646,9 @@ class NexusVideoEditActivity:ComponentActivity(){
         val panel=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(18,12,18,12)}
         val selected=mutableListOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
         val protected=NexusSceneReview.protected(groups)
+        val reviewedRows=rows.map{it.copy()}
+        val muted=mute.isChecked
+        val tracks=reviewedRows.associate{it.source.item.sha256 to if(muted)-1 else it.audioTrack}
         val before=runCatching{rows.map{
             val start=it.start.toLong();val end=it.end.toLong()
             require(end<=it.source.duration)
@@ -644,7 +680,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                     setOnCheckedChangeListener{_,checked->if(checked)selected.add(group to span)else selected.remove(group to span)}
                 }
                 entry.addView(check,LinearLayout.LayoutParams(0,-2,1f))
-                entry.addView(Button(this).apply{text="Preview";setOnClickListener{preview(Row(source,span.start.toString(),span.end.toString()),true)}})
+                entry.addView(Button(this).apply{text="Preview";setOnClickListener{preview(Row(source,span.start.toString(),span.end.toString(),tracks.getValue(source.item.sha256)),true)}})
                 panel.addView(entry)
             }
         }
@@ -652,6 +688,9 @@ class NexusVideoEditActivity:ComponentActivity(){
             .setView(ScrollView(this).apply{addView(panel)})
             .setPositiveButton("Apply checked cuts"){_,_->
                 if(selected.isEmpty())return@setPositiveButton
+                if(reviewedRows!=rows || muted!=mute.isChecked){
+                    status.text="Timeline or track selection changed. No cuts applied.";return@setPositiveButton
+                }
                 val removals=selected.groupBy{sources[it.second.index].item.sha256}
                 val next=runCatching{rows.flatMap{row->
                     val start=row.start.toLong();val end=row.end.toLong()
@@ -668,18 +707,24 @@ class NexusVideoEditActivity:ComponentActivity(){
                 // Apply the timeline and all its evidence together; never
                 // silently discard a cut receipt when the retained log is full.
                 val updatedLog=org.json.JSONArray(reviewLog.toString())
-                selected.forEachIndexed{index,(group,_)->
+                selected.forEachIndexed{index,(group,span)->
                     updatedLog.put(NexusSceneCutReceipt.bind(org.json.JSONObject()
                         .put("decision","OWNER_CUT").put("edge",if(group.early)"early" else "late")
                         .put("matched_samples",group.samples).put("sample_interval_ms",NexusSceneReview.STEP)
                         .put("shot_boundary_model",if(group.shotEvidence.isEmpty())org.json.JSONObject.NULL else NexusShotBoundaryModel.ID)
                         .put("witness_shot_boundaries",org.json.JSONArray().apply{group.shotEvidence.forEach{put(org.json.JSONObject().put("time_ms",it.timeMs).put("confidence",it.confidence))}})
-                        .put("candidate",group.label),newCuts[index]))
+                        .put("source_ordinal",span.index).put("retained_ordinal",group.retainedIndex)
+                        .put("owner_muted",muted)
+                        .put("source_audio_track",tracks.getValue(newCuts[index].removed.sha))
+                        .put("retained_audio_track",tracks.getValue(newCuts[index].witness.sha))
+                        .put("candidate",group.label),newCuts[index],NexusSceneCutReceipt.OWNER_METHOD))
                 }
                 if(runCatching {
-                    NexusEpisodeProofReceipt.requireValid(next.map { row ->
+                    val clips=next.map { row ->
                         NexusVideoExport.Clip(row.source.item.sha256,row.start.toLong(),row.end.toLong(),row.audioTrack)
-                    },sources.associate{it.item.sha256 to it.duration},updatedLog,mute.isChecked,true)
+                    }
+                    NexusSceneCutReceipt.requireValid(clips,updatedLog,muted)
+                    NexusEpisodeProofReceipt.requireValid(clips,sources.associate{it.item.sha256 to it.duration},updatedLog,muted,true)
                 }.isFailure){status.text="A protected repeated scene or its selected audio would be lost. No change.";return@setPositiveButton}
                 if(updatedLog.toString().length>NexusEpisodeProofReceipt.MAX_REVIEW_CHARS){status.text="Review evidence exceeds the retained limit; timeline unchanged";return@setPositiveButton}
                 reviewLog=updatedLog

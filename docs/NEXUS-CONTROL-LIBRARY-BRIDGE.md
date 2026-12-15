@@ -702,3 +702,25 @@ the optional probability samples, and counts of editable, changed and
 protected pixels. Projected visibility and gap statistics for such a cut
 are **before** protection; use actual media for final visual judgement.
 No automatic acceptance, requalification or learning follows.
+
+### Targeted Voice correction and editable Sound reopening
+
+The existing signed asset-brief replacement may include
+`feedback.voiceEdit: {"phrase":2,"policy":"replace-one-keep-original-pauses/1"}`
+for E06 only. The phrase ordinal is one-based in the exact prior delivery.
+The owner opens the mapped private workspace, chooses an exact compatible
+retained replacement recording and phrase, and keeps a separate local edit.
+Nexus requires the original general edition, project, Knowledge and sample
+layout. When the owner returns to select a result for disclosure, Nexus
+verifies the prior delivery again and checks actual PCM intervals, including
+all pauses and every unselected phrase. A different duration moves later
+phrases without modifying their samples. A failed match grants no access.
+The replacement recording remains private; the receipt and approved final
+WAV use the existing temporary Control access decision. No training grant,
+engine import, or independent acceptance flows from this request.
+
+E05 private feedback can reopen the verified previous ordered score
+alternatives and exact tempo/bar layout in an empty local draft. It does not
+restore the prior private seed or implicitly select Knowledge; a new rendering
+is not presumed to match unaffected audio. A targeted Sound edit with a
+byte-preservation guarantee is not advertised by this route.

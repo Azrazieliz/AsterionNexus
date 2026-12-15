@@ -22,6 +22,24 @@ class NexusEpisodeFallbackPolicyTest {
             assertTrue(p.mute);assertEquals(0,p.requiredAudioChannels);assertEquals(0,p.requiredAudioRate)
         }
     }
+    @Test fun reviewedVisualCutCannotSilentlyChangeDubOrWitnessOrder(){
+        val a="1".repeat(64); val b="2".repeat(64)
+        val cut=NexusSceneCutPolicy.Cut(NexusSceneCutPolicy.Range(b,0,14000),
+            NexusSceneCutPolicy.Range(a,1000,15000))
+        val row=NexusSceneCutReceipt.bind(JSONObject().put("decision","OWNER_CUT")
+            .put("matched_samples",8).put("sample_interval_ms",2000)
+            .put("source_ordinal",1).put("retained_ordinal",0)
+            .put("source_audio_track",6).put("retained_audio_track",2)
+            .put("owner_muted",false),cut,NexusSceneCutReceipt.OWNER_METHOD)
+        val clips=listOf(NexusVideoExport.Clip(a,0,30000,2),NexusVideoExport.Clip(b,14000,30000,6))
+        val log=JSONArray().put(row)
+        NexusSceneCutReceipt.requireValid(clips,log)
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(clips.reversed(),log)}.isFailure)
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(clips,log,true)}.isFailure)
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(listOf(clips.first().copy(audioTrack=1),clips.last()),log)}.isFailure)
+        assertTrue(runCatching{NexusSceneCutReceipt.requireValid(listOf(clips.first(),clips.last().copy(audioTrack=1)),log)}.isFailure)
+    }
+
     @Test fun retainedPlanPreservesExactEpisodeOrderAndCutEvidence(){
         val ids=listOf("a".repeat(64),"b".repeat(64))
         val rows=JSONArray().put(JSONObject().put("sha256",ids[0]).put("duration_ms",100000)

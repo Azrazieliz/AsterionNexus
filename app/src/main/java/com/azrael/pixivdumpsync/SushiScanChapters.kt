@@ -14,14 +14,14 @@ internal object SushiScanChapters {
     internal fun isSeries(raw:String):Boolean=runCatching{
         val u=URI(raw)
         val h=u.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
-        h in hosts && u.scheme=="https" &&
+        h in hosts && u.scheme=="https" && u.userInfo==null && u.port in setOf(-1,443) &&
             Regex("^/catalogue/[a-z0-9-]+/?$",RegexOption.IGNORE_CASE)
                 .matches(u.path.orEmpty())
     }.getOrDefault(false)
     internal fun isReader(raw:String):Boolean=runCatching{
         val u=URI(raw)
         val h=u.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
-        h in hosts && u.scheme=="https" &&
+        h in hosts && u.scheme=="https" && u.userInfo==null && u.port in setOf(-1,443) &&
             Regex("^/[a-z0-9-]+-(?:chapitre|volume)-[0-9]+(?:[._][0-9]+)?/?$",
                 RegexOption.IGNORE_CASE).matches(u.path.orEmpty())
     }.getOrDefault(false)
@@ -34,17 +34,15 @@ internal object SushiScanChapters {
             "-(chapitre|volume)-([0-9]+(?:[._][0-9]+)?)/?$",
             RegexOption.IGNORE_CASE)
         val found=LinkedHashMap<String,ChapterLink>()
-        for(link in doc.select("a[href]").take(2000)){
+        for(link in doc.select("a[href]")){
             val raw=link.absUrl("href").substringBefore('#')
             val address=runCatching{URI(raw)}.getOrNull()?:continue
-            if(address.scheme!="https" ||
-                address.host.orEmpty().removePrefix("www.") !in hosts)continue
+            if(!isReader(raw))continue
             val match=pattern.matchEntire(address.path.orEmpty())?:continue
             val type=match.groupValues[1].lowercase(Locale.ROOT)
             val number=match.groupValues[2].replace('_','.')
             val title=(if(type=="volume")"Volume " else "Chapter ")+number
-            found.putIfAbsent(address.toString().trimEnd('/')+"/",
-                ChapterLink(address.toString().trimEnd('/')+"/",title))
+            found.putIfAbsent(ChapterInventory.linkKey(raw),ChapterLink(raw,title))
         }
         return ChapterScraper.sort(found.values.toList())
     }
