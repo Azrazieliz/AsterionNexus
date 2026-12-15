@@ -98,10 +98,18 @@ internal object NexusTextBlocks {
         return end
     }
 
-    fun scan(input:InputStream,bytes:Long,source:String,stop:()->Boolean,emit:(Block)->Unit):Int {
+    fun scan(input:InputStream,bytes:Long,source:String,stop:()->Boolean,
+             terms:Map<String,String> = emptyMap(),emit:(Block)->Unit):Int {
         require(bytes>0)
         val full=MessageDigest.getInstance("SHA-256")
-        val data=ByteArray(BLOCK_BYTES+1)
+        // A text block is also a translation boundary. Observe at least one
+        // whole approved spelling beyond a prospective hard cut (plus an
+        // incomplete UTF-8 scalar). Never charge or hash that lookahead twice.
+        val lookahead=terms.keys.maxOfOrNull { name->
+            require(name.length in 1..512)
+            name.toByteArray(Charsets.UTF_8).size
+        } ?: 0
+        val data=ByteArray(BLOCK_BYTES+if(lookahead==0)1 else lookahead+4)
         var held=0;var eof=false;var position=0L;var chars=0L;var first=0
         var split=false
         while(true){
@@ -114,8 +122,25 @@ internal object NexusTextBlocks {
                 if(held<data.size)checkStop(stop)
             }
             if(held==0)break
-            val size=cut(data,held)
-            val decoded=decode(data,size)
+            var size=cut(data,held)
+            var decoded=decode(data,size)
+            if(lookahead>0 && size<held && !decoded.endsWith('\n') && !decoded.endsWith('\r')){
+                var through=held
+                if(!eof){
+                    through--
+                    while(through>size && (data[through].toInt() and 0xc0)==0x80)through--
+                }
+                check(through>=size)
+                val observed=decode(data,through)
+                val boundary=decoded.length
+                NexusLorePolicy.occurrences(observed,terms){first,after,_->
+                    if(first<boundary && boundary<after){
+                        check(first>0)
+                        decoded=observed.substring(0,first)
+                        size=decoded.toByteArray(Charsets.UTF_8).size
+                    }
+                }
+            }
             val end=Math.addExact(position,size.toLong())
             val after=Math.addExact(first,lines(decoded).count())
             val endChar=Math.addExact(chars,decoded.length.toLong())
@@ -156,7 +181,8 @@ internal object NexusTextBlocks {
     }
 
     class Index(private val db:SQLiteDatabase,val run:String) {
-        fun prepare(item:NexusRegistry.Item,open:()->InputStream,stop:()->Boolean):Int {
+        fun prepare(item:NexusRegistry.Item,open:()->InputStream,stop:()->Boolean,
+                    terms:Map<String,String> = emptyMap()):Int {
             db.rawQuery("SELECT total FROM text_scans WHERE run=? AND source_sha=? AND length=?",
                 arrayOf(run,item.sha256,item.length.toString())).use { row->
                 if(row.moveToFirst())return row.getInt(0).also{check(it>0)}
@@ -183,7 +209,7 @@ internal object NexusTextBlocks {
                 batch.clear()
             }
             val total=open().use{input->
-                scan(input,item.length,item.sha256,stop){ block->
+                scan(input,item.length,item.sha256,stop,terms){ block->
                     batch.add(block)
                     if(batch.size==64)flush()
                 }

@@ -547,6 +547,22 @@ Each placement has `delivery` and `kind`. Only these extra fields are allowed:
   rounding residual, including hidden samples, before any repair mask.
   This is a planar cutout rig, not inferred anatomy, skin weights or support.
 
+  A prop may instead carry a timed `hold={schema:"e04.planar-hold/1",
+  a,b,start,end,factor}` when the signed constraints explicitly include
+  `planarHold:"e04.planar-hold/1"`. Omit this constraint if no hold is
+  requested. Each endpoint `a` or `b` is `{source,socket,grip}`: a distinct
+  holder layer UUID in this shot, a [u,v] on its art and a [u,v] on the
+  prop's art, all normalized before fitting. The inclusive zero-based
+  interval solves one orientation-preserving similarity in world space
+  after both holders' hinge, cue and swing motion. Two separate points at
+  equal depth must be reachable at height H within [Hkey/factor,Hkey*factor],
+  factor >= 1. No stretching along one axis, no perspective guess. Outside
+  the interval the original free pose applies. Held props are leaves and
+  cannot be camera targets. Hold evidence includes ordered source IDs,
+  interval, constrained frame count, peak size factor and peak residual
+  relative to span. First/last samples are [Ax,Ay,Bx,By,Z,H,cos,sin] in
+  world coordinates, before occlusion or protected-frame correction.
+
   An optional `swing` **within the joint** adds editable follow-through.
   Its exact fields are `schema:"e04.swing/1"`, `mass:[u,v]` on the original
   child art (distinct from pivot), positive integer `periodMs`, integer

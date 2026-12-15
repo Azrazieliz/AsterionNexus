@@ -55,22 +55,39 @@ internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04
             while(cursor<queue.size){
                 for(layer in children[queue[cursor++]].orEmpty())if(blocked.add(layer.id))queue.add(layer.id)
             }
-            return layers.filterNot{it.id in blocked}
+            return layers.filterNot{it.id in blocked||it.hold!=null}
         }
 
         /** Keep source stack order, exact bind height and the ending pose
          * of every absent parent. Do not replace a parent already edited
          * by the owner in the current cut. */
-        fun carry(before:List<E04Layer>,current:List<E04Layer>,id:String):List<E04Layer>{
+        fun carry(before:List<E04Layer>,current:List<E04Layer>,id:String,
+                  previousFrames:Int?=null,frames:Int?=null):List<E04Layer>{
             val entries=before.associateBy{it.id}
             val existing=current.mapTo(hashSetOf()){it.id}
             val wanted=hashSetOf<String>()
-            var next=id
-            while(next !in existing){
-                require(wanted.add(next))
-                next=entries.getValue(next).joint?.parent?:break
+            // A closing grasp carries both branches (even if their joint
+            // root is shared) and holds from frame zero in the new cut.
+            // Already released props carry only their free closing pose.
+            val hold=entries.getValue(id).hold?.let{h->
+                if(h.end!=requireNotNull(previousFrames)-1)null
+                else h.copy(start=0,end=requireNotNull(frames)-1)
             }
-            return before.filter{it.id in wanted}.map{it.copy(path=listOf(it.path.last().copy(at=0)),pulse=null)}
+            for(start in listOfNotNull(id,hold?.a?.source,hold?.b?.source)){
+                var next=start
+                val path=hashSetOf<String>()
+                while(next !in existing){
+                    require(path.add(next))
+                    if(!wanted.add(next))break
+                    next=entries.getValue(next).joint?.parent?:break
+                }
+            }
+            val moved=before.filter{it.id in wanted}.map{item->
+                item.copy(path=listOf(item.path.last().copy(at=0)),pulse=null,hold=if(item.id==id)hold else null)
+            }
+            check(current+moved)
+            E04Hold.check(current+moved,null)
+            return moved
         }
 
         /** The only depth-page inputs are the fitted transforms of the
@@ -84,6 +101,7 @@ internal data class E04Joint(val parent:String,val socket:E04Point,val pivot:E04
             }
             fun motion(key:String):JSONObject{
                 val row=requireNotNull(entries.remove(key)){"Repeated or unavailable camera target"}
+                require(!row.has("hold")){"Track one of the holders rather than the held prop."}
                 return JSONObject().put("id",key).put("ease",row.getBoolean("ease"))
                     .put("path",row.getJSONArray("path")).put("joint",row.optJSONObject("joint"))
                     .put("pulse",row.optJSONObject("pulse"))

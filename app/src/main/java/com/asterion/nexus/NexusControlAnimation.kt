@@ -224,6 +224,8 @@ internal object NexusControlAnimation {
                                 stat.put("joint",E04JointWitness.verified(sample.getJSONObject("joint"),link.parent,shot.frames))
                             }
                             require(sample.has("swing")== (layer.joint?.swing!=null))
+                            require(sample.has("hold")== (layer.hold!=null))
+                            layer.hold?.let{stat.put("hold",it.verified(sample.getJSONObject("hold"),shot.frames))}
                             layer.joint?.swing?.let{stat.put("swing",it.verified(sample,take.fps,shot.frames))}
                             layer.pulse?.let{stat.put("pulse",it.verified(sample,shot.frames,take.cues))}
                             if(stat.getLong("unblocked")>0){

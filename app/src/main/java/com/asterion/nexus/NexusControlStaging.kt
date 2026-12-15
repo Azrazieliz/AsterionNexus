@@ -19,6 +19,8 @@ internal class NexusControlStaging private constructor(
         .put("format",if(timed)"video/quicktime" else "image/apng")
         .put("playCount",if(timed)null else 1)
         .put("audio",if(timed)"sowt-stereo-max-source-or-48000" else "none")
+        .apply{if(uses.any{it.get("kind")=="layer"&&it.getJSONObject("parameters").has("hold")})
+            put("planarHold",E04Hold.SCHEMA)}
         .apply{if(timed)put("pictures","full-rgba8-png")}
 
     /** Resolve the public joins into one private E04Take. No fork of
@@ -148,8 +150,14 @@ internal class NexusControlStaging private constructor(
                     val params=row.getJSONObject("parameters")
                     require(p.uuid.matches(params.clean("id")))
                     when(kind){
-                        "layer"->params.fields("id","role","origin","blend","ease","path","matte",
-                            *listOf("joint","pulse").filter{params.has(it)}.toTypedArray())
+                        "layer"->{
+                            params.fields("id","role","origin","blend","ease","path","matte",
+                                *listOf("joint","pulse","hold").filter{params.has(it)}.toTypedArray())
+                            if(params.has("hold")){
+                                val hold=E04Hold.read(params.getJSONObject("hold"))
+                                require(params.get("role")=="prop"&&!params.has("joint")&&!hold.uses(params.getString("id")))
+                            }
+                        }
                         "surface"->params.fields("id","from","to","ease",
                             *listOf("keys","plantLowPoint","checkSupport","skin","followVertex").filter{params.has(it)}.toTypedArray())
                         "cue"->params.fields("id","role","frame","start","end","gain",

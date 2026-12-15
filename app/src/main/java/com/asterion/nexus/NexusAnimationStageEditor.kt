@@ -255,17 +255,21 @@ import kotlinx.coroutines.*
         take.shots.take(selected).asReversed().flatMap{it.layers}.filter{used.add(it.id)}
     }
     if(carry.isNotEmpty()){
-        Text("Carry artwork, last pose and missing hinge parents. Choose cue responses again for this cut.",style=MaterialTheme.typography.labelLarge)
+        var carryError by remember(shot.id,layers){mutableStateOf(false)}
+        Text("Carry artwork, closing keys and their parents. Active holds carry both holders for this cut. Set cue responses again.",style=MaterialTheme.typography.labelLarge)
         Row(Modifier.horizontalScroll(rememberScrollState())){
             for(item in carry)TextButton(enabled=enabled,onClick={
                 val source=take.shots.take(selected).last{cut->cut.layers.any{it.id==item.id}}
-                val imported=E04Joint.carry(source.layers,layers,item.id)
-                update(shot.copy(layers=layers+imported))
-                focus=item.id
+                val imported=runCatching{E04Joint.carry(source.layers,layers,item.id,source.frames,shot.frames)}.getOrNull()
+                if(imported==null)carryError=true else{
+                    update(shot.copy(layers=layers+imported))
+                    focus=item.id
+                }
             }){
                 Text(item.role+" · "+item.id.take(6))
             }
         }
+        if(carryError)Text("Check the holders and hinge parents in both shots. A prop cannot drive another hold or hinge.",color=MaterialTheme.colorScheme.error)
     }
     AnimationArtPicker(enabled,take.project.takeIf{it.isNotBlank()}){art->
         add(E04Layer(art,path=listOf(E04Pose(z=-minOf(nearest/3,0.2)))))
@@ -280,7 +284,7 @@ import kotlinx.coroutines.*
     Text(layer.art.label())
     Row(Modifier.horizontalScroll(rememberScrollState())){
         for(role in E04Layer.roles)FilterChip(selected=layer.role==role,onClick={edit(layer.copy(role=role))},
-            enabled=enabled,label={Text(role)})
+            enabled=enabled&&layer.hold==null,label={Text(role)})
     }
     Text("Basis of this depiction · your annotation, not independent evidence",style=MaterialTheme.typography.labelLarge)
     Row(Modifier.horizontalScroll(rememberScrollState())){
@@ -293,7 +297,8 @@ import kotlinx.coroutines.*
             Text(if(matte)"Close outline" else "Outline subject · "+layer.matte.size+" points")
         }
         if(matte)AnimationArtPoints(layer,enabled,::edit)
-        AnimationJointEditor(shot,layer,enabled,::edit)
+        if(layer.hold==null)AnimationJointEditor(shot,layer,enabled,::edit)
+        AnimationHoldEditor(shot,layer,enabled,::edit)
         AnimationPulseEditor(take,selected,layer,enabled,::edit)
         Row(verticalAlignment=Alignment.CenterVertically){
             Checkbox(layer.light,{edit(layer.copy(light=it))},enabled=enabled)
@@ -342,8 +347,8 @@ import kotlinx.coroutines.*
         }
         if(layer.path.any{it.at>=shot.frames||(layer.joint==null&&it.z<= -nearest)})
             Text("A pose is behind the camera or beyond this cut. Adjust the pose or shot.",color=MaterialTheme.colorScheme.error)
-        val parentOfAnother=layers.any{it.joint?.parent==layer.id}
-        if(parentOfAnother)Text("Detach this layer’s parts before removing it.")
+        val parentOfAnother=layers.any{it.joint?.parent==layer.id||it.hold?.uses(layer.id)==true}
+        if(parentOfAnother)Text("Detach this layer’s parts and release any held props before removing it.")
         Row{
             TextButton(enabled=enabled&&layer!=layers.last(),onClick={update(shot.copy(layers=(layers-layer)+layer))}){
                 Text("Front at same depth")

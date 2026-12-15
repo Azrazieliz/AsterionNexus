@@ -37,7 +37,7 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
         request.put("focus",fitted)
     }else if(focus!=null){
         val target=layers.single{it.id==focus}
-        require(target.joint==null&&target.pulse==null){"A tracked part needs its fitted anchors and performance on this grid"}
+        require(target.joint==null&&target.pulse==null&&target.hold==null){"A tracked part needs its fitted anchors and performance on this grid"}
         request.put("focus",JSONObject().put("id",target.id).put("ease",target.ease)
             .put("path",JSONArray(target.path.map{it.json()})))
     }
@@ -81,7 +81,7 @@ internal fun E04Shot.camera(offset:Int,count:Int,fitted:JSONObject?=null):JSONOb
             LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                 item { FilterChip(!aimed,{update(shot.copy(focus=null,surface=shot.surface?.copy(followVertex=null)))},
                     enabled=enabled,label={Text("Fixed points")}) }
-                items(shot.layers,key={it.id}){layer->
+                items(shot.layers.filter{it.hold==null},key={it.id}){layer->
                     FilterChip(shot.focus==layer.id,{update(shot.copy(focus=layer.id,surface=shot.surface?.copy(followVertex=null)))},enabled=enabled,
                         label={Text("Track "+layer.role+" · "+layer.id.take(6))})
                 }

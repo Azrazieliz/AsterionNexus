@@ -418,7 +418,8 @@ class NexusTranslationQueue(context:Context){
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean,
             review:NexusProseReview.Recorder?=null):String{
-        return NexusTranslationParagraphs.translate(text, engine::fitsContext) { passage ->
+        val terms=if(review?.wholeTerms==true)memory.terms else emptyMap()
+        return NexusProseSpans.translate(text,terms,engine::fitsContext,stop) { passage ->
             checkStop(stop)
             fun infer()=lore.translate(memory,engine.identity+":paragraph-v2",passage){engine.translate(passage,stop)}
             if(review==null)infer() else review.passage(passage){prior->
@@ -451,7 +452,7 @@ class NexusTranslationQueue(context:Context){
         val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
         DB(app).use { helper->
             val index=NexusTextBlocks.Index(helper.writableDatabase,run)
-            val total=index.prepare(item,::open,stop)
+            val total=index.prepare(item,::open,stop,if(review.wholeTerms)memory.terms else emptyMap())
             check(p.next in 0..total)
             if(p.next<total){
                 val block=index.block(p.next)
@@ -766,10 +767,16 @@ class NexusTranslationQueue(context:Context){
             }else DB(app).use{h->
                 val wordingEpoch=NexusProseReview.epoch(h.readableDatabase,job.sha,job.language)
                 val legacy=NexusProseReview.revision(baseRevision,job.language,wordingEpoch)
-                // Finish an already-started compatible edition exactly as
-                // recorded. Only a new run adopts contextual comparison.
-                if(job.model==legacy)legacy else NexusProseReview.revision(
-                    baseRevision+NexusProseContext.MARKER,job.language,wordingEpoch)
+                // Preserve both previous segmentation contracts in flight.
+                // New jobs with approved terms pin their actual cut policy.
+                val paired=baseRevision+NexusProseContext.MARKER
+                val previous=NexusProseReview.revision(paired,job.language,wordingEpoch)
+                when {
+                    job.model==legacy -> legacy
+                    job.model==previous || memory.terms.isEmpty() ||
+                        NexusProseReview.needsOldCuts(h.readableDatabase,job.sha,job.language) -> previous
+                    else -> NexusProseReview.revision(paired+NexusProseSpans.MARKER,job.language,wordingEpoch)
+                }
             }
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)

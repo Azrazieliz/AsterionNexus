@@ -155,6 +155,9 @@ import kotlinx.coroutines.*
                                 if(motion.getInt("limitFrames")>0)append(" · stop reached on "+motion.getInt("limitFrames")+" frames")
                             }
                         }
+                        row.optJSONObject("hold")?.let{hold->
+                            append(" · held "+hold.getInt("held")+" frames · max size factor %.3f".format(hold.getDouble("peakFactor")))
+                        }
                     }
                 }
             }

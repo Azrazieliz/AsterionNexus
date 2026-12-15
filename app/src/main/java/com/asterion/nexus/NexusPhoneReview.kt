@@ -378,7 +378,7 @@ internal object NexusPhoneReview {
     }
     private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding,base:NexusPrivateReviewSource.Binding,
                       text:String,key:String,history:History,files:List<Uri>,signal:CancellationSignal,memory:Long,whole:Boolean,
-                      chosen:Map<String,String>?,productionMonitor:Boolean):JSONObject{
+                      chosen:Map<String,String>?,productionMonitor:Boolean,matchedMonitor:Boolean):JSONObject{
         val source=store.retained(c,pin)
         val old=store.retained(c,base)
         require(source.candidate&&p.same(source.admission.trust,old.admission.trust))
@@ -481,9 +481,10 @@ internal object NexusPhoneReview {
             .put("cases",rows).put("excluded",history.excluded).put("predecessor",prior?:JSONObject.NULL)
             .put("executionAuthorized",true).put("evaluationGrant",true)
         q.put("generation",p.digest(java.util.UUID.randomUUID().toString()))
+        require(!matchedMonitor||productionMonitor)
         if(productionMonitor){
             require(whole)
-            q.put("productionMonitor",NexusProductionHistory.GRANT)
+            q.put("productionMonitor",if(matchedMonitor)NexusProductionHistory.MATCHED else NexusProductionHistory.GRANT)
         }
         require(rows.length().toLong()*arms*65536<=memory/2){"Increase the memory allowance or reduce the case list"}
         return JSONObject().put("schema","nexus.phone-qualification/1").put("request",q)
@@ -519,7 +520,7 @@ internal object NexusPhoneReview {
         val state=loadGrant(job(c,pin.sha))?:return null
         if(state.optBoolean("historyStopped")||state.optString("phase")!="delivered"||!state.optBoolean("eligible"))return null
         val q=state.getJSONObject("request")
-        if(q.optString("productionMonitor")!=NexusProductionHistory.GRANT)return null
+        if(q.optString("productionMonitor") !in setOf(NexusProductionHistory.GRANT,NexusProductionHistory.MATCHED))return null
         require(q.has("edition")&&q.getString("profile")==pin.profile&&q.getJSONObject("target").getString("candidateSha256")==pin.sha)
         return state
     }
@@ -554,16 +555,31 @@ internal object NexusPhoneReview {
         require(verified.getString("issuer")==trusted&&verified.getString("reviewDigest")==state.getString("reviewDigest")&&
             verified.getString("candidateSha256")==pin.sha&&verified.getString("baselineSha256")==base.sha)
         val rows=q.getJSONArray("cases")
-        val check=NexusProductionHistory.request(previous,pin.sha,allocation,verified.getString("certificateDigest"),rows.length())
+        val arms=if(q.getString("productionMonitor")==NexusProductionHistory.MATCHED){
+            val matrix=verified.getJSONObject("productionMatrix")
+            val changed=!p.same(verified.getJSONObject("dependenciesBefore"),verified.getJSONObject("dependenciesAfter"))
+            require(q.getString("productionMatrix")==NexusProductionMatrix.MODE&&matrix.getString("allocation")==allocation&&
+                matrix.get("protected")==true)
+            NexusProductionMatrix.verify(matrix,verified.getString("contractDigest"),changed,rows.length())
+            if(changed)4 else 2
+        }else 1
+        val check=NexusProductionHistory.request(previous,pin.sha,allocation,verified.getString("certificateDigest"),rows.length(),arms)
             ?:return p.copy(checkNotNull(previous)).put("exhausted",true)
-        NexusPhoneBudget.ready(c,signal)
-        available(c,q.getJSONObject("budget").getLong("memory_bytes"))
         val scratch=if(pin.profile=="E07")rows.getJSONObject(0).getLong("textBytes")else NexusVisualReview.scratch(rows)
-        require(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB,scratch)){"Make room for the approved private production check."}
         NexusNativeHost.initialize(c)
-        val reply=observe(c,state,signal,"productionReplay",check)
-        require(issuer(enrolled(c,pin.profile))==trusted&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust))
-        return NexusProductionHistory.verify(check,reply)
+        var prefix:JSONObject?=null
+        for(arm in 0 until arms){
+            NexusPhoneBudget.ready(c,signal)
+            available(c,q.getJSONObject("budget").getLong("memory_bytes"))
+            require(NexusPhoneBudget.spendable(root(c))>=Math.addExact(48*MIB,scratch)){"Make room for the approved private production check."}
+            val step=if(arms==1)check else NexusProductionHistory.step(check,arms,arm,prefix)
+            val reply=observe(c,state,signal,"productionReplay",step)
+            require(issuer(enrolled(c,pin.profile))==trusted&&
+                p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
+                p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
+            prefix=NexusProductionHistory.verify(step,reply)
+        }
+        return checkNotNull(prefix)
     }
 
     private fun activate(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):String{
@@ -828,7 +844,7 @@ internal object NexusPhoneReview {
             progress:(String)->Unit):String=runWithReferences(c,pin,text,signal,routeIfQualified,emptyList(),256L,false,progress=progress)
     internal fun runWithReferences(c:Context,pin:NexusPrivateReviewSource.Binding,text:String?,signal:CancellationSignal,
             routeIfQualified:Boolean,files:List<Uri>,memoryMiB:Long,whole:Boolean,queue:Boolean=false,worker:String?=null,
-            chosen:Map<String,String>?=null,onFrozen:()->Unit={},productionMonitor:Boolean=false,
+            chosen:Map<String,String>?=null,onFrozen:()->Unit={},productionMonitor:Boolean=false,matchedMonitor:Boolean=false,
             reservation:NexusReviewDraftVault.Saved?=null,startReserved:Boolean=false,progress:(String)->Unit):String=store.learningLease(c,pin.profile){
         NexusPhoneBudget.exclusive(c,signal){
             val capability=checkNotNull(store.scopedCapability(pin.profile))
@@ -870,7 +886,7 @@ internal object NexusPhoneReview {
             val state=previous?:kotlin.run{
                 val memory=Math.multiplyExact(memoryMiB,MIB)
                 available(c,memory)
-                grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory,whole,chosen,productionMonitor)
+                grant(c,pin,base,checkNotNull(text){"No outstanding authorization"},key,history,files,signal,memory,whole,chosen,productionMonitor,matchedMonitor)
                     .put("routeIfQualified",routeIfQualified&&!whole).also{grant->
                         if(reservation!=null){
                             // Crash before the journal write: this remains an
@@ -983,6 +999,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
     val media=profile in setOf("E01","E02","E05","E06","E08")||whole&&profile in setOf("E03","E04","E09")
     var route by remember(pin.sha){mutableStateOf(false)}
     var monitorProduction by remember(pin.sha,whole){mutableStateOf(false)}
+    var matchControls by remember(pin.sha,whole,monitorProduction){mutableStateOf(false)}
     var bulkText by remember(pin.sha){mutableStateOf("")}
     var bulkFiles by remember(pin.sha){mutableStateOf(emptyList<Uri>())}
     var memory by remember(pin.sha){mutableStateOf("256")}
@@ -1049,6 +1066,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         val edition=whole
         val allowRoute=route&&!edition
         val checkAfterActivation=!resume&&edition&&monitorProduction
+        val replayControls=checkAfterActivation&&matchControls
         val snapshot=if(reserve)NexusReviewDraftVault.Saved(edition,draft.cases)else null
         val files=if(resume)emptyList()else references
         val chosen=if(resume||draft.bulk)null else batch.digests
@@ -1064,7 +1082,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
                     else{
                         val input=if(resume)null else bulkInput?:NexusReviewIntake.materialize(batch.cases,signal)
                         val result=NexusPhoneReview.runWithReferences(c,pin,input,signal,allowRoute,files,grant,edition,queue=enqueue,chosen=chosen,productionMonitor=checkAfterActivation,
-                            reservation=snapshot,startReserved=resume,onFrozen={android.os.Handler(android.os.Looper.getMainLooper()).post{clearDraft()}}){update->
+                            matchedMonitor=replayControls,reservation=snapshot,startReserved=resume,onFrozen={android.os.Handler(android.os.Looper.getMainLooper()).post{clearDraft()}}){update->
                             scope.launch{if(active===signal)message=update}
                         }
                         val continuation=if(enqueue||reserve)null else NexusImprovementCampaign.delivered(c,pin,signal)
@@ -1188,6 +1206,12 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Text("Also check production history after activation")
         Switch(checked=monitorProduction,onCheckedChange={monitorProduction=it},enabled=active==null)
         Text("Each separately authorized workload replay can compare the accepted edition with one retired production case, in order, at most once per case. The original step limits apply. No fresh qualification, training, new Knowledge or background permission. A measured regression can restore the previous edition. Stop these checks in the comparison panel.")
+        if(monitorProduction){
+            Text("Repeat the original controls too")
+            Switch(checked=matchControls,onCheckedChange={matchControls=it},enabled=active==null)
+            Text(if(matchControls)"Each replay uses two steps for that case, or four if dependencies changed. Every arm runs at most once. A changed or unavailable control blocks the private verdict. The ordinary regression checks still apply."
+                else "One step for the accepted edition only. Earlier producers and mixed combinations will not run.")
+        }
     }
     if(whole)Text("When dependencies change, all four combinations run. Each condition gives every independent family equal weight. Only the complete pair can qualify. A loss against either isolated change blocks it.")
     if(whole&&profile=="E09")Text("Composition runs one complete study, private signing and three full Illustration passes per arm. File and work allowances scale with the signed window count, originals and controls. Retained file space is shared across all arms and bounded by both production grants and free storage after scratch and reserves.")

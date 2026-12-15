@@ -38,13 +38,16 @@ internal data class E04Layer(
     val art:E04Artwork,val id:String=UUID.randomUUID().toString(),
     val role:String="subject",val origin:String="invented",val light:Boolean=false,
     val ease:Boolean=true,val path:List<E04Pose> = listOf(E04Pose()),val matte:List<E04Point> = emptyList(),
-    val joint:E04Joint?=null,val pulse:E04Pulse?=null
+    val joint:E04Joint?=null,val pulse:E04Pulse?=null,val hold:E04Hold?=null
 ){
     fun check(frames:Int,nearest:Double){
         require(NexusCorpusProtocol.uuid.matches(id)&&role in roles&&origin in origins)
         require(path.isNotEmpty()&&path.first().at==0&&path.size<=frames&&path.zipWithNext().all{it.first.at<it.second.at})
         path.forEach{it.check(frames,if(joint==null)nearest else Double.POSITIVE_INFINITY)}
         if(joint?.swing!=null)require(joint.swing.mass!=joint.pivot){"Place the weight away from this part’s pivot"}
+        if(hold!=null)require(role=="prop"&&joint==null&&hold.end<frames){
+            "A two-point hold needs an unhinged prop and an interval inside the shot."
+        }
         require(pulse?.channel!="shape"){"Shape response requires a direct rig"}
         require(pulse?.channel!="hinge"||joint!=null){"Attach the part to its parent before driving a hinge"}
         require(matte.isEmpty()||matte.distinct().size>=3){"Finish the outline with at least three points or clear it"}
@@ -53,7 +56,7 @@ internal data class E04Layer(
         .put("art",art.json().apply{if(publicView){remove("result");remove("file")}})
         .put("blend",if(light)"screen" else "over").put("ease",ease)
         .put("path",JSONArray(path.map{it.json()})).put("matte",JSONArray(matte.map{it.json()}))
-        .put("joint",joint?.json()).put("pulse",pulse?.json())
+        .put("joint",joint?.json()).put("pulse",pulse?.json()).put("hold",hold?.json())
 
     companion object {
         val roles=listOf("subject","prop","environment","effect")
@@ -69,7 +72,8 @@ internal data class E04Layer(
                     val pair=points.getJSONArray(it);require(pair.length()==2)
                     E04Point(pair.getDouble(0),pair.getDouble(1))
                 },if(doc.has("joint"))E04Joint.read(doc.getJSONObject("joint"))else null,
-                doc.optJSONObject("pulse")?.let{E04Pulse.read(it)})
+                doc.optJSONObject("pulse")?.let{E04Pulse.read(it)},
+                if(doc.has("hold"))E04Hold.read(doc.getJSONObject("hold"))else null)
         }
     }
 }
@@ -92,6 +96,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
     private val first=IntArray(n){-1}
     private val last=IntArray(n){-1}
     private val joints=Array(n){i->input.getJSONObject(i).optJSONObject("joint")?.let{E04JointWitness(it.getString("parent"))}}
+    private val holds=Array(n){i->input.getJSONObject(i).optJSONObject("hold")?.let{E04HoldWitness(E04Hold.read(it))}}
     private var untilFrame=0
 
     fun observe(projection:JSONObject,start:Int,count:Int){
@@ -107,6 +112,8 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             if(swing==null)require(!row.has("swing"))else swing.observe(row.getJSONObject("swing"),count)
             val joint=joints[i]
             if(joint==null)require(!row.has("joint"))else joint.observe(row.getJSONObject("joint"),count)
+            val hold=holds[i]
+            if(hold==null)require(!row.has("hold"))else hold.observe(row.getJSONObject("hold"),start,count)
             val hit=row.getLong("sampled");val clear=row.getLong("unblocked")
             require(hit in 0..Math.multiplyExact(area,count.toLong())&&clear in 0..hit)
             sampled[i]=Math.addExact(sampled[i],hit);unblocked[i]=Math.addExact(unblocked[i],clear)
@@ -128,6 +135,7 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
                 put(JSONObject().put("id",layer.getString("id")).put("plate",layer.getString("sha256"))
                     .put("joint",joints[i]?.finish(frames)).put("pulse",pulse?.evidence(i,frames))
                     .put("swing",swings[i]?.finish(frames))
+                    .put("hold",holds[i]?.finish(frames))
                     .put("sampled",sampled[i]).put("unblocked",unblocked[i])
                     .put("first",first[i].takeIf{it>=0}).put("last",last[i].takeIf{it>=0}))
             }
@@ -163,6 +171,9 @@ internal class E04Stage private constructor(val input:JSONArray,private val area
             }
             val swings=mutableMapOf<Int,E04SwingWindow>()
             val p=NexusCorpusProtocol
+            for((i,layer) in shot.layers.withIndex())layer.hold?.let{hold->
+                items.getJSONObject(i).put("hold",hold.fitted(layer.id,::fitted).json())
+            }
             for((i,layer) in shot.layers.withIndex())layer.joint?.let{link->
                 val applied=link.copy(socket=fitted(link.parent,link.socket),pivot=fitted(layer.id,link.pivot),
                     swing=link.swing?.let{it.copy(mass=fitted(layer.id,it.mass))})

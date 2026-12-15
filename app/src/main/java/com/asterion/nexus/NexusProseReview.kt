@@ -46,6 +46,16 @@ internal object NexusProseReview {
         "SELECT COALESCE(MAX(id),0) FROM prose_edits WHERE source_sha=? AND language=?",
         arrayOf(source,language)).use { check(it.moveToFirst());it.getLong(0) }
 
+    /** A correction is addressed by the old segmentation. Do not silently
+     * repartition that original on regeneration, even for later volumes
+     * of the same series. Explicit withdrawal tombstones stop pinning it. */
+    fun needsOldCuts(db:SQLiteDatabase,source:String,language:String):Boolean =
+        db.rawQuery("""SELECT 1 FROM prose_edits x
+            WHERE x.source_sha=? AND x.language=? AND x.english<>''
+              AND instr(x.revision,?)=0 AND x.id=(SELECT MAX(id) FROM prose_edits v
+                WHERE v.source_sha=x.source_sha AND v.language=x.language AND v.address=x.address)
+            LIMIT 1""",arrayOf(source,language,NexusProseSpans.MARKER+":")).use{it.moveToFirst()}
+
     fun validCorrection(original:String,english:String,terms:Map<String,String>):String {
         require(english.isNotBlank() && english.length<=8192 &&
             english.none{it.isISOControl()} && Charsets.UTF_8.newEncoder().canEncode(english)) {
@@ -107,6 +117,7 @@ internal object NexusProseReview {
         }
 
         val paired=revision.contains(NexusProseContext.MARKER+":")
+        val wholeTerms=paired && revision.contains(NexusProseSpans.MARKER+":")
         fun passage(original:String,infer:(NexusProseContext.Prior?)->NexusProseContext.Pick):String {
             check(part>=0)
             val scripts=NexusTranslationQueue.scriptEvidence(original)

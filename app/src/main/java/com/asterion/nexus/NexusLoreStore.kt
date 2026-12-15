@@ -35,22 +35,27 @@ internal object NexusLorePolicy {
     }
     fun fingerprint(scope:String,terms:Map<String,String>):String=digest(scope+"\u0000"+terms.toSortedMap().entries.joinToString("\u0000"){it.key+"\u0001"+it.value})
     fun required(source:String,terms:Map<String,String>):List<String>{
-        val occupied=BooleanArray(source.length)
         val targets=linkedSetOf<String>()
+        occurrences(source,terms){_,_,target->targets.add(target)}
+        return targets.toList()
+    }
+    fun occurrences(source:String,terms:Map<String,String>,accept:(Int,Int,String)->Unit){
+        val occupied=java.util.BitSet()
         for((term,target) in terms.entries.sortedByDescending{it.key.length}){
+            require(term.isNotEmpty())
             var from=0
             while(from<source.length){
                 val i=source.indexOf(term,from)
                 if(i<0)break
                 val end=i+term.length
-                if((i until end).none{occupied[it]}){
-                    for(j in i until end)occupied[j]=true
-                    targets.add(target)
+                val next=occupied.nextSetBit(i)
+                if(next<0 || next>=end){
+                    occupied.set(i,end)
+                    accept(i,end,target)
                 }
                 from=end
             }
         }
-        return targets.toList()
     }
     fun checked(source:String,output:String,terms:Map<String,String>):String{
         require(output.isNotBlank()&&!NexusTranslationQueue.hasCjk(output)){"Translation incomplete; original-language text remains"}
