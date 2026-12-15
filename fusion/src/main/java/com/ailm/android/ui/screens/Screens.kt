@@ -3518,6 +3518,7 @@ private fun ReviewQueueScreen(
         }
         FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
+            ExactDuplicatePicker(busy,onOpenImageById){pageRetry++;onRefreshQueue()}
             DuplicateHistory(busy){pageRetry++;onRefreshQueue()}
         }
         if(retryJob!=null){

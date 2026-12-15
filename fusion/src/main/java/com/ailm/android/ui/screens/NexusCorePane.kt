@@ -227,10 +227,10 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
                 }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
-                if(reviews==null||reviews>0)TextButton(onClick={onRoute("Review")}){
-                    Text(if(reviews==null)"Open Review" else "Review · $reviews pending")
+                TextButton(onClick={onRoute("Review")}){
+                    Text(if(reviews==null||reviews==0)"Open Review" else "Review · $reviews pending")
                 }
-                else if(!ready&&!waitingForSetup&&status!=null)
+                if(reviews==0&&!ready&&!waitingForSetup&&status!=null)
                     TextButton(onClick={onRoute("Core:PluginManager")}){Text("Models")}
             }
            }

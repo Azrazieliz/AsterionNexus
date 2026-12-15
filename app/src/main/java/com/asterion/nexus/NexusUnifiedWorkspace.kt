@@ -298,7 +298,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             val label=when(entry.state){
                 "queued"->"Queued"
                 "running"->"Translating"
-                "draft_verified"->"Independent review draft"
+                "draft_verified"->NexusTranslationQueue.reviewLabel(entry.review)
                 "waiting_remote"->"Waiting for original"
                 "wording_review"->"English wording needed"
                 "blocked_engine","blocked_layout","language_review","failed"->"Needs attention"
@@ -313,7 +313,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 if(entry.total>0)LinearProgressIndicator(
                     progress={(entry.next.toFloat()/entry.total).coerceIn(0f,1f)},
                     modifier=Modifier.fillMaxWidth().padding(top=5.dp).height(2.dp))
-                if(entry.detail.isNotBlank())Text(entry.detail,fontSize=11.sp,color=C_MUTED,maxLines=2,overflow=TextOverflow.Ellipsis)
+                if(entry.detail.isNotBlank() && entry.review !in setOf("wording","lettering"))Text(entry.detail,fontSize=11.sp,color=C_MUTED,maxLines=2,overflow=TextOverflow.Ellipsis)
             }
             HorizontalDivider(color=C_BORDER.copy(alpha=.45f))
         }

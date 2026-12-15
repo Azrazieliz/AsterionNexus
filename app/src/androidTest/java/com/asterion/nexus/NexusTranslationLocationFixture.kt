@@ -38,5 +38,39 @@ internal object NexusTranslationLocationFixture {
             db.execSQL("INSERT INTO locations VALUES(2,'z','Chosen')")
             check("x" !in find("Chosen"))
         }
+        SQLiteDatabase.create(null).use{db->
+            NexusTranslationQueue.DB(context).use{it.onCreate(db)}
+            db.execSQL("""INSERT INTO jobs(sha,mime,language,state,next,total,model,output,updated,source_location)
+                VALUES('book','text/plain','ja','draft_verified',1,1,'rev','draft',1,4)""")
+            db.execSQL("INSERT INTO translation_locations VALUES('book','rev','draft',4,8)")
+            fun state()=db.rawQuery("SELECT "+NexusTranslationQueue.REVIEW_DECISION+" FROM jobs j",null).use{
+                check(it.moveToFirst());it.getString(0)
+            }
+            check(state()=="review")
+            db.execSQL("INSERT INTO prose_editions VALUES('run','draft','book','rev','ja','text/plain','rules',1,1,1)")
+            db.execSQL("INSERT INTO prose_decisions VALUES(1,'run','draft','one passage','accepted',1)")
+            check(state()=="review")
+            db.execSQL("INSERT INTO prose_decisions VALUES(2,'run','draft','','accepted',2)")
+            check(state()=="wording")
+            db.execSQL("UPDATE jobs SET source_location=5")
+            check(state()=="review")
+            db.execSQL("UPDATE jobs SET source_location=4")
+            db.execSQL("INSERT INTO prose_decisions VALUES(3,'run','draft','','reopened',3)")
+            check(state()=="review")
+            db.execSQL("UPDATE jobs SET mime='application/vnd.comicbook+zip',output='comic'")
+            db.execSQL("INSERT INTO translation_locations VALUES('book','rev','comic',4,9)")
+            fun event(id:Int,kind:String,location:Long){
+                db.execSQL("INSERT INTO comic_acceptance VALUES(?,'book','comic','rev',-1,?,'chain',1,4,?,1,1)",
+                    arrayOf(id,kind,location))
+            }
+            event(1,"accepted",8L)
+            check(state()=="review")
+            event(2,"accepted",9L)
+            check(state()=="lettering")
+            event(3,"reopened",9L)
+            check(state()=="review")
+            db.execSQL("UPDATE jobs SET state='queued'")
+            check(state()=="")
+        }
     }
 }

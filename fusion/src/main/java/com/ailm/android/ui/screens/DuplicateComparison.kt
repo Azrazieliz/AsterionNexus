@@ -18,10 +18,21 @@ internal fun DuplicateComparison(
     var show by remember(reviewId){mutableStateOf(false)}
     TextButton(onClick={show=true},enabled=!busy){Text("Compare and choose a survivor")}
     if(!show)return
+    DuplicateComparisonSheet(reviewId,busy,onOpen){changed->
+        show=false
+        if(changed)onChanged()
+    }
+}
+
+@Composable
+internal fun DuplicateComparisonSheet(
+    reviewId:Long,busy:Boolean,onOpen:(Int)->Unit,onClosed:(Boolean)->Unit,
+){
     val scope=rememberCoroutineScope()
     var plan by remember(reviewId){mutableStateOf<FusionDuplicateConsolidation.PairReview?>(null)}
     var keeper by remember(reviewId){mutableStateOf(0)}
     var saving by remember(reviewId){mutableStateOf(false)}
+    var opening by remember(reviewId){mutableStateOf(false)}
     var showAll by remember(reviewId){mutableStateOf(false)}
     var failure by remember(reviewId){mutableStateOf(false)}
     var receipt by remember(reviewId){mutableStateOf<Long?>(null)}
@@ -31,10 +42,7 @@ internal fun DuplicateComparison(
         } catch(e:CancellationException){throw e}
         catch(_:Exception){failure=true}
     }
-    fun close(){
-        show=false
-        if(receipt!=null)onChanged()
-    }
+    fun close()=onClosed(receipt!=null)
     AlertDialog(
         title={Text("Choose the primary artwork")},
         onDismissRequest={if(!saving)close()},
@@ -42,7 +50,7 @@ internal fun DuplicateComparison(
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 val pair=plan
                 when {
-                    receipt!=null -> Text("Metadata combined · receipt #$receipt. Both originals retained. Undo is available in Review.")
+                    receipt!=null -> Text("Metadata combined · receipt #$receipt. Both originals retained. Open Duplicate decisions to undo or release an eligible offline copy.")
                     failure -> Text("This comparison could not be verified. Check access and refresh both originals. No storage was released.",
                         color=MaterialTheme.colorScheme.error)
                     pair==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -51,12 +59,23 @@ internal fun DuplicateComparison(
                         for (item in listOf(pair.first,pair.second)){
                             val origin=if(item.source.account==null)"Library" else "TeraBox"
                             Row(Modifier.fillMaxWidth()) {
-                                RadioButton(selected=keeper==item.id,enabled=!saving,onClick={keeper=item.id})
+                                RadioButton(selected=keeper==item.id,enabled=!saving&&!opening,onClick={keeper=item.id})
                                 Column(Modifier.weight(1f)) {
                                     Text(item.name,style=MaterialTheme.typography.titleSmall)
                                     Text("$origin · #${item.id} · "+if(item.rating<0)"Unrated" else "${item.rating}/100")
+                                    item.source.path?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
                                     if(item.personalTags.isNotBlank())Text(item.personalTags.replace("|",", "),style=MaterialTheme.typography.bodySmall)
-                                    TextButton(enabled=!saving,onClick={onOpen(item.id)}){Text("Open original")}
+                                    TextButton(enabled=!saving&&!opening,onClick={
+                                        opening=true
+                                        scope.launch{
+                                            try{
+                                                check(withContext(Dispatchers.IO){StandaloneRuntime.compareDuplicate(reviewId)}==pair)
+                                                onOpen(item.id)
+                                            }catch(e:CancellationException){throw e}
+                                            catch(_:Exception){failure=true}
+                                            finally{opening=false}
+                                        }
+                                    }){Text("Open original")}
                                 }
                             }
                         }
@@ -84,7 +103,7 @@ internal fun DuplicateComparison(
             }
         },
         confirmButton={
-            if(receipt==null&&!failure)Button(enabled=keeper>0&&!busy&&!saving,onClick={
+            if(receipt==null&&!failure)Button(enabled=keeper>0&&!busy&&!saving&&!opening,onClick={
                 val selected=plan ?: return@Button
                 saving=true
                 scope.launch {

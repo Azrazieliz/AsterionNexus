@@ -20,10 +20,12 @@ internal object NexusTranslationBrowser {
         ALL("All books","1"),
         ATTENTION("Needs attention","state IN ('wording_review','language_review','failed','waiting_remote','blocked_engine','blocked_layout','paused')"),
         WORK("Queued or running","state IN ('queued','running')"),
-        EDITIONS("Completed drafts","state='draft_verified'")
+        EDITIONS("All completed drafts","state='draft_verified'"),
+        REVIEW("Drafts to review","decision='review'"),
+        ACCEPTED("Accepted by me","decision IN ('wording','lettering')")
     }
     private data class Hit(val key:Long,val sha:String,val state:String,val language:String,val done:Int,
-                           val total:Int,val location:Long=0,val name:String="Original unavailable")
+                           val total:Int,val location:Long,val decision:String,val name:String="Original unavailable")
     private data class Page(val hits:List<Hit>,val newer:Boolean,val older:Boolean)
     private fun load(context:Context,filter:Filter,query:String,boundary:Long,newer:Boolean,
                      closed:AtomicBoolean):Page{
@@ -36,11 +38,13 @@ internal object NexusTranslationBrowser {
             registry.retainedResultIndex().use{library->
                 while(list.size<=PAGE){
                     if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
-                    val batch=queue.readableDatabase.rawQuery("""SELECT rowid,sha,state,language,next,total,source_location
-                        FROM jobs WHERE ${filter.where} AND rowid $operator ?
-                        ORDER BY rowid $direction LIMIT 64""",arrayOf(cursor.toString())).use{rows->
+                    val batch=queue.readableDatabase.rawQuery("""SELECT * FROM (
+                        SELECT j.rowid AS job_id,j.sha,j.state,j.language,j.next,j.total,j.source_location,
+                            ${NexusTranslationQueue.REVIEW_DECISION} AS decision
+                        FROM jobs j WHERE j.rowid $operator ?)
+                        WHERE ${filter.where} ORDER BY job_id $direction LIMIT 64""",arrayOf(cursor.toString())).use{rows->
                         buildList{while(rows.moveToNext())add(Hit(rows.getLong(0),rows.getString(1),
-                            rows.getString(2),rows.getString(3),rows.getInt(4),rows.getInt(5),rows.getLong(6)))}
+                            rows.getString(2),rows.getString(3),rows.getInt(4),rows.getInt(5),rows.getLong(6),rows.getString(7)))}
                     }
                     if(batch.isEmpty())break
                     val titles=sourceTitles(library.readableDatabase,batch.map{it.sha to it.location},query)
@@ -146,7 +150,7 @@ internal object NexusTranslationBrowser {
                                 val state=when(hit.state){
                                     "wording_review"->"English wording needed"
                                     "language_review"->"Confirm language"
-                                    "draft_verified"->"Draft ready"
+                                    "draft_verified"->NexusTranslationQueue.reviewLabel(hit.decision)
                                     "deferred_language"->"Chinese · index only"
                                     "waiting_remote"->"Waiting for original"
                                     "blocked_engine"->"Offline translator unavailable"

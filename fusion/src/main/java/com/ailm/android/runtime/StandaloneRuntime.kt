@@ -1169,6 +1169,11 @@ object StandaloneRuntime {
         return FusionDuplicateStorage(database.writableDatabase,duplicateRetention)
     }
 
+    internal fun duplicateGroups():FusionDuplicateGroups {
+        ensureInitialized()
+        return FusionDuplicateGroups(database.readableDatabase)
+    }
+
     internal fun undoDuplicate(receipt:FusionDuplicateStorage.Receipt):Boolean {
         ensureInitialized()
         return repository.undoLastReviewUpdate(receipt.reviewId,receipt.id)!=null

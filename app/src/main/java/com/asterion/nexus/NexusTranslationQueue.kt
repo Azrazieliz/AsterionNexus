@@ -77,6 +77,33 @@ class NexusTranslationQueue(context:Context){
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String,val location:Long)
     companion object{
         const val JOB_ID=28173
+        /** The technical draft receipt never implies a positive judgment.
+         * Use the last volume event (withdrawals included), not a past
+         * acceptance, another revision, or one reviewed region. Alias j is
+         * the currently displayed job in all three queue surfaces. */
+        internal const val REVIEW_DECISION="""CASE
+            WHEN j.state<>'draft_verified' THEN ''
+            WHEN j.output IS NULL OR j.model IS NULL OR j.next<>j.total OR j.total<=0 THEN 'review'
+            WHEN NOT EXISTS(SELECT 1 FROM translation_locations i
+                WHERE i.source_sha=j.sha AND i.revision=j.model AND i.draft=j.output
+                AND i.source_location=j.source_location) THEN 'review'
+            WHEN (SELECT c.kind='accepted' AND c.source_sha=j.sha AND c.revision=j.model
+                    AND c.source_location=j.source_location AND c.draft_location=(
+                        SELECT i.draft_location FROM translation_locations i
+                        WHERE i.source_sha=j.sha AND i.revision=j.model AND i.draft=j.output)
+                FROM comic_acceptance c WHERE c.draft_sha=j.output AND c.page=-1
+                ORDER BY c.id DESC LIMIT 1) THEN 'lettering'
+            WHEN (SELECT d.decision FROM prose_editions e
+                JOIN prose_decisions d ON d.run=e.run AND d.draft=e.draft AND d.address=''
+                WHERE e.source_sha=j.sha AND e.draft=j.output AND e.revision=j.model
+                    AND e.language=j.language AND e.parts=j.total
+                ORDER BY d.id DESC LIMIT 1)='accepted' THEN 'wording'
+            ELSE 'review' END"""
+        internal fun reviewLabel(decision:String)=when(decision){
+            "wording"->"You accepted the wording"
+            "lettering"->"You accepted the lettering"
+            else->"Draft ready for review"
+        }
         internal fun locations(db:SQLiteDatabase,source:String,revision:String,draft:String):Locations?=
             db.rawQuery("""SELECT source_location,draft_location FROM translation_locations
                 WHERE source_sha=? AND revision=? AND draft=?""",arrayOf(source,revision,draft)).use{
@@ -173,18 +200,18 @@ class NexusTranslationQueue(context:Context){
     }
     fun schedule(){NexusBookWake.TRANSLATION.request(app)}
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
-        val next:Int,val total:Int,val detail:String,val location:Long=0L)
+        val next:Int,val total:Int,val detail:String,val location:Long=0L,val review:String="")
     /** A bounded view of the existing durable translation queue. */
     fun activityPage(limit:Int=16):List<ActivityEntry>{
         require(limit in 1..100)
         val helper=DB(app)
         val rows=try{
-            helper.readableDatabase.rawQuery("SELECT sha,language,state,next,total,error,source_location FROM jobs "+
+            helper.readableDatabase.rawQuery("SELECT sha,language,state,next,total,error,source_location,$REVIEW_DECISION FROM jobs j "+
                 "WHERE state<>'deferred_language' ORDER BY CASE WHEN state IN ('running','queued') THEN 0 "+
                 "WHEN state IN ('wording_review','failed','waiting_remote','blocked_engine','language_review','blocked_layout','paused') THEN 1 ELSE 2 END,updated DESC LIMIT ?",
                 arrayOf(limit.toString())).use{c->
                 buildList{while(c.moveToNext())add(ActivityEntry(c.getString(0),"",c.getString(1),c.getString(2),
-                    c.getInt(3),c.getInt(4),c.getString(5).orEmpty(),c.getLong(6)))}
+                    c.getInt(3),c.getInt(4),c.getString(5).orEmpty(),c.getLong(6),c.getString(7)))}
             }
         }finally{helper.close()}
         return rows.map{row->
@@ -210,22 +237,17 @@ class NexusTranslationQueue(context:Context){
 
     fun status(sha:String):String{
         val helper=DB(app)
-        try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
+        try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language,$REVIEW_DECISION FROM jobs j WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
             if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
             if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
-            if(c.getString(0)=="draft_verified" && !c.isNull(4) &&
-                NexusComicAcceptance.accepted(helper.readableDatabase,c.getString(4)))return "Owner accepted the lettering of this independent edition"
             if(c.getString(0)=="draft_verified" && !c.isNull(4)){
-                val accepted=helper.readableDatabase.rawQuery("""SELECT d.decision FROM jobs j
-                    JOIN prose_editions e ON e.source_sha=j.sha AND e.draft=j.output AND e.revision=j.model
-                    JOIN prose_decisions d ON d.run=e.run AND d.draft=e.draft AND d.address=''
-                    WHERE j.sha=? AND j.output=? AND j.state='draft_verified' ORDER BY d.id DESC LIMIT 1""",
-                    arrayOf(sha,c.getString(4))).use{it.moveToFirst() && it.getString(0)=="accepted"}
-                return if(accepted)"You accepted the wording of this independent edition."
-                    else "English draft saved for review. The original is unchanged."+
-                        (c.getString(3)?.let{"\n"+it}?:"")
+                val decision=c.getString(6)
+                return if(decision=="wording" || decision=="lettering")
+                    reviewLabel(decision)+" of this independent edition."
+                else "English draft saved for review. The original is unchanged."+
+                    (c.getString(3)?.let{"\n"+it}?:"")
             }
             val label=when(c.getString(0)){
                 "queued"->"Waiting to translate"
