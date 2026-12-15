@@ -20,7 +20,6 @@ import java.security.Signature
  * never receives an evaluator path, a reference, a key or a signing port. */
 internal object NexusPhoneReview {
     private const val MIB=1048576L
-    private const val WEEK=7L*24*60*60*1000
     private val store=NexusIntegratedExecutables
     private val p=NexusCorpusProtocol
     private val keys=NexusExecutableKeys
@@ -328,6 +327,46 @@ internal object NexusPhoneReview {
             }
         }
     }
+    /** Commit the signed address before publishing the locator. The same
+     * address is retried across a kill, never a new approval or new evidence.
+     * Both callers already hold the exact trial's learning lease. */
+    private fun dispatch(c:Context,pin:NexusPrivateReviewSource.Binding,file:AtomicFile,state:JSONObject,prior:String?){
+        val address=NexusReviewDispatch.prepare(state,pin.profile,pin.sha,prior,System.currentTimeMillis())
+        saveGrant(file,state)
+        try{NexusReviewWorker.enqueue(c,pin,address)}
+        catch(e:Exception){throw IllegalStateException("Sealed work is saved. Reopen Nexus to restore its charging schedule.",e)}
+        state.remove("dispatchPending")
+        saveGrant(file,state)
+    }
+
+    /** Signed outer journal only. A stale worker may settle an interrupted
+     * enqueue, but the successor itself must present the new exact address
+     * and pass the full producer, history and authority checks under lease. */
+    internal fun rejoinQueue(c:Context,pin:NexusPrivateReviewSource.Binding,worker:String?):Boolean=
+        store.learningLease(c,pin.profile){
+            require(pin.kind=="integrated")
+            val file=job(c,pin.sha)
+            val state=load(file)?:return@learningLease false
+            val now=System.currentTimeMillis()
+            val pending=NexusReviewDispatch.pending(state,pin.profile,pin.sha,now)
+            if(pending!=null){
+                if(pending!=worker)try{NexusReviewWorker.enqueue(c,pin,pending)}
+                catch(e:Exception){throw IllegalStateException("The sealed schedule is still pending.",e)}
+                state.remove("dispatchPending")
+                save(file,state)
+                check(p.same(state,checkNotNull(load(file)))){"Reopen Nexus to recheck the charging schedule."}
+            }
+            if(worker==null||state.optString("background")!=worker||
+                state.optString("phase") in setOf("withdrawn","routed","restored"))return@learningLease false
+            require(NexusReviewDispatch.authorized(state,pin.profile,pin.sha,worker,now)){
+                "Background approval expired. Resume manually."
+            }
+            require(state.getString("phase")=="delivered"||state.getInt("remaining")>0){
+                "No authorized calls remain. Inspect the sealed review."
+            }
+            true
+        }
+
     private fun observe(c:Context,state:JSONObject,signal:CancellationSignal,action:String?=null,value:Any?=null):JSONObject{
         val request=NexusReviewEnvelope.step(state)
         if(action!=null){
@@ -518,11 +557,18 @@ internal object NexusPhoneReview {
     }
 
     private fun activate(c:Context,pin:NexusPrivateReviewSource.Binding,state:JSONObject,signal:CancellationSignal):String{
-        if(!state.optBoolean("eligible")||!state.getBoolean("routeIfQualified"))return state.getString("result")
+        if(!state.optBoolean("eligible")||!state.getBoolean("routeIfQualified")){
+            if(state.has("background")){
+                NexusReviewDispatch.revoke(state)
+                saveGrant(job(c,pin.sha),state)
+            }
+            return state.getString("result")
+        }
         val verified=qualified(c,pin,state,signal)
         val capability=checkNotNull(store.scopedCapability(pin.profile))
         store.installScoped(c,pin,capability,verified,state.getString("allocation"),signal)
         state.put("phase","routed").put("result","Active for "+capability+". Other operations are unchanged.")
+        NexusReviewDispatch.revoke(state)
         saveGrant(job(c,pin.sha),state)
         return state.getString("result")
     }
@@ -719,18 +765,19 @@ internal object NexusPhoneReview {
      * replace a grant on the strength of the app journal alone. */
     fun control(c:Context,pin:NexusPrivateReviewSource.Binding,signal:CancellationSignal,action:String):String=
         store.learningLease(c,pin.profile){
+            require(action in setOf("withdraw","status","extend","pause"))
+            val file=job(c,pin.sha)
+            if(action=="pause"){
+                // Revocation must still work during heat or memory pressure
+                // and while a different tool owns the global phone budget.
+                val state=load(file)?:return@learningLease "No review has been submitted."
+                NexusReviewDispatch.revoke(state)
+                save(file,state)
+                check(p.same(state,checkNotNull(load(file)))){"Could not save the pause. Try again."}
+                return@learningLease "Background continuation paused. The signed ledger is preserved."
+            }
             NexusPhoneBudget.exclusive(c,signal){
-                require(action in setOf("withdraw","status","extend","pause"))
-                val file=job(c,pin.sha)
-                val state=(if(action=="pause")load(file)else loadGrant(file,signal))?:return@exclusive "No review has been submitted."
-                if(action=="pause"){
-                    state.remove("background")
-                    state.remove("scheduledReview")
-                    state.remove("queuedAt")
-                    save(file,state)
-                    check(p.same(state,checkNotNull(load(file)))){"Could not save the pause. Try again."}
-                    return@exclusive "Background continuation paused. The signed ledger is preserved."
-                }
+                val state=loadGrant(file,signal)?:return@exclusive "No review has been submitted."
                 val phase=state.getString("phase")
                 if(phase in setOf("routed","restored","delivered","withdrawn"))return@exclusive state.getString("result")
                 val q=state.getJSONObject("request")
@@ -745,15 +792,24 @@ internal object NexusPhoneReview {
                 if(actual=="withdrawn"||action=="withdraw"&&actual=="unallocated"){
                     require(actual!="unallocated"||phase=="approved"&&!state.has("allocation")){"Reservation history is missing"}
                     val message=if(state.optBoolean("reservedOnly"))"Unused request withdrawn. Reopen the private draft to correct labels and reattach the exact originals." else "Unused request withdrawn. You can now submit corrected cases."
+                    NexusReviewDispatch.revoke(state)
                     saveGrant(file,state.put("phase","withdrawn").put("result",message).put("withdrawal",id))
                     return@exclusive message
                 }
                 if(action=="extend"){
                     require(state.getInt("remaining")==0){"The approved allowance still has steps remaining"}
+                    // Approving more steps does not authorize running them unattended.
+                    NexusReviewDispatch.revoke(state)
                     saveGrant(file,state.put("remaining",8).put("extensions",Math.addExact(state.optInt("extensions"),1)))
                 }
                 val prefix=if(action=="withdraw")"Evidence is locked. Resume this review. " else ""
-                val queue=if(!state.has("background"))"" else " · "+NexusReviewWorker.status(c,pin.sha)
+                val queue=when{
+                    !state.has("background")->""
+                    !NexusReviewDispatch.authorized(state,pin.profile,pin.sha,state.getString("background"),System.currentTimeMillis())->
+                        " · Charging approval expired. Resume manually."
+                    state.optBoolean("dispatchPending")->" · Reopen Nexus to restore the charging schedule."
+                    else->" · "+NexusReviewWorker.status(c,pin.sha,state.getString("background"))
+                }
                 prefix+actual+" · "+reply.getInt("finishedArms")+" / "+reply.getInt("arms")+" arms · "+state.getInt("remaining")+" steps left"+queue
             }
         }
@@ -785,9 +841,9 @@ internal object NexusPhoneReview {
             fun authorized(){
                 if(worker==null)return
                 val grant=checkNotNull(previous)
-                require(grant.getString("background")==worker&&grant.getString("scheduledReview")==grant.getJSONObject("request").getString("generation"))
-                val start=grant.getLong("queuedAt")
-                require(System.currentTimeMillis() in start..Math.addExact(start,WEEK)){"Background approval expired. Resume manually."}
+                require(NexusReviewDispatch.authorized(grant,pin.profile,pin.sha,worker,System.currentTimeMillis())){
+                    "Charging approval expired or was paused. Resume manually."
+                }
                 signal.throwIfCanceled()
             }
             authorized()
@@ -842,20 +898,22 @@ internal object NexusPhoneReview {
             }
             if(queue){
                 require(worker==null&&state.getInt("remaining")>0)
-                val generation=p.digest(java.util.UUID.randomUUID().toString())
-                saveGrant(file,state.put("scheduledReview",q.getString("generation")).put("background",generation).put("queuedAt",System.currentTimeMillis()))
-                NexusReviewWorker.enqueue(c,pin,generation)
+                signal.throwIfCanceled()
+                dispatch(c,pin,file,state,null)
                 return@exclusive "Queued on power. Check sealed progress or pause background work here."
             }
             if(worker==null&&state.has("background")){
-                state.remove("background");state.remove("scheduledReview");state.remove("queuedAt")
+                NexusReviewDispatch.revoke(state)
                 saveGrant(file,state)
             }
             val until=android.os.SystemClock.elapsedRealtime()+180000L
             NexusNativeHost.initialize(c)
             while(state.getInt("remaining")>0){
                 authorized()
-                if(worker!=null&&android.os.SystemClock.elapsedRealtime()>=until)return@exclusive NexusReviewWorker.MORE
+                if(worker!=null&&android.os.SystemClock.elapsedRealtime()>=until){
+                    dispatch(c,pin,file,state,worker)
+                    return@exclusive NexusReviewWorker.MORE
+                }
                 NexusPhoneBudget.ready(c,signal)
                 require(enrolled(c,pin.profile)==key&&p.same(q.getJSONObject("producerTrust"),store.retained(c,pin).admission.trust)&&
                     p.same(q.getJSONObject("producerTrust"),store.retained(c,base).admission.trust))
@@ -1131,7 +1189,7 @@ internal fun NexusPhoneReviewUi(pin:NexusPrivateReviewSource.Binding,refresh:sus
         Switch(checked=route,onCheckedChange={route=it},enabled=active==null)
     }
     Switch(checked=background,onCheckedChange={background=it},enabled=active==null)
-    Text("Continue this exact sealed review while charging for up to seven days. Android may defer work. Existing campaign comparison and monitoring permissions still apply. No new learning or evidence is authorized.")
+    Text("Continue this exact sealed review while charging for up to seven days. Reopening Nexus can restore an interrupted handoff without extending that time. Android may defer work. Existing campaign comparison and monitoring permissions still apply. No new learning or evidence is authorized.")
     if(!draft.bulk&&draft.changing)Text("Save or cancel the current entry before freezing the complete set.")
     val ready=active==null&&!draft.changing&&(draft.bulk||draft.missing.isEmpty())&&hasInput&&(!media||references.isNotEmpty())&&(memory.toLongOrNull()?:0)>0
     if(!draft.bulk&&!background&&draft.cases.isNotEmpty()){

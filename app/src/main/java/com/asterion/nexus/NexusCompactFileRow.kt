@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,12 +30,20 @@ internal fun NexusCompactFileRow(
     onSelect:(()->Unit)?=null,onDetails:(()->Unit)?=null
 ){
     val extension=name.substringAfterLast('.',"").take(12).uppercase(Locale.ROOT)
-    val kind=when{
-        folder->"folder"
-        mime.startsWith("audio/")->"audio"
-        mime.startsWith("image/")->"image"
-        mime.startsWith("video/")->"video"
-        else->"file"
+    val kind=remember(folder,name,mime){
+        when{
+            folder->"Folder"
+            NexusAsterionPackage.supports(name,mime)->"Asterion file"
+            NexusGltfActivity.supports(mime,name)->if(extension in setOf("PMX","PMD"))"MMD model" else "3D scene"
+            NexusMesh.supported(mime,name)->"Geometry"
+            NexusArchiveOperation.supported(mime,name)->"Archive"
+            mime.startsWith("audio/")->"Audio"
+            mime.startsWith("image/")->"Image"
+            mime.startsWith("video/")->"Video"
+            mime.startsWith("text/")->"Text"
+            mime.contains("pdf",true)->"Document"
+            else->"File"
+        }
     }
     val size=remember(length){when{
         length<0->"Size unavailable"
@@ -48,7 +57,10 @@ internal fun NexusCompactFileRow(
         else ""}
     Row(Modifier.fillMaxWidth().background(if(selected)NexusVisual.raisedPanel else NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=onSelect)
-        .semantics{contentDescription=if(folder)"Open folder "+name else "Open "+name}
+        .semantics{
+            contentDescription="$kind: $name"
+            if(selected)stateDescription="Selected"
+        }
         .padding(start=10.dp,end=4.dp,top=9.dp,bottom=9.dp),
         verticalAlignment=Alignment.CenterVertically){
         Box(Modifier.size(44.dp).background(NexusVisual.panel,RoundedCornerShape(8.dp)),
@@ -60,7 +72,7 @@ internal fun NexusCompactFileRow(
         Column(Modifier.weight(1f).padding(start=11.dp,end=5.dp)){
             Text(name,color=NexusVisual.text,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
             val facts=buildList{
-                if(!folder){add(size);if(date.isNotBlank())add(date)}
+                if(!folder){add(kind);add(size);if(date.isNotBlank())add(date)}
                 account?.takeIf{it.isNotBlank()}?.let{add(it)}
             }
             if(facts.isNotEmpty())Text(facts.joinToString(" · "),color=NexusVisual.muted,fontSize=11.sp,

@@ -369,7 +369,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer,
                     com.ailm.android.ui.screens.LocalNexusArtworkPreviewRenderer provides previewRenderer){
                 NexusHome(
-                    records=records,
+                    records=records.toList(),
                     section=activeSection,
                     query=query,
                     onQuery={ value-> onQueryChanged(value) },
@@ -1081,7 +1081,7 @@ private fun NexusHome(
                 NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){scope->onStorage(true,scope)}
             }else if(section=="Library:DeviceFolders"){
             NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
-                searchVisible=showSearch,onClearQuery=::closeFolderSearch,
+                searchVisible=showSearch,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val defaultColumns=when{
@@ -1096,15 +1096,17 @@ private fun NexusHome(
                 }
                 // The old location-only selection is deliberately not restored
                 // as it cannot authorize a different version at that location.
-                var selected by rememberSaveable(key="registered-version-selection-v2"){mutableStateOf(emptyList<String>())}
-                var selectionScope by rememberSaveable{mutableStateOf(listOf(query,category))}
                 val currentScope=listOf(query,category)
                 val anchorScope=org.json.JSONArray(currentScope).toString()
+                val selectionState=rememberFolderSelection("registered:"+anchorScope)
+                var selected by selectionState
+                val selectionLookup=remember(selected){selected.toHashSet()}
+                androidx.activity.compose.BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
                 var lastVisible by remember{mutableIntStateOf(-1)}
                 val visibleRecords=records // SQL already applies the exact category policy.
-                LaunchedEffect(currentScope,visibleRecords.map(::registeredVersion),indexComplete){
-                    if(selectionScope!=currentScope){selected=emptyList();selectionScope=currentScope}
-                    else selected=NexusFolderSelectionPolicy.retain(selected,visibleRecords.map(::registeredVersion),indexComplete)
+                val loadedVersions=remember(visibleRecords){NexusFolderSelectionPolicy.index(emptyList(),visibleRecords,::registeredVersion)}
+                LaunchedEffect(anchorScope,loadedVersions,indexComplete,selectionState.restoring){
+                    selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,indexComplete)
                 }
                 val choose:(NexusRegistry.Item)->Unit={item->
                     requestChrome()
@@ -1127,17 +1129,15 @@ private fun NexusHome(
                         TextButton(onClick=onLibraryRefresh){Text("Retry")}
                     }
                     if(selected.isNotEmpty()&&chromeVisible&&!showSearch)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text("${selected.size} selected",Modifier.weight(1f),fontSize=12.sp)
-                        val keys=selected.toHashSet()
-                        val chosen=visible.filter{registeredVersion(it) in keys}
+                        val chosen=remember(selected,loadedVersions){selected.mapNotNull{loadedVersions[it]}}
+                        Text(if(chosen.size==selected.size)"${selected.size} selected" else "${chosen.size} of ${selected.size} loaded",Modifier.weight(1f),fontSize=12.sp)
+                        if(chosen.size!=selected.size&&hasMore&&!loading&&!indexFailure)TextButton(onClick=onMore){Text("Load more")}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                         NexusFloatingAction("Review","Select all loaded files"){selected=visible.map(::registeredVersion)}
                         if(chosen.size==1&&chosen.size==selected.size)NexusFloatingAction("More","File actions"){details(chosen.single())}
                         if(chosen.size>1&&chosen.size==selected.size&&chosen.all{it.mime.startsWith("video/")}){
                             TextButton(onClick={
-                                val byVersion=chosen.associateBy(::registeredVersion)
-                                val ordered=selected.mapNotNull{byVersion[it]}
-                                if(ordered.size==selected.size)NexusVideoCloudEdit.openRegisteredAssembly(activity,ordered)
+                                if(chosen.size==selected.size)NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)
                             }){Text("Assemble")}
                         }
                     }
@@ -1147,8 +1147,10 @@ private fun NexusHome(
                         {item,position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
-                    NexusBookCoverFlow(visible,{item->if(selected.isNotEmpty())choose(item)else onOpen(item)},
-                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
+                    NexusCoverDeck(visible,::registeredVersion,{it.displayName},{false},
+                        {registeredVersion(it) in selectionLookup},choose,
+                        {item->if(selected.isNotEmpty())choose(item)else onOpen(item)},
+                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete){registeredPreview(it)}
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
@@ -1160,7 +1162,7 @@ private fun NexusHome(
                         val ctx=LocalContext.current
                         val state=registeredPreview(item)
                         val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
-                        NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selected,
+                        NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selectionLookup,
                             {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
                             onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
@@ -1178,7 +1180,7 @@ private fun NexusHome(
                             contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
                             listItems(visible,key={it.locationId.toString()+":"+it.sha256}){item->
                                 NexusCompactFileRow(item.displayName,item.mime,item.length,0L,
-                                    selected=registeredVersion(item) in selected,
+                                    selected=registeredVersion(item) in selectionLookup,
                                     onOpen={if(selected.isNotEmpty())choose(item)else onOpen(item)},
                                     onSelect={choose(item)},onDetails={details(item)})
                             }
@@ -1202,7 +1204,7 @@ private fun NexusHome(
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
                         }){item,cellSize,onRatio->
-                            NexusContentCard(item,selected=registeredVersion(item) in selected,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
+                            NexusContentCard(item,selected=registeredVersion(item) in selectionLookup,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
                                 if(selected.isNotEmpty())choose(item) else onOpen(item)
                             }
                     }
@@ -1380,49 +1382,6 @@ private fun NexusVideoFeed(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun NexusBookCoverFlow(
-    items:List<NexusRegistry.Item>,onOpen:(NexusRegistry.Item)->Unit,
-    hasMore:Boolean,loading:Boolean,onMore:()->Unit,anchorScope:String,indexComplete:Boolean
-){
-    val pager=rememberPagerState(pageCount={items.size})
-    val restoring=NexusRestorePagerAnchor(pager,items.map(::registeredVersion),anchorScope,indexComplete,hasMore&&!loading,onMore)
-    LaunchedEffect(pager.settledPage,items.size,hasMore,loading){
-        if(hasMore&&!loading&&pager.settledPage>=items.lastIndex-2)onMore()
-    }
-    Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
-        HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=18.dp),
-            pageSpacing=8.dp,modifier=Modifier.weight(1f).fillMaxWidth(),
-            key={registeredVersion(items[it])}){index->
-            val item=items[index]
-            val ctx=LocalContext.current
-            val preview by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
-                value=withContext(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
-            }
-            Box(Modifier.fillMaxSize().graphicsLayer{
-                    val offset=kotlin.math.abs((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(0f,1f)
-                    scaleX=1f-.08f*offset;scaleY=1f-.08f*offset
-                }.padding(vertical=8.dp)
-                .clip(RoundedCornerShape(14.dp)).background(NexusVisual.imageBackdrop)
-                .clickable{onOpen(item)}.semantics{contentDescription="Open "+item.displayName},
-                contentAlignment=Alignment.Center){
-                if(preview!=null)Image(preview!!.asImageBitmap(),
-                    contentDescription=item.displayName,modifier=Modifier.fillMaxSize(),
-                    contentScale=ContentScale.Fit)
-                else Column(horizontalAlignment=Alignment.CenterHorizontally,
-                    modifier=Modifier.padding(24.dp)){
-                    Text(item.displayName,color=IvoryColor,fontSize=20.sp)
-                    Text("Cover unavailable",color=MutedColor,fontSize=12.sp)
-                }
-            }
-        }
-        Text(items.getOrNull(pager.currentPage)?.displayName.orEmpty(),color=IvoryColor,
-            fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
-            modifier=Modifier.padding(horizontal=16.dp,vertical=5.dp))
-        Text((pager.currentPage+1).toString()+" / "+items.size,color=MutedColor,fontSize=11.sp)
     }
 }
 

@@ -360,8 +360,8 @@ internal object NexusPortableLearning {
             val origin=NexusLearningRecovery.origin(c,current,signal);val base=root(c)
             importLimit?.let{NexusCreatorSpans.range(it)}
             val budget=RestoreBudget(c,base,signal)
-            budget.write(META.toLong())
-            val stage=Files.createTempDirectory(base.toPath(),"import-").toFile().canonicalFile
+            val staging=NexusPortableStage.open(base,signal::throwIfCanceled){budget.write(META.toLong())}
+            val stage=staging.directory
             try {
                 val packet=NexusLearningCapsule.decrypt(input,password,signal){source->
                     val metadata=JSONObject(NexusGenesisInput.exact(bytes(source,META),META))
@@ -425,7 +425,7 @@ internal object NexusPortableLearning {
                 sync(base)
                 (if(repaired>0)"Repaired $repaired missing or damaged checkpoint entries. " else "")+
                     "Checkpoint authenticated and retained for the next approved recovery job. Native recovery and successor qualification remain required."
-            } finally { if(stage.exists())stage.deleteRecursively() }
+            } finally { staging.close() }
         }
     /** Transport salts/nonces must not create another retained logical copy.
      * This key is used only for verified packets, then all payload bindings
@@ -443,8 +443,8 @@ internal object NexusPortableLearning {
         require(Files.isRegularFile(source.toPath(),LinkOption.NOFOLLOW_LINKS)){
             "Restore the matching encrypted checkpoint to supply a missing optimizer span."
         }
-        budget.write(4096)
-        val stage=Files.createTempDirectory(base.toPath(),"portable-repair-").toFile().canonicalFile
+        val staging=NexusPortableStage.open(base,budget.signal::throwIfCanceled){budget.write(4096)}
+        val stage=staging.directory
         try{
             val ready=spanFile(stage,span)
             if(!link(source,ready)){
@@ -455,7 +455,7 @@ internal object NexusPortableLearning {
             }
             NexusCheckpointAdoption.repair(ready,dst){intact(it,span,budget)}
             sync(target)
-        }finally{if(stage.exists())stage.deleteRecursively()}
+        }finally{staging.close()}
     }
 
     internal fun branchGrant(unique:Long,references:Long):Long{
@@ -484,8 +484,10 @@ internal object NexusPortableLearning {
         val target=file(base,"portable-import")
         if(!target.exists()){
             val budget=RestoreBudget(c,base,signal)
-            budget.write(packet.request.size.toLong()+packet.progress.size+(packet.approval?.size?:0)+META)
-            val stage=Files.createTempDirectory(base.toPath(),"portable-staging-").toFile().canonicalFile
+            val staging=NexusPortableStage.open(base,signal::throwIfCanceled){
+                budget.write(packet.request.size.toLong()+packet.progress.size+(packet.approval?.size?:0)+META)
+            }
+            val stage=staging.directory
             try {
                 persist(file(stage,"request.json"),packet.request);persist(file(stage,"progress.json"),packet.progress)
                 packet.approval?.let{persist(file(stage,"approval.json"),it)}
@@ -501,7 +503,7 @@ internal object NexusPortableLearning {
                     }
                 }
                 sync(stage);signal.throwIfCanceled();require(stage.renameTo(target));sync(base)
-            }finally{if(stage.exists())stage.deleteRecursively()}
+            }finally{staging.close()}
         }
         require(bounded(file(target,"request.json"),NexusJournalWire.request).contentEquals(packet.request)&&
             bounded(file(target,"progress.json"),NexusJournalWire.progress).contentEquals(packet.progress))

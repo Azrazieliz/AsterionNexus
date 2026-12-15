@@ -50,7 +50,8 @@ private fun collectionReadMessage(error: Exception): String = when (error) {
 private data class CollectionMedia(val key:String,val uri:Uri,val title:String,val mime:String,
                                    val sha:String?=null,val imageId:Int?=null,
                                    val continuation:NexusRegistry.Continuation?=null,val bytes:Long=-1,val modified:Long=0,val tie:String=key,
-                                   val locationId:Long?=null,val coreEntry:FusionSmartCollections.Entry?=null)
+                                   val locationId:Long?=null,val coreEntry:FusionSmartCollections.Entry?=null,
+                                   val registryEntry:NexusRegistry.Item?=null)
 private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String,
     val coreRows:List<CollectionMedia>,val localRows:List<CollectionMedia>,val coreStamp:String,val localStamp:String)
 private fun continuationMedia(row:NexusRegistry.Continuation):CollectionMedia{
@@ -72,13 +73,42 @@ private val builtins=listOf(
     FusionSmartCollections.Collection("virtual-rated","Highly rated artwork","smart",FusionSmartCollections.Rule("manual_rating","",80),true)
 )
 private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=CollectionMedia("sha:"+item.sha256,NexusLibraryProvider.uriFor(ctx,item.sha256),item.displayName,item.mime,item.sha256,
-    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId)
+    bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId,registryEntry=item)
 private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId,
     bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'),coreEntry=item)
-private fun requireCurrentCollectionItem(ctx:android.content.Context,item:CollectionMedia) {
-    val entry=item.coreEntry?:return
-    check(StandaloneRuntime.nexusSmartCollections(ctx).stillVisible(entry)){
-        "Collection item or access changed. Refresh the collection."
+/** The content-addressed URI remains the membership key. Resolve the selected
+ * location separately, including before serving a cached thumbnail. */
+private fun requireCurrentCollectionItem(ctx:android.content.Context,item:CollectionMedia):Uri {
+    item.coreEntry?.let{entry->
+        check(StandaloneRuntime.nexusSmartCollections(ctx).stillVisible(entry)){
+            "Collection item or access changed. Refresh the collection."
+        }
+    }
+    item.continuation?.let{checkPlaybackSource(ctx,it)}
+    val entry=item.registryEntry?:return item.uri
+    val registry=NexusRegistry(ctx)
+    val current=registry.findLocation(entry.locationId,entry.sha256)
+    check(current!=null&&current.length==entry.length&&current.mime==entry.mime&&current.displayName==entry.displayName&&
+        current.sourceKind==entry.sourceKind&&current.accountKey==entry.accountKey){"Collection location changed."}
+    val local=registry.localPresent(current)
+    if(current.sourceKind=="cloud-verified"){
+        val exact=checkNotNull(registry.exactVerifiedCloudLocation(current)){"Collection proof changed."}
+        // A retained offline pin is a local copy of the registered content.
+        // A location-qualified cloud URI intentionally requires the remote.
+        if(local&&exact.pinned)return item.uri
+        com.openlocal.office.core.FgTeraboxClient.forScope(ctx,exact.account).requireScope(exact.account)
+    }else if(!local){
+        val connected=com.openlocal.office.core.FgTeraboxClient.accounts(ctx).map{it.scope}.toSet()
+        val remote=listOfNotNull(registry.evictedLocation(current))+registry.verifiedCloudLocations(current.sha256)
+        check(remote.any{it.account in connected&&it.length==current.length}){"Collection source unavailable."}
+    }
+    return NexusLibraryProvider.uriForItem(ctx,current)
+}
+private fun requireCollectionView(ctx:android.content.Context,core:String,local:String,continued:Boolean){
+    if(core!="none")check(core==StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()){"Collection changed."}
+    if(local!="none"){
+        val registry=NexusRegistry(ctx)
+        check(local==(if(continued)registry.historyViewStamp() else registry.collectionViewStamp())){"Collection changed."}
     }
 }
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
@@ -90,7 +120,7 @@ private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bi
 private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
     return runCatching{
     if(item.sha!=null){
-        val original=NexusRegistry(ctx).find(item.sha)?:return null
+        val original=item.registryEntry?:NexusRegistry(ctx).find(item.sha)?:return null
         return NexusContentThumbnail.load(ctx,original)
     }
     if(item.mime.startsWith("video/")&&item.uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
@@ -240,15 +270,21 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         coreAfter=null;localAfter=null;retryRead=true;previewEpoch++
         status="Collection or access changed. Refresh the collection."
     }
-    fun withCurrent(item:CollectionMedia,action:()->Unit){
+    fun withCurrent(item:CollectionMedia,action:(Uri)->Unit){
         val id=selected?.id?:return
         if(busy)return
-        if(item.coreEntry==null){action();return}
+        val expectedCore=coreStamp;val expectedLocal=localStamp
+        val continued=item.continuation!=null
         busy=true
         scope.launch{
             try{
-                collectionQuery{requireCurrentCollectionItem(ctx,item)}
-                if(selected?.id==id&&item in entries)action()
+                val exact=collectionQuery{
+                    requireCollectionView(ctx,expectedCore,expectedLocal,continued)
+                    val uri=requireCurrentCollectionItem(ctx,item)
+                    requireCollectionView(ctx,expectedCore,expectedLocal,continued)
+                    uri
+                }
+                if(selected?.id==id&&item in entries&&expectedCore==coreStamp&&expectedLocal==localStamp)action(exact)
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){if(selected?.id==id)expireSelection()}
             finally{busy=false}
@@ -260,12 +296,13 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME){
                 previewEpoch++
                 val id=selected?.id
-                val expected=coreStamp
-                if(id!=null&&expected.isNotBlank()&&expected!="none")scope.launch{
-                    val observed=try{collectionQuery{StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()}}
+                val expected=coreStamp;val expectedLocal=localStamp
+                val continued=selected?.rule?.kind in setOf("continue_reading","continue_watching")
+                if(id!=null&&expected.isNotBlank()&&expectedLocal.isNotBlank())scope.launch{
+                    val current=try{collectionQuery{requireCollectionView(ctx,expected,expectedLocal,continued)};true}
                         catch(cancelled:CancellationException){throw cancelled}
-                        catch(e:Exception){null}
-                    if(selected?.id==id&&expected==coreStamp&&observed!=expected)expireSelection()
+                        catch(e:Exception){false}
+                    if(selected?.id==id&&expected==coreStamp&&expectedLocal==localStamp&&!current)expireSelection()
                 }
             }
         }
@@ -316,7 +353,10 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 NexusCollectionEpisodePicker(chosen.name,collectionRule,assemblyView){assembling=false}
             }
 
-            if(entries.isEmpty()&&!busy&&status.isEmpty())Text("No matching indexed items",modifier=Modifier.padding(16.dp))
+            if(entries.isEmpty()&&!busy&&status.isEmpty()){
+                if(coreAfter!=null||localAfter!=null)TextButton(onClick={load()}){Text("Continue collection")}
+                else Text("No matching indexed items",modifier=Modifier.padding(16.dp))
+            }
             if(entries.isNotEmpty()){
                 val pager=rememberPagerState(pageCount={entries.size})
                 LaunchedEffect(pager.settledPage,entries.size,busy,filterDialog,orderMenu){
@@ -325,28 +365,19 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
                     val media=entries[index]
-                    val preview by key(media.key,coreStamp,previewEpoch){produceState<Bitmap?>(null,media.key,coreStamp,previewEpoch){
+                    val preview by key(media.key,coreStamp,localStamp,previewEpoch){produceState<Bitmap?>(null,media.key,previewEpoch){
                         try{value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}
                         catch(cancelled:CancellationException){throw cancelled}
                         catch(e:Exception){if(selected?.id==chosen.id&&media in entries)expireSelection()}
                     }}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
-                        val continuation=media.continuation
-                        if(continuation!=null){
-                            busy=true;status=""
-                            scope.launch{
-                                try{
-                                    runInterruptible(Dispatchers.IO){checkPlaybackSource(ctx,continuation)}
-                                    if(selected?.id==chosen.id){
-                                        if(media.mime.startsWith("video/"))NexusFileOpen.openPlaybackQueue(ctx as Activity,
-                                            listOf(NexusFileOpen.PlaybackItem(media.uri,media.mime,media.title,continuation.identity())),0,continuation.position())
-                                        else NexusFileOpen.resumeReading(ctx as Activity,continuation)
-                                    }
-                                }catch(cancelled:CancellationException){throw cancelled}
-                                catch(failure:Exception){if(selected?.id==chosen.id)status=failure.message?:"Could not resume this original"}
-                                finally{busy=false}
-                            }
-                        }else withCurrent(media){onOpen(media.uri,media.mime,media.title,-1)}
+                        withCurrent(media){uri->
+                            val continuation=media.continuation
+                            if(continuation==null)onOpen(uri,media.mime,media.title,-1)
+                            else if(media.mime.startsWith("video/"))NexusFileOpen.openPlaybackQueue(ctx as Activity,
+                                listOf(NexusFileOpen.PlaybackItem(uri,media.mime,media.title,continuation.identity())),0,continuation.position())
+                            else NexusFileOpen.resumeReading(ctx as Activity,continuation)
+                        }
                     },contentAlignment=Alignment.Center){
                         if(preview!=null)Image(preview!!.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text(media.title,modifier=Modifier.padding(12.dp))
@@ -361,7 +392,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                             DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
                                 DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
                                 DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){NexusFileDetails.show(ctx as android.app.Activity,current.uri,current.mime,current.title)}})
+                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){uri->NexusFileDetails.show(ctx as android.app.Activity,uri,current.mime,current.title)}})
                                 if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
                                 if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
                                     mediaOptions=false;busy=true
@@ -374,19 +405,30 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                     scope.launch{
                                         try{
                                             val rebased=withContext(Dispatchers.IO){
-                                                var coreStable=false;var nextCore=""
-                                                StandaloneRuntime.nexusSmartCollections(ctx).let{store->
+                                                requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                                                requireCurrentCollectionItem(ctx,current)
+                                                val registry=NexusRegistry(ctx)
+                                                val store=StandaloneRuntime.nexusSmartCollections(ctx)
+                                                check(shas.size<=1){"Ambiguous collection member"}
+                                                val uris=listOfNotNull(current.coreEntry?.uri,current.uri.toString(),
+                                                    current.uri.path?.takeIf{current.uri.scheme=="file"}).distinct()
+                                                // Same lock order as Add. Reject a changed stamp before
+                                                // mutation, not merely when rebasing the next page. A
+                                                // registry rejection also rolls back the Fusion deletion.
+                                                val (nextCore,nextLocal)=store.withManual(chosen){
                                                     val before=store.viewStamp()
-                                                    val uris=listOfNotNull(current.uri.toString(),current.uri.path?.takeIf{current.uri.scheme=="file"}).distinct()
-                                                    imageIds.addAll(store.memberIdsForUris(chosen.id,uris))
+                                                    check(before==expectedCore)
+                                                    val exact=store.memberIdsForUris(chosen.id,uris)
+                                                    check(exact.containsAll(imageIds))
+                                                    imageIds.addAll(exact)
                                                     val removed=imageIds.sumOf{store.removeCount(chosen.id,it)}
-                                                    nextCore=store.viewStamp();coreStable=NexusCollectionEdit.canRebase(expectedCore,before,nextCore,removed)
+                                                    val after=store.viewStamp()
+                                                    check(removed==imageIds.size&&NexusCollectionEdit.canRebase(expectedCore,before,after,removed))
+                                                    val membership=registry.removeCurrentCollectionMember(chosen.id,shas.singleOrNull(),
+                                                        expectedLocal,related.any{it.registryEntry!=null}||removed==0)
+                                                    after to membership
                                                 }
-                                                val registry=NexusRegistry(ctx);val before=registry.collectionViewStamp()
-                                                val removed=shas.sumOf{registry.removeCollectionMemberCount(chosen.id,it)}
-                                                val nextLocal=registry.collectionViewStamp()
-                                                val coreCurrent=StandaloneRuntime.nexusSmartCollections(ctx).viewStamp()
-                                                Triple(nextCore,nextLocal,coreStable&&nextCore==coreCurrent&&NexusCollectionEdit.canRebase(expectedLocal,before,nextLocal,removed))
+                                                Triple(nextCore,nextLocal,nextCore==store.viewStamp()&&nextLocal==registry.collectionViewStamp())
                                             }
                                             if(selected?.id==chosen.id){
                                                 fun removed(item:CollectionMedia)=item.uri==current.uri||item.imageId in imageIds||item.sha in shas
@@ -396,9 +438,17 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                                     if(coreAfter!=null)coreAfter=coreRows.lastOrNull()?.imageId?:0
                                                     if(localAfter!=null)localAfter=localRows.lastOrNull()?.locationId?:0L
                                                     status=""
-                                                }else status="Membership removed. The collection also changed; refresh to load more."
+                                                }else {expireSelection();status="Membership removed. The collection also changed; refresh to load more."}
                                             }
-                                        }catch(e:Exception){status="Collection change interrupted. Refresh to verify the remaining membership."}
+                                        }catch(cancelled:CancellationException){throw cancelled}
+                                        catch(e:Exception){
+                                            // Separate databases: a process interruption can land between
+                                            // commits. Never replay or report success from a stale card.
+                                            if(selected?.id==chosen.id){
+                                                expireSelection()
+                                                status="Collection changed or removal was interrupted. Refresh to check membership."
+                                            }
+                                        }
                                         finally{busy=false}
                                     }
                                 })

@@ -1339,6 +1339,32 @@ public final class NexusRegistry {
         try{return helper.getWritableDatabase().delete("collection_members","collection_id=? AND sha256=?",new String[]{collection,sha});}
         finally{helper.close();}
     }
+    /** A collection card is not continuing authority to remove a later
+     * membership, even if it has the same SHA. Check the exact frontier
+     * under the same writer reservation as the deletion, including a
+     * no-op when this card exists in Fusion only. */
+    String removeCurrentCollectionMember(String collection,String sha,String expected,boolean required){
+        Database helper=new Database(app);
+        try{return removeCurrentCollectionMember(helper.getWritableDatabase(),collection,sha,expected,required);}
+        finally{helper.close();}
+    }
+    static String removeCurrentCollectionMember(SQLiteDatabase db,String collection,String sha,String expected,boolean required){
+        if(sha!=null)requireRatingIdentity(sha);
+        if(collection==null||collection.isBlank()||collection.length()>256||required&&sha==null)
+            throw new IllegalArgumentException("Invalid collection member");
+        db.beginTransactionNonExclusive();
+        try{
+            String before=NexusCollectionRevision.stamp(db);
+            if(!before.equals(expected))throw new IllegalStateException("Collection changed. Refresh the collection.");
+            int removed=sha==null?0:db.delete("collection_members","collection_id=? AND sha256=?",new String[]{collection,sha});
+            String after=NexusCollectionRevision.stamp(db);
+            if((required&&removed!=1)||removed>1||!NexusCollectionEdit.INSTANCE.canRebase(expected,before,after,removed))
+                throw new IllegalStateException("Collection membership changed. Refresh the collection.");
+            db.setTransactionSuccessful();
+            return after;
+        }finally{db.endTransaction();}
+    }
+
     public void notePlaybackProgress(String sha,long position,long duration){
         requireRatingIdentity(sha);
         if(duration<=0||position<0||position>=duration)throw new IllegalArgumentException("Invalid playback progress");

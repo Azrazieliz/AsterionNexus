@@ -42,7 +42,7 @@ internal object NexusGltfLocalSources {
                 }
                 val extras=rows.extras
                 require(!extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
-                    !extras.containsKey(DocumentsContract.EXTRA_ERROR)){"Incomplete directory response"}
+                    extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Incomplete directory response"}
             }
             active()
         }

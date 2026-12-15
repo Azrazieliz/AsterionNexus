@@ -57,6 +57,9 @@ class AsterionApplication:Application() {
                     .onFailure{Log.w("NexusReferenceInbox","Reference notification recovery deferred",it)}
                 runCatching{com.asterion.nexus.NexusResearchReviewNotice.changed(applicationContext)}
                     .onFailure{Log.w("NexusNativeResearch","Research review notification recovery deferred",it)}
+                runCatching{com.asterion.nexus.NexusReviewWorker.recover(applicationContext)}
+                    .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusReview","Some sealed continuation checks were deferred")}
+                    .onFailure{Log.w("NexusReview","Sealed continuation recovery deferred")}
                 runCatching{com.asterion.nexus.NexusImprovementWorker.recover(applicationContext)}
                     .onSuccess{profiles->if(profiles.isNotEmpty())Log.w("NexusImprovement","Some signed continuation checks were deferred")}
                     .onFailure{Log.w("NexusImprovement","Signed campaign recovery deferred",it)}

@@ -14,7 +14,9 @@ internal object NexusFolderSelectionPolicy {
         var bytes=32L
         for(value in selected){
             bytes+=16L+value.length.toLong()*2L
-            if(bytes>48L*1024L)return false
+            // Six prior cloud folders, six device folders and registered
+            // originals may all share this Activity's saved-state parcel.
+            if(bytes>8L*1024L)return false
         }
         return true
     }

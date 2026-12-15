@@ -554,45 +554,8 @@ internal fun NexusCloudMediaPane(
     var previewPreparation by remember(path,selectedIds){mutableStateOf(false)}
     if(previewPreparation)NexusPreviewPreparationDialog(selectedIds,path){previewPreparation=false}
     var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
-    val selectionToken=rememberSaveable{java.util.UUID.randomUUID().toString()}
-    val selectionMemory=remember(activity){
-        (activity as? androidx.lifecycle.ViewModelStoreOwner)?.let{host->
-            androidx.lifecycle.ViewModelProvider(host)[NexusFolderSelectionMemory::class.java]
-        }
-    }
-    val retainedSelectionScope=remember(path,accountScope,selectedIds){
-        listOf(accountScope,path).plus(selectedIds).joinToString("\n"){it.length.toString()+":"+it}
-    }
-    var selectionWasLost by remember{mutableStateOf(false)}
-    val selectionSaver=remember(selectionMemory,selectionToken,retainedSelectionScope){
-        androidx.compose.runtime.saveable.Saver<List<String>,Any>(
-            save={keys->
-                android.os.Bundle().apply{
-                    if(NexusFolderSelectionPolicy.fitsParcel(keys)){
-                        putStringArrayList("keys",ArrayList(keys))
-                        selectionMemory?.discard(selectionToken)
-                    }else{
-                        selectionMemory?.keep(selectionToken,retainedSelectionScope,keys)
-                        putBoolean("retained",true)
-                    }
-                }
-            },
-            restore={raw->
-                val saved=raw as? android.os.Bundle
-                if(saved?.getBoolean("retained")==true){
-                    selectionMemory?.recover(selectionToken,retainedSelectionScope) ?: emptyList<String>().also{selectionWasLost=true}
-                }else saved?.getStringArrayList("keys")?.toList()
-                    ?: (raw as? List<*>)?.filterIsInstance<String>().orEmpty()
-            }
-        )
-    }
-    var selectedKeys by rememberSaveable(stateSaver=selectionSaver){mutableStateOf(emptyList<String>())}
-    LaunchedEffect(selectionWasLost){
-        if(selectionWasLost){
-            android.widget.Toast.makeText(activity,"The earlier bulk selection could not be restored. Select the originals again.",android.widget.Toast.LENGTH_LONG).show()
-            selectionWasLost=false
-        }
-    }
+    val selectionState=rememberFolderSelection(org.json.JSONArray(listOf("cloud",directoryKey,accountScope,query,viewFilter)).toString())
+    var selectedKeys by selectionState
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
     val loadedVersions=remember(directory.folders,directory.files){
@@ -607,7 +570,7 @@ internal fun NexusCloudMediaPane(
             selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
-    LaunchedEffect(loadedVersions,allPagesLoaded){
+    LaunchedEffect(loadedVersions,allPagesLoaded,selectionState.restoring){
         selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,loadedVersions.keys,allPagesLoaded)
     }
     val requestChrome=LocalNexusRequestChrome.current
