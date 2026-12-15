@@ -37,7 +37,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,15) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,16) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -146,6 +146,8 @@ class SourceIndexDb(context:Context):
             db.execSQL("ALTER TABLE entries ADD COLUMN dispatch_claim TEXT")
             createDispatchIndexes(db)
         }
+        // Earlier upgrades create the current table via createWatchMatches.
+        if(a in 14..15)db.execSQL("ALTER TABLE discovery_matches ADD COLUMN watch_route TEXT")
     }
     private fun createDispatchIndexes(db:SQLiteDatabase){
         db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_detail ON entries(source,detail_retry_after,discovered_at,url)
@@ -179,7 +181,7 @@ class SourceIndexDb(context:Context):
     private fun createWatchMatches(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS discovery_matches(
             watch_id TEXT NOT NULL,item_url TEXT NOT NULL,first_seen INTEGER NOT NULL,
-            PRIMARY KEY(watch_id,item_url))""")
+            watch_route TEXT,PRIMARY KEY(watch_id,item_url))""")
         db.execSQL("CREATE INDEX IF NOT EXISTS watched_order ON discovery_matches(watch_id,first_seen DESC,item_url)")
     }
     internal data class DiscoverySeed(val mode:Int,val term:String,val failures:Int,val watchId:String,
@@ -193,9 +195,11 @@ class SourceIndexDb(context:Context):
     internal fun watches(term:String)=readWatches("term=? ORDER BY mode",arrayOf(term))
     internal fun watchPage(offset:Int)=readWatches("1 ORDER BY term COLLATE NOCASE,term,mode LIMIT 25 OFFSET ?",
         arrayOf(offset.coerceAtLeast(0).toString()))
-    internal fun stillWatching(seed:DiscoverySeed):Boolean=
-        readableDatabase.rawQuery("SELECT 1 FROM discovery_seeds WHERE mode=? AND term=? AND watch_id=?",
-            arrayOf(seed.mode.toString(),seed.term,seed.watchId)).use{it.moveToFirst()}
+    private fun watchArgs(seed:DiscoverySeed)=arrayOf(seed.watchId,seed.term,seed.mode.toString(),
+        if(seed.externalOnly)"1" else "0")
+    internal fun currentWatch(seed:DiscoverySeed)=readWatches(
+        "watch_id=? AND term=? AND mode=? AND external_only=?",watchArgs(seed)).singleOrNull()
+    internal fun stillWatching(seed:DiscoverySeed):Boolean=currentWatch(seed)!=null
 
     /** One transaction for a deliberate, exact set of public categories.
      * An already active watch keeps its due time and its immutable grant. */
@@ -269,9 +273,17 @@ class SourceIndexDb(context:Context):
             if(watch!=null&&!stillWatching(watch))return 0
             for(item in items){
                 if(watch!=null){
-                    check(item.discoveryQuery==watch.term)
+                    check(item.discoveryQuery==watch.term&&item.area==AsterionSearchHub.modeArea(watch.mode))
+                    // A shared entry can be observed through many watches. Store the
+                    // exact path, filename and referer that belong to this watch;
+                    // another query must not retarget it by updating entries.
+                    val route=AsterionSearchHub.storeResult(AsterionSearchHub.Found(
+                        item.title,item.url,item.providerName.orEmpty(),item.preview.orEmpty(),
+                        item.filename.orEmpty(),kind=item.kind,referer=item.referer.orEmpty(),creators=item.creators))
                     db.execSQL("INSERT OR IGNORE INTO discovery_matches(watch_id,item_url,first_seen) VALUES(?,?,?)",
                         arrayOf<Any>(watch.watchId,item.url,item.discoveredAt))
+                    db.execSQL("UPDATE discovery_matches SET watch_route=? WHERE watch_id=? AND item_url=?",
+                        arrayOf<Any>(route.toString(),watch.watchId,item.url))
                 }
                 val details=ContentValues().apply{
                     item.filename?.takeIf{it.isNotBlank()}?.let{put("discovery_filename",it)}
@@ -287,14 +299,17 @@ class SourceIndexDb(context:Context):
                 }
                 if(db.insertWithOnConflict("entries",null,record,SQLiteDatabase.CONFLICT_IGNORE)!=-1L)fresh++
                 else{
-                    // Preserve native route and queue state. Add actual result
-                    // metadata and refresh external-only previews.
-                    if(details.size()>0)db.update("entries",details,"url=? AND discovery_only=1",arrayOf(item.url))
-                    val display=ContentValues().apply{
+                    // Refresh only the matching discovery route. In particular
+                    // a model search cannot attach a filename to a video or
+                    // retarget a queued, native or different referer's entry.
+                    val display=ContentValues(details).apply{
                         put("title",item.title.take(220))
-                        item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
+                        put("preview",item.preview)
+                        for(field in listOf("discovery_filename","discovery_referer","discovery_provider",
+                            "discovery_query","discovery_creators"))if(!containsKey(field))putNull(field)
                     }
-                    db.update("entries",display,"url=? AND discovery_only=1",arrayOf(item.url))
+                    db.update("entries",display,"url=? AND source=? AND area=? AND kind=? AND discovery_only=1 AND queued=0",
+                        arrayOf(item.url,item.source,item.area,item.kind))
                 }
             }
             db.setTransactionSuccessful()
@@ -302,13 +317,69 @@ class SourceIndexDb(context:Context):
         if(items.isNotEmpty())DownloadStateSignals.catalogChanged(signalContext)
         return fresh
     }
-    /** Membership is many-to-many; a later match must not steal an earlier query's result. */
-    internal fun watchedMatches(seed:DiscoverySeed,offset:Int):List<IndexedItem>{
-        val sql="SELECT "+discoveryColumns+" FROM discovery_matches m JOIN entries ON entries.url=m.item_url "+
-            "WHERE m.watch_id=? AND EXISTS (SELECT 1 FROM discovery_seeds s WHERE s.watch_id=m.watch_id "+
-            "AND s.term=? AND s.mode=?) ORDER BY m.first_seen DESC,m.item_url LIMIT 25 OFFSET ?"
-        return readableDatabase.rawQuery(sql,arrayOf(seed.watchId,seed.term,seed.mode.toString(),offset.coerceAtLeast(0).toString()))
-            .use{c->buildList{while(c.moveToNext())add(discoveryItem(c))}}
+    internal data class WatchEdge(val time:Long,val url:String,val backwards:Boolean=false)
+    internal data class WatchWindow(val rows:List<IndexedItem>,val previous:WatchEdge?,val next:WatchEdge?)
+    private val watchSelect get()="SELECT "+discoveryColumns+",m.first_seen,entries.discovery_only,m.watch_route "+
+        "FROM discovery_matches m JOIN entries ON entries.url=m.item_url "+
+        "WHERE m.watch_id=? AND EXISTS (SELECT 1 FROM discovery_seeds s WHERE s.watch_id=m.watch_id "+
+        "AND s.term=? AND s.mode=? AND s.external_only=?) "
+
+    private fun watchedItem(c:android.database.Cursor,seed:DiscoverySeed):IndexedItem?{
+        val indexed=discoveryItem(c)
+        // A registered publisher supersedes public guesses, not vice versa.
+        if(c.getInt(14)==0)return indexed
+        val mode=seed.mode
+        val hit=if(c.isNull(15)){
+            // v14/v15: no resolver snapshot. Only reuse compatible evidence from
+            // this very query; otherwise wait for another authorized observation.
+            if(indexed.discoveryQuery!=seed.term||indexed.area!=AsterionSearchHub.modeArea(mode)&&
+                !(mode in 1..2&&indexed.area=="VIDEOS"&&indexed.kind=="video"))return null
+            AsterionSearchHub.Found(indexed.title,indexed.url,indexed.providerName.orEmpty(),
+                indexed.preview.orEmpty(),indexed.filename.orEmpty(),kind=indexed.kind,
+                referer=indexed.referer.orEmpty(),creators=indexed.creators)
+        }else runCatching{AsterionSearchHub.restoreResult(org.json.JSONObject(c.getString(15)))}.getOrNull()?:return null
+        if(hit.url!=indexed.url)return null
+        return AsterionSearchHub.savedMatch(hit,seed.term,mode,c.getLong(13))?.copy(queued=indexed.queued)
+    }
+
+    internal fun watchedMatch(seed:DiscoverySeed,url:String):IndexedItem?=
+        readableDatabase.rawQuery(watchSelect+"AND m.item_url=?",watchArgs(seed)+url)
+            .use{c->if(c.moveToFirst())watchedItem(c,seed) else null}
+
+    /** Page eligible observations, not the first 24 raw rows. Exact tie-breaks
+     * let a background refresh add new matches without moving the next page. */
+    internal fun watchedWindow(seed:DiscoverySeed,edge:WatchEdge?,accept:(IndexedItem)->Boolean):WatchWindow{
+        val back=edge?.backwards==true
+        val order=if(back)" ORDER BY m.first_seen ASC,m.item_url DESC" else " ORDER BY m.first_seen DESC,m.item_url"
+        val seek=if(back)" AND m.first_seen>=? AND (m.first_seen>? OR m.item_url<?)"
+            else " AND m.first_seen<=? AND (m.first_seen<? OR m.item_url>?)"
+        val accepted=ArrayList<Pair<WatchEdge,IndexedItem>>(25)
+        var after=edge
+        while(accepted.size<25){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            val anchor=after
+            val args=watchArgs(seed)+if(anchor==null)emptyArray<String>() else
+                arrayOf(anchor.time.toString(),anchor.time.toString(),anchor.url)
+            val sql=watchSelect+(if(anchor==null)"" else seek)+order+" LIMIT 64"
+            var scanned=0
+            readableDatabase.rawQuery(sql,args).use{c->
+                while(accepted.size<25&&c.moveToNext()){
+                    scanned++
+                    val key=WatchEdge(c.getLong(13),c.getString(0))
+                    after=key
+                    val item=watchedItem(c,seed)?:continue
+                    if(accept(item))accepted.add(key to item)
+                }
+            }
+            if(scanned<64)break
+        }
+        val page=accepted.take(24).let{if(back)it.asReversed() else it}
+        val more=accepted.size>24
+        val hasPrevious=if(back)more else edge!=null
+        val hasNext=if(back)edge!=null else more
+        return WatchWindow(page.map{it.second},
+            if(hasPrevious)page.firstOrNull()?.first?.copy(backwards=true) else null,
+            if(hasNext)page.lastOrNull()?.first else null)
     }
 
     private fun discoveryItem(c:android.database.Cursor):IndexedItem{

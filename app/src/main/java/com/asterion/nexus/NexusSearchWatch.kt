@@ -18,8 +18,10 @@ import com.azrael.pixivdumpsync.SourceIndex
 import com.azrael.pixivdumpsync.SourceIndexDb
 import com.azrael.pixivdumpsync.ProviderRetirement
 import com.azrael.pixivdumpsync.NexusSourceScope
+import com.azrael.pixivdumpsync.IndexedItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,12 +106,12 @@ internal fun WatchedSearchesDialog(close:()->Unit){
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     var selected by remember{mutableStateOf<SourceIndexDb.DiscoverySeed?>(null)}
-    selected?.let{seed->
-        WatchMatchesDialog(seed){selected=null}
-        return
-    }
     var offset by remember{mutableIntStateOf(0)}
     var revision by remember{mutableIntStateOf(0)}
+    selected?.let{seed->
+        WatchMatchesDialog(seed){selected=null;revision++}
+        return
+    }
     var pending by remember{mutableStateOf(true)}
     var rows by remember{mutableStateOf<List<SourceIndexDb.DiscoverySeed>>(emptyList())}
     var error by remember{mutableStateOf("")}
@@ -166,50 +168,90 @@ private fun WatchMatchesDialog(seed:SourceIndexDb.DiscoverySeed,close:()->Unit){
     val activity=LocalContext.current as Activity
     val app=activity.applicationContext
     val scope=rememberCoroutineScope()
-    var offset by remember(seed.watchId){mutableIntStateOf(0)}
+    var edge by remember(seed.watchId){mutableStateOf<SourceIndexDb.WatchEdge?>(null)}
     var revision by remember{mutableIntStateOf(0)}
-    var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
+    var page by remember{mutableStateOf<SourceIndexDb.WatchWindow?>(null)}
+    var current by remember{mutableStateOf(seed)}
     var pending by remember{mutableStateOf(true)}
-    var more by remember{mutableStateOf(false)}
+    var checking by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
     var notice by remember{mutableStateOf("")}
-    LaunchedEffect(offset,revision){
-        pending=true;rows=emptyList();more=false;notice=""
+    var outcome by remember{mutableStateOf("")}
+    fun eligible(hosts:Set<String>,item:IndexedItem)=!ProviderRetirement.isRetired(item.url)&&
+        !ProviderRetirement.isRetired(item.source)&&!ProviderRetirement.isRetired(item.referer.orEmpty())&&
+        (!seed.externalOnly||!NexusSourceScope.covered(hosts,item.url,item.source,item.referer))
+    fun exclusions()=if(seed.externalOnly)NexusSourceScope.registeredHosts(app) else emptySet()
+    LaunchedEffect(edge,revision){
+        pending=true;page=null;notice=""
         try{
-            val (items,next)=withContext(Dispatchers.IO){
-                val page=SourceIndexDb(app).use{db->
-                    check(db.stillWatching(seed))
-                    db.watchedMatches(seed,offset)
+            val after=edge
+            val (updated,results)=runInterruptible(Dispatchers.IO){
+                val excluded=exclusions()
+                SourceIndexDb(app).use{db->
+                    val results=db.watchedWindow(seed,after){item->
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                        eligible(excluded,item)
+                    }
+                    requireNotNull(db.currentWatch(seed)) to results
                 }
-                val excluded=if(seed.externalOnly)NexusSourceScope.registeredHosts(app) else emptySet()
-                page.take(24).filterNot{
-                    ProviderRetirement.isRetired(it.url)||ProviderRetirement.isRetired(it.source)||
-                        ProviderRetirement.isRetired(it.referer.orEmpty())||
-                        seed.externalOnly&&NexusSourceScope.covered(excluded,it.url,it.source,it.referer)
-                }.map{it.nexusEntry()} to (page.size>24)
             }
-            rows=items;more=next
+            current=updated
+            if(results.rows.isEmpty()&&after!=null)edge=null else page=results
         }catch(e:CancellationException){throw e}
         catch(_:Exception){notice="Watch changed or unavailable. Reload to check."}
         finally{pending=false}
     }
+    val busy=pending||acquiring||checking
     AlertDialog(onDismissRequest=close,
         title={Text(seed.term,maxLines=2,overflow=TextOverflow.Ellipsis)},
         text={Column{
             Text(NexusOnlineFederationPolicy.label(seed.mode)+" · saved public matches",fontSize=12.sp)
-            if(pending||acquiring)LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(when{
+                checking->"Checking this watch…"
+                current.checked==0L->"Waiting for the first check"
+                else->(if(current.failures>0)"Incomplete · retry pending · " else "Checked ")+
+                    android.text.format.DateUtils.getRelativeTimeSpanString(current.checked).toString()
+            },fontSize=12.sp)
+            TextButton(enabled=!busy&&page!=null,onClick={
+                checking=true;outcome="";notice=""
+                scope.launch{
+                    try{
+                        outcome=runInterruptible(Dispatchers.IO){
+                            if(!AppPower.enabled(app))"Resume downloads to check this watch."
+                            else{
+                                val report=AsterionSearchHub.refreshPublicDiscovery(app,
+                                    AsterionSearchHub.modeArea(seed.mode),force=true,selected=seed,
+                                    stop={Thread.currentThread().isInterrupted})
+                                when{
+                                    report.first>0->"Checked this watch. No downloads started."
+                                    report.second>0->"Some sources didn’t respond. Saved matches are still here."
+                                    else->"A check is busy or ran recently. Try again in a minute."
+                                }
+                            }
+                        }
+                        edge=null;revision++
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){notice="Couldn’t check this watch. Saved matches are unchanged."}
+                    finally{checking=false}
+                }
+            }){Text("Check now")}
+            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(notice.isNotEmpty())Text(notice,fontSize=13.sp)
-            else if(!pending&&rows.isEmpty())Text(if(more)"No eligible match on this page."
-                else if(seed.checked==0L)"Waiting for the first check." else "No saved matches here.")
+            else if(outcome.isNotEmpty())Text(outcome,fontSize=13.sp)
+            if(!busy&&page?.rows?.isEmpty()==true&&current.checked!=0L)Text("No eligible saved matches.")
             LazyColumn(Modifier.heightIn(max=320.dp)){
-                items(rows,key={it.web!!}){item->
+                items(page?.rows.orEmpty(),key={it.url}){observed->
+                    val item=observed.nexusEntry()
                     NexusExternalSearchTile(item){
-                        if(!acquiring&&!pending){
-                            acquiring=true;notice="Resolving selected original"
+                        if(!acquiring&&!pending&&!checking){
+                            acquiring=true;notice="Resolving selected original";outcome=""
                             scope.launch{
                                 try{
                                     notice=withContext(Dispatchers.IO){
-                                        check(SourceIndexDb(app).use{it.stillWatching(seed)})
+                                        val excluded=exclusions()
+                                        val latest=SourceIndexDb(app).use{it.watchedMatch(seed,observed.url)}
+                                        if(latest!=observed||!eligible(excluded,observed))
+                                            return@withContext "This match changed or is no longer available. Reload before selecting it."
                                         acquireNexusEntry(activity,item)
                                     }
                                 }catch(e:CancellationException){throw e}
@@ -221,10 +263,10 @@ private fun WatchMatchesDialog(seed:SourceIndexDb.DiscoverySeed,close:()->Unit){
                 }
             }
             Row{
-                if(offset>0)TextButton(onClick={offset-=24},enabled=!pending&&!acquiring){Text("Previous")}
-                if(more)TextButton(onClick={offset+=24},enabled=!pending&&!acquiring){Text("Next")}
+                page?.previous?.let{before->TextButton(onClick={edge=before;outcome=""},enabled=!busy){Text("Previous")}}
+                page?.next?.let{next->TextButton(onClick={edge=next;outcome=""},enabled=!busy){Text("Next")}}
             }
         }},
         confirmButton={TextButton(onClick=close){Text("Back")}},
-        dismissButton={TextButton(onClick={revision++},enabled=!pending&&!acquiring){Text("Reload")}})
+        dismissButton={TextButton(onClick={edge=null;outcome="";revision++},enabled=!busy){Text("Reload")}})
 }

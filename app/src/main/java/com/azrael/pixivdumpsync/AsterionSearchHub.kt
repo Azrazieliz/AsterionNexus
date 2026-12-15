@@ -256,8 +256,9 @@ object AsterionSearchHub {
             routePages.any{it.paged&&it.count>0},routePages)
     }
     private val publicDiscoveryBusy=java.util.concurrent.atomic.AtomicBoolean(false)
-    private fun modeArea(mode:Int)=when(mode){
-        3->"GAMES";4->"BOOKS";COMICS->"COMICS";MODELS->"ASSETS";else->"VIDEOS"
+    internal fun modeArea(mode:Int)=when(mode){
+        0->"VIDEOS";1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS";COMICS->"COMICS";MODELS->"ASSETS"
+        else->error("Unsupported public category")
     }
 
     private fun externalResults(context:Context,answer:Reply):Reply{
@@ -267,18 +268,25 @@ object AsterionSearchHub {
         })
     }
 
+    private fun stablePublicLink(url:String)=SourceIndexParser.safe(url)&&
+        com.azrael.galleryflow.GalleryListing.retainable(url)
+
+    /** A temporary original can be selected in the live result, but cannot be
+     * kept in the durable public catalogue or become a different selection on reopen. */
+    internal fun savedMatch(hit:Found,term:String,mode:Int,now:Long):IndexedItem?{
+        val url=hit.url.trim()
+        val supported=stablePublicLink(url)||(mode==3&&url.startsWith("magnet:?xt=urn:btih:",true))
+        if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url)||
+            ProviderRetirement.isRetired(hit.referer)||hit.referer.isNotEmpty()&&!stablePublicLink(hit.referer))return null
+        val referer=hit.referer.takeIf{it.isNotEmpty()}
+        return IndexedItem(url,hit.title.take(220),hit.thumbnail.takeIf(::stablePublicLink),
+            referer?:url,modeArea(mode),hit.kind.ifBlank{"video"},now,false,
+            hit.filename.takeIf{it.isNotBlank()},referer,hit.source,term,hit.creators)
+    }
+
     private fun saveDiscovery(context:Context,term:String,mode:Int,answer:Reply):Int{
         val now=System.currentTimeMillis()
-        val items=answer.results.mapNotNull{hit->
-            val url=hit.url.trim()
-            val supported=url.startsWith("https://")&&SourceIndexParser.safe(url)||
-                (url.startsWith("magnet:?xt=urn:btih:",true)&&mode==3)
-            if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer))return@mapNotNull null
-            val referer=hit.referer.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)}
-            IndexedItem(url,hit.title,hit.thumbnail.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)},
-                referer?:url,modeArea(mode),hit.kind.ifBlank{"video"},now,false,
-                hit.filename.takeIf{it.isNotBlank()},referer,hit.source,term,hit.creators)
-        }.distinctBy{SearchRanking.canonicalKey(it.url)}
+        val items=answer.results.mapNotNull{savedMatch(it,term,mode,now)}.distinctBy{it.url}
         return SourceIndexDb(context).use{
             if(answer.watch==null)it.upsertDiscovery(items) else it.upsertDiscovery(items,answer.watch)
         }
@@ -289,16 +297,24 @@ object AsterionSearchHub {
      * Core terms are not disclosed to public providers. No result here
      * submits an acquisition or claims that the original is available. */
     internal fun refreshPublicDiscovery(context:Context,area:String,force:Boolean,
-        stop:()->Boolean):Pair<Int,Int>{
+        selected:SourceIndexDb.DiscoverySeed?=null,stop:()->Boolean):Pair<Int,Int>{
         if(!AppPower.enabled(context)||stop()||!publicDiscoveryBusy.compareAndSet(false,true))return 0 to 0
         try{
             val modes=when(area){
                 "ALL"->(0..MODELS).toList()
-                "VIDEOS","ADULT","HENTAI"->listOf(0,1,2)
+                "VIDEOS"->listOf(0,1,2)
+                "ADULT"->listOf(1);"HENTAI"->listOf(2)
                 "GAMES"->listOf(3);"BOOKS"->listOf(4);"COMICS"->listOf(COMICS);"ASSETS"->listOf(MODELS)
                 else->emptyList()
             }
-            val seeds=SourceIndexDb(context).use{it.dueDiscoverySeeds(modes,if(force)2 else 1,force)}
+            // A manual check of one watch is not authority to run unrelated
+            // watches, even in the same category, or a replacement consent.
+            val seeds=SourceIndexDb(context).use{db->
+                if(selected==null)db.dueDiscoverySeeds(modes,if(force)2 else 1,force)
+                else listOfNotNull(db.currentWatch(selected)?.takeIf{
+                    force&&it.mode in modes&&it.checked<=System.currentTimeMillis()-60_000L
+                })
+            }
             var checked=0;var failed=0
             for(seed in seeds){
                 if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break

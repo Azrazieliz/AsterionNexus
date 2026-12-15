@@ -70,11 +70,22 @@ internal object NexusComicReviewDialog{
         val queue=NexusTranslationQueue(context)
         val fromOriginal=!registry.hasTranslationSource(opened.sha256)
         val item=if(fromOriginal)issuedDraft(registry,queue,opened) else opened
+        val ranged=NexusComicPageIndex.read(context,item,page){stop.get()}
+        return try{
+            compare(context,opened,item,fromOriginal,expectedSource,page,ranged,stop)
+        }catch(e:Throwable){
+            ranged?.preview?.recycle()
+            throw e
+        }
+    }
+    private fun compare(context:Context,opened:NexusRegistry.Item,item:NexusRegistry.Item,fromOriginal:Boolean,
+                        expectedSource:Long?,page:Int,ranged:NexusComicPageIndex.Selection?,stop:AtomicBoolean):Page{
+        val queue=NexusTranslationQueue(context)
+        val registry=NexusRegistry(context)
         val draft=item.sha256
         val sequence=NexusComicAcceptance.Sequence()
         var book:NexusComicArchiveReport.Summary?=null
         var indexRow:NexusComicArchiveReport.Page?=null
-        val ranged=NexusComicPageIndex.read(context,item,page){stop.get()}
         val evidence=if(ranged!=null){
             book=ranged.report
             indexRow=ranged.row
@@ -132,7 +143,7 @@ internal object NexusComicReviewDialog{
         }
         try{
             if(stop.get())throw InterruptedIOException("Review closed")
-            val b=NexusRasterEdition.open(context,item).use{pages->
+            val b=ranged?.preview?:NexusRasterEdition.open(context,item).use{pages->
                 require(page in 0 until pages.count && (report==null || report.count==pages.count))
                 pages.page(page)
             }
@@ -153,7 +164,7 @@ internal object NexusComicReviewDialog{
                     entries,a,b,NexusTranslationQueue(context).comicDecisions(draft,page),
                     original.locationId,item.locationId,summary,language,NexusComicDialogue.keys(proof).orEmpty(),
                     orderStatus,scope,scope?.let{NexusComicAcceptance.inspect(context,it)},fromOriginal,receipt!=null)
-            }catch(e:Throwable){b.recycle();throw e}
+            }catch(e:Throwable){if(ranged==null)b.recycle();throw e}
         }catch(e:Throwable){a.recycle();throw e}
     }
     private fun crop(image:Bitmap,region:NexusComicReviewPolicy.Bounds?,w:Int,h:Int):Bitmap{
@@ -173,8 +184,30 @@ internal object NexusComicReviewDialog{
         val queue=NexusTranslationQueue(app)
         val panel=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(activity,16),dp(activity,8),dp(activity,16),dp(activity,16))}
         val scroll=ScrollView(activity).apply{addView(panel)}
-        val dialog=AlertDialog.Builder(activity).setTitle("Page "+(page+1)+" lettering")
-            .setView(scroll).setNegativeButton("Close",null).create()
+        var edited:(()->Boolean)?=null
+        var writing=false
+        lateinit var dialog:AlertDialog
+        fun leave(){
+            if(stop.get())return
+            if(writing){
+                Toast.makeText(activity,"Saving this review…",Toast.LENGTH_SHORT).show()
+                return
+            }
+            if(edited?.invoke()!=true){dialog.dismiss();return}
+            AlertDialog.Builder(activity).setTitle("Discard unsaved lettering edits?")
+                .setMessage("Only the wording or reading order you just changed will be discarded. Saved corrections stay in place.")
+                .setNegativeButton("Keep editing",null)
+                .setPositiveButton("Discard"){_,_->dialog.dismiss()}.show()
+        }
+        dialog=object:AlertDialog(activity){
+            init{
+                setTitle("Page "+(page+1)+" lettering")
+                setView(scroll)
+                setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"Close",
+                    android.content.DialogInterface.OnClickListener{_,_->})
+            }
+            override fun cancel(){leave()}
+        }
         var data:Page?=null;var selected=0
         val images=mutableListOf<Bitmap>()
         fun label(value:String,heading:Boolean=false):TextView=TextView(activity).apply{
@@ -184,6 +217,7 @@ internal object NexusComicReviewDialog{
         }
         panel.setBackgroundColor(NexusViewRoles.PANEL)
         fun clear(){
+            edited=null
             panel.removeAllViews()
             // Display-list/render-thread references can outlive removal
             // from the view tree. Release our references rather than recycle
@@ -240,6 +274,7 @@ internal object NexusComicReviewDialog{
         }
         fun saveOrder(p:Page,order:List<String>?){
             if(stop.get() || !panel.isEnabled)return
+            writing=true
             val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
             panel.isEnabled=false
             controls.forEach{it.isEnabled=false}
@@ -250,6 +285,7 @@ internal object NexusComicReviewDialog{
                 }.exceptionOrNull()
                 activity.runOnUiThread{
                     if(stop.get()||activity.isDestroyed)return@runOnUiThread
+                    writing=false
                     panel.isEnabled=true
                     if(failure!=null){
                         controls.forEach{it.isEnabled=true}
@@ -279,6 +315,12 @@ internal object NexusComicReviewDialog{
                     setSingleLine(true)
                 }
                 panel.addView(number)
+                edited={order!=p.order || number.text.isNotEmpty()}
+                fun applied():Boolean{
+                    if(number.text.isEmpty())return true
+                    number.error="Move this dialogue first, or clear the position."
+                    return false
+                }
                 action("Move selected dialogue"){
                     val index=number.text.toString().toIntOrNull()
                     if(index==null || index !in 1..order.size){number.error="Use a position from 1 to "+order.size;return@action}
@@ -286,10 +328,10 @@ internal object NexusComicReviewDialog{
                     position=index-1;order.add(position,moved)
                     render();scroll.scrollTo(0,0)
                 }
-                if(position>0)action("Previous dialogue"){position--;render();scroll.scrollTo(0,0)}
-                if(position<order.lastIndex)action("Next dialogue"){position++;render();scroll.scrollTo(0,0)}
+                if(position>0)action("Previous dialogue"){if(!applied())return@action;position--;render();scroll.scrollTo(0,0)}
+                if(position<order.lastIndex)action("Next dialogue"){if(!applied())return@action;position++;render();scroll.scrollTo(0,0)}
                 if(order!=p.order || p.orderStatus!="owner")action("Save this order and regenerate draft"){
-                    saveOrder(p,order.toList())
+                    if(applied())saveOrder(p,order.toList())
                 }
                 if(p.orderStatus=="owner" || p.orderStatus=="changed_regions")action("Restore suggested order and regenerate"){
                     saveOrder(p,null)
@@ -377,17 +419,22 @@ internal object NexusComicReviewDialog{
             picture("Translated draft",crop(p.translated,e.bounds,p.width,p.height))
             if(e.source.isNotBlank())panel.addView(label(e.source))
             val wording=EditText(activity).apply{
+                inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 setText(e.english);hint="Correct English wording";setTextColor(NexusViewRoles.TEXT)
                 isEnabled=e.editable;minLines=2
             }
             if(e.editable||e.english.isNotBlank())panel.addView(wording)
+            if(e.editable)edited={wording.text.toString()!=e.english}
             fun unchanged():Boolean {
                 if(wording.text.toString()==e.english)return true
                 wording.error="Save this correction first, or restore the original draft wording."
                 return false
             }
             fun save(decision:String){
-                if(stop.get()||decision!="correct"&&!unchanged())return
+                if(stop.get()||!panel.isEnabled||decision!="correct"&&!unchanged())return
+                writing=true
                 val value=if(decision=="correct")wording.text.toString().trim() else e.english
                 val expected=localDecisions[e.key]?:p.decisions[e.key]
                 val controls=(0 until panel.childCount).map{panel.getChildAt(it)}.filter{it.isEnabled}
@@ -401,6 +448,7 @@ internal object NexusComicReviewDialog{
                     }else null
                     activity.runOnUiThread{
                         if(stop.get()||activity.isDestroyed)return@runOnUiThread
+                        writing=false
                         panel.isEnabled=true
                         if(error!=null){
                             controls.forEach{it.isEnabled=true}
@@ -444,7 +492,9 @@ internal object NexusComicReviewDialog{
         dialog.setOnDismissListener{
             stop.set(true);work.shutdownNow();clear();data=null
         }
+        dialog.setCanceledOnTouchOutside(false)
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{leave()}
         work.submit{
             val result=runCatching{load(app,selectedUri,page,expectedSource,stop)}
             activity.runOnUiThread{

@@ -26,7 +26,7 @@ internal object NexusRasterEdition{
         val f=AtomicFile(file);val out=f.startWrite()
         try{out.write(bytes);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
     }
-    private fun raster(context:Context,native:Boolean,open:()->InputStream):Bitmap{
+    internal fun raster(context:Context,native:Boolean,open:()->InputStream):Bitmap{
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         open().use { BitmapFactory.decodeStream(it,null,options) }
         require(options.outWidth>0&&options.outHeight>0){"Source page is not decodable"}

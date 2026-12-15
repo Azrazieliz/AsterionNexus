@@ -2,6 +2,9 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
+import android.system.Os
 import com.openlocal.office.core.SeekableZip
 import org.json.JSONObject
 import java.io.File
@@ -12,11 +15,12 @@ import java.util.Locale
 import java.util.zip.ZipFile
 
 /** A private projection of an already SHA-verified complete CBZ. It does
- * not contain dialogue or pixels and cannot authorize access. A chosen
- * remote copy must still be resolved, authorized and rechecked per read. */
+ * not contain dialogue or pixels and cannot authorize access. Each read
+ * rejoins the exact local file or authorized remote revision. Volume
+ * acceptance still rehashes the complete independent files. */
 internal object NexusComicPageIndex {
     data class Selection(val report:NexusComicArchiveReport.Summary,val row:NexusComicArchiveReport.Page,
-                         val chain:String,val proof:JSONObject)
+                         val chain:String,val proof:JSONObject,val preview:Bitmap)
     internal data class Header(val report:NexusComicArchiveReport.Summary,val row:NexusComicArchiveReport.Page,
                               val chain:String)
     private val sha=Regex("[a-f0-9]{64}")
@@ -94,27 +98,54 @@ internal object NexusComicPageIndex {
             Header(report,row,chain)
         }
 
-    /** Only a provider that cannot seek may fall back to whole-file intake.
+    /** Private originals may be removed after publication, so never
+     * implicitly change to another copy between checking and drawing a page. */
+    private fun <T> localPage(registry:NexusRegistry,item:NexusRegistry.Item,
+                              read:(ParcelFileDescriptor)->T):T {
+        fun current():File{
+            val row=registry.findLocation(item.locationId,item.sha256)
+            check(row!=null && row.sourceKind==item.sourceKind && row.accountKey==item.accountKey &&
+                row.mime==item.mime && row.length==item.length && !registry.isPublicationStaging(item.sha256)){
+                "The selected draft changed. Reopen it from the Library."
+            }
+            return registry.original(row)
+        }
+        return ParcelFileDescriptor.open(current(),ParcelFileDescriptor.MODE_READ_ONLY).use{fd->
+            val before=Os.fstat(fd.fileDescriptor)
+            fun confirm(){
+                val now=Os.lstat(current().absolutePath)
+                check(now.st_dev==before.st_dev && now.st_ino==before.st_ino && now.st_size==item.length &&
+                    before.st_size==item.length && now.st_mtime==before.st_mtime && now.st_ctime==before.st_ctime){
+                    "The local draft changed. Reopen it from the Library."
+                }
+            }
+            confirm()
+            read(fd).also{confirm()}
+        }
+    }
+
+    /** Legacy drafts without a projection, moving publication stages and
+     * providers without seek support keep the full-file verification path.
      * A changed selected revision or failed receipt must never be bypassed. */
     fun read(app:Context,item:NexusRegistry.Item,index:Int,stop:()->Boolean):Selection? {
         val registry=NexusRegistry(app)
         val draft=item.sha256
-        if(item.sourceKind!="cloud-verified" && registry.localPresent(item))return null
-        val remote=NexusCloudRetention.archiveLocation(registry,item)?:return null
+        val local=item.sourceKind!="cloud-verified" && registry.localPresent(item)
+        if(local && registry.isPublicationStaging(draft))return null
         val stored=NexusTranslationQueue.DB(app).use{selected(it.readableDatabase,draft,index)}?:return null
         active(stop)
         val report=stored.report
         val row=stored.row
         require(registry.translationSourceMatches(draft,report.source,report.revision)){"Draft lineage changed"}
         val stem=String.format(Locale.ROOT,"%05d",index+1)
-        return NexusCloudRetention.readSelectedRange(app,item,remote){handle->
+        var owned:Bitmap?=null
+        fun inspect(handle:ParcelFileDescriptor):Selection?{
             val opened=try{SeekableZip(handle)}catch(e:IOException){
-                if(e.cause is android.system.ErrnoException &&
-                    (e.cause as android.system.ErrnoException).errno==android.system.OsConstants.ESPIPE)
-                    return@readSelectedRange null
+                if(!local && (e.cause as? android.system.ErrnoException)?.errno==android.system.OsConstants.ESPIPE)
+                    return null
                 throw e
             }
-            opened.use{zip->
+            return opened.use{zip->
                 check(zip.size()==item.length)
                 val receipt=checkNotNull(zip.getEntry("nexus-review/pages/$stem.json")){"Missing page evidence"}
                 check(!receipt.isDirectory && receipt.size in 1L..MAX_RECEIPT)
@@ -136,13 +167,32 @@ internal object NexusComicPageIndex {
                     proof.getInt("page")==index && proof.getString("sha256")==row.image &&
                     proof.getInt("width")==row.width && proof.getInt("height")==row.height){"Review page differs from the selected draft"}
                 val image=checkNotNull(zip.getEntry("$stem.png")){"Missing reviewed image"}
-                check(!image.isDirectory && image.size in 1L..NexusComicResources.PAGE_BYTES &&
-                    zip.getInputStream(image).use{NexusTranslationCheckpoint.sha(it,stop)}==row.image){
+                check(!image.isDirectory && image.size in 1L..NexusComicResources.PAGE_BYTES)
+                fun bytesForPage()=NexusReaderBooks.Bounded(zip.getInputStream(image),image.size,{active(stop)},{},{})
+                check(bytesForPage().use{NexusTranslationCheckpoint.sha(it,stop)}==row.image){
                     "The selected English page changed."
                 }
+                // Draw the same checked member through the same descriptor,
+                // not an independently reopened archive or an ordinal that
+                // could now point at an inserted image.
                 active(stop)
-                Selection(report,row,stored.chain,proof)
+                val page=NexusRasterEdition.raster(app,false){bytesForPage()}
+                owned=page
+                active(stop)
+                Selection(report,row,stored.chain,proof,page)
             }
+        }
+        try{
+            val result=if(local)localPage(registry,item,::inspect) else{
+                val remote=NexusCloudRetention.archiveLocation(registry,item)?:return null
+                NexusCloudRetention.readSelectedRange(app,item,remote,::inspect)
+            }
+            active(stop)
+            check(registry.translationSourceMatches(draft,report.source,report.revision)){"Draft lineage changed"}
+            return result
+        }catch(e:Throwable){
+            owned?.recycle()
+            throw e
         }
     }
 }

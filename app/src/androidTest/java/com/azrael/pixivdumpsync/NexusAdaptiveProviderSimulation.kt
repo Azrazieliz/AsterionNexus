@@ -319,15 +319,39 @@ internal object NexusAdaptiveProviderSimulation {
                 db.finishDiscoverySeed(old,false)
                 check(db.watches(term).single().failures==0)
                 check(db.upsertDiscovery(listOf(item),old)==0)
-                check(db.watchedMatches(current,0).isEmpty())
+                check(db.watchedWindow(current,null){true}.rows.isEmpty())
                 check(db.upsertDiscovery(listOf(item),current)==1)
-                check(db.watchedMatches(current,0).single().url==item.url)
+                check(db.watchedWindow(current,null){true}.rows.single().url==item.url)
+                check(db.watchedMatch(current.copy(externalOnly=true),item.url)==null)
+                db.watchSearch(term,setOf(6))
+                val models=db.watches(term).single{it.mode==6}
+                val alt=item.copy(title="Model",area="ASSETS",kind="model",filename="model.glb",
+                    referer="https://watch-fixture.example/models/")
+                db.upsertDiscovery(listOf(alt),models)
+                check(db.watchedMatch(current,item.url)?.kind=="epub")
+                check(db.watchedMatch(models,item.url)?.filename=="model.glb")
+                check(db.watchedMatch(models,item.url)?.referer==alt.referer)
+                val rows=(0..119).map{n->item.copy(url=item.url+"/"+n.toString().padStart(3,'0'))}
+                db.upsertDiscovery(rows,current)
+                val keep=rows.drop(71).map{it.url}
+                val first=db.watchedWindow(current,null){it.url in keep}
+                check(first.rows.map{it.url}==keep.take(24)&&first.previous==null)
+                val latest=item.copy(url=item.url+"/new",discoveredAt=item.discoveredAt+1000)
+                db.upsertDiscovery(listOf(latest),current)
+                val next=db.watchedWindow(current,checkNotNull(first.next)){it.url in keep||it.url==latest.url}
+                check(next.rows.map{it.url}==keep.drop(24).take(24))
+                val before=db.watchedWindow(current,checkNotNull(next.previous)){it.url in keep||it.url==latest.url}
+                check(before.rows==first.rows&&before.previous!=null)
+                val end=db.watchedWindow(current,checkNotNull(next.next)){it.url in keep}
+                check(end.rows.single().url==keep.last()&&end.next==null)
+                check(AsterionSearchHub.savedMatch(AsterionSearchHub.Found("Test",item.url+"?s%69g=temp","Web"),
+                    term,4,item.discoveredAt)==null)
                 check(runCatching{db.unwatch(listOf(old))}.isFailure)
                 check(db.stillWatching(current))
             }finally{
                 db.unwatch(db.watches(term))
                 db.writableDatabase.delete("discovery_seeds","term=?",arrayOf(term))
-                db.writableDatabase.delete("entries","url=?",arrayOf(item.url))
+                db.writableDatabase.delete("entries","url=? OR url LIKE ?",arrayOf(item.url,item.url+"/%"))
             }
         }
     }
