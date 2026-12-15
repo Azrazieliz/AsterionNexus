@@ -3,10 +3,13 @@ package com.asterion.nexus
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -151,14 +154,24 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
  * navigation, the Activity bundle, or a retained link request. */
 @Composable
 internal fun ConnectNexusAccount(initialName:String,selectForDownloads:Boolean,busy:Boolean,
-                                 notice:String,dismiss:()->Unit,submit:(String,String)->Unit){
+                                 notice:String,dismiss:()->Unit,offerAutomatic:Boolean=false,
+                                 submit:(String,String,Boolean)->Unit){
     var label by remember{mutableStateOf(initialName)}
     var session by remember{mutableStateOf("")}
+    var enable by remember{mutableStateOf(false)}
+    val automatic=selectForDownloads||offerAutomatic&&enable
     fun cancel(){if(!busy){session="";dismiss()}}
     AlertDialog(onDismissRequest={cancel()},title={Text("Connect TeraBox")},text={
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Text(if(selectForDownloads)"Connect for browsing and use this account for downloads. Existing requests keep their destinations."
-                else "Connect for browsing. Your current download destination won’t change.")
+            if(offerAutomatic&&!selectForDownloads){
+                Row(Modifier.fillMaxWidth().toggleable(value=enable,enabled=!busy,role=Role.Checkbox,onValueChange={enable=it}),
+                    verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=enable,onCheckedChange=null,enabled=!busy)
+                    Text("Also use this account for automatic saving",Modifier.padding(8.dp))
+                }
+            }
+            Text(if(automatic)"Turn on automatic saving for downloads and resume eligible requests. Existing destinations won’t change."
+                else "Connect for browsing and uploads you choose. This won’t turn on automatic saving or change the download destination.")
             OutlinedTextField(label,{label=it},enabled=!busy,singleLine=true,label={Text("Account name")})
             OutlinedTextField(session,{session=it},enabled=!busy,singleLine=true,label={Text("Session (ndus)")},
                 keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
@@ -169,8 +182,8 @@ internal fun ConnectNexusAccount(initialName:String,selectForDownloads:Boolean,b
     },confirmButton={TextButton(enabled=!busy&&label.isNotBlank()&&session.trim().length>=12,onClick={
         val token=session.trim()
         session=""
-        submit(label.trim(),token)
-    }){Text(if(selectForDownloads)"Connect for downloads" else "Connect")}},
+        submit(label.trim(),token,automatic)
+    }){Text(if(automatic)"Connect for downloads" else "Connect")}},
         dismissButton={TextButton(enabled=!busy,onClick={cancel()}){Text("Cancel")}})
 }
 
@@ -228,7 +241,7 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
         return
     }
     if(observed!=null&&observed.slots.isEmpty()){
-        ConnectNexusAccount("Primary",true,busy,notice,dismiss){name,session->
+        ConnectNexusAccount("Primary",true,busy,notice,dismiss){name,session,_->
             activate(""){NexusCloudPublication.addAccount(app,name,session,firstOnly=true).scope}
         }
         return
@@ -236,7 +249,7 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
     AlertDialog(onDismissRequest={if(!busy)dismiss()},title={Text("Download account")},text={
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(observed!=null){
-                Text("Choose where to save new downloads. Existing requests keep their original accounts and folders.")
+                Text("Choosing a destination turns on automatic saving for downloads and resumes eligible requests. Existing requests keep their original accounts and folders.")
                 observed.slots.forEachIndexed{index,slot->
                     val active=slot.scope==observed.active
                     val suffix=if(observed.slots.count{it.label==slot.label}>1)" · "+(index+1) else ""

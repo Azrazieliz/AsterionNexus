@@ -87,7 +87,26 @@ import kotlinx.coroutines.withContext
 
 private data class HomeRegistryEntry(val item:NexusRegistry.Item,val remoteKey:String?)
 private data class HomeLocations(val visits:List<NexusFolderVisit> = emptyList(),
-                                 val labels:Map<String,String> = emptyMap())
+                                 val labels:Map<String,String> = emptyMap()){
+    val keys=visits.map{NexusFolderVisits.key(it.target)}
+}
+
+@Composable
+internal fun HomeFolderPinAction(target:NexusFolderTarget,pinned:Boolean,close:()->Unit){
+    val context=LocalContext.current
+    DropdownMenuItem(text={Text(if(pinned)"Unpin from Home" else "Pin folder path to Home")},onClick={
+        val saved=runCatching{NexusFolderVisits.pin(context,target,!pinned)}.isSuccess
+        val message=when{
+            !saved->"Could not update this shortcut. Check the TeraBox connection."
+            pinned->"Unpinned. Frequently opened paths can still appear."
+            !context.getSharedPreferences("nexus_home",Context.MODE_PRIVATE).getBoolean("frequent_locations",true)->
+                "Pinned. Turn on folders in Customize Home to see them."
+            else->"Pinned to Home. Download settings are unchanged."
+        }
+        close()
+        android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
+    })
+}
 private data class HomeHistory(val entries:List<NexusRegistry.Continuation> = emptyList(),
                                val failed:Boolean=false,val loading:Boolean=false)
 
@@ -160,7 +179,7 @@ internal fun NexusLibraryHome(
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("recent_media", true)) }
     val firstChoices=linkedMapOf("art" to "Artwork","video" to "Videos","books" to "Books & comics",
-        "continue" to "Continue","shortcuts" to "Shortcuts")
+        "continue" to "Continue","shortcuts" to "Shortcuts","locations" to "Folders")
     var firstShelf by remember{mutableStateOf(prefs.getString("first_shelf","art")
         ?.takeIf{it in firstChoices}?:"art")}
     var showAcquisition by remember{mutableStateOf(prefs.getBoolean("home_downloads",true))}
@@ -203,7 +222,8 @@ internal fun NexusLibraryHome(
         onDispose{lifecycle.removeObserver(observer)}
     }
     var showLocations by remember{mutableStateOf(prefs.getBoolean("frequent_locations",true))}
-    val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations){
+    var locationRevision by remember{mutableIntStateOf(0)}
+    val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
         if(!refresh||!showLocations){value=HomeLocations();return@produceState}
         value=try{withContext(Dispatchers.IO){
             val accounts=FgTeraboxClient.accounts(activity)
@@ -218,7 +238,9 @@ internal fun NexusLibraryHome(
             HomeLocations(NexusFolderVisits.recent(activity,labels.keys),labels)
         }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){HomeLocations()}
     }
-    val locations=if(showLocations)locationInfo.visits else emptyList()
+    // Keep lazy item keys, labels and rows on the very same snapshot.
+    val locationView=locationInfo
+    val locations=if(refresh&&showLocations)locationView.visits else emptyList()
     val creative by produceState(emptyList<NexusAstraRecents.Entry>(),refresh,resumeEpoch,showCreative){
         value=if(refresh&&showCreative)withContext(Dispatchers.IO){NexusAstraRecents.read(activity)}else emptyList()
     }
@@ -527,6 +549,8 @@ internal fun NexusLibraryHome(
                             showRecent=true;prefs.edit().putBoolean("recent_media",true).apply()
                         }else if(id=="continue"){
                             continuation=true;prefs.edit().putBoolean("continuation",true).apply()
+                        }else if(id=="locations"){
+                            showLocations=true;prefs.edit().putBoolean("frequent_locations",true).apply()
                         }
                     })
                 }
@@ -546,7 +570,7 @@ internal fun NexusLibraryHome(
             HomePreference("Native work",showNativeWork){
                 showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
             }
-            HomePreference("Frequently opened folders",showLocations){
+            HomePreference("Pinned and frequently opened folders",showLocations){
                 showLocations=it;prefs.edit().putBoolean("frequent_locations",it).apply()
             }
             Text("Shortcuts",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
@@ -624,7 +648,58 @@ internal fun NexusLibraryHome(
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){accountsUnavailable=true}
     }
-    val mediaLead=firstShelf !in setOf("continue","shortcuts")
+    val mediaLead=firstShelf !in setOf("continue","shortcuts","locations")
+    fun NexusHomeRows.locationShelf(){
+        if(locations.isEmpty())return
+        item(key="locations"){
+            Column{
+                val title=when{
+                    locations.all{it.pinned}->"Pinned folders"
+                    locations.any{it.pinned}->"Pinned and frequent"
+                    else->"Frequently opened"
+                }
+                HomeShelfHeader(title,"Browse"){onRoute("Folders")}
+                val slider=androidx.compose.foundation.lazy.rememberLazyListState()
+                val keys=locationView.keys
+                NexusHomeAnchor(slider,keys,"locations",refresh,resumeEpoch)
+                LazyRow(state=slider,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    itemsIndexed(locations,key={index,_->keys[index]}){_,entry->
+                        val target=entry.target
+                        val leaf=target.path.substringAfterLast('/')
+                        Surface(Modifier.width(202.dp),color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
+                            Row(verticalAlignment=Alignment.CenterVertically){
+                                Row(Modifier.weight(1f).heightIn(min=56.dp).clickable(onClickLabel="Open folder"){
+                                    if(runCatching{FgTeraboxClient.scopeActive(activity,target.scope)}.getOrDefault(false))onOpenFolder(target)
+                                    else{locationRevision++;status="Folder connection unavailable."}
+                                }.padding(start=10.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                    NexusMediaGlyph("folder",if(entry.pinned)NexusVisual.accent else NexusVisual.silver,Modifier.size(24.dp))
+                                    Column(Modifier.weight(1f).padding(start=8.dp)){
+                                        Text(leaf,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                        val hint=remember(target,locationView){
+                                            NexusFolderVisits.hint(target,locations,locationView.labels)
+                                        }
+                                        val line=listOfNotNull("Pinned".takeIf{entry.pinned},hint.takeIf{it.isNotBlank()})
+                                            .joinToString(" · ")
+                                        if(line.isNotEmpty())Text(line,fontSize=11.sp,color=NexusVisual.muted,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Box{
+                                    var menu by remember{mutableStateOf(false)}
+                                    NexusFloatingAction("More","Folder options for "+leaf){menu=true}
+                                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                        HomeFolderPinAction(target,entry.pinned){menu=false;locationRevision++}
+                                        if(!entry.pinned)DropdownMenuItem(text={Text("Clear visits to this folder")},onClick={
+                                            menu=false;NexusFolderVisits.forgetVisits(activity,target);locationRevision++
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     fun NexusHomeRows.ownerLinks(){
         // Keep Home usable even when every optional shelf is switched off.
         // These are scrolling owner actions, never another floating destination.
@@ -666,6 +741,7 @@ internal fun NexusLibraryHome(
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
         if(firstShelf=="shortcuts")ownerLinks()
+        if(firstShelf=="locations")locationShelf()
         if(mediaLead)recentShelves()
         // Pending, unavailable and no eligible progress are distinct states.
         // A missing Continue shelf is otherwise indistinguishable from a
@@ -796,26 +872,7 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(locations.isNotEmpty())item(key="locations"){
-            Column{
-                HomeShelfHeader("Frequently opened","Browse"){onRoute("Folders")}
-                if(locations.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    items(locations,key={it.target.scope+":"+it.target.path}){entry->
-                        Surface(Modifier.width(150.dp).clickable{onOpenFolder(entry.target)},
-                            color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
-                            Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically){
-                                NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(24.dp))
-                                Column(Modifier.weight(1f).padding(start=8.dp)){
-                                    Text(entry.target.path.substringAfterLast('/'),fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                    val hint=NexusFolderVisits.hint(entry.target,locations,locationInfo.labels)
-                                    if(hint.isNotEmpty())Text(hint,fontSize=11.sp,color=NexusVisual.muted,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        if(firstShelf!="locations")locationShelf()
         if(showCreative&&refresh)item(key="retained-creation"){
             NexusRetainedWorkShelf(NexusResultIndex.Filter(),"Recent creations",hideEmpty=true,epoch=resumeEpoch)
         }

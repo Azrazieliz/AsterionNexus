@@ -2,6 +2,22 @@ package com.asterion.nexus
 import org.junit.Assert.*
 import org.junit.Test
 class NexusFolderVisitsTest{
+    @Test fun pinsSurviveHistoryEvictionWithoutInventingVisitsOrChangingAccount(){
+        val saved=NexusFolderTarget("one","/Art/Series")
+        val alias=saved.copy(scope="two")
+        val recent=NexusFolderTarget("one","/Video")
+        val pins=listOf(saved to 3L,alias to 8L,recent to 4L,saved to 1L,saved.copy(path="/../folder") to 5L)
+        var rows=listOf(NexusFolderVisit(saved,12,10L))
+        repeat(50){rows=NexusFolderVisits.increment(rows,NexusFolderTarget("one","/Book "+it),100L+it)}
+        rows=NexusFolderVisits.increment(rows,recent,200L)
+        val shelf=NexusFolderVisits.shelf(rows,pins,setOf("one"))
+        assertEquals(listOf(recent,saved),shelf.filter{it.pinned}.map{it.target})
+        assertEquals(6,shelf.count{!it.pinned})
+        assertEquals(0,shelf.single{it.target==saved}.visits)
+        assertEquals(1,shelf.single{it.target==recent}.visits)
+        assertEquals(listOf(alias),NexusFolderVisits.shelf(rows,pins,setOf("two")).map{it.target})
+        assertTrue(NexusFolderVisits.shelf(rows,pins,emptySet()).isEmpty())
+    }
     @Test fun frequencyAndScopeAreRealAndIndependent(){
         val a=NexusFolderTarget("account-a","/Artwork/Series A")
         val b=NexusFolderTarget("account-a","/Books")

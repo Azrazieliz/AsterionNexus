@@ -11,6 +11,7 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.BatteryManager
 import android.os.SystemClock
+import com.azrael.galleryflow.SelectedPageTransfer
 import java.io.File
 import java.util.UUID
 
@@ -58,6 +59,7 @@ internal object AcquisitionRecoverySimulation {
             episodeQueue(context)
             missingVideoEvidence(context)
             directProjection(context)
+            selectedAttemptRecovery(context)
             comicSelection(context)
             publicationHistory(context)
             publicationIntake(context)
@@ -416,6 +418,37 @@ internal object AcquisitionRecoverySimulation {
             check(switchedOff)
         }
     }
+    private fun selectedAttemptRecovery(context:IsolatedContext){
+        val ticket=UUID.randomUUID()
+        val target=File(context.noBackupFilesDir,"nexus-selected-originals/$ticket.selection")
+        val pool=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val seconds=java.util.concurrent.TimeUnit.SECONDS
+        try{
+            val after=SelectedPageTransfer.withSelection(context,ticket,{false}){
+                // WorkManager may already have admitted the successor. A
+                // cancelled waiter leaves the first writer's choice alone.
+                val stopped=pool.submit<Boolean>{
+                    try{SelectedPageTransfer.withSelection(context,ticket,{true}){false}}
+                    catch(_:java.io.InterruptedIOException){true}
+                }
+                check(stopped.get(5,seconds))
+                val waiting=java.util.concurrent.CountDownLatch(1)
+                val retry=pool.submit<String>{
+                    SelectedPageTransfer.withSelection(context,ticket,{waiting.countDown();false}){
+                        target.readText()
+                    }
+                }
+                check(waiting.await(5,seconds)&&!retry.isDone)
+                check(target.parentFile!!.let{it.isDirectory||it.mkdirs()})
+                target.writeText("one sealed choice")
+                retry
+            }
+            check(after.get(5,seconds)=="one sealed choice")
+            SelectedPageTransfer.releaseSelection(context,ticket,waitForWriter=true)
+            check(!target.exists())
+        }finally{pool.shutdownNow();pool.awaitTermination(5,seconds)}
+    }
+
     private fun missingVideoEvidence(context:IsolatedContext){
         com.asterion.videoflow.VideoDb(context).use{db->
             val denied="content://unavailable.example/opaque/99"

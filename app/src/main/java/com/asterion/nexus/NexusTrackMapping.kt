@@ -13,7 +13,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusTrackMapping {
     fun resolve(available:List<Int>,requested:Int,mute:Boolean):Int{
         if(mute||requested==-1)return -1
-        if(available.isEmpty())return -1
+        if(available.isEmpty()){
+            require(requested==-2){"Selected audio track unavailable"}
+            return -1
+        }
         if(requested==-2){
             require(available.size==1){"Select an audio track explicitly"}
             return available.first()
@@ -21,24 +24,54 @@ internal object NexusTrackMapping {
         require(requested in available){"Selected audio track unavailable"}
         return requested
     }
-    private data class Proof(val count:Long,val digest:ByteArray)
-    private fun packets(file:File,track:Int,cancel:AtomicBoolean):Proof{
-        val ex=MediaExtractor()
-        var count=0L;var data=ByteBuffer.allocateDirect(1024*1024)
-        val hash=MessageDigest.getInstance("SHA-256")
-        try{
-            ex.setDataSource(file.absolutePath);ex.selectTrack(track)
-            while(ex.sampleTrackIndex>=0){
-                check(!cancel.get()&&!Thread.currentThread().isInterrupted){"Export cancelled"}
-                val size=ex.sampleSize
-                require(size in 1..(32L*1024*1024)){"Unsupported selected sample size"}
-                if(data.capacity()<size)data=ByteBuffer.allocateDirect(size.toInt())
-                data.clear();check(ex.readSampleData(data,0)==size.toInt()){"Selected sample truncated"}
-                hash.update(ByteBuffer.allocate(4).putInt(size.toInt()).array());data.position(0);data.limit(size.toInt());hash.update(data);count++
-                ex.advance()
+    /** Hash the packets actually submitted to the muxer and compare one
+     * interleaved pass of the reopened file. No extra full read of each
+     * source stream, no new header or buffer object for every packet. */
+    internal class Packets(private val before:Packets?=null){
+        private val count=LongArray(2)
+        private val hash=Array(2){MessageDigest.getInstance("SHA-256")}
+        private val header=ByteArray(5)
+        private val clock:NexusEpisodePacketClock=if(before==null)NexusEpisodePacketClock()
+            else NexusEpisodePacketClock(before.clock.also{it.endSpan()})
+        private var closed=false
+
+        fun observe(track:Int,time:Long,sync:Boolean,packet:ByteBuffer){
+            check(!closed && track in 0..1)
+            val n=count[track]
+            // First, last, and interior anchors. At most 512 anchors in
+            // each doubling of the packet count, even for long episodes.
+            val stride=java.lang.Long.highestOneBit(n).ushr(9).coerceAtLeast(256L)
+            clock.observe(track,n,time,sync,n%stride==0L)
+            count[track]=Math.addExact(n,1L)
+            val size=packet.remaining()
+            check(size>0)
+            header[0]=(size ushr 24).toByte();header[1]=(size ushr 16).toByte()
+            header[2]=(size ushr 8).toByte();header[3]=size.toByte()
+            header[4]=(if(track==0 && sync)1 else 0).toByte()
+            val digest=hash[track]
+            digest.update(header)
+            val start=packet.position()
+            try{digest.update(packet)}finally{packet.position(start)}
+        }
+        fun verify(){
+            val expected=checkNotNull(before)
+            check(!closed && !expected.closed)
+            closed=true;expected.closed=true
+            clock.requireComplete()
+            for(i in 0..1)check(count[i]>0L && count[i]==expected.count[i] &&
+                MessageDigest.isEqual(hash[i].digest(),expected.hash[i].digest())){
+                "Selected-track packet readback differs"
             }
-        }finally{ex.release()}
-        return Proof(count,hash.digest())
+        }
+    }
+
+    private fun capacity(data:ByteBuffer,size:Long):ByteBuffer{
+        val ceiling=32*1024*1024
+        require(size in 1L..ceiling.toLong()){"Unsupported selected sample size"}
+        // Geometric growth avoids a chain of almost-identical large
+        // native allocations when successive keyframes grow a little.
+        return if(size<=data.capacity())data else
+            ByteBuffer.allocateDirect(maxOf(size.toInt(),data.capacity()*2).coerceAtMost(ceiling))
     }
     fun stage(input:File,output:File,video:Int,audio:Int,cancel:AtomicBoolean,
               room:(packetBytes:Long,indexBytes:Long)->Unit={_,_->}){
@@ -62,6 +95,7 @@ internal object NexusTrackMapping {
             m.start();started=true
             val info=MediaCodec.BufferInfo()
             var data=ByteBuffer.allocateDirect(1024*1024)
+            val expected=Packets()
             while(ex.sampleTrackIndex>=0){
                 check(!cancel.get()&&!Thread.currentThread().isInterrupted){"Export cancelled"}
                 val size=ex.sampleSize;val flags=ex.sampleFlags
@@ -69,11 +103,13 @@ internal object NexusTrackMapping {
                 require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){"Encrypted or partial samples cannot be staged"}
                 indexBytes=Math.addExact(indexBytes,128L)
                 room(size,indexBytes)
-                if(data.capacity()<size)data=ByteBuffer.allocateDirect(size.toInt())
+                data=capacity(data,size)
                 data.clear();check(ex.readSampleData(data,0)==size.toInt()){"Selected sample truncated"}
                 info.set(0,size.toInt(),ex.sampleTime,if(flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0)MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 data.position(0);data.limit(size.toInt())
-                m.writeSampleData(if(ex.sampleTrackIndex==video)vi else ai,data,info)
+                val track=when(ex.sampleTrackIndex){video->0;audio->1;else->error("Unexpected selected track")}
+                expected.observe(track,ex.sampleTime,flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0,data)
+                m.writeSampleData(if(track==0)vi else ai,data,info)
                 ex.advance()
             }
             room(0L,indexBytes)
@@ -89,11 +125,25 @@ internal object NexusTrackMapping {
                     if(mime==af.getString("mime"))a=i
                 }
                 check(v>=0&&a>=0){"Selected track codec differs"}
+                val actual=Packets(expected)
+                read.selectTrack(v);read.selectTrack(a)
+                while(read.sampleTrackIndex>=0){
+                    check(!cancel.get()&&!Thread.currentThread().isInterrupted){"Export cancelled"}
+                    val track=when(read.sampleTrackIndex){v->0;a->1;else->error("Unexpected staged track")}
+                    val flags=read.sampleFlags
+                    check(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){
+                        "A staged packet was not complete"
+                    }
+                    val size=read.sampleSize
+                    data=capacity(data,size)
+                    data.clear()
+                    check(read.readSampleData(data,0)==size.toInt()){"Reopened track packet truncated"}
+                    data.position(0);data.limit(size.toInt())
+                    actual.observe(track,read.sampleTime,flags and MediaExtractor.SAMPLE_FLAG_SYNC!=0,data)
+                    if(!read.advance())break
+                }
+                actual.verify()
             }finally{read.release()}
-            for((before,after) in listOf(video to v,audio to a)){
-                val expected=packets(input,before,cancel);val actual=packets(output,after,cancel)
-                check(expected.count>0&&expected.count==actual.count&&MessageDigest.isEqual(expected.digest,actual.digest)){"Selected-track packet readback differs"}
-            }
         }catch(e:Exception){throw IOException("Selected-track staging failed: "+e.message,e)}
         finally{ex.release();mux?.let{if(started)runCatching{it.stop()};runCatching{it.release()}}}
     }

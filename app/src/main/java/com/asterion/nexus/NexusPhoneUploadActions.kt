@@ -22,7 +22,7 @@ private class PhoneDocuments:ActivityResultContracts.OpenMultipleDocuments(){
 /** The destination is captured before leaving for DocumentsUI. A restored
  * picker result must not inherit whichever folder happens to be open. */
 @Composable
-internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
+internal fun rememberPhoneUploadPicker(a:Activity,onEnqueued:(()->Unit)?=null):(String,String,Long?)->Unit{
     var browser by rememberSaveable{mutableStateOf("")}
     var label by rememberSaveable{mutableStateOf("")}
     var upload by rememberSaveable{mutableStateOf("")}
@@ -34,7 +34,7 @@ internal fun rememberPhoneUploadPicker(a:Activity):(String,String,Long?)->Unit{
         val folder=NexusPhoneUpload.Folder(browser,label,upload,path,id,policy,deferred)
         browser="";label="";upload="";path="";id=0L
         if(selection.isNotEmpty()){
-            if(folder.id>0)NexusPhoneUploadActions.selected(a,folder,selection.distinct())
+            if(folder.id>0)NexusPhoneUploadActions.selected(a,folder,selection.distinct(),onEnqueued)
             else NexusPhoneUploadActions.notice(a,"Reopen the destination and select the files again.")
         }
     }
@@ -57,7 +57,7 @@ internal object NexusPhoneUploadActions {
     }
 
     private fun <T> task(a:Activity,title:String,message:String,problem:String,
-                         action:(()->Boolean,(String)->Unit)->T,success:(T)->Unit){
+                         action:(()->Boolean,(String)->Unit)->T,finished:(()->Unit)?=null,success:(T)->Unit){
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(title).setMessage(message).setCancelable(false)
             .setNegativeButton("Stop",null).show()
@@ -72,6 +72,7 @@ internal object NexusPhoneUploadActions {
             a.runOnUiThread{
                 if(!active(a))return@runOnUiThread
                 dialog.dismiss()
+                finished?.invoke()
                 if(stop.get())notice(a,"Preparation stopped. Check Upload history for any requests already queued.")
                 else result.onSuccess(success).onFailure{
                     notice(a,(it as? NexusPhoneUpload.Refused)?.reason?:problem)
@@ -84,10 +85,10 @@ internal object NexusPhoneUploadActions {
         task(a,"Upload to TeraBox","Checking the selected account and folder…",
             "The destination could not be verified. Reconnect this account or refresh the folder.",{_,_->
             NexusPhoneUpload.folder(a.applicationContext,browser,path,expected)
-        },done)
+        },success=done)
     }
 
-    fun selected(a:Activity,folder:NexusPhoneUpload.Folder,uris:List<Uri>){
+    fun selected(a:Activity,folder:NexusPhoneUpload.Folder,uris:List<Uri>,onEnqueued:(()->Unit)?){
         task(a,"Review files","Checking selected phone files. Nothing has been sent.",
             "Could not read the complete selection. Choose non-empty local documents and try again.",{stop,status->
             uris.mapIndexed{index,uri->
@@ -97,7 +98,7 @@ internal object NexusPhoneUploadActions {
                     status(heading+"\n"+NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(total))
                 }
             }
-        }){namedFiles(a,folder,it)}
+        }){namedFiles(a,folder,it,onEnqueued)}
     }
 
     /** Caller passes an owned final publication, not an arbitrary content
@@ -168,25 +169,26 @@ internal object NexusPhoneUploadActions {
         }
     }
 
-    private fun editAt(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,index:Int,title:String){
+    private fun editAt(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,index:Int,title:String,
+                       onEnqueued:(()->Unit)?){
         edit(a,items[index],title,"Review"){edited->
-            namedFiles(a,folder,items.toMutableList().apply{set(index,edited)})
+            namedFiles(a,folder,items.toMutableList().apply{set(index,edited)},onEnqueued)
         }
     }
 
-    private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>){
+    private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,onEnqueued:(()->Unit)?=null){
         val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
         if(index>=0){
             val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
-            editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}")
+            editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}",onEnqueued)
             return
         }
         task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{_,_->
             NexusPhoneUpload.review(a.applicationContext,folder,items)
-        }){review(a,it)}
+        }){review(a,it,onEnqueued)}
     }
 
-    private fun review(a:Activity,request:NexusPhoneUpload.Request){
+    private fun review(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
         val folder=request.folder
         val files=request.originals
         val total=NexusDownloadMeter.size(files.sumOf{it.bytes})
@@ -209,13 +211,13 @@ internal object NexusPhoneUploadActions {
         }
         AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)
             .setNeutralButton(if(files.size==1)"Edit name" else "Edit names"){_,_->
-                if(files.size==1)editAt(a,folder,files,0,"TeraBox filename")
+                if(files.size==1)editAt(a,folder,files,0,"TeraBox filename",onEnqueued)
                 else AlertDialog.Builder(a).setTitle("Choose a remote filename to edit")
                     .setItems(files.mapIndexed{i,f->"${i+1} · ${f.name} · "+NexusDownloadMeter.size(f.bytes)}.toTypedArray()){_,index->
-                        editAt(a,folder,files,index,"TeraBox filename · ${index+1} of ${files.size}")
-                    }.setNegativeButton("Back"){_,_->review(a,request)}.show()
+                        editAt(a,folder,files,index,"TeraBox filename · ${index+1} of ${files.size}",onEnqueued)
+                    }.setNegativeButton("Back"){_,_->review(a,request,onEnqueued)}.show()
             }
-            .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request)}.show()
+            .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request,onEnqueued)}.show()
     }
 
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
@@ -228,7 +230,7 @@ internal object NexusPhoneUploadActions {
         else->"Review in Upload history"
     }
 
-    private fun enqueue(a:Activity,request:NexusPhoneUpload.Request){
+    private fun enqueue(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
         task(a,"Preparing uploads","Keeping your originals in place…",
             "Preparation stopped. Check Upload history before retrying.",{stop,status->
             val items=request.originals
@@ -248,12 +250,12 @@ internal object NexusPhoneUploadActions {
                     }
                 }
             }
-        }){results->
-            AlertDialog.Builder(a).setTitle("Upload requests")
+        },finished=onEnqueued){results->
+            val dialog=AlertDialog.Builder(a).setTitle("Upload requests")
                 .setMessage(request.folder.label+" · "+request.folder.path+"\n\n"+results.joinToString("\n\n"))
-                .setNegativeButton("Close",null).setPositiveButton("Upload history"){_,_->
-                    a.startActivity(MainActivity.savingHistory(a))
-                }.show()
+                .setNegativeButton("Close",null)
+            if(onEnqueued==null)dialog.setPositiveButton("Upload history"){_,_->a.startActivity(MainActivity.savingHistory(a))}
+            dialog.show()
         }
     }
 }

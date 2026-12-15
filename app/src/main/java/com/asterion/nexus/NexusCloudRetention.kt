@@ -18,8 +18,8 @@ import java.util.function.BooleanSupplier
 object NexusCloudRetention{
     data class Proof internal constructor(val sha:String,val remote:NexusRegistry.RemoteLocation,val verifiedAt:Long,internal val revision:FgCloudRevision.Selection)
     class SourceUnavailable(cause:Throwable?=null):IOException("Verified TeraBox original is temporarily unavailable",cause)
-    class ProcessingFile internal constructor(val file:File,private val temporary:Boolean):Closeable{
-        override fun close(){if(temporary)file.delete()}
+    class ProcessingFile internal constructor(val file:File,private val storage:Closeable?=null):Closeable{
+        override fun close(){storage?.close()}
     }
     internal data class Choices(val item:NexusRegistry.Item,val release:Boolean,val rows:List<NexusRegistry.RemoteLocation>,
         val previous:Boolean,val next:Boolean,val labels:Map<String,String>)
@@ -229,7 +229,7 @@ object NexusCloudRetention{
                 "Local original failed integrity verification"
             }
             active()
-            return ProcessingFile(file,false)
+            return ProcessingFile(file)
         }
         val cache=context.cacheDir
         fun reserve(remaining:Long){
@@ -237,8 +237,8 @@ object NexusCloudRetention{
                 throw IOException("Free space to prepare this original without using the phone's storage reserve")
         }
         require(item.length>0){"Invalid original length"}
-        reserve(item.length)
-        val temp=File.createTempFile("nexus-processing-",".part",cache)
+        val lease=NexusProcessingScratch.obtain(context,stop){active();reserve(item.length)}
+        val temp=lease.file
         var admitted=false
         try {
             val original=NexusLibraryProvider.uriForItem(context,item)
@@ -268,8 +268,8 @@ object NexusCloudRetention{
             check(NexusOriginalStore.matches(temp,item.length,item.sha256){active()}){"Temporary original hash mismatch"}
             active()
             admitted=true
-            return ProcessingFile(temp,true)
-        }finally{if(!admitted)temp.delete()}
+            return ProcessingFile(temp,lease)
+        }finally{if(!admitted)lease.close()}
     }
 
     internal fun archiveLocation(registry:NexusRegistry,item:NexusRegistry.Item):NexusRegistry.RemoteLocation? {

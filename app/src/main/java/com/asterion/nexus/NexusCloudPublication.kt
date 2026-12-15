@@ -74,6 +74,16 @@ object NexusCloudPublication {
         NduSettings.saveAccount(context,account.scope,token)
         return account
     }
+    /** A stale confirmation cannot revoke uploads approved under a newer
+     * policy or another destination. This is the existing global stop, not
+     * a per-account toggle and not a deletion or a sign-out. */
+    @Synchronized internal fun stopAutomatic(context:Context,expectedBrowser:String,expectedPolicy:Long){
+        synchronized(NduSettings){
+            check(NduSettings.enabled(context)&&expectedPolicy==NduSettings.policyEpoch(context)&&
+                publicationScope(context)==expectedBrowser)
+            NduSettings.setEnabled(context,false)
+        }
+    }
     @Synchronized fun selectAccount(context:Context,browserScope:String,expectedActive:String?=null){
         val browser=FgTeraboxClient.forScope(context,browserScope)
         val account=NduSettings.uploadAccount(context,browserScope)?:error("Account upload session unavailable")

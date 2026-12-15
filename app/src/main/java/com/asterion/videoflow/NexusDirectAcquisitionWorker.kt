@@ -417,7 +417,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(shown.phase!="DONE")CrossSourceDedup(context).use{it.dismissWorker(root)}
             DirectTransferControl.dismiss(context,root,(attempts.map{it.id}+job).distinct())
             DirectTransferIndex(context).use{it.forget(root)}
-            runCatching{SelectedPageTransfer.releaseSelection(context,root)}
+            runCatching{SelectedPageTransfer.releaseSelection(context,root,waitForWriter=true)}
             DownloadStateSignals.changed(context)
             // Dismissing a job must not remove an indexed file, a verified
             // candidate, an independent cloud job or the user's Library copy.

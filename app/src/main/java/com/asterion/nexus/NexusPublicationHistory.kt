@@ -23,6 +23,7 @@ import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
+import com.openlocal.office.core.FgTeraboxClient
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -36,7 +37,8 @@ private data class SavingWindow(
     val visible:List<Pair<NduCloudQueue.NexusPublication,UnifiedDownloadsUi.NexusQueueEntry>>,
     val positions:Map<Long,NduCloudQueue.TransferPosition>,
     val automatic:Boolean,
-    val powered:Boolean
+    val powered:Boolean,
+    val needsAccount:Boolean
 )
 
 /** This view is the account-bound Nexus Library outbox only, not an
@@ -62,6 +64,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     var problem by remember{mutableStateOf<String?>(null)}
     var pending by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
     var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
+    var connecting by remember{mutableStateOf(false)}
+    var accountNotice by remember{mutableStateOf("")}
     renewRequest?.let{row->NexusPublicationReconnect(activity,row){
         renewRequest=null;problem=null;epoch++
     }}
@@ -84,18 +88,20 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         // Refresh this bounded page in place. Never replace a dialog's
         // selected command or consult the provider during a history poll.
         while(true){
-            if(busy==null&&pending==null&&renewRequest==null)try{
+            if(busy==null&&pending==null&&renewRequest==null&&!connecting)try{
                 val next=runInterruptible(Dispatchers.IO){
                     val (page,positions)=NduCloudQueue(activity).use{queue->
                         val page=queue.publicationPage(state,edge,term)
                         page to queue.transferPositions(page.rows)
                     }
                     val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)
-                    SavingWindow(page,page.rows.zip(entries),positions,NduSettings.enabled(activity),AppPower.enabled(activity))
+                    SavingWindow(page,page.rows.zip(entries),positions,NduSettings.enabled(activity),AppPower.enabled(activity),
+                        FgTeraboxClient.accounts(activity).isEmpty())
                 }
-                if(busy==null&&pending==null&&renewRequest==null){
+                if(busy==null&&pending==null&&renewRequest==null&&!connecting){
                     window=next
-                    if(!next.powered||next.page.rows.none{it.state=="PENDING"||it.state=="VERIFY_PENDING"})break
+                    if(!next.powered||next.page.rows.none{it.error!=NduCloudQueue.EDITION_HOLD&&
+                            (it.state=="PENDING"||it.state=="VERIFY_PENDING")})break
                 }
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){failed=true;break}
@@ -111,6 +117,36 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         if(busy!=null)return
         search=draft.trim()
         move(null)
+    }
+    val uploadFromPhone=rememberPhoneUploadPicker(activity){
+        // A fresh upload may not belong to this page or search. Refresh
+        // this existing board even after an interrupted, partial batch.
+        group="ALL";draft="";search="";move(null)
+    }
+    fun chooseFolder(){
+        if(!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        NexusMixedStorageActions.chooseCloudFolder(activity){owner,path,id->uploadFromPhone(owner,path,id)}
+    }
+    if(connecting)ConnectNexusAccount("Primary",false,busy!=null,accountNotice,
+        dismiss={connecting=false;accountNotice="";epoch++}){name,session,_->
+        if(busy==null&&present){
+            val displayed=generation
+            busy="enrollment";accountNotice="Checking account access…"
+            scope.launch{
+                try{
+                    runInterruptible(Dispatchers.IO){
+                        check(AppPower.enabled(activity))
+                        NexusCloudPublication.addAccount(activity.applicationContext,name,session,firstOnly=true)
+                    }
+                    connecting=false;accountNotice="";epoch++
+                    // Connecting is not a request to start sending files.
+                    // A fresh destination and final review are still required.
+                    if(displayed==generation)chooseFolder()
+                }catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){accountNotice="Couldn’t confirm access. Check TeraBox → Sources before trying again."}
+                finally{busy=null}
+            }
+        }
     }
     fun act(row:UnifiedDownloadsUi.NexusQueueEntry,operation:NexusPublicationSelection.Operation){
         if(busy!=null||!present)return
@@ -129,7 +165,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     }
     val observed=window
     val now=System.currentTimeMillis()
-    val canAct=busy==null&&present
+    val canAct=busy==null&&present&&!connecting
     LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),state=list,
         contentPadding=PaddingValues(horizontal=20.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{
@@ -154,6 +190,10 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 }
             }
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Button(enabled=canAct&&observed?.powered==true,onClick={
+                    if(observed?.needsAccount==true){accountNotice="";connecting=true}
+                    else chooseFolder()
+                }){Text("Upload from phone")}
                 TextButton(enabled=canAct,onClick={problem=null;epoch++}){Text("Refresh")}
                 if(edge!=null)TextButton(enabled=canAct,onClick={move(null)}){Text("Latest")}
                 observed?.page?.before?.let{before->
@@ -182,7 +222,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                     saved.state=="PAUSED"->"Paused"
                     entry.state=="HELD"->"On hold"
                     saved.state=="VERIFY_PENDING"->"Check pending"
-                    observed.positions.containsKey(saved.ledgerId)->"Awaiting verification"
+                    observed.positions.containsKey(saved.ledgerId)->"Upload not yet verified"
                     else->"Waiting to save"
                 }
                 Text(entry.source+" · "+label,style=MaterialTheme.typography.labelMedium,
@@ -206,7 +246,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 }
                 val time=when{
                     saved.receiptValid&&saved.verifiedAt>0L->"Last checked "+date.format(Date(saved.verifiedAt))
-                    saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
+                    saved.error!=NduCloudQueue.EDITION_HOLD&&saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
                         "Retry no earlier than "+date.format(Date(saved.retryAt))
                     else->null
                 }

@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 
 internal object NexusTranslationLocationFixture {
     fun checkAliases(context:Context){
+        NexusProcessingScratchFixture.checkLeases(context)
         // Use the upgrade callback only on this private in-memory fixture,
         // never the application's actual translation database.
         SQLiteDatabase.create(null).use{db->

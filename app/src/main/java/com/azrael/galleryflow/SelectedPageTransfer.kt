@@ -3,6 +3,7 @@ package com.azrael.galleryflow
 import android.content.Context
 import android.util.AtomicFile
 import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusPublicationLock
 import com.asterion.nexus.NexusSelectedLink
 import com.azrael.pixivdumpsync.AdaptiveProviderRouting
 import com.azrael.pixivdumpsync.CreatorTransferGrant
@@ -167,16 +168,31 @@ internal object SelectedPageTransfer {
         }
     }
 
+    // WorkManager may acknowledge cancel before the old worker has left
+    // the provider. A resumed attempt must not resolve a second candidate
+    // set, replace the sealed choice, or start a competing member transfer.
+    // The logical root, not the current WorkRequest UUID, owns this lock.
+    internal fun <T> withSelection(context:Context,root:UUID,stopped:()->Boolean,action:()->T):T =
+        NexusPublicationLock.withFolderLock(context.noBackupFilesDir,"direct-selected-owner","/$root",
+            {stopped()}){action()}
+
     /** Only the sealed selection metadata. Never remove gallery data,
      * verified originals or publication receipts here. */
-    fun releaseSelection(context:Context,root:UUID){
-        AtomicFile(File(context.noBackupFilesDir,"nexus-selected-originals/$root.selection")).delete()
+    fun releaseSelection(context:Context,root:UUID,waitForWriter:Boolean=false){
+        val target=File(context.noBackupFilesDir,"nexus-selected-originals/$root.selection")
+        // Successful ordinary video jobs share this completion hook. Their
+        // terminal state has no pending writer; do not make a board refresh
+        // wait on an unrelated selected album's lock stripe.
+        if(!waitForWriter&&!target.exists()&&!File(target.path+".bak").exists())return
+        withSelection(context,root,{false}){AtomicFile(target).delete()}
     }
     fun acquire(app:Context,request:Request,root:UUID,stopped:()->Boolean,
                 bytes:(Long,Long?,String?)->Unit):Receipt{
         request.validate()
-        val grants=if(request.creator==null)null else VideoDb(app)
-        return try{acquireChecked(app,request,root,stopped,bytes,grants)}finally{grants?.close()}
+        return withSelection(app,root,stopped){
+            val grants=if(request.creator==null)null else VideoDb(app)
+            try{acquireChecked(app,request,root,stopped,bytes,grants)}finally{grants?.close()}
+        }
     }
     private fun acquireChecked(app:Context,request:Request,root:UUID,stopped:()->Boolean,
                                bytes:(Long,Long?,String?)->Unit,grants:VideoDb?):Receipt{
@@ -189,7 +205,7 @@ internal object SelectedPageTransfer {
         fun checkActive(){
             if(!active())throw SyncCancelledException()
             request.creator?.let{entry->
-                when(CreatorTransferGrant.state(checkNotNull(grants),entry.grant)){
+                when(CreatorTransferGrant.state(checkNotNull(grants),entry.grant,entry.creator)){
                     CreatorTransferGrant.State.PAUSED->throw SourcePaused()
                     CreatorTransferGrant.State.RETIRED->throw SourceRetired()
                     CreatorTransferGrant.State.ACTIVE->Unit
@@ -199,17 +215,14 @@ internal object SelectedPageTransfer {
                 throw com.asterion.nexus.GalleryDestinationDeferred("Selected destination changed")
         }
         checkActive()
-        request.creator?.let{entry->
-            if(CreatorTransferGrant.state(checkNotNull(grants),entry.grant,entry.creator)!=CreatorTransferGrant.State.ACTIVE)
-                throw SourceRetired()
-        }
         val directory=File(app.noBackupFilesDir,"nexus-selected-originals")
-        check(directory.isDirectory||directory.mkdirs())
+        check(directory.isDirectory||directory.mkdirs()||directory.isDirectory)
         val saved=AtomicFile(File(directory,"$root.selection"))
         val originals=freeze(saved,binding){
             com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
-            inspect(app,request){checkActive();true}
+            inspect(app,request){checkActive();true}.also{checkActive()}
         }
+        checkActive()
         val gallery=GalleryMeta(SourceId.ADAPTIVE,binding,binding,address,request.label(),
             emptyList(),null,emptyList())
         val media=(0 until originals.length()).map{index->
@@ -264,6 +277,7 @@ internal object SelectedPageTransfer {
             if(first==null)first=result
             total=Math.addExact(total,result.bytes)
         }
+        checkActive()
         return Receipt(checkNotNull(first),outputs.size,total)
     }
 }
