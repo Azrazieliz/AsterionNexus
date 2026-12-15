@@ -221,6 +221,39 @@ jobs:
           bash vendor/asterion-format/native/android/build.sh "$RUNNER_TEMP/files-android-runtime" arm64-v8a x86_64
           python3 scripts/admit_asterion_runtime.py record "$PWD" "$RUNNER_TEMP/files-android-runtime" ndk
           python3 scripts/admit_asterion_runtime.py verify "$PWD" "$RUNNER_TEMP/files-android-runtime" ndk
+  nexus-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify the exact Files checkpoint
+        id: exact-source
+        run: python3 scripts/admit_asterion_runtime.py check-source "$PWD"
+      - name: Runtime admission
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_admit_asterion_runtime.py
+      - name: Unified production source contract
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_unified_nexus_contract.py
+      - name: Collection ordering
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_nexus_collection_order.py
+      - name: Continuation ordering
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_nexus_continuation_order.py
+      - name: Federated SQL
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_nexus_federated_sql.py
+      - name: Retained ordering
+        if: ${{ !cancelled() && steps.exact-source.outcome == 'success' }}
+        run: python3 scripts/test_nexus_retained_order.py
   nexus-sources:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -251,16 +284,6 @@ jobs:
           cat "$RUNNER_TEMP/compile-plan.txt"
           if grep -E ':app:(assemble|bundle|install|package|sign)(Debug|Release|Preview|Pilot|Phonepilot|Fieldpilot|Providerpilot|Acceptance)( |$)' "$RUNNER_TEMP/compile-plan.txt"; then exit 2; fi
           gradle --no-daemon --max-workers=1 '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process -PnexusSourceVerification=true :app:compileDebugKotlin :app:compileDebugJavaWithJavac --stacktrace
-      - name: Targeted runtime admission regressions
-        if: ${{ !cancelled() }}
-        run: |
-          set -euxo pipefail
-          python3 scripts/test_admit_asterion_runtime.py
-          python3 scripts/test_unified_nexus_contract.py
-          python3 scripts/test_nexus_collection_order.py
-          python3 scripts/test_nexus_continuation_order.py
-          python3 scripts/test_nexus_federated_sql.py
-          python3 scripts/test_nexus_retained_order.py
       - name: Targeted JVM bridge and admission regressions
         if: ${{ !cancelled() }}
         run: |

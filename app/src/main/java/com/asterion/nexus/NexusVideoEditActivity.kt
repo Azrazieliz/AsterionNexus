@@ -344,7 +344,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                 fun begin(automatic:Boolean){
                     if(isDestroyed || isFinishing || cancel.get())return
                     displayMode(automatic)
-                    prepareTimeline(ids,locations.toList(),automatic)
+                    prepareTimeline(ids,locations.toList(),automatic,::refreshFormat)
                 }
                 val choices=NexusTimelineDrafts.choices(automaticEditor,saved)
                 if(choices.size==1)begin(choices.single())
@@ -363,7 +363,8 @@ class NexusVideoEditActivity:ComponentActivity(){
 
     /** All origins resolve to one exact ordered key before choosing a draft.
      * Switching modes keeps the already staged cloud source lease. */
-    private fun prepareTimeline(ids:List<String>,locations:List<Long>,automatic:Boolean){
+    private fun prepareTimeline(ids:List<String>,locations:List<Long>,automatic:Boolean,
+                                refreshFormat:()->Unit){
         draftKey=NexusTimelineDrafts.key(ids,automatic)
         initialTask=worker.submit{
             fun report(message:String){

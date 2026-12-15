@@ -114,9 +114,12 @@ def check():
     assert retained.index('requireExisting(') < retained.index('cloud.directoryIdentity(') < retained.index('return result')
     assert 'queue.pinDestination(job,selected)' in for_job
     assert 'else requireExisting(cloud,account.browserScope,pinned)' in for_job
-    exists=folders.split('internal fun requireExisting(',1)[1].split('private fun configured(',1)[0]
+    exists=folders.split('internal fun requireExisting(',1)[1].split('internal fun configured(',1)[0]
     assert 'NduSettings.validateDirectory(path)' in exists and 'if(!cloud.existingDirectory(folder))' in exists
     assert exists.count('checkpoint(cloud,scope)')==2
+    before, after = exists.split('if(!cloud.existingDirectory(folder))',1)
+    assert 'checkpoint(cloud,scope)' in before and 'checkpoint(cloud,scope)' in after
+    assert after.index('checkpoint(cloud,scope)') < after.index('return folder')
     cloud_client=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgTeraboxClient.java").read_text(encoding="utf-8")
     directory=cloud_client.split('public boolean existingDirectory(',1)[1].split('private static final class Link',1)[0]
     assert 'FgDirectoryEvidence.exactMetadataRow(info,folder)' in directory and 'row.optInt("isdir",-1)==1' in directory

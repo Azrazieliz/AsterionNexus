@@ -152,6 +152,8 @@ internal object NexusAnimationSequence {
             val binding=NexusAnimationDraft.scope(pin.sha,key,layout,closure)
             val codec=NexusAnimationFrames(width,height,pictureCount,take.fps)
             val stride=codec.stride
+            val publicationReserve=NexusIntegratedResults.PUBLICATION_RESERVE
+            val pictureReserve=Math.addExact(stride.toLong(),publicationReserve)
             val windowBytes=Math.multiplyExact(stride,window)
             require(windowBytes.toLong()*40<Runtime.getRuntime().maxMemory()){"Animation window exceeds managed memory allowance"}
             val grant=NexusNativeTaskOptions.positiveInteger(NexusIntegratedExecutables.retained(c,pin).admission.resources,"output_bytes")
@@ -182,7 +184,7 @@ internal object NexusAnimationSequence {
                 val extra=encoded-accounted
                 val now=android.os.SystemClock.elapsedRealtime()
                 if(extra>windowBytesAvailable||now>=leaseUntil){
-                    val physical=(NexusPhoneBudget.spendable(work)-65536L).coerceAtLeast(0L)
+                    val physical=(NexusPhoneBudget.spendable(work)-pictureReserve).coerceAtLeast(0L)
                     require(physical>=extra){"Not enough room for the next verified picture chunk above the phone reserve"}
                     windowBytesAvailable=minOf(physical,maxOf(extra,4L shl 20))
                     leaseUntil=now+1000L
@@ -241,7 +243,7 @@ internal object NexusAnimationSequence {
                     var gaps=0L
                     fun emit(bytes:ByteArray){
                         signal.throwIfCanceled()
-                        require(NexusPhoneBudget.spendable(work)>stride+publicationReserve){"Storage reserve reached. The completed Animation windows are safe."}
+                        require(NexusPhoneBudget.spendable(work)>pictureReserve){"Storage reserve reached. The completed Animation windows are safe."}
                         promotion?.accept(bytes)
                         content.update(bytes)
                         sink.frame(bytes)

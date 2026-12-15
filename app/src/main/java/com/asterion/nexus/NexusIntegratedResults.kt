@@ -40,6 +40,9 @@ internal object NexusIntegratedResults {
     // New direct results are metered against the exact producer's grant, never
     // the candidate staging limit or the amount of storage a device has.
     private const val METADATA=8L shl 20
+    // Reserve the receipt allowance and the same filesystem overhead used
+    // when an exact staged stream is adopted, rather than a second full copy.
+    internal const val PUBLICATION_RESERVE=METADATA+65536L
     private fun grant(c:Context,pin:NexusPrivateReviewSource.Binding):Long {
         val resources=NexusIntegratedExecutables.retained(c,pin).admission.resources
         return minOf(NexusCreatorSpans.STORAGE_LIMIT,NexusNativeTaskOptions.positiveInteger(resources,"output_bytes"))
