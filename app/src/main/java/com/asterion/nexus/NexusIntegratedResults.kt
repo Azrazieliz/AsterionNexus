@@ -737,11 +737,9 @@ internal object NexusIntegratedResults {
                 val name:String
                 if(isAudio){
                     audioId(pin,record)
-                    val work=record.getString("audioWork")
-                    val edited=pin.profile=="E05"&&NexusSoundRetake.bound(record,pin.sha,pin.revision,project)
-                    val owner=when{edited->"nexus-sound-retake";pin.profile=="E05"->"nexus-arrangement";else->"nexus-voice-phrases"}
-                    base=File(c.noBackupFilesDir.canonicalFile,"$owner/$work")
-                    name=when{edited->"sound.wav";pin.profile=="E05"->"stream.wav";else->"phrases.wav"}
+                    val expected=NexusAudioPublication.stage(c,pin,record,project)
+                    base=checkNotNull(expected.parentFile)
+                    name=expected.name
                 }else{
                     val plan=record.getString("plan");require(p.sha.matches(plan))
                     base=File(c.noBackupFilesDir.canonicalFile,"nexus-animation/"+pin.sha+"/work")

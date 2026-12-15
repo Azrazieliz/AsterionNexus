@@ -11,6 +11,7 @@ import com.asterion.nexus.*
 internal object NexusTranslationSimulation {
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val context=instrumentation.targetContext
+        NexusTranslationLocationFixture.checkAliases(context)
         NexusComicDialogueFixture.checkHistory()
         NexusComicAcceptanceFixture.checkCoverage()
         val lore=NexusLoreStore(context)

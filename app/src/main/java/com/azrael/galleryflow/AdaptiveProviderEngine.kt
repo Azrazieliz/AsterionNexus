@@ -60,6 +60,26 @@ internal interface AdaptiveEvidence {
     fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal?
 }
 
+internal class AdaptiveInspectionLimit:AdapterException("Provider exceeded the inspection request limit")
+
+/** One catalog-or-album call only. Competing selectors often propose the
+ * same 50 originals again after a later representative fails. Reusing the
+ * actual complete positive observation avoids spending the network budget
+ * on it twice. A changed address, signed query, source page, size assertion,
+ * format or kind is a different probe. No response bytes or failed probes
+ * are retained, and a later discovery or acquisition starts from scratch. */
+internal class AdaptiveProbePass(private val transport:AdaptiveEvidence,private val active:()->Boolean):
+    AdaptiveEvidence by transport{
+    private val observed=HashMap<AdaptiveCandidate,AdaptiveOriginal>()
+    override fun verify(candidate:AdaptiveCandidate):AdaptiveOriginal?{
+        if(!active()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+        observed[candidate]?.let{return it}
+        val result=transport.verify(candidate)?:return null
+        if(observed.size<AdaptiveProviderTransport.MAX_REQUESTS)observed[candidate]=result
+        return result
+    }
+}
+
 /**
  * Learn selectors from the observed page structure, then corroborate them
  * against selected detail pages and the actual published media response.
@@ -252,8 +272,14 @@ internal class AdaptiveProviderEngine(
                 val entries=cards(listing,listingSelector).ifEmpty{
                     renderedPage(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
                 }
-                val other=entries.firstOrNull{it.url!=page.location()}?.let{detailPage(it.url)}?:return false
+                val other=entries.firstOrNull{!AdaptiveProviderUrl.sameSelection(page.location(),it.url)}
+                    ?.let{detailPage(it.url)}?:return false
                 findVerified(other,candidate,completeSelection=true)!=null
+            }catch(_:AdaptiveInspectionLimit){
+                // Optional evidence for promoting a new shared selector
+                // must not discard the already-complete owner selection.
+                if(Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                false
             }catch(e:HttpStatusException){
                 if(Thread.currentThread().isInterrupted)throw SyncCancelledException()
                 false
@@ -782,9 +808,18 @@ internal class AdaptiveProviderEngine(
                     control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
                     (control.closest(".pagination,.pager")!=null && control.text().trim().lowercase() in NEXT_LABELS)
                 if(!explicit)continue
-                val raw=control.attr("href").ifBlank{control.attr("data-next-url")}.trim()
-                val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
-                if(url==null||!sameProvider(url)){
+                // Load-more controls often expose a URL in data-next-page
+                // rather than href. A lone number is not a request template.
+                // When several attributes exist, require them to agree.
+                val hint=control.attr("data-next-page").trim()
+                val numbered=hint.isNotEmpty()&&hint.all{it in '0'..'9'}
+                val declarations=listOf(control.attr("href").trim().takeUnless{it=="#"},
+                    control.attr("data-next-url").trim(),hint.takeUnless{numbered})
+                    .filterNotNull().filter{it.isNotBlank()}
+                val targets=declarations.map{raw->if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)}
+                val url=targets.distinct().singleOrNull()
+                if(url==null||!sameProvider(url)||
+                    numbered&&(hint.toIntOrNull()==null||hint.toIntOrNull()!=pageOrdinal(url))){
                     unsupported=true
                     continue
                 }

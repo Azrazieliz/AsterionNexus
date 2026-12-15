@@ -73,7 +73,7 @@ internal object NexusSoundRetake{
         require(matching(sameProject.first,sameProject.second)){"Choose recordings with the original edition, tempo, section length and Knowledge."}
         return sameProject
     }
-    fun render(c:Context,a:Take,b:Take,target:Int,source:Int,signal:CancellationSignal,progress:(String)->Unit)=ids.learningLease(c,"E05"){
+    fun render(c:Context,a:Take,b:Take,target:Int,source:Int,signal:CancellationSignal,progress:(String)->Unit):NexusIntegratedResults.Saved=ids.learningLease(c,"E05"){
         val (base,donor)=open(c,a.saved,b.saved,signal)
         require(compatible(base,donor,target,source)){"The chosen sections do not have the same exact PCM length."}
         val pin=ids.retainedBinding(c,"E05",base.saved.producer)
@@ -91,12 +91,17 @@ internal object NexusSoundRetake{
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"sound.wav")
         val prefix=AtomicFile(File(dir,"exact-prefix.signed").also{require(it.canonicalFile==it)})
-        if(NexusAudioPublication.recover(c,pin,dir,wave,work,base.saved.project,signal,::current)){
+        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,work,base.saved.project,signal,::current){record,length->
+                require(length==extent&&NexusSoundRetake.bound(record,pin.sha,pin.revision,base.saved.project))
+                val sources=p.copy(record.getJSONObject("nativeSoundRetake")).apply{remove("replacementPcm")}
+                require(p.same(sources,origin))
+            }){
             prefix.delete()
-            progress("Recovered the exact saved Sound edit.");return@learningLease
+            progress("Recovered the exact saved Sound edit.")
+            return@learningLease NexusAudioPublication.saved(c,pin,dir,work,base.saved.project)
         }
         NexusAudioPublication.beforeWriting(wave)
-        val reserve=Math.addExact(p.utf8(base.record.toString()).size.toLong(),131072L)
+        val reserve=Math.addExact(p.utf8(base.record.toString()).size.toLong(),131072L+NexusIntegratedResults.PUBLICATION_RESERVE)
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
         val floor=Math.addExact(reserve,if(oneCopy)0L else extent)
         val savedPrefix=NexusPhoneReview.load(prefix)
@@ -104,9 +109,6 @@ internal object NexusSoundRetake{
             require(savedPrefix.get("schema")=="nexus.sound-retake-prefix/1"&&savedPrefix.get("work")==work&&
                 savedPrefix.getLong("extent")==extent)
             savedPrefix.getLong("bytes").also{require(it in 1..extent&&wave.isFile&&wave.length()>=it)}
-        }
-        require(NexusPhoneBudget.spendable(dir)>=Math.addExact(extent-verifiedLength,floor)){
-            "Free space for the remaining WAV bytes. The private prefix remains available."
         }
         val buffer=ByteArray(65536)
         val previous=ByteArray(buffer.size)
@@ -117,7 +119,11 @@ internal object NexusSoundRetake{
         RandomAccessFile(wave,"rw").use{out->
             // Retire only a private unlinked tail written after the signed cursor.
             current()
+            NexusPhoneBudget.ready(c,signal)
             out.setLength(verifiedLength)
+            require(NexusPhoneBudget.spendable(dir)>=Math.addExact(extent-verifiedLength,floor)){
+                "Free space for the remaining WAV bytes. The private prefix remains available."
+            }
             RandomAccessFile(base.wave,"r").use{left->
                 RandomAccessFile(donor.wave,"r").use{right->
                     var position=0L;var committed=verifiedLength
@@ -187,12 +193,12 @@ internal object NexusSoundRetake{
         // These earlier optimizer/recurrence decisions are not evidence for the edit.
         for(k in listOf("alternatives","globalSearch","formSearch","sectionSource","streamPolicy","barPolicy","barDecisions","chain","windows"))record.remove(k)
         current()
-        NexusAudioPublication.seal(dir,wave,work,record,signal)
+        NexusAudioPublication.seal(c,pin,dir,wave,work,record,base.saved.project,signal)
         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,base.saved.project)
         NexusAudioPublication.releaseWorkAlias(wave)
         prefix.delete()
         progress("New arrangement saved. Listen across both joins; this is an abrupt sample edit, not a blend.")
-
+        NexusAudioPublication.saved(c,pin,dir,work,base.saved.project)
     }
 
     fun fits(base:Take,donor:Take,target:Int,source:Int)=compatible(base,donor,target,source)

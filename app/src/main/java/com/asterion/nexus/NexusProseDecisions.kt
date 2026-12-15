@@ -23,7 +23,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     data class Edition(
         val row: Long, val run: String, val draft: String, val source: String, val revision: String,
         val language: String, val mime: String, val policy: String, val parts: Int,
-        val total: Long, val created: Long, val approved:Boolean=false,val currentDraft:Boolean=false
+        val total: Long, val created: Long, val approved:Boolean=false,val currentDraft:Boolean=false,
+        val sourceLocation:Long=0L,val draftLocation:Long=0L
     )
 
     data class Pairing(val original: NexusRegistry.Item, val draft: NexusRegistry.Item)
@@ -66,13 +67,15 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
              AND d.address='' ORDER BY d.id DESC LIMIT 1),
             EXISTS(SELECT 1 FROM jobs j WHERE j.sha=e.source_sha AND j.output=e.draft
              AND j.model=e.revision AND j.language=e.language AND j.state='draft_verified'
-             AND j.next=j.total AND j.total=e.parts)
-            FROM prose_editions e WHERE (e.draft=? OR e.source_sha=?) AND e.rowid<?
+             AND j.next=j.total AND j.total=e.parts),
+            l.source_location,l.draft_location
+            FROM prose_editions e LEFT JOIN translation_locations l
+            ON l.source_sha=e.source_sha AND l.revision=e.revision AND l.draft=e.draft WHERE (e.draft=? OR e.source_sha=?) AND e.rowid<?
             ORDER BY e.rowid DESC LIMIT 13""",
             arrayOf(sha, sha, before.toString())).use { c ->
             buildList { while (c.moveToNext()) add(Edition(c.getLong(0),c.getString(1),c.getString(2),
                 c.getString(3),c.getString(4),c.getString(5),c.getString(6),c.getString(7),
-                c.getInt(8),c.getLong(9),c.getLong(10),c.getString(11)=="accepted",c.getInt(12)==1)) }
+                c.getInt(8),c.getLong(9),c.getLong(10),c.getString(11)=="accepted",c.getInt(12)==1,c.getLong(13),c.getLong(14))) }
         }
     }
 
@@ -84,7 +87,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val item = NexusLibraryProvider.selectedOriginal(app,selected)
         if (NexusComicEdition.supports(item.mime) || registry.hasTranslationSource(sha)) return null
         return db.rawQuery("""SELECT language,state,updated,model FROM jobs WHERE sha=? AND
-            language IN ('ja','ko') AND state NOT IN ('queued','running')""",arrayOf(sha)).use { c ->
+            language IN ('ja','ko') AND state NOT IN ('queued','running')
+            AND (source_location IS NULL OR source_location=?)""",arrayOf(sha,item.locationId.toString())).use { c ->
             if (!c.moveToFirst()) null else {
                 val language = c.getString(0)
                 val epoch = NexusProseReview.epoch(db,sha,language)
@@ -159,12 +163,15 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             "The source link no longer matches this edition."
         }
         fun item(id: String, old: NexusRegistry.Item?): NexusRegistry.Item {
+            val bound=(if(id==e.source)e.sourceLocation else e.draftLocation).takeIf{it>0}
             val row = when {
                 sha == id -> NexusLibraryProvider.selectedOriginal(app,selected)
                 old != null -> registry.findLocation(old.locationId,id)
+                bound!=null -> registry.findLocation(bound,id)
                 else -> registry.find(id)
             }
-            check(row != null && row.sha256 == id && (old == null || old.locationId == row.locationId)) {
+            check(row != null && row.sha256 == id && (old == null || old.locationId == row.locationId) &&
+                (bound==null || bound==row.locationId)) {
                 "Restore access to the selected Library copy before reviewing."
             }
             return row
@@ -178,8 +185,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 
     private fun current(db: SQLiteDatabase, e: Edition): Boolean =
         db.rawQuery("""SELECT 1 FROM jobs WHERE sha=? AND output=? AND model=? AND language=?
-            AND state='draft_verified' AND next=total AND total=?""",
-            arrayOf(e.source,e.draft,e.revision,e.language,e.parts.toString())).use { it.moveToFirst() }
+            AND state='draft_verified' AND next=total AND total=? AND COALESCE(source_location,0)=CAST(? AS INTEGER)""",
+            arrayOf(e.source,e.draft,e.revision,e.language,e.parts.toString(),e.sourceLocation.toString())).use { it.moveToFirst() }
 
     private fun accepted(db: SQLiteDatabase, e: Edition): Boolean =
         db.rawQuery("SELECT decision FROM prose_decisions WHERE run=? AND draft=? AND address='' ORDER BY id DESC LIMIT 1",

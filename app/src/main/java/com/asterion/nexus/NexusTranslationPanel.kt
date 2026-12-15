@@ -62,8 +62,10 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         // identical bytes. Historic drafts remain available via linked review.
         val output=if(job?.state=="draft_verified" && job.output!=null && job.model!=null &&
             registry.translationSourceMatches(job.output,sha,job.model)){
-            registry.findSourceIdentity("nexus-translation","device",sha+":"+job.model+":draft-v2")
-                ?.takeIf{it.sha256==job.output}?.let(::target)
+            val receipt=queue.issued(sha,job.model,job.output)
+            val saved=if(receipt!=null)registry.findLocation(receipt.draft,job.output)
+                else registry.findSourceIdentity("nexus-translation","device",sha+":"+job.model+":draft-v2")
+            saved?.takeIf{it.sha256==job.output && (receipt==null || receipt.source==job.location)}?.let(::target)
         }else null
         val missingWake=(job?.state=="queued" || job?.state=="running") &&
             !NexusBookWake.TRANSLATION.scheduled(app)
@@ -91,7 +93,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 val live=read()
                 if(expected!=null){
                     check(live.book==expected.book && live.derivative==expected.derivative &&
-                        live.job?.state==expected.job?.state && live.job?.language==expected.job?.language &&
+                        live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
+                        live.job?.language==expected.job?.language &&
                         live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
                         live.output==expected.output){"Translation changed. Check its current state and try again."}
                 }
@@ -133,6 +136,26 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         val state=job?.state
         body.removeAllViews()
         label(value.book.title,true)
+        if(NexusLibraryProvider.retainedPin(app,uri)){
+            label("This pin is for offline reading. Book processing needs the registered original and can use TeraBox.")
+            action("Use the registered original",true){
+                observe(value,after={live->
+                    dialog.dismiss()
+                    NexusTranslationBrowser.open(activity,live.book.sha,live.book.id)
+                })
+            }
+            return
+        }
+        if(job!=null && job.location>0 && job.location!=value.book.id){
+            label("This book has another Library copy. Its translation is tied to that original.")
+            action("Open the translation’s original",true){
+                observe(value,after={
+                    dialog.dismiss()
+                    NexusTranslationBrowser.open(activity,sha,job.location)
+                })
+            }
+            return
+        }
         label(value.status)
         if(job!=null && job.total>0 && state!="draft_verified"){
             body.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{
@@ -178,23 +201,24 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         }})
                     }
                 }
-                action("Pause translation"){observe(value,{queue.pause(sha)})}
+                action("Pause translation"){observe(value,{queue.pause(sha,it.book.id,checkNotNull(it.job))})}
             }else{
-                if(state in setOf("blocked_engine","failed","waiting_remote","paused"))
+                if(state in setOf("blocked_engine","failed","waiting_remote","paused") ||
+                    (state=="blocked_layout" && NexusTranslationQueue.supportsEdition(value.book.mime)))
                     action(if(state=="paused")"Resume translation" else "Retry translation",true){
-                        observe(value,{queue.retry(sha)})
+                        observe(value,{queue.retry(sha,it.book.id)})
                     }
                 action("Confirm source language",state=="language_review"){
                     AlertDialog.Builder(activity).setTitle("Source language")
                         .setItems(arrayOf("Japanese","Korean","Chinese · index only")){_,index->
                             val language=listOf("ja","ko","zh")[index]
-                            observe(value,{queue.confirmLanguage(sha,language)})
+                            observe(value,{queue.confirmLanguage(sha,language,it.book.id)})
                         }.setNegativeButton("Cancel",null).show()
                 }
             }
             action("Start / refresh private book index"){
                 var notice=""
-                observe(value,{notice=NexusBookIndex(app).retry(sha)},{
+                observe(value,{notice=NexusBookIndex(app).retry(sha,it.book.id)},{
                     Toast.makeText(activity,notice,Toast.LENGTH_LONG).show()
                 })
             }

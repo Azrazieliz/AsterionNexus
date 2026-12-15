@@ -149,8 +149,8 @@ internal object NexusArrangement {
             val legacy=!barMemory&&route==null&&File(c.noBackupFilesDir,"nexus-arrangement/$oldKey/windows").length()>0L
             if(!legacy)record.put("streamPolicy",POLICY)
             val key=if(legacy)oldKey else p.digest(record)
-            val dir=File(c.noBackupFilesDir,"nexus-arrangement/$key")
-            require(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+            val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-arrangement/$key")
+            require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
             val wave=File(dir,"stream.wav")
             val journal=File(dir,"windows")
             RandomAccessFile(journal,"rw").use{log->
@@ -258,7 +258,7 @@ internal object NexusArrangement {
                             "Keep the completed journal and free space for the retained WAV"
                         }
                         route?.check(c)
-                        NexusAudioPublication.seal(dir,wave,key,record,signal)
+                        NexusAudioPublication.seal(c,pin,dir,wave,key,record,project,signal)
                         NexusSoundArrangementLookup.retain(c,basis,key,signal)
                         NexusIntegratedResults.retainSound(c,pin,wave,record,signal,project)
                         // Retention may share this immutable inode. Never

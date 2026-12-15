@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.os.CancellationSignal
+import android.util.AtomicFile
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +25,25 @@ internal object NexusVoiceRetake {
     data class Phrase(val offset:Long,val pause:Int,val frames:Int,val row:JSONObject)
     data class Take(val saved:NexusIntegratedResults.Saved,val wave:File,val data:JSONObject,
                     val rate:Int,val channels:Int,val phrases:List<Phrase>,val frames:Int)
+
+    internal fun bound(record:JSONObject,edition:String,revision:String,project:String?):Boolean{
+        if(!record.has("nativeRetakeSources"))return false
+        val origin=record.getJSONObject("nativeRetakeSources")
+        require(project!=null&&record.optString("productionProject")==project&&
+            record.getString("schema")=="nexus.vocal-phrases/1"&&!record.has("measuredProduction")&&
+            !record.has("listeningReference")&&record.getString("revision")==revision&&record.getString("executable")==edition&&
+            origin.keys().asSequence().toSet()==setOf("base","basePhrase","replacement","replacementPhrase","deltaFrames"))
+        require(p.sha.matches(origin.getString("base"))&&p.sha.matches(origin.getString("replacement")))
+        p.integer(origin,"basePhrase",1,record.getJSONArray("phrases").length().toLong())
+        p.integer(origin,"replacementPhrase",1,1024)
+        val delta=p.integer(origin,"deltaFrames",-Int.MAX_VALUE.toLong(),Int.MAX_VALUE.toLong())
+        val edited=p.integer(record,"frames",1,Int.MAX_VALUE.toLong())
+        require(edited-delta in 1..Int.MAX_VALUE.toLong()&&record.getString("scriptDigest")==p.digest(origin))
+        val expected=p.digest(JSONObject().put("schema","nexus.voice-local-retake/1").put("origin",origin)
+            .put("project",project).put("revision",revision).put("executable",edition))
+        require(record.getString("audioWork")==expected){"The Voice edit no longer matches the original phrase selection."}
+        return true
+    }
 
     fun countAfter(baseFrames:Int,removed:Int,added:Int):Int{
         require(removed in 1..baseFrames&&added>0)
@@ -119,8 +139,18 @@ internal object NexusVoiceRetake {
         }}
     }
 
+    private const val PREFIX="nexus.voice-retake-prefix/1"
+    class NoChange : IllegalStateException("The selected phrase has identical audio. Both recordings are unchanged.")
+    class NeedSpace : IllegalStateException("Free space and choose the same two phrases to resume.")
+    internal fun committedPrefix(row:JSONObject?,binding:String,extent:Long,available:Long):Long{
+        if(row==null)return 0L // no cursor means no bytes have adoption authority
+        require(row.getString("schema")==PREFIX&&row.getString("binding")==binding&&
+            row.getLong("extent")==extent&&extent>44)
+        return p.integer(row,"bytes",44L,extent).also{require(it<=available)}
+    }
+
     fun render(c:Context,base:Take,donor:Take,targetIndex:Int,donorIndex:Int,signal:CancellationSignal,
-               status:(String)->Unit)=store.learningLease(c,"E06"){
+               status:(String)->Unit):NexusIntegratedResults.Saved=store.learningLease(c,"E06"){
         // Do not reuse displayed metadata after revocation or intervening
         // replacement. Reopen both exact originals before writing anything.
         val a=inspect(c,base.saved,signal);val b=inspect(c,donor.saved,signal)
@@ -141,86 +171,132 @@ internal object NexusVoiceRetake {
         val dir=File(c.noBackupFilesDir.canonicalFile,"nexus-voice-phrases/"+work)
         require(dir.canonicalFile==dir&&(dir.isDirectory||dir.mkdirs()||dir.isDirectory))
         val wave=File(dir,"phrases.wav")
-        if(NexusAudioPublication.recover(c,pin,dir,wave,work,a.saved.project,signal,::current)){
-            status("Recovered the exact retained phrase edit");return@learningLease
+        val prefix=AtomicFile(File(dir,"voice-retake-prefix.signed").also{require(it.canonicalFile==it)})
+        val binding=p.digest(JSONObject().put("work",work).put("base",a.saved.locator).put("baseChain",a.data.getString("chain"))
+            .put("replacement",b.saved.locator).put("replacementChain",b.data.getString("chain")))
+        if(NexusAudioPublication.recoverWithin(c,pin,dir,wave,work,a.saved.project,signal,::current){record,extent->
+                require(extent==length&&record.getInt("frames")==frames&&p.same(record.getJSONObject("nativeRetakeSources"),origin))
+                if(record.has("editBinding"))require(record.getString("editBinding")==binding)
+            }){
+            prefix.delete()
+            status("Recovered the exact retained phrase edit")
+            return@learningLease NexusAudioPublication.saved(c,pin,dir,work,a.saved.project)
         }
         NexusAudioPublication.beforeWriting(wave)
         val oneCopy=NexusPhoneBudget.samePrivateVolume(c)
-        val receiptBytes=p.utf8(a.data.toString()).size.toLong()+p.utf8(b.data.toString()).size+65536L
+        NexusPortableStage.sweep(dir.toPath(),signal::throwIfCanceled)
+        val receiptBytes=p.utf8(a.data.toString()).size.toLong()+p.utf8(added.row.toString()).size+
+            65536L+NexusIntegratedResults.PUBLICATION_RESERVE
         val cap=NexusPhoneBudget.privateAudioPeak(length,receiptBytes,oneCopy)
-        require(NexusPhoneBudget.spendable(dir)>=cap){"Not enough private space for the new WAV and recovery reserve."}
+        val verified=committedPrefix(NexusPhoneReview.load(prefix),binding,length,wave.length())
         val rows=JSONArray();var chain=work
         val fileHash=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(65536)
         var outFrame=0
-        val stage=NexusPortableStage.open(dir,signal::throwIfCanceled)
-        val working=File(stage.directory,"phrases.wav")
-        try{
-            require(working.createNewFile())
-            RandomAccessFile(working,"rw").use{out->
-                NexusPhoneBudget.ready(c,signal)
-                out.write(header);fileHash.update(header)
-                RandomAccessFile(a.wave,"r").use{first->
-                    RandomAccessFile(b.wave,"r").use{second->
-                        val reserveTail=if(oneCopy)receiptBytes else Math.addExact(length,receiptBytes)
-                        var nextThermal=0L
-                        var writeWindow=0L
-                        fun copy(input:RandomAccessFile,offset:Long,bytes:Long,hash:MessageDigest){
-                            require(offset>=44&&bytes>=0L&&offset<=input.length()-bytes)
-                            input.seek(offset);var left=bytes
-                            while(left>0){
-                                signal.throwIfCanceled()
-                                val now=android.os.SystemClock.elapsedRealtime()
-                                if(now>=nextThermal){NexusPhoneBudget.ready(c,signal);nextThermal=now+750L;writeWindow=0L}
-                                val n=minOf(left,buffer.size.toLong()).toInt()
+        // A killed process leaves an unlinked, operation-specific WAV. Keep
+        // the signed extent and compare every byte with the two rechecked
+        // sources before using it. Never append to an immutable result alias.
+        val retained=ByteArray(buffer.size)
+        val interval=(length/16).coerceIn(64L shl 10,4L shl 20)
+        RandomAccessFile(wave,"rw").use{out->
+            current()
+            NexusPhoneBudget.ready(c,signal)
+            out.setLength(verified)
+            if(NexusPhoneBudget.spendable(dir)<cap-verified)throw NeedSpace()
+            var committed=verified
+            fun mark(){
+                current()
+                out.fd.sync()
+                val at=out.filePointer
+                require(at in 44L..length&&out.length()==at)
+                NexusPhoneReview.save(prefix,JSONObject().put("schema",PREFIX).put("binding",binding)
+                    .put("extent",length).put("bytes",at))
+                committed=at
+            }
+            if(verified>0){
+                status("Rechecking the existing edit against both Voice takes.")
+                out.readFully(retained,0,header.size)
+                require(java.util.Arrays.equals(header,0,header.size,retained,0,header.size)){
+                    "The saved Voice edit has a different WAV clock."
+                }
+            }else out.write(header)
+            fileHash.update(header)
+            RandomAccessFile(a.wave,"r").use{first->
+                RandomAccessFile(b.wave,"r").use{second->
+                    val reserveTail=if(oneCopy)receiptBytes else Math.addExact(length,receiptBytes)
+                    var nextThermal=0L
+                    var writeWindow=0L
+                    fun copy(input:RandomAccessFile,offset:Long,bytes:Long,hash:MessageDigest){
+                        require(offset>=44&&bytes>=0L&&offset<=input.length()-bytes)
+                        input.seek(offset);var left=bytes
+                        while(left>0){
+                            signal.throwIfCanceled()
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            if(now>=nextThermal){NexusPhoneBudget.ready(c,signal);nextThermal=now+750L;writeWindow=0L}
+                            val remainingPrefix=verified-out.filePointer
+                            val n=minOf(left,buffer.size.toLong(),if(remainingPrefix>0)remainingPrefix else Long.MAX_VALUE).toInt()
+                            input.readFully(buffer,0,n)
+                            if(remainingPrefix>0){
+                                out.readFully(retained,0,n)
+                                require(java.util.Arrays.equals(buffer,0,n,retained,0,n)){
+                                    "The saved Voice edit no longer matches the original phrases and pauses."
+                                }
+                            }else{
                                 if(writeWindow<n){
                                     writeWindow=minOf(1L shl 20,NexusPhoneBudget.spendable(dir)-reserveTail)
                                     require(writeWindow>=n){"Private storage reserve reached during the phrase edit."}
                                 }
                                 writeWindow-=n
-                                input.readFully(buffer,0,n);out.write(buffer,0,n)
-                                fileHash.update(buffer,0,n);hash.update(buffer,0,n);left-=n
+                                out.write(buffer,0,n)
+                                if(out.filePointer-committed>=interval){mark();writeWindow=0L}
                             }
-                        }
-                        for((i,phrase)in a.phrases.withIndex()){
-                            signal.throwIfCanceled()
-                            status("Retaining phrase "+(i+1)+" of "+a.phrases.size)
-                            val isEdit=i==targetIndex
-                            val root=if(isEdit)added else phrase
-                            val hash=MessageDigest.getInstance("SHA-256")
-                            val offset=out.filePointer
-                            require(offset==44L+stride*outFrame)
-                            val gap=phrase.pause*stride
-                            copy(first,phrase.offset,gap,hash)
-                            val from=if(isEdit)second else first
-                            copy(from,root.offset+root.pause*stride,root.frames*stride,hash)
-                            val digest=p.hex(hash.digest())
-                            if(!isEdit)require(digest==phrase.row.getString("pcmDigest")){"Unedited PCM bytes changed"}
-                            val start=Math.addExact(outFrame,phrase.pause)
-                            val row=p.copy(root.row).put("offset",offset).put("startFrame",start)
-                                .put("previous",chain).put("pcmDigest",digest)
-                            outFrame=Math.addExact(start,root.frames)
-                            chain=p.digest(row);rows.put(row)
+                            fileHash.update(buffer,0,n);hash.update(buffer,0,n);left-=n
                         }
                     }
+                    for((i,phrase)in a.phrases.withIndex()){
+                        signal.throwIfCanceled()
+                        status("Retaining phrase "+(i+1)+" of "+a.phrases.size)
+                        val isEdit=i==targetIndex
+                        val root=if(isEdit)added else phrase
+                        val hash=MessageDigest.getInstance("SHA-256")
+                        val offset=out.filePointer
+                        require(offset==44L+stride*outFrame)
+                        val gap=phrase.pause*stride
+                        copy(first,phrase.offset,gap,hash)
+                        val from=if(isEdit)second else first
+                        copy(from,root.offset+root.pause*stride,root.frames*stride,hash)
+                        val digest=p.hex(hash.digest())
+                        if(!isEdit)require(digest==phrase.row.getString("pcmDigest")){"Unedited PCM bytes changed"}
+                        val start=Math.addExact(outFrame,phrase.pause)
+                        val row=p.copy(root.row).put("offset",offset).put("startFrame",start)
+                            .put("previous",chain).put("pcmDigest",digest)
+                        outFrame=Math.addExact(start,root.frames)
+                        chain=p.digest(row);rows.put(row)
+                    }
                 }
-                require(outFrame==frames&&out.length()==length)
-                out.fd.sync()
             }
-            require(!wave.exists()||wave.isFile&&wave.delete()){"Incomplete private retake must be retired before adoption"}
-            require(working.renameTo(wave)){"Could not adopt exact edited WAV"}
-            val record=p.copy(a.data)
-            record.remove("listeningReference")
-            record.put("audioWork",work).put("scriptDigest",p.digest(origin)).put("waveSha256",p.hex(fileHash.digest()))
-                .put("phrases",rows).put("frames",frames).put("chain",chain).put("nativeRetakeSources",origin)
-                .put("maximumWaveBytes",maxOf(1L shl 20,length)).put("intelligibility","unverified")
-                .put("canonicalIdentity",JSONObject.NULL)
-            current()
-            NexusAudioPublication.seal(dir,wave,work,record,signal)
-            NexusIntegratedResults.retainPhrases(c,pin,wave,record,signal,a.saved.project)
+            require(outFrame==frames&&out.length()==length&&out.filePointer==length)
+            if(committed<length)mark()
+        }
+        val digest=p.hex(fileHash.digest())
+        if(digest==a.saved.sha){
+            prefix.delete()
             NexusAudioPublication.releaseWorkAlias(wave)
-            status("Saved a separate voice edit. Unselected phrases and original pauses were retained.")
-        }finally{stage.close()}
+            throw NoChange()
+        }
+        val record=p.copy(a.data)
+        record.remove("listeningReference")
+        record.put("audioWork",work).put("scriptDigest",p.digest(origin)).put("waveSha256",digest).put("editBinding",binding)
+            .put("phrases",rows).put("frames",frames).put("chain",chain).put("nativeRetakeSources",origin)
+            .put("maximumWaveBytes",maxOf(1L shl 20,length)).put("intelligibility","unverified")
+            .put("canonicalIdentity",JSONObject.NULL)
+        current()
+        NexusAudioPublication.seal(c,pin,dir,wave,work,record,a.saved.project,signal)
+        NexusIntegratedResults.retainPhrases(c,pin,wave,record,signal,a.saved.project)
+        NexusAudioPublication.releaseWorkAlias(wave)
+        prefix.delete()
+        status("Saved a separate voice edit. Unselected phrases and original pauses were retained.")
+        NexusAudioPublication.saved(c,pin,dir,work,a.saved.project)
     }
 }
 
@@ -229,7 +305,8 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
                                 lockedTarget:Int?=null,allowEdit:Boolean=true,busyChanged:(Boolean)->Unit={}){
     if(first.project==null||first.project!=second.project||first.producer!=second.producer||
         first.profile!="E06"||second.profile!="E06"||first.mime!="audio/wav"||second.mime!="audio/wav")return
-    val c=LocalContext.current.applicationContext
+    val context=LocalContext.current
+    val c=context.applicationContext
     val scope=rememberCoroutineScope()
     var expanded by remember(first,second){mutableStateOf(false)}
     TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Close phrase edit" else "Replace one phrase in A with a phrase from B")}
@@ -237,6 +314,7 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
     val check=remember(first,second){CancellationSignal()}
     var takes by remember(check){mutableStateOf<Pair<NexusVoiceRetake.Take,NexusVoiceRetake.Take>?>(null)}
     var message by remember(check){mutableStateOf("")}
+    var result by remember(check){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var left by remember(check,lockedTarget){mutableIntStateOf(lockedTarget?:0)}
     var right by remember(check){mutableIntStateOf(0)}
     var action by remember(check){mutableStateOf<CancellationSignal?>(null)}
@@ -250,6 +328,7 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
             }
         }catch(e:CancellationException){throw e}
         catch(_:Exception){message="Exact general Voice phrase editing is not available for these two recordings."}
+        catch(_:LinkageError){message="The native Voice runtime is unavailable."}
     }
     val ready=takes
     if(ready==null){if(message.isEmpty())LinearProgressIndicator(Modifier.fillMaxWidth())else Text(message);return}
@@ -269,19 +348,29 @@ internal fun NexusVoiceRetakePanel(first:NexusIntegratedResults.Saved,second:Nex
         "Later phrases move by "+String.format(java.util.Locale.ROOT,"%+.3f s",delta.toDouble()/a.rate)+
         ". Neither original changes.",style=MaterialTheme.typography.bodySmall)
     if(action==null)OutlinedButton(enabled=allowEdit,onClick={
-        val signal=CancellationSignal();action=signal;busyChanged(true)
+        val signal=CancellationSignal();action=signal;result=null;busyChanged(true)
         val oldIndex=left;val newIndex=right
         scope.launch{
             try{
-                runInterruptible(Dispatchers.IO){NexusVoiceRetake.render(c,a,b,oldIndex,newIndex,signal){text->
+                result=runInterruptible(Dispatchers.IO){NexusVoiceRetake.render(c,a,b,oldIndex,newIndex,signal){text->
                     scope.launch{if(action===signal)message=text}
                 }}
-                message="Voice edit saved as a separate result. Reopen Outputs to listen."
+                message="Voice edit saved as a separate result. The original pauses are unchanged."
             }catch(e:CancellationException){throw e}
-            catch(_:Exception){message=if(signal.isCanceled)"Phrase edit stopped." else "Could not keep the exact phrase edit. The original recordings are unchanged."}
+            catch(e:Exception){message=if(signal.isCanceled)"Stopped. Repeat the same selection to resume." else
+                NexusAudioReadiness.advice(e)?:when(e){
+                    is NexusVoiceRetake.NoChange,is NexusVoiceRetake.NeedSpace->checkNotNull(e.message)
+                    else->"Could not keep the exact phrase edit. The original recordings are unchanged."
+                }}
+            catch(_:LinkageError){message="The native Voice runtime is unavailable."}
             finally{if(action===signal){action=null;busyChanged(false)}}
         }
     }){Text("Keep this phrase edit")}
     else TextButton(onClick={action?.cancel()}){Text("Stop phrase edit")}
+    result?.let{saved->
+        Button(onClick={context.startActivity(NexusExecutableResultsActivity.focus(context,NexusResultIndex.media(saved)))}){
+            Text("Listen to the saved edit or export")
+        }
+    }
     if(message.isNotEmpty())Text(message,style=MaterialTheme.typography.bodySmall)
 }

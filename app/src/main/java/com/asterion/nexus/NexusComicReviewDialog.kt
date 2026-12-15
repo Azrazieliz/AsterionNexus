@@ -94,8 +94,13 @@ internal object NexusComicReviewDialog{
             }
         }
         val (source,revision,proof)=evidence
-        val original=(if(expectedSource==null)registry.find(source) else registry.findLocation(expectedSource,source))
-            ?:error("Original unavailable")
+        val receipt=NexusTranslationQueue(context).issued(source,revision,draft)
+        check(receipt==null || receipt.draft==item.locationId){"Review the draft saved by Offline translation."}
+        val bound=receipt?.source
+        check(expectedSource==null || bound==null || expectedSource==bound){"The original for this draft changed."}
+        val location=expectedSource?:bound
+        val original=(if(location==null)registry.find(source) else registry.findLocation(location,source))
+            ?:error("Restore the original Library copy used for this draft.")
         NexusCloudRetention.requireProcessingSource(context,original)
         if(stop.get())throw InterruptedIOException("Review closed")
         val report=book

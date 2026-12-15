@@ -33,24 +33,29 @@ internal object NexusIntegratedLearning {
                 (it.isDirectory || it.mkdirs() || it.isDirectory))
         }
     private fun checkpoint(c: Context, profile: String) = NexusIntegratedExecutables.acquisition(c, profile)
-    private fun input(c: Context, row: JSONObject, signal: CancellationSignal): NexusGenesisInput {
+    /** Bound only inside the current draft leases. The native registry
+     * has just walked every stored span; keep its two selector strings,
+     * not the manifest, for this same preparation's signed pair scope.
+     * Native lowering and post-writer readback reopen independently. */
+    private class Selection(val source: NexusGenesisInput, private val model: String, private val selector: String) {
+        fun member(): JSONObject = JSONObject().put("job",source.job).put("profile",source.profile)
+            .put("requestSha256",source.requestSha).put("checkpointSha256",source.checkpointSha)
+            .put("approvalBinding",source.approval).put("modelRevision",model)
+            .put("selectorDigest",selector)
+    }
+
+    private fun input(c: Context, row: JSONObject, signal: CancellationSignal): Selection {
         val profile = row.getString("profile")
         val source = checkNotNull(NexusCreatorTraining.fullTerminal(c,row.getString("job"),profile,signal))
         require(source.requestSha==row.getString("requestSha256") &&
             source.checkpointSha==row.getString("checkpointSha256")) { "Learned checkpoint changed" }
+        signal.throwIfCanceled()
         val registry = source.inspect()
+        signal.throwIfCanceled()
         require(registry.getBoolean("productionSourceBound") && registry.getString("job")==source.job &&
             registry.getString("profile")==profile && registry.getString("requestSha256")==source.requestSha &&
             registry.getString("checkpointSha256")==source.checkpointSha)
-        return source
-    }
-    private fun member(input: NexusGenesisInput): JSONObject {
-        val registry=input.inspect()
-        require(registry.getBoolean("productionSourceBound"))
-        return JSONObject().put("job",input.job).put("profile",input.profile)
-            .put("requestSha256",input.requestSha).put("checkpointSha256",input.checkpointSha)
-            .put("approvalBinding",input.approval).put("modelRevision",registry.getString("modelRevision"))
-            .put("selectorDigest",registry.getString("selectorDigest"))
+        return Selection(source,registry.getString("modelRevision"),registry.getString("selectorDigest"))
     }
     private fun committed(file: AtomicFile, digest: String): Boolean {
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return false
@@ -212,8 +217,10 @@ internal object NexusIntegratedLearning {
                     else NexusCreatorDrafts(c,jobs[index]).exclusive{leased(index+1,operation)}
                 }
                 leased(0){ NexusPhoneBudget.exclusive(c,signal){
-                    val target=input(c,learned,signal)
-                    val writing=resolver?.let{input(c,it,signal)}
+                    val selected=input(c,learned,signal)
+                    val interpreter=resolver?.let{input(c,it,signal)}
+                    val target=selected.source
+                    val writing=interpreter?.source
                     val namespace=NexusIntegratedExecutables.identity(c,profile)
                     val operator=NexusExecutableKeys.operator()
                     val epoch=System.currentTimeMillis()
@@ -222,9 +229,9 @@ internal object NexusIntegratedLearning {
                         NexusPhoneBudget.ready(c,signal)
                         val packingMemory=NexusResidentBudget.preparationWindow(limits.memory,NexusResidentBudget.unclaimed(c))
                         val sourceRoom=limits.sourceRoom(dir)
-                        val scope=if(writing==null)null else JSONObject()
+                        val scope=if(interpreter==null)null else JSONObject()
                             .put("schema",if(profile=="E09")"asterion.integrated-creator-initialization/1" else "asterion.initial-native-genesis-pair-lowering/1")
-                            .put("target",member(target)).put("resolver",member(writing))
+                            .put("target",selected.member()).put("resolver",interpreter.member())
                             .put("hostSpkiPin",target.signer).put("operatorSpkiPin",NexusGenesisInput.sha(operator.encoded))
                             .put("namespace",namespace).put("authorityEpoch",epoch)
                             .put("maximumSourceBytes",limits.source).put("heldOutSha256",JSONArray())

@@ -158,7 +158,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     }
 
     private fun engine(seed:String,checkpoint:()->Boolean,area:String?)=AdaptiveProviderEngine(
-        AdaptiveProviderTransport(context,seed,checkpoint),area
+        AdaptiveProbePass(AdaptiveProviderTransport(context,seed,checkpoint),checkpoint),area
     ) { AdaptiveProviderUrl.sameProvider(seed, it) }
 
     companion object {

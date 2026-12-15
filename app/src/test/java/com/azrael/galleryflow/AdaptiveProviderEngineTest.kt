@@ -133,6 +133,53 @@ class AdaptiveProviderEngineTest {
         assertTrue(engine.catalog(root,emptyList()).continuationBlocked)
     }
 
+    @Test fun nextPageControlsMustDescribeOneExactCursor(){
+        fun parse(fragment:String)=AdaptiveProviderEngine.continuation(
+            Jsoup.parse(fragment,root),true,{AdaptiveProviderUrl.sameProvider(root,it)})
+        assertEquals(root+"?after=abc%2Fdef",
+            parse("<button data-next-page='?after=abc%2Fdef'>More</button>").address)
+        assertEquals(next,parse("<a href='#' data-next-url='?page=2' data-next-page='2'>Next</a>").address)
+        assertTrue(parse("<button data-next-page='2'>More</button>").blocked)
+        assertTrue(parse("<a href='?page=2' data-next-url='?page=3'>Next</a>").blocked)
+        assertTrue(parse("<a href='?page=2' data-next-page='3'>Next</a>").blocked)
+        assertTrue(parse("<button data-next-page='https://other.example/?page=2'>More</button>").blocked)
+    }
+
+    @Test fun exactProbeReuseIsLimitedToOneSelectionAndRechecksStops(){
+        var running=true
+        val once=AdaptiveProbePass(evidence){running}
+        val selection=AdaptiveCandidate(root+"original.png?sig=one",first,MediaKind.IMAGE)
+        assertNotNull(once.verify(selection))
+        assertNotNull(once.verify(selection))
+        assertEquals(1,evidence.probed.size)
+        assertNotNull(once.verify(selection.copy(page=second)))
+        assertNotNull(once.verify(selection.copy(advertisedWidth=1900)))
+        assertNotNull(once.verify(selection.copy(url=root+"original.png?sig=two")))
+        assertEquals(4,evidence.probed.size)
+        running=false
+        assertThrows(SyncCancelledException::class.java){once.verify(selection)}
+        evidence.invalid+=selection.url
+        val fresh=AdaptiveProbePass(evidence){true}
+        assertNull(fresh.verify(selection))
+        evidence.invalid.clear()
+        assertNotNull(fresh.verify(selection))
+        assertEquals(6,evidence.probed.size)
+    }
+
+    @Test fun optionalBudgetCannotPromoteANewRecipeOrDiscardACompleteSelection(){
+        evidence.layout("grid","shots","/originals")
+        val learned=engine.catalog(root,emptyList())
+        evidence.pages[second]="""<main><article id="new"><a rel="original" href="/published/second.jpg">Original</a></article></main>"""
+        val limited=object:AdaptiveEvidence by evidence{
+            override fun page(address:String)=if(address==root)throw AdaptiveInspectionLimit() else evidence.page(address)
+        }
+        val bounded=AdaptiveProviderEngine(limited){AdaptiveProviderUrl.sameProvider(root,it)}
+        val selected=bounded.album(root,second,listOf(learned.recipe))
+        assertEquals(root+"published/second.jpg",selected.originals.single().candidate.url)
+        assertFalse(selected.promoteRecipe)
+        assertThrows(AdaptiveInspectionLimit::class.java){bounded.catalog(root,emptyList())}
+    }
+
     @Test fun unsupportedAlbumCursorCannotPublishPartialSelection(){
         evidence.layout("grid","shots","/originals")
         val recipe=engine.catalog(root,emptyList()).recipe

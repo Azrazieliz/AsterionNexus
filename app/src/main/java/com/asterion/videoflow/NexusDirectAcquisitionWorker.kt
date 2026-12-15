@@ -192,6 +192,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             return when {
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
                 e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
+                e is com.azrael.galleryflow.AdaptiveInspectionLimit->"This selection exceeds the inspection budget. Choose a narrower item."
+                message.contains("redirected away from the selected item",true)->"The publisher opened another item. Check the original link."
                 e is com.asterion.nexus.GalleryDestinationDeferred->"Check TeraBox access and the saved destination, then retry."
                 e is com.azrael.galleryflow.HttpStatusException&&e.code in setOf(401,403)->
                     "Check this provider’s authorized account access, then retry."

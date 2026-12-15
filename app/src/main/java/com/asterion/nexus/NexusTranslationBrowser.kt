@@ -36,26 +36,18 @@ internal object NexusTranslationBrowser {
             registry.retainedResultIndex().use{library->
                 while(list.size<=PAGE){
                     if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
-                    val batch=queue.readableDatabase.rawQuery("""SELECT rowid,sha,state,language,next,total
+                    val batch=queue.readableDatabase.rawQuery("""SELECT rowid,sha,state,language,next,total,source_location
                         FROM jobs WHERE ${filter.where} AND rowid $operator ?
                         ORDER BY rowid $direction LIMIT 64""",arrayOf(cursor.toString())).use{rows->
                         buildList{while(rows.moveToNext())add(Hit(rows.getLong(0),rows.getString(1),
-                            rows.getString(2),rows.getString(3),rows.getInt(4),rows.getInt(5)))}
+                            rows.getString(2),rows.getString(3),rows.getInt(4),rows.getInt(5),rows.getLong(6)))}
                     }
                     if(batch.isEmpty())break
-                    val keys=batch.joinToString(","){"?"}
-                    val args=batch.map{it.sha}+query
-                    val titles=mutableMapOf<String,Pair<Long,String>>()
-                    library.readableDatabase.rawQuery("""SELECT sha256,id,display_name FROM locations
-                        WHERE id IN (SELECT MIN(id) FROM locations WHERE sha256 IN ($keys)
-                        AND instr(lower(display_name),lower(?))>0 GROUP BY sha256)""",
-                        args.toTypedArray()).use{c->while(c.moveToNext())
-                            titles[c.getString(0)]=c.getLong(1) to c.getString(2)
-                    }
+                    val titles=sourceTitles(library.readableDatabase,batch.map{it.sha to it.location},query)
                     for(row in batch){
                         val title=titles[row.sha]
                         if(title!=null)list.add(row.copy(location=title.first,name=title.second))
-                        else if(query.isEmpty())list.add(row)
+                        else if(query.isEmpty())list.add(row.copy(location=0L))
                         if(list.size>PAGE)break
                     }
                     cursor=batch.last().key
@@ -66,6 +58,28 @@ internal object NexusTranslationBrowser {
         val visible=list.take(PAGE)
         return Page(if(newer)visible.asReversed() else visible,
             if(newer)list.size>PAGE else boundary!=0L,if(newer)boundary!=0L else list.size>PAGE)
+    }
+
+    /** Match the source before applying the title filter. Another copy's
+     * name must not make a pinned job a hit. Zero is a pre-migration row. */
+    internal fun sourceTitles(db:android.database.sqlite.SQLiteDatabase,batch:List<Pair<String,Long>>,
+                              query:String):Map<String,Pair<Long,String>>{
+        require(batch.size in 1..64 && batch.all{it.second>=0} && batch.distinctBy{it.first}.size==batch.size)
+        val keys=batch.joinToString(" OR "){
+            if(it.second>0)"(sha256=? AND id=?)" else "sha256=?"
+        }
+        val args=buildList<String>{
+            batch.forEach{add(it.first);if(it.second>0)add(it.second.toString())}
+            add(query)
+        }
+        val titles=mutableMapOf<String,Pair<Long,String>>()
+        db.rawQuery("""SELECT sha256,id,display_name FROM locations
+            WHERE id IN (SELECT MIN(id) FROM locations WHERE ($keys)
+            AND instr(lower(display_name),lower(?))>0 GROUP BY sha256)""",
+            args.toTypedArray()).use{c->while(c.moveToNext())
+                titles[c.getString(0)]=c.getLong(1) to c.getString(2)
+        }
+        return titles
     }
 
     fun open(activity:Activity,sha:String,location:Long){

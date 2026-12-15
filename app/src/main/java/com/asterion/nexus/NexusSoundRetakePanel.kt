@@ -13,7 +13,8 @@ import kotlinx.coroutines.*
     lockedTarget:Int?=null,allowEdit:Boolean=true,busyChanged:(Boolean)->Unit={}){
     if(first.project==null||first.project!=second.project||first.producer!=second.producer||
         first.profile!="E05"||second.profile!="E05"||first.mime!="audio/wav"||second.mime!="audio/wav")return
-    val c=LocalContext.current.applicationContext
+    val context=LocalContext.current
+    val c=context.applicationContext
     val scope=rememberCoroutineScope()
     var expanded by remember(first,second){mutableStateOf(false)}
     TextButton(enabled=allowEdit,onClick={expanded=!expanded}){
@@ -23,6 +24,7 @@ import kotlinx.coroutines.*
     val token=remember(first,second){CancellationSignal()}
     var verified by remember(token){mutableStateOf<Pair<NexusSoundRetake.Take,NexusSoundRetake.Take>?>(null)}
     var message by remember(token){mutableStateOf("")}
+    var result by remember(token){mutableStateOf<NexusIntegratedResults.Saved?>(null)}
     var target by remember(token,lockedTarget){mutableIntStateOf(lockedTarget?:0)}
     var source by remember(token){mutableIntStateOf(0)}
     var writing by remember(token){mutableStateOf<CancellationSignal?>(null)}
@@ -34,6 +36,7 @@ import kotlinx.coroutines.*
             }
         }catch(e:CancellationException){throw e}
         catch(_:Exception){message="Use retained arrangements with the same general edition, project, score timing and Knowledge."}
+        catch(_:LinkageError){message="The native Sound runtime is unavailable."}
     }
     val pair=verified
     if(pair==null){if(message.isBlank())LinearProgressIndicator(Modifier.fillMaxWidth())else Text(message);return}
@@ -52,18 +55,24 @@ import kotlinx.coroutines.*
     Text(if(fits)"All other samples and the score clock stay unchanged. This is a hard splice. Listen across both joins."
         else "These sections have different sample counts. Choose another replacement.",style=MaterialTheme.typography.bodySmall)
     if(writing==null)OutlinedButton(enabled=allowEdit&&fits,onClick={
-        val i=target;val j=source;val signal=CancellationSignal();writing=signal;busyChanged(true)
+        val i=target;val j=source;val signal=CancellationSignal();writing=signal;result=null;busyChanged(true)
         scope.launch{
             try{
-                runInterruptible(Dispatchers.IO){NexusSoundRetake.render(c,base,donor,i,j,signal){step->
+                result=runInterruptible(Dispatchers.IO){NexusSoundRetake.render(c,base,donor,i,j,signal){step->
                     scope.launch{if(writing===signal)message=step}
                 }}
-                message="Saved a separate arrangement. Open Outputs to listen."
+                message="Saved a separate arrangement. Listen across both joins."
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){message=if(signal.isCanceled)"Stopped. Neither original changed." else e.message?:"Could not keep the exact section edit."}
+            catch(e:Exception){message=if(signal.isCanceled)"Stopped. Neither original changed." else NexusAudioReadiness.advice(e)?:e.message?:"Could not keep the exact section edit."}
+            catch(_:LinkageError){message="The native Sound runtime is unavailable."}
             finally{if(writing===signal){writing=null;busyChanged(false)}}
         }
     }){Text("Keep this section edit")}
     else TextButton(onClick={writing?.cancel()}){Text("Stop section edit")}
+    result?.let{saved->
+        Button(onClick={context.startActivity(NexusExecutableResultsActivity.focus(context,NexusResultIndex.media(saved)))}){
+            Text("Listen to the saved edit or export")
+        }
+    }
     if(message.isNotBlank())Text(message)
 }

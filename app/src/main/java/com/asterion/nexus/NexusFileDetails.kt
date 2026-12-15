@@ -473,6 +473,11 @@ object NexusFileDetails {
                         val store=NexusLoreStore(activity)
                         val selection=runCatching{
                             val item=NexusLibraryProvider.selectedOriginal(activity,uri)
+                            check(!NexusLibraryProvider.retainedPin(activity,uri)){
+                                "Open Offline translation and choose the registered original before editing terminology."
+                            }
+                            val bound=NexusTranslationQueue(activity).cursorState(sha)?.location?:0L
+                            check(bound==0L || bound==item.locationId){"Open the original used for this translation."}
                             check(item.sha256==sha && !NexusRegistry(activity).hasTranslationSource(sha)){
                                 "Open the original book to set series terminology."
                             }
@@ -510,7 +515,7 @@ object NexusFileDetails {
                                                     "The selected copy changed. Reopen this book."
                                                 }
                                                 store.save(sha,label,entries,snapshot)
-                                                NexusTranslationQueue(activity).regenerate(sha)
+                                                NexusTranslationQueue(activity).regenerate(sha,location)
                                             }
                                             activity.runOnUiThread{
                                                 if(result.isSuccess)loreDialog.dismiss()
@@ -531,7 +536,9 @@ object NexusFileDetails {
                 worker.execute{
                     val sha=uri.lastPathSegment.orEmpty()
                     val index=NexusBookIndex(activity)
-                    val state=runCatching{index.status(sha)}.getOrDefault("Index status unavailable")
+                    val original=runCatching{NexusLibraryProvider.selectedOriginal(activity,uri)}.getOrNull()
+                    val state=if(original==null)"Reopen the selected original to check its index."
+                        else runCatching{index.status(sha)}.getOrDefault("Index status unavailable")
                     activity.runOnUiThread{
                         if(!activity.isFinishing&&!activity.isDestroyed){
                             val coverage=AlertDialog.Builder(activity).setTitle("Private book index").setMessage(state)
@@ -541,7 +548,14 @@ object NexusFileDetails {
                                 button.isEnabled=false
                                 coverage.setMessage("Checking the original and the private index…")
                                 worker.execute{
-                                    val next=runCatching{index.retry(sha)}.getOrDefault("Indexing could not be queued for this original.")
+                                    val next=runCatching{
+                                        check(!NexusLibraryProvider.retainedPin(activity,uri)){
+                                            "Open Offline translation and choose the registered original to index this book."
+                                        }
+                                        val current=NexusLibraryProvider.selectedOriginal(activity,uri)
+                                        check(current.locationId==original?.locationId){"Reopen the selected original."}
+                                        index.retry(sha,current.locationId)
+                                    }.getOrElse{it.message?:"Indexing could not be queued for this original."}
                                     activity.runOnUiThread{
                                         if(coverage.isShowing&&!activity.isFinishing&&!activity.isDestroyed){
                                             coverage.setMessage(next)

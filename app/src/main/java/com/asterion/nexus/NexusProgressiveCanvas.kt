@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.*
 import java.security.MessageDigest
 import java.security.DigestOutputStream
+import java.security.DigestInputStream
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 import kotlin.math.*
@@ -366,6 +367,26 @@ internal object NexusProgressiveCanvas {
         }finally{d.recycle()}
     }
 
+    private fun straightOriginal(c:Context,file:File,layer:Layer,sha:String,signal:CancellationSignal){
+        val digest=MessageDigest.getInstance("SHA-256")
+        var readiness=0L
+        fun check(){
+            signal.throwIfCanceled()
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(now>=readiness){NexusPhoneBudget.ready(c,signal);readiness=now+750L}
+        }
+        check()
+        layer.file.outputStream().buffered(65536).use{out->
+            DataInputStream(DigestInputStream(file.inputStream().buffered(65536),digest)).use{input->
+                NexusCanvasPngProof.decode(input,layer.w,layer.h,{bytes,offset,length->out.write(bytes,offset,length)},::check)
+                require(input.read()==-1)
+            }
+        }
+        require(p.hex(digest.digest())==sha&&layer.file.length()==layer.w.toLong()*layer.h*4){
+            "The original retained RGBA did not reopen exactly."
+        }
+    }
+
     fun texture(source:File,destination:File,width:Int,height:Int,signal:CancellationSignal,limit:Long=NexusCanvasCapacity.encoded(width,height)){
         val raw=File(checkNotNull(destination.parentFile),"texture.rgba")
         val layer=Layer(raw,width,height)
@@ -433,6 +454,9 @@ internal object NexusProgressiveCanvas {
             "Open the general canvas for other dimensions, inputs, scene markup, seeds or whole-image edits."
         }
         val scene=NexusSceneGoals.parse(brief)
+        // Preserve the established input policy of independently measured
+        // routes, even if the device has the same PNG under a general edit.
+        val lossless=retainedEdit?.straightRgba==true&&route==null&&measurement==null
         val source=retainedEdit?.verified(c,width,height,signal)
             ?:uri?.let{NexusRasterSurvey.capture(c,it,signal,approved?.original?:Long.MAX_VALUE)}
         require((source==null)==(rect==null))
@@ -448,6 +472,7 @@ internal object NexusProgressiveCanvas {
         val record=JSONObject().put("schema","nexus.progressive-canvas/6").put("comparison",measurement!=null).put("revision",pin.revision)
             .put("executable",pin.sha).put("width",width).put("height",height).put("brief",brief).put("scene",scene)
             .put("seed",p.digest(seed)).put("rules",rules).put("edit",rect?.flattenToString()).put("source",source?.nameWithoutExtension)
+        if(lossless)record.put("originalDecode","exact-straight-rgba/1")
         if(measurement!=null&&approved!=null)record.put("comparisonPlan",approved.wire())
         route?.mark(record)
         if(!project.isNullOrBlank())record.put("productionProject",project)
@@ -593,7 +618,10 @@ internal object NexusProgressiveCanvas {
                             progress("Constructing the global composition")
                             base.writeBytes(journal.next{generate("layout",width,height,0,0,null)})
                             Layer(base,tw,th)
-                        }else Layer(base,width,height).also{original(source,it,signal,route!=null)}
+                        }else Layer(base,width,height).also{
+                            if(lossless)straightOriginal(c,source,it,checkNotNull(retainedEdit).sha,signal)
+                            else original(source,it,signal,route!=null)
+                        }
                         var observation=observe(layer)
                         val solutions=JSONArray().put(JSONObject().put("seed",layoutSeed).put("observation",observation))
                         record.put("options",solutions)

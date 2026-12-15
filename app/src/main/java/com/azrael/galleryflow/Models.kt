@@ -140,6 +140,6 @@ class InteractiveProviderRequiredException(
     val provider: String, val providerUrl: String,
     message: String = "$provider requires an interactive/account download session."
 ) : Exception(message)
-class AdapterException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class AdapterException(message: String, cause: Throwable? = null) : Exception(message, cause)
 class HttpStatusException(val code: Int, message: String) : Exception(message)
 class SyncCancelledException : Exception("Sync cancelled")

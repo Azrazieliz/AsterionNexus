@@ -282,7 +282,7 @@ internal class AdaptiveProviderTransport(
         var current = initial
         repeat(5) {
             if (!checkpoint()) throw SyncCancelledException()
-            if (++requests > MAX_REQUESTS) throw AdapterException("Provider exceeded the inspection request limit")
+            if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
             val inProvider = AdaptiveProviderUrl.sameProvider(provider, current.toString())
             if (page && !inProvider || !page && current.host != initial.host && !(inProvider &&
                     AdaptiveProviderUrl.sameProvider(provider, initial.toString())))

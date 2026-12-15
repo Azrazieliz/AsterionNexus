@@ -242,7 +242,7 @@ internal object NexusVoicePhrases {
                 .put("channels",channels).put("intelligibility","unverified").put("canonicalIdentity",JSONObject.NULL)
             if(reference!=null)identity.put("listeningReference",reference)
             route?.check(c)
-            NexusAudioPublication.seal(dir,wave,key,identity,signal)
+            NexusAudioPublication.seal(c,pin,dir,wave,key,identity,project,signal)
             NexusIntegratedResults.retainPhrases(c,pin,wave,identity,signal,project)
             NexusAudioPublication.releaseWorkAlias(wave)
             // Cleanup follows durable retention. Only this run's private

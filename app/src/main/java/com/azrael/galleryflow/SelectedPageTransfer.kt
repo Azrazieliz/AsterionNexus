@@ -110,7 +110,7 @@ internal object SelectedPageTransfer {
             override fun page(address:String)=scope(address,source.page(address))
             override fun rendered(address:String)=source.rendered(address)?.let{scope(address,it)}
         }
-        val album=AdaptiveProviderEngine(selected,request.area){
+        val album=AdaptiveProviderEngine(AdaptiveProbePass(selected,active),request.area){
             AdaptiveProviderUrl.sameProvider(seed,it)
         }.album(seed,seed,emptyList())
         check(AdaptiveProviderRouting.accepts(request.area,album.recipe.kind,album.recipe.fileArea))

@@ -653,7 +653,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             if(canonicalSha!=null&&mode!=7&&current>=0)
                 menu.getMenu().add("Bookmark").setOnMenuItemClickListener(item->{bookmarkDialog();return true;});
-            if(canonicalSha!=null&&current>=0&&(mode==0||mode==1||mode==3||
+            if(canonicalSha!=null&&NexusBookIndex.supported(getIntent().getType()))
+                menu.getMenu().add("Offline translation").setOnMenuItemClickListener(item->{
+                    new NexusTranslationPanel(this,source).show();return true;
+                });
+            // Review may require the paired remote edition. An explicitly
+            // offline pin must first go through the registered-original choice.
+            if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==0||mode==1||mode==3||
                 (mode==4&&"text/plain".equals(getIntent().getType()))))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
@@ -666,7 +672,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     }
                     return true;
                 });
-            if(canonicalSha!=null&&current>=0&&(mode==2||mode==6)&&
+            if(canonicalSha!=null&&!NexusLibraryProvider.retainedPin(this,source)&&current>=0&&(mode==2||mode==6)&&
                 NexusComicReviewDialog.available(this,canonicalSha))
                 menu.getMenu().add("Review lettering").setOnMenuItemClickListener(item->{
                     NexusComicReviewDialog.show(this,source,current);return true;});
