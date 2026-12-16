@@ -196,7 +196,7 @@ fun NexusWorkspace(
     section:String,
     onOpen:(Uri,String,String,Int)->Unit,
     onLibraryRefresh:()->Unit,
-    onSearchFolder:(Uri?,String,String)->Unit={_,_,_->},
+    onSearchFolder:(Uri?,String,String,Long?)->Unit={_,_,_,_->},
     onCoreRoute:(String)->Unit
 ){
     when(section){
@@ -467,7 +467,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
 @Composable
 private fun NexusPrivateSearch(
     onOpen:(Uri,String,String,Int)->Unit,
-    onSearchFolder:(Uri?,String,String)->Unit,
+    onSearchFolder:(Uri?,String,String,Long?)->Unit,
     onCoreRoute:(String)->Unit
 ){
     var visual by rememberSaveable{mutableStateOf(false)}

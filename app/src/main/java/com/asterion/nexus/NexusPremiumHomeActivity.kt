@@ -856,7 +856,7 @@ private fun NexusHome(
     val applicationAudio=rememberNexusPlaybackAudio()
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
-    val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
+    val requestedFolder=NexusFolderRequest.restore(requestedFolderState)
     val deviceRequest=rememberFolderSelection("device-browser-jump:1",
         "The selected folder could not be restored. Choose it in search again.")
     var requestedDeviceFolder by deviceRequest
@@ -1538,9 +1538,10 @@ private fun NexusHome(
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
-                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label->
+                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,folderId->
                             if(root==null){
-                                requestedFolderState=listOf(identity,label)
+                                requestedFolderState=NexusFolderRequest(NexusFolderTarget(identity,label),
+                                    requireNotNull(folderId)).state()
                                 libraryContext="Folders"
                                 onStorage(true,identity)
                             }else{

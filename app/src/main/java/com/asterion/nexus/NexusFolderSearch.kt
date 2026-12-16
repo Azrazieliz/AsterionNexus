@@ -62,6 +62,11 @@ internal object NexusSearchSelection {
     }
 }
 
+internal sealed interface NexusSearchTarget {
+    data class Folder(val objectId:Long):NexusSearchTarget
+    data class Original(val uri:android.net.Uri):NexusSearchTarget
+}
+
 internal data class FolderMatch(
     val account: FgTeraboxClient.Account,
     val path: String,
@@ -78,13 +83,18 @@ internal data class FolderMatch(
     val key get() = account.scope + ":" + path
     val version get() = key + ":" + objectId + ":" + size + ":" + modified + (checksum?.let{":$it"}?:"")
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified,checksum)
-    fun selectedUri(context:Context):android.net.Uri{
-        check(!directory)
+    fun selection(context:Context):NexusSearchTarget{
+        check(NexusFolderPolicy.directChild(parent,path))
         val client=FgTeraboxClient.forScope(context,account.scope)
         client.requireScope(account.scope)
+        if(directory){
+            val id=checkNotNull(objectId.toLongOrNull()?.takeIf{it>0L}){"Refresh this folder in the catalogue."}
+            FgTeraboxSearchIndex(context,client,account.scope,null).use{it.requireCompatibleFolder(path,id)}
+            return NexusSearchTarget.Folder(id)
+        }
         val pin=NexusSearchSelection.pin(path,size,objectId,modified,checksum){client.selectedFileDetails(path)}
         client.requireScope(account.scope)
-        return FgTeraboxDocumentsProvider.uriForAccountSelection(account.scope,pin)
+        return NexusSearchTarget.Original(FgTeraboxDocumentsProvider.uriForAccountSelection(account.scope,pin))
     }
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
@@ -342,7 +352,7 @@ internal fun NexusFolderSearch(
     knownMatches:List<FolderMatch> = emptyList(),
     onBackToFolder: () -> Unit,
     onBrowseAccount: (String) -> Unit,
-    onFolder: (String, String) -> Unit,
+    onFolder: (String, String, Long) -> Unit,
     onOpen: (android.net.Uri, String, String, Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -464,13 +474,15 @@ internal fun NexusFolderSearch(
         fun open(match:FolderMatch){
             val source=searches.firstOrNull{it.account.scope==match.account.scope}?:return
             if(opening||!source.recheckAccess())return
-            if(match.directory){onFolder(match.path,match.account.scope);return}
             opening=true;selectionError="";failedSelection=null
             selectionTasks.launch{
                 try{
-                    val exact=runInterruptible(Dispatchers.IO){match.selectedUri(context)}
+                    val exact=runInterruptible(Dispatchers.IO){match.selection(context)}
                     check(source.recheckAccess()&&latestRows.any{it.version==match.version})
-                    onOpen(exact,match.mime,match.name,-1)
+                    when(exact){
+                        is NexusSearchTarget.Folder->onFolder(match.path,match.account.scope,exact.objectId)
+                        is NexusSearchTarget.Original->onOpen(exact.uri,match.mime,match.name,-1)
+                    }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){failedSelection=source;selectionError="Original changed or unavailable. Refresh this source."}
                 finally{opening=false}

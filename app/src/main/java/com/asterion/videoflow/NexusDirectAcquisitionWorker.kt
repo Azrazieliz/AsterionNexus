@@ -111,7 +111,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             if(selected!=null){
                 var last=0L
                 var previous=-1L
-                val saved=SelectedPageTransfer.acquire(app,selected,root,::cancelled){received,expected,unit->
+                val indexedJob=id.takeIf{TAG in tags}
+                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled){received,expected,unit->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
                         progress(received,expected,received>0&&received!=expected,unit)
@@ -119,9 +120,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     }
                 }
                 if(selected.creator!=null)check(CrossSourceDedup(app).use{it.completeWorker(selected.address,root)})
+                val detail=if(saved.count>1&&indexedJob!=null)
+                    "${saved.count} verified · Open shows the first. Browse all direct originals for the set. TeraBox saving is separate."
+                    else "${saved.count} verified · check TeraBox publication separately"
                 return Result.success(workDataOf("uri" to saved.first.contentUri,"mime" to saved.first.mimeType,
-                    "bytes" to saved.bytes,"publication" to
-                        "${saved.count} verified · check TeraBox publication separately"))
+                    "bytes" to saved.bytes,"publication" to detail))
             }
             val registry=NexusRegistry(app)
             val origin=origin(root,address)

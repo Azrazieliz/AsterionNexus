@@ -8,6 +8,7 @@ import com.asterion.nexus.NexusSelectedLink
 import com.azrael.pixivdumpsync.AdaptiveProviderRouting
 import com.azrael.pixivdumpsync.CreatorTransferGrant
 import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.DirectTransferIndex
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.NduSettings
@@ -186,16 +187,21 @@ internal object SelectedPageTransfer {
         if(!waitForWriter&&!target.exists()&&!File(target.path+".bak").exists())return
         withSelection(context,root,{false}){AtomicFile(target).delete()}
     }
-    fun acquire(app:Context,request:Request,root:UUID,stopped:()->Boolean,
+    fun acquire(app:Context,request:Request,root:UUID,job:UUID?,stopped:()->Boolean,
                 bytes:(Long,Long?,String?)->Unit):Receipt{
         request.validate()
         return withSelection(app,root,stopped){
             val grants=if(request.creator==null)null else VideoDb(app)
-            try{acquireChecked(app,request,root,stopped,bytes,grants)}finally{grants?.close()}
+            try{
+                DirectTransferIndex(app).use{index->
+                    acquireChecked(app,request,root,stopped,bytes,grants,job,index)
+                }
+            }finally{grants?.close()}
         }
     }
     private fun acquireChecked(app:Context,request:Request,root:UUID,stopped:()->Boolean,
-                               bytes:(Long,Long?,String?)->Unit,grants:VideoDb?):Receipt{
+                               bytes:(Long,Long?,String?)->Unit,grants:VideoDb?,
+                               job:UUID?,history:DirectTransferIndex):Receipt{
         val address=request.address
         val binding=digest(root.toString()+"\n"+request.encoded())
         val host=checkNotNull(AdaptiveProviderUrl.parse(address)).host
@@ -219,6 +225,9 @@ internal object SelectedPageTransfer {
         check(directory.isDirectory||directory.mkdirs()||directory.isDirectory)
         val saved=AtomicFile(File(directory,"$root.selection"))
         val originals=freeze(saved,binding){
+            // A missing encrypted selection with a recorded member plan
+            // is not permission to inspect today's different page.
+            if(history.hasMembers(root))throw SelectionChanged()
             com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
             inspect(app,request){checkActive();true}.also{checkActive()}
         }
@@ -258,6 +267,17 @@ internal object SelectedPageTransfer {
         val files=MediaStoreFiles(app,HttpClient(app),{checkActive();true},request.account,
             onBytes={received,expected->bytes(received,expected,subject)},
             onIllustratedPage={position,count->begin(unit(position,count,true))})
+        val witness=if(job!=null&&outputs.size>1){
+            // The sealed input order and derived output order are separate:
+            // an illustrated archive is a single saved original.
+            checkActive()
+            val seal=digest("selected-members/1\n"+binding+"\n"+originals.toString())
+            history.pinMembers(job,root,seal,outputs.map{com.asterion.nexus.NexusOriginalStore.sourceKey(files.sourceIdentity(it))})
+            seal
+        }else{
+            if(history.hasMembers(root))throw SelectionChanged()
+            null
+        }
         var first:DownloadResult?=null
         var total=0L
         for((index,item) in outputs.withIndex()){
@@ -274,6 +294,10 @@ internal object SelectedPageTransfer {
                 // artwork, textures or audio assets embedded inside it.
                 files.downloadAttachment(gallery,item).primary
             }else files.download(gallery,item).primary
+            if(witness!=null){
+                checkActive()
+                history.retainMember(checkNotNull(job),root,witness,index+1,files.sourceIdentity(item),result)
+            }
             if(first==null)first=result
             total=Math.addExact(total,result.bytes)
         }

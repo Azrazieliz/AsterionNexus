@@ -119,6 +119,50 @@ internal object AcquisitionRecoverySimulation {
         check(runCatching{com.asterion.nexus.NexusGalleryReceipt.published(context,first)}.isFailure)
         val media=com.azrael.galleryflow.MediaRef(source,"one",gallery,1,address,address,address)
         fun record(uri:String)=com.azrael.galleryflow.DownloadResult(uri,first.displayName,"image/jpeg",size,hash,null)
+        // Same bytes from two selections must retain independent slots.
+        // Finish one, lose the worker, then explicitly retry under the
+        // same logical root. No scheduler/network/provider is involved.
+        val root=UUID.randomUUID()
+        val retry=UUID.randomUUID()
+        val witness="a".repeat(64)
+        val origins=listOf(firstSource,secondSource).map{com.asterion.nexus.NexusOriginalStore.sourceKey(it)}
+        com.asterion.videoflow.DirectTransferIndex(context).use{history->
+            history.offer(root,root,1000L,"Fixture album",null,true)
+            history.pinMembers(root,root,witness,origins)
+            check(runCatching{history.pinMembers(root,root,witness,origins.reversed())}.isFailure)
+            check(runCatching{history.pinMembers(root,root,"b".repeat(64),origins)}.isFailure)
+            check(runCatching{history.retainMember(root,root,witness,2,firstSource,record(exact.toString()))}.isFailure)
+            history.retainMember(root,root,witness,1,firstSource,record(exact.toString()))
+            history.writableDatabase.execSQL("UPDATE attempts SET listed=1,finished=1,phase='FAILED' WHERE job=?",
+                arrayOf(root.toString()))
+            val partial=history.retainedPage("FAILED",null)
+            check(partial.selections[root]?.saved==1)
+            val rows=history.members(partial.rows.first{it.id==root})
+            check(rows.map{it.uri}==listOf(exact.toString(),null))
+            history.offer(retry,root,1001L,"Fixture album",root,true)
+            check(runCatching{history.members(partial.rows.first{it.id==root})}.isFailure)
+            check(runCatching{history.retainMember(root,root,witness,2,secondSource,record(other.toString()))}.isFailure)
+            history.writableDatabase.delete("attempts","job=?",arrayOf(root.toString()))
+        }
+        com.asterion.videoflow.DirectTransferIndex(context).use{history->
+            check(history.hasMembers(root))
+            history.pinMembers(retry,root,witness,origins)
+            history.retainMember(retry,root,witness,1,firstSource,record(exact.toString()))
+            history.retainMember(retry,root,witness,2,secondSource,record(other.toString()))
+            history.writableDatabase.execSQL("UPDATE attempts SET listed=1,finished=1,phase='DONE',uri=?,bytes=? WHERE job=?",
+                arrayOf(exact.toString(),2L*size,retry.toString()))
+            val done=history.retainedPage("DONE",null)
+            check(done.selections[root]?.saved==2)
+            val rows=history.members(done.rows.first{it.id==retry})
+            check(rows.map{it.uri}==listOf(exact.toString(),other.toString()))
+            com.asterion.nexus.NexusGalleryReceipt(context).use{reader->
+                check(rows.map{reader.selected(it.origin,it.uri,it.bytes)?.locationId}==
+                    listOf(first.locationId,second.locationId))
+            }
+            history.forget(root)
+            check(!history.hasMembers(root))
+            check(registry.verifyOriginal(first)&&registry.verifyOriginal(second))
+        }
         com.azrael.galleryflow.GalleryDb(context).use{db->
             db.addEntity(com.azrael.galleryflow.SourceEntity(source,owner,"Fixture",address),false)
             db.upsertGallery(com.azrael.galleryflow.GalleryRef(source,gallery,owner,address,"Only this album"))

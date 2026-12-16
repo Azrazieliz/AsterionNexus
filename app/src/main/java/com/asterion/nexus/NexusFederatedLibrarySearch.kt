@@ -255,7 +255,7 @@ private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
 
 @Composable
 internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
-    onFolder:(Uri?,String,String)->Unit){
+    onFolder:(Uri?,String,String,Long?)->Unit){
     val activity=LocalContext.current as android.app.Activity
     val context=activity.applicationContext
     val tasks=rememberCoroutineScope()
@@ -343,7 +343,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     }
     DisposableEffect(local,texts){local.page();texts.page();onDispose{local.close();texts.close()}}
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
-        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n)})}}
+        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,null)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
     DisposableEffect(lifecycle,devices){
         val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
@@ -373,11 +373,14 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         com.openlocal.office.core.FgCloudRevision.canonicalMillis(match.modified),match.account.label,folder=match.directory,
         sortTie="cloud:"+match.account.scope+":"+match.path,cloud=match,location=match.parent){
         val source=clouds.firstOrNull{it.account.scope==match.account.scope}?:error("Account disconnected")
-        val exact=if(match.directory)null else try{runInterruptible(Dispatchers.IO){match.selectedUri(context)}}
+        val exact=try{runInterruptible(Dispatchers.IO){match.selection(context)}}
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){error("Original changed or unavailable. Refresh this source.")}
         check(source.recheckAccess()&&source.rows.any{it.version==match.version}){"Result changed. Refresh this source."}
-        if(exact==null)folder(null,match.account.scope,match.path) else open(exact,match.mime,match.name,-1)
+        when(exact){
+            is NexusSearchTarget.Folder->folder(null,match.account.scope,match.path,exact.objectId)
+            is NexusSearchTarget.Original->open(exact.uri,match.mime,match.name,-1)
+        }
     }
     val frontiers=buildList{
         add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,

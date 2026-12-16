@@ -89,7 +89,8 @@ private class CloudDirectory(val physicalKey:String) {
     private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
     private val present = hashSetOf<String>()
     private val providerBoundaries = mutableMapOf<Pair<String,Int>,String>()
-    fun playbackCursor(item:CloudMedia,path:String,query:String,order:String,filter:NexusFolderMetadataFilter):NexusCloudPlaybackCursor?{
+    fun playbackCursor(item:CloudMedia,path:String,query:String,order:String,filter:NexusFolderMetadataFilter,
+                       folderId:Long?):NexusCloudPlaybackCursor?{
         val page=errors[item.scope]?:next[item.scope]?:return null
         if(page<=0)return null
         val keyset=indexed[item.scope]
@@ -98,7 +99,7 @@ private class CloudDirectory(val physicalKey:String) {
         if(keyset!=null&&keyset.after.isNullOrBlank())return null
         return NexusCloudPlaybackCursor(item.scope,path,query,item.mime.substringBefore('/'),
             page,keyset?.generation?:0,keyset?.after.orEmpty(),boundary.orEmpty(),
-            if(keyset==null)"" else order,filter.name,filter.minimum,filter.maximum)
+            if(keyset==null)"" else order,filter.name,filter.minimum,filter.maximum,folderId=folderId)
     }
     val folders = mutableStateListOf<CloudMedia>()
     val files = mutableStateListOf<CloudMedia>()
@@ -222,7 +223,7 @@ internal fun NexusCloudMediaPane(
     handoff:NexusHomeHandoff,
     onCategory: (String) -> Unit,
     onAccount: (String) -> Unit = {},
-    requestedFolder:NexusFolderTarget?=null,
+    requestedFolder:NexusFolderRequest?=null,
     onFolderRequestConsumed:()->Unit={},
     searchVisible:Boolean,
     onClearQuery: () -> Unit,
@@ -275,11 +276,14 @@ internal fun NexusCloudMediaPane(
             .putString("minimum:$viewKey",filterMinimum).putString("maximum:$viewKey",filterMaximum).apply()
     }
     val defaultView=viewOrder=="Folder order"&&!metadataFilter.active
-    // Keep existing default-view anchors valid across an in-place update.
-    val physicalKey=org.json.JSONArray(if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount)).toString()
+    // A replacement directory at the same path must not inherit the old
+    // selection, thumbnail samples, held pages or playback frontier.
+    val folderId=observedFolderId.takeIf{it>0&&path!="/"&&folder==path&&folderScope==activeAccount}
+    val physical=if(browse.available)listOf(path)+selectedIds+listOfNotNull(folderId?.let{"id:$it"})
+        else listOf("unavailable",path,activeAccount)
+    val physicalKey=org.json.JSONArray(physical).toString()
     val directoryKey=if(defaultView)physicalKey else org.json.JSONArray(
-        (if(browse.available)listOf(path)+selectedIds else listOf("unavailable",path,activeAccount))+
-            listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
+        physical+listOf(viewOrder,filterName,filterMinimum,filterMaximum)).toString()
     // Keep separate scroll anchors for each sort/filter. Presentation and
     // verified preview identities belong to the folder, not to its ordering.
     var coverView by rememberSaveable(physicalKey){mutableStateOf<Boolean?>(null)}
@@ -287,9 +291,12 @@ internal fun NexusCloudMediaPane(
     var retainedLayout by remember(physicalKey){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
     var sampleEpoch by remember(physicalKey){mutableIntStateOf(0)}
     val samples=remember(physicalKey,sampleEpoch){LruCache<String,CloudMedia>(256)}
-    fun retainedPage(index:com.openlocal.office.core.FgTeraboxSearchIndex,after:String,generation:Int)=
-        index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,viewOrder,
+    fun retainedPage(index:com.openlocal.office.core.FgTeraboxSearchIndex,after:String,generation:Int):
+            com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage? {
+        folderId?.let{index.requireCompatibleFolder(path,it)}
+        return index.retainedDirectoryView(path,after,FgTeraboxClient.pageSize(),generation,viewOrder,
             metadataFilter.name,metadataFilter.minimum,metadataFilter.maximum)
+    }
     val folderStates = rememberSaveableStateHolder()
     val recentDirectories = remember(context, accountIds) {
         LinkedHashMap<String,CloudDirectory>(8,.75f,true)
@@ -323,13 +330,15 @@ internal fun NexusCloudMediaPane(
     var paging by remember(directory) { mutableStateOf<Job?>(null) }
     DisposableEffect(directory) { onDispose { paging?.cancel() } }
 
-    fun navigate(target: String, owner: String, observed:Long?=null) {
+    fun navigate(target: String, owner: String, observed:Long?=null,backwards:Boolean=false) {
         handoff.cancel()
         val changed=folder!=target||folderScope!=owner
         if(searchVisible||query.isNotBlank())onClearQuery()
         observedFolderId=when{
             target=="/"||owner.isBlank()->0L
             observed!=null&&observed>0L->observed
+            backwards&&owner==activeAccount&&changed->
+                NexusFolderRequest.ancestorId(savedFolders,owner,path,target)?:0L
             changed->0L
             else->observedFolderId
         }
@@ -339,16 +348,17 @@ internal fun NexusCloudMediaPane(
         if(changed&&owner in accountIds)NexusFolderVisits.record(context,NexusFolderTarget(owner,target))
     }
     LaunchedEffect(requestedFolder,accountIds,accountScope){
-        val target=requestedFolder?:return@LaunchedEffect
+        val request=requestedFolder?:return@LaunchedEffect
+        val target=request.target
         if(target.scope in accountIds&&(accountScope.isEmpty()||accountScope==target.scope)&&NexusFolderVisits.valid(target)){
-            navigate(target.path,target.scope)
+            navigate(target.path,target.scope,request.objectId)
         }else android.widget.Toast.makeText(context,"Folder connection unavailable",android.widget.Toast.LENGTH_SHORT).show()
         onFolderRequestConsumed()
     }
 
     fun up() {
         val parent=NexusFolderPolicy.parentScope(accountScope,browse)
-        navigate(parent.path,parent.owner)
+        navigate(parent.path,parent.owner,backwards=true)
     }
 
     // In aggregate browsing, reaching the top-level parent restores the
@@ -372,8 +382,8 @@ internal fun NexusCloudMediaPane(
         NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
             onBrowseAccount = onAccount,
-            onFolder = { target, owner ->
-                navigate(target, owner)
+            onFolder = { target, owner, identity ->
+                navigate(target,owner,identity)
                 searchAllFolders = false
             }, onOpen = onOpen)
         return
@@ -399,12 +409,18 @@ internal fun NexusCloudMediaPane(
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
                             val savedCursor=directory.indexed[id]
+                            fun confirmLiveFolder(){
+                                if(folderId!=null)check(client.directoryIdentity(id,path)==folderId){
+                                    "Folder changed. Choose it again from its parent."
+                                }
+                            }
                             if(savedCursor!=null&&refresh){
                                 val loaded=NexusFolderViewPolicy.refreshDepth(directory.loadedPageCount(id),directory.errors[id])
                                 val (finished,retained)=runInterruptible(listingDispatcher){
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
                                         val done=index.refreshRetainedDirectory(path,24)
                                         if(!done)return@use false to emptyList<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
+                                        confirmLiveFolder()
                                         val pages=mutableListOf<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
                                         var after=""
                                         // Refresh can adopt a new catalogue generation; every
@@ -447,6 +463,7 @@ internal fun NexusCloudMediaPane(
                                         if(raw.length()<FgTeraboxClient.pageSize())break
                                     }
                                     client.requireScope(id)
+                                    confirmLiveFolder()
                                     pages
                                 }
                                 directory.replaceProvider(id,path,replacement)
@@ -475,9 +492,10 @@ internal fun NexusCloudMediaPane(
                                 // Expiration alone must not trigger refetching
                                 // a library that was already enumerated.
                                 val result=runInterruptible(listingDispatcher){
-                                    if(refresh)client.refreshDirectoryPage(path,page)
-                                    else client.cachedDirectoryPage(path,page,true)
-                                        ?:client.refreshDirectoryPage(path,page)
+                                    val cached=if(refresh)null else client.cachedDirectoryPage(path,page,true)
+                                    cached?:client.refreshDirectoryPage(path,page).also{
+                                        if(page==1||refresh)confirmLiveFolder()
+                                    }
                                 }
                                 directory.update(id,path,page,result,refresh)
                             }
@@ -638,7 +656,7 @@ internal fun NexusCloudMediaPane(
                 fun current()=handoff.accepts(ticket)&&visibleVersions.value[item.version]==item&&
                     selectedKeys.isEmpty()&&gallerySelection==null
                 try{
-                    val cursor=directory.playbackCursor(item,path,query,viewOrder,metadataFilter)
+                    val cursor=directory.playbackCursor(item,path,query,viewOrder,metadataFilter,folderId)
                     val (queue,index)=runInterruptible(Dispatchers.IO){
                         check(FgTeraboxClient.scopeActive(context,item.scope))
                         val family=item.mime.substringBefore('/')
@@ -1042,7 +1060,7 @@ internal fun NexusCloudMediaPane(
                             val parts=path.split('/').filter(String::isNotBlank)
                             parts.forEachIndexed{index,part->
                                 DropdownMenuItem(text={Text(part)},onClick={
-                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
+                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount,backwards=true)
                                 })
                             }
                             if(browse.available)DropdownMenuItem(text={Text("Upload from phone")},onClick={

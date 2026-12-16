@@ -6,6 +6,38 @@ import org.json.JSONObject
 
 /** Local navigation history only, never a new library or account index. */
 internal data class NexusFolderTarget(val scope:String,val path:String)
+
+/** Search selections keep their provider object. Older Home shortcuts
+ * deliberately address only a path and must not acquire upload authority. */
+internal data class NexusFolderRequest(val target:NexusFolderTarget,val objectId:Long?){
+    fun state():List<String>{
+        val id=objectId
+        require(id==null||id>0)
+        return listOfNotNull(target.scope,target.path,id?.toString())
+    }
+    companion object{
+        /** Reuse the same bounded window as the folder scroll anchors.
+         * Only a Back/breadcrumb to a real ancestor in this account may
+         * recover a pin. Do not copy it to a Home shortcut or sibling. */
+        fun ancestorId(keys:List<String>,scope:String,child:String,parent:String):Long?{
+            if(scope.isBlank()||parent=="/"||!child.startsWith("$parent/"))return null
+            for(key in keys.asReversed()){
+                val parts=runCatching{JSONArray(key)}.getOrNull()?:continue
+                if(parts.optString(0)!=parent||parts.optString(1)!=scope)continue
+                return parts.optString(2).takeIf{it.startsWith("id:")}?.drop(3)?.toLongOrNull()?.takeIf{it>0}
+            }
+            return null
+        }
+
+        fun restore(saved:List<String>):NexusFolderRequest?{
+            if(saved.size !in 2..3)return null
+            val target=NexusFolderTarget(saved[0],saved[1])
+            if(!NexusFolderVisits.valid(target))return null
+            val id=if(saved.size==2)null else (saved[2].toLongOrNull()?.takeIf{it>0L}?:return null)
+            return NexusFolderRequest(target,id)
+        }
+    }
+}
 internal data class NexusFolderVisit(val target:NexusFolderTarget,val visits:Int,val lastOpened:Long,
                                     val pinned:Boolean=false)
 

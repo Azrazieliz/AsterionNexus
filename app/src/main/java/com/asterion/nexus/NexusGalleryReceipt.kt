@@ -35,6 +35,15 @@ internal class NexusGalleryReceipt(private val context:Context):Closeable{
         return exact
     }
 
+    /** Metadata for the exact saved slot, with no attempt to reopen a
+     * provider or retain a locator from the original publisher. */
+    fun selected(origin:String,raw:String?,bytes:Long):NexusRegistry.Item?{
+        if(raw==null||bytes<=0L)return null
+        val saved=Uri.parse(raw)
+        val item=reader.current(origin,saved.lastPathSegment)?:return null
+        return item.takeIf{it.length==bytes&&saved==bound(context,item,origin)}
+    }
+
     companion object{
         const val PARAMETER="galleryOrigin"
         private fun bound(context:Context,item:NexusRegistry.Item,origin:String)=

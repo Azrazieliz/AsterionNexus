@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * The only replay input stays in DirectTransferControl's sealed receipt.
  */
 internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.applicationContext,
-    "nexus-direct-history.sqlite",null,3){
+    "nexus-direct-history.sqlite",null,4){
     private val app=context.applicationContext
     private val worker=NexusDirectAcquisitionWorker
     init{setWriteAheadLoggingEnabled(true)}
@@ -40,6 +40,21 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         db.execSQL("CREATE INDEX direct_order ON attempts(listed,stamp DESC,root DESC)")
         db.execSQL("CREATE INDEX direct_dirty ON attempts(seq) WHERE finished=0")
         db.execSQL("CREATE TABLE imported(version INTEGER PRIMARY KEY)")
+        createMembers(db)
+    }
+
+    // Frozen order is owned by the logical selection, not an individual
+    // WorkRequest. Never persist URLs, source names, grants or retry data.
+    private fun createMembers(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE selected_members(
+            root TEXT NOT NULL, ordinal INTEGER NOT NULL, expected INTEGER NOT NULL,
+            witness TEXT NOT NULL, origin TEXT NOT NULL, uri TEXT, bytes INTEGER,
+            PRIMARY KEY(root,ordinal), UNIQUE(root,origin),
+            CHECK(ordinal BETWEEN 1 AND expected AND expected BETWEEN 2 AND 160),
+            CHECK((uri IS NULL AND bytes IS NULL) OR (uri IS NOT NULL AND bytes IS NOT NULL AND bytes>0)))""")
+        db.execSQL("""CREATE TRIGGER forget_selected_members AFTER DELETE ON attempts
+            WHEN NOT EXISTS (SELECT 1 FROM attempts WHERE root=OLD.root)
+            BEGIN DELETE FROM selected_members WHERE root=OLD.root; END""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -53,6 +68,7 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
             db.execSQL("ALTER TABLE attempts ADD COLUMN seen_total INTEGER NOT NULL DEFAULT -1")
             db.execSQL("ALTER TABLE attempts ADD COLUMN seen_unit TEXT")
         }
+        if(oldVersion<4)createMembers(db)
     }
 
     /** A last observation, never a resumable extent, live rate or receipt.
@@ -65,7 +81,10 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         val publication:Boolean?=null,val unit:String?=null,val seen:Seen?=null
     )
     data class Edge(val stamp:Long,val root:String,val newer:Boolean)
-    data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?)
+    data class Selection(val count:Int,val saved:Int)
+    data class Member(val ordinal:Int,val origin:String,val uri:String?,val bytes:Long)
+    data class Page(val rows:List<Record>,val before:Edge?,val after:Edge?,
+                    val selections:Map<UUID,Selection> = emptyMap())
     private data class Ticket(val seq:Long,val job:UUID,val root:UUID,val stamp:Long,
                               val offered:Long,val rev:Long,val listed:Boolean)
     private val columns="""job,root,stamp,name,phase,finished,problem,blocked,retry,uri,mime,bytes,
@@ -143,6 +162,99 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
     }
     fun pending(root:UUID)=DatabaseUtils.longForQuery(readableDatabase,
         "SELECT COUNT(*) FROM attempts WHERE root=? AND listed=0",arrayOf(root.toString()))!=0L
+
+    internal fun hasMembers(root:UUID)=DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT EXISTS(SELECT 1 FROM selected_members WHERE root=?)",arrayOf(root.toString()))!=0L
+
+    private fun requireWriter(db:SQLiteDatabase,job:UUID,root:UUID){
+        check(!DirectTransferControl.hidden(app,root)&&!DirectTransferControl.stopped(app,job))
+        check(DatabaseUtils.longForQuery(db,"""SELECT COUNT(*) FROM attempts
+            WHERE job=? AND root=? AND finished=0 AND NOT EXISTS
+            (SELECT 1 FROM attempts WHERE root=? AND listed=0 AND job<>?)""",
+            arrayOf(job.toString(),root.toString(),root.toString(),job.toString()))==1L)
+    }
+
+    /** A rediscovered page cannot displace a partial selection. On retry
+     * compare every slot, including original entries that never completed. */
+    internal fun pinMembers(job:UUID,root:UUID,witness:String,origins:List<String>){
+        require(origins.size in 2..160&&origins.distinct().size==origins.size&&witness.matches(DIGEST)&&
+            origins.all{it.matches(DIGEST)})
+        write<Unit>{db->
+            requireWriter(db,job,root)
+            val key=root.toString()
+            val count=db.rawQuery("""SELECT ordinal,expected,witness,origin FROM selected_members
+                WHERE root=? ORDER BY ordinal""",arrayOf(key)).use{c->
+                var index=0
+                while(c.moveToNext()){
+                    if(c.getInt(0)!=index+1||c.getInt(1)!=origins.size||c.getString(2)!=witness||
+                        c.getString(3)!=origins.getOrNull(index))throw com.azrael.galleryflow.SelectedPageTransfer.SelectionChanged()
+                    index++
+                }
+                index
+            }
+            if(count!=0&&count!=origins.size)throw com.azrael.galleryflow.SelectedPageTransfer.SelectionChanged()
+            if(count==0)origins.forEachIndexed{index,origin->
+                db.insertOrThrow("selected_members",null,ContentValues().apply{
+                    put("root",key);put("ordinal",index+1);put("expected",origins.size)
+                    put("witness",witness);put("origin",origin)
+                })
+            }
+        }
+    }
+
+    /** Only the verified Gallery receipt may fill its own planned slot.
+     * Replaying the same slot is harmless; a replacement is not a retry. */
+    internal fun retainMember(job:UUID,root:UUID,witness:String,ordinal:Int,source:String,
+                              result:com.azrael.galleryflow.DownloadResult){
+        require(result.bytes>0)
+        val selected=com.asterion.nexus.NexusGalleryReceipt(app).use{
+            it.resolve(source,result.contentUri,result.sha256,result.bytes)
+        }
+        val origin=com.asterion.nexus.NexusOriginalStore.sourceKey(source)
+        check(selected!=null&&selected.toString()==result.contentUri&&
+            selected.getQueryParameter(com.asterion.nexus.NexusGalleryReceipt.PARAMETER)==origin)
+        write<Unit>{db->
+            requireWriter(db,job,root)
+            val changed=db.update("selected_members",ContentValues().apply{
+                put("uri",result.contentUri);put("bytes",result.bytes)
+            },"""root=? AND ordinal=? AND witness=? AND origin=?
+                AND (uri IS NULL OR (uri=? AND bytes=?))""",
+                arrayOf(root.toString(),ordinal.toString(),witness,origin,result.contentUri,result.bytes.toString()))
+            if(changed!=1)throw com.azrael.galleryflow.SelectedPageTransfer.SelectionChanged()
+        }
+    }
+
+    private fun selections(records:List<Record>):Map<UUID,Selection>{
+        if(records.isEmpty())return emptyMap()
+        val args=records.map{it.root.toString()}.toTypedArray()
+        val keys=args.joinToString(","){"?"}
+        return readableDatabase.rawQuery("""SELECT root,MAX(expected),COUNT(uri) FROM selected_members
+            WHERE root IN ($keys) GROUP BY root""",args).use{c->
+            buildMap{while(c.moveToNext())put(UUID.fromString(c.getString(0)),Selection(c.getInt(1),c.getInt(2)))}
+        }
+    }
+
+    internal fun members(record:Record):List<Member>{
+        val key=record.root.toString()
+        check(!DirectTransferControl.hidden(app,record.root))
+        return readableDatabase.rawQuery("""SELECT ordinal,expected,origin,uri,bytes,witness FROM selected_members
+            WHERE root=? AND EXISTS (SELECT 1 FROM attempts WHERE root=? AND job=? AND listed=1)
+            AND NOT EXISTS (SELECT 1 FROM attempts WHERE root=? AND listed=0)
+            ORDER BY ordinal""",arrayOf(key,key,record.id.toString(),key)).use{c->
+            check(c.moveToFirst())
+            val count=c.getInt(1)
+            val witness=c.getString(5)
+            check(count in 2..160&&c.count==count&&witness.matches(DIGEST))
+            buildList<Member>{
+                do{
+                    check(c.getInt(0)==size+1&&c.getInt(1)==count&&c.getString(5)==witness)
+                    add(Member(c.getInt(0),c.getString(2),c.getString(3),c.getLong(4)))
+                }while(c.moveToNext())
+                if(record.phase=="DONE")check(first().uri==record.uri&&all{it.uri!=null}&&
+                    fold(0L){total,member->Math.addExact(total,member.bytes)}==record.received)
+            }
+        }
+    }
 
     /** Bounded candidate reads only. The caller must consult WorkManager
      * and current grants; this projection is not a scheduling authority. */
@@ -340,9 +452,11 @@ internal class DirectTransferIndex(context:Context):SQLiteOpenHelper(context.app
         val more=rows.size>40
         return Page(displayed,
             displayed.firstOrNull()?.takeIf{if(newer)more else edge!=null}?.let{Edge(it.stamp,it.root.toString(),true)},
-            displayed.lastOrNull()?.takeIf{if(newer)true else more}?.let{Edge(it.stamp,it.root.toString(),false)})
+            displayed.lastOrNull()?.takeIf{if(newer)true else more}?.let{Edge(it.stamp,it.root.toString(),false)},
+            selections(displayed))
     }
     companion object{
+        private val DIGEST=Regex("[0-9a-f]{64}")
         val PHASES=listOf("ACTIVE","FAILED","HELD","QUEUED","PAUSED","DONE")
     }
 }
