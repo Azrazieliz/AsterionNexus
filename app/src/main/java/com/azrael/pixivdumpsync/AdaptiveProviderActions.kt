@@ -132,6 +132,10 @@ internal object AdaptiveProviderActions {
             reason.contains("pagination",true)||reason.contains("continuation",true)->
                 "Website page could not be verified · retry indexing"
             reason.contains("inspection request limit",true)->"Website inspection budget reached · coverage incomplete"
+            reason=="Incomplete publisher page"||reason=="Provider returned an empty page"->
+                "Website returned an incomplete page · retry indexing"
+            reason.contains("inspection size limit",true)->
+                "Website page too large · choose a narrower listing"
             reason==PendingAdaptation.STOPPED->"Adaptation stopped · Retry to resume"
             reason in setOf("Adaptation pending","Discovering publisher structure",
                 "Checking saved provider procedure","Testing publisher media",

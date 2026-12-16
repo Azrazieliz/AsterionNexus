@@ -2797,7 +2797,10 @@ object SourceIndex {
                         throw com.azrael.galleryflow.HttpStatusException(403,
                             "4KGirl returned masked HTTP 403; "+
                             "publisher browser access required")
-                    val doc=Jsoup.parse(body,response.url().toString())
+                    // checked() already buffered and validated this exact
+                    // response. Let Jsoup honor the document's charset when
+                    // the HTTP header omitted it; never issue a second GET.
+                    val doc=response.parse()
                     val fourKGirlEmpty=SiteControls.key(source.url)=="4kgirl.com" &&
                         source.area=="COSPLAY" &&
                         !SiteBackfillProfiles.recognizesGalleryPage(source.url,current) &&
