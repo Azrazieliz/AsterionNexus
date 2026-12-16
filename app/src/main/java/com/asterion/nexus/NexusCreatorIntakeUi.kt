@@ -41,6 +41,9 @@ internal class NexusCreatorIntakeDraft : androidx.lifecycle.ViewModel() {
     val repair = mutableStateOf<NexusCreatorResume.Recovery?>(null)
     val authoring = mutableStateOf(false)
     val imported = mutableStateOf(false)
+    // Keep only the reason for this selection across pickers and rotation.
+    // Losing an offer must not turn its documents into a private lesson.
+    val purpose = mutableStateOf<NexusCreatorAdvance.Purpose?>(null)
 }
 
 @Composable
@@ -67,6 +70,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var repair by draft.repair
     var authoring by draft.authoring
     var imported by draft.imported
+    var selectedPurpose by draft.purpose
     LaunchedEffect(draft) {
         selected.filterNotNull().forEach(protect)
         trusted?.let(protect)
@@ -83,6 +87,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         paste = false
         imported = false
         authoring = false
+        selectedPurpose = null
     }
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -93,17 +98,38 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var another by remember { mutableStateOf(false) }
     var needsWriting by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
-    var followUp by remember { mutableStateOf<NexusCreatorAdvance.Offer?>(null) }
     var details by remember(review) { mutableStateOf(false) }
     val version=NexusPhoneBudget.version("E09")
-    LaunchedEffect(refresh,version,review) {
-        if(host is NexusExecutableLearningActivity){
-            followUp=try { withContext(Dispatchers.IO){NexusImprovementCampaign.creatorOffer(app)} }
-                catch(cancel:CancellationException){throw cancel}
-                catch(_:Exception){null}
-        }
+    var checkedPurpose by remember(refresh,version) { mutableStateOf<NexusCreatorAdvance.Purpose?>(null) }
+    var purposeProblem by remember(refresh,version) { mutableStateOf("") }
+    LaunchedEffect(refresh,version) {
+        try {
+            val now=withContext(Dispatchers.IO){NexusImprovementCampaign.creatorOffer(app)}
+            if(host !is NexusExecutableLearningActivity && now !is NexusCreatorAdvance.Private)
+                purposeProblem="Continue the current improvement campaign in File Creator."
+            else checkedPurpose=now
+        }catch(cancel:CancellationException){throw cancel}
+        catch(problem:NexusCreatorLessonSet.Problem){purposeProblem=checkNotNull(problem.message)}
+        catch(_:Exception){purposeProblem="Could not verify Creator permissions. Check again before choosing lessons."}
+        catch(_:LinkageError){purposeProblem="Creator permissions are unavailable on this phone."}
     }
-    var cases by remember(followUp){
+    fun selectPurpose():NexusCreatorAdvance.Purpose? {
+        val now=checkedPurpose ?: return null
+        if(selectedPurpose!=null && selectedPurpose!=now)return null
+        selectedPurpose=now
+        return now
+    }
+    fun permits(purpose:NexusCreatorAdvance.Purpose):Boolean =
+        selectedPurpose==purpose && checkedPurpose==purpose
+    fun clearSelection() {
+        clearDraft()
+        review=null
+        another=false
+        message="Selection cleared. Saved checkpoints and file permissions are unchanged."
+        refresh++
+    }
+    val followUp=checkedPurpose as? NexusCreatorAdvance.Offer
+    var cases by remember(review,selectedPurpose){
         mutableStateOf(listOf("novel","novel","difficult","difficult").map{ NexusCreatorAdvance.Case(it) })
     }
 
@@ -190,6 +216,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     fun choose(index: Int) {
         if (index !in 0..pickRepair || active != null || review != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (selectPurpose()==null) return
         picking = index
         try {
             if (index == pickSet || index == pickMedia || index == pickRepair) originals.launch(arrayOf("*/*"))
@@ -228,18 +255,22 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
 
     fun reviewPaused(address: NexusCreatorResume.Address, restore: NexusCreatorResume.Recovery? = null) {
         if (restore != null && (repair != restore || !restore.ready || restore.witness?.address != address)) return
-        if (active != null || picking != -1 || review != null || address != paused || followUp != null ||
+        if (active != null || picking != -1 || review != null || address != paused ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val purpose=selectPurpose() as? NexusCreatorAdvance.Private ?: return
         val signal = CancellationSignal()
         active = signal
         message = "Checking the saved lesson set, current permission and signed progress…"
         scope.launch {
             try {
                 val checked = withContext(Dispatchers.IO) {
-                    NexusCreatorTraining.reviewPausedCreator(app, address, signal, restore)
+                    NexusImprovementCampaign.checkCreatorPurpose(app,purpose)
+                    NexusCreatorTraining.reviewPausedCreator(app, address, signal, restore).also {
+                        NexusImprovementCampaign.checkCreatorPurpose(app,purpose,it.pin)
+                    }
                 }
                 signal.throwIfCanceled()
-                require(checked.resuming?.address == address && followUp == null && paused == address)
+                require(checked.resuming?.address == address && permits(purpose) && paused == address)
                 checked.documents.forEach(protect)
                 repair = null
                 review = checked
@@ -266,10 +297,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     }
 
     fun run(approved: NexusCreatorForeground.Review?) {
+        val purpose=selectedPurpose ?: return
+        if (!permits(purpose) || approved!=null && purpose is NexusCreatorAdvance.Offer) return
         val resumed = approved?.takeIf { it.resuming != null }
-        if (resumed != null && (resumed.resuming?.address != paused || followUp != null)) return
+        if (resumed != null && (resumed.resuming?.address != paused || purpose !is NexusCreatorAdvance.Private)) return
         val personal = approved?.personal
-        if (personal != null && (host !is NexusExecutableLearningActivity || followUp != null)) return
+        if (personal != null && (host !is NexusExecutableLearningActivity || purpose !is NexusCreatorAdvance.Private)) return
         val files = if (approved != null && (resumed != null || personal != null)) approved.documents else selected.filterNotNull()
         if (files.size != (if(personal==null)4 else NexusCreatorPersonalLesson.COUNT)) return
         val typed = resumed?.owner ?: owner
@@ -287,11 +320,15 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             try {
                 if (approved == null) {
                     val (checked, retained) = withContext(Dispatchers.IO) {
+                        NexusImprovementCampaign.checkCreatorPurpose(app,purpose)
                         val fingerprint = NexusCreatorLessonSet.owner(app, key, typed, files, signal)
                         val ordered = if (batch) NexusCreatorLessonSet.ordered(app, files, signal) else files
-                        NexusCreatorForeground.inspect(app, ordered, fingerprint, signal, matchSelection) to NexusCreatorStudy.latest(app)
+                        val checked=NexusCreatorForeground.inspect(app, ordered, fingerprint, signal, matchSelection)
+                        NexusImprovementCampaign.checkCreatorPurpose(app,purpose,checked.pin)
+                        checked to NexusCreatorStudy.latest(app)
                     }
                     signal.throwIfCanceled()
+                    require(permits(purpose))
                     latest = retained
                     if (matchSelection) {
                         selected = checked.documents
@@ -311,7 +348,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                             val fingerprint=NexusCreatorLessonSet.owner(app,key,typed,files,signal)
                             require(approved.owner==fingerprint)
                         } else NexusCreatorPersonalPermit.requireOrigin(app,personal.recipe)
-                        val intake = approved.start(signal, remember = host is NexusExecutableLearningActivity)
+                        val intake = approved.start(signal,remember=host is NexusExecutableLearningActivity,purpose=purpose)
                         val result = NexusCreatorTraining.runFull(app, intake, signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) message = label }
                         }
@@ -351,13 +388,13 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 signal.cancel()
                 if (active === signal) active = null
                 // The journal can commit before a later preparation or read fails.
-                if (approved != null) refresh++
+                if (approved != null || review==null) refresh++
             }
         }
     }
 
     fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer){
-        if(active!=null||review!==approved||approved.resuming!=null||approved.personal!=null||followUp!=offer||picking != -1||
+        if(active!=null||review!==approved||approved.resuming!=null||approved.personal!=null||!permits(offer)||picking != -1||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
         val documents=selected.filterNotNull()
         val typed=owner
@@ -388,15 +425,19 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
-    if (host is NexusExecutableLearningActivity && authoring && active==null && review==null) {
-        NexusCreatorPersonalUi(host,protect,close={authoring=false;message=""}) { approved ->
+    val personalPurpose=selectedPurpose as? NexusCreatorAdvance.Private
+    if (host is NexusExecutableLearningActivity && personalPurpose!=null && authoring && active==null && review==null) {
+        NexusCreatorPersonalUi(host,protect,close={clearDraft();message="";refresh++}) { approved ->
             clearDraft()
+            selectedPurpose=personalPurpose
             review=approved
             message=""
         }
         return
     }
     val current = review
+    val now=checkedPurpose
+    val chosen=selectedPurpose
     val free = active == null && picking == -1
     val picked = selected.none { it == null }
     val hasKey = trusted != null || NexusCorpusProtocol.sha.matches(owner) && owner.any { it != '0' }
@@ -405,9 +446,21 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         if (active != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
+        } else if (now==null) {
+            if(purposeProblem.isEmpty()){
+                Text("Checking Creator permissions…")
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }else{
+                Text(purposeProblem)
+                OutlinedButton(enabled=free,onClick={refresh++}) { Text("Check again") }
+                if(chosen!=null)TextButton(enabled=free,onClick={clearSelection()}) { Text("Clear selection") }
+            }
+        } else if (chosen!=null && chosen!=now || current!=null && chosen==null) {
+            Text("The campaign changed. These files can’t be used for a different request.")
+            Button(enabled=free,onClick={clearSelection()}) { Text("Clear selection and start over") }
         } else if (current == null) {
             val empty = selected.all { it == null } && owner.isEmpty() && trusted == null
-            if (empty && followUp == null) paused?.let { address ->
+            if (empty && now is NexusCreatorAdvance.Private) paused?.let { address ->
                 val request = repair
                 if (request != null && request.witness?.address == address) {
                     NexusCreatorRestoreUi(request, free, pick = { choose(pickRepair) },
@@ -431,23 +484,30 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 Text("Creator learning history is unavailable. Check it before starting a new run.")
                 OutlinedButton(enabled = free, onClick = { refresh++ }) { Text("Refresh history") }
             }
-            if (empty && !another && followUp == null && (latest != null || paused != null)) {
+            if (empty && !another && now is NexusCreatorAdvance.Private && (latest != null || paused != null)) {
                 TextButton(enabled = free, onClick = { another = true }) {
                     Text(if (paused == null) "Choose new lessons" else "Choose files again")
                 }
                 return@Column
             }
-            if (host is NexusExecutableLearningActivity && followUp==null && empty) {
+            if (host is NexusExecutableLearningActivity && now is NexusCreatorAdvance.Private && empty) {
                 if (!imported) {
                     Text("Use four frames and a stereo WAV you own. Mark the moving detail and explain it in your own words. Set aside a different original for later.")
-                    Button(enabled=free && !unavailable,onClick={ authoring=true; message="" },modifier=Modifier.fillMaxWidth()) {
+                    Button(enabled=free && !unavailable,onClick={
+                        if(selectPurpose()==now){authoring=true;message=""}
+                    },modifier=Modifier.fillMaxWidth()) {
                         Text("Teach digital motion")
                     }
-                    TextButton(enabled=free,onClick={ imported=true;message="" }) { Text("I already have signed Creator lessons") }
+                    TextButton(enabled=free,onClick={ if(selectPurpose()==now){imported=true;message=""} }) {
+                        Text("I already have signed Creator lessons")
+                    }
                     return@Column
                 }
-                TextButton(enabled=free,onClick={ imported=false;message="" }) { Text("‹  Use my own originals") }
+                TextButton(enabled=free,onClick={ clearDraft();message="" }) { Text("‹  Use my own originals") }
             }
+            if(now is NexusCreatorAdvance.Trial)Text(if(now.job==null)
+                "Trial "+now.round+" needs new signed lessons. Personal motion stays outside campaigns."
+                else "Trial "+now.round+" is in progress. Choose the exact approved lessons to resume.")
             followUp?.let { Text("For trial ${it.round}, choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.") }
             Text("Choose the signed Creator lesson sheet and its matching image, audio and video observations. The sheet includes text and geometry.", style = MaterialTheme.typography.bodyMedium)
             if (!manual) {
@@ -507,11 +567,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 if (hasKey) Button(enabled = free && !unavailable, modifier = Modifier.fillMaxWidth(),
                     onClick = { run(null) }) { Text("Review lessons") }
             }
-            if (picked || owner.isNotEmpty() || trusted != null || selected.any { it != null }) TextButton(enabled = free, onClick = {
-                clearDraft()
-                another = false
-                message = "Selection cleared. Saved checkpoints and file permissions are unchanged."
-            }) { Text("Clear selection") }
+            if (!empty) TextButton(enabled=free,onClick={clearSelection()}) { Text("Clear selection") }
             TextButton(enabled = free, onClick = { details = !details }) {
                 Text(if (details) "Hide file details" else "Which files work?")
             }
@@ -543,9 +599,11 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     }
                 }, style = MaterialTheme.typography.bodySmall)
             }
-            val offer=followUp
+            val offer=chosen as? NexusCreatorAdvance.Offer
+            val trial=chosen as? NexusCreatorAdvance.Trial
             val resume = current.resuming
-            if (current.personal!=null && offer!=null || resume != null && (resume.address != paused || offer != null)) {
+            if ((current.personal!=null || resume!=null) && chosen !is NexusCreatorAdvance.Private ||
+                resume != null && resume.address != paused) {
                 Text("The saved request changed. Return to the current Creator selection before continuing.")
             } else if (offer == null) {
                 if (resume != null) Text(when (resume.step) {
@@ -554,13 +612,20 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     else -> "${resume.step} of 16 steps verified. Continue from this checkpoint."
                 })
                 Text("Learn on this phone in 16 steps, saving every four. Lessons, observations and progress stay private. Preparing requests needs Writing later. This does not certify quality or publish a file.")
-                if (host is NexusExecutableLearningActivity && resume == null)
+                if(trial!=null)Text("Improvement trial "+trial.round+". "+if(trial.charging)
+                    "This campaign can resume the same approved lessons while charging."
+                    else "Continue learning in the foreground.")
+                else if (host is NexusExecutableLearningActivity && resume == null)
                     Text(if(current.personal!=null)"Only you can resume this lesson. It can’t start a background campaign."
                         else "Nexus remembers document fingerprints for manual resume. A background campaign needs separate approval.",
                         style = MaterialTheme.typography.bodySmall)
                 Button(onClick = { run(current) }, modifier = Modifier.fillMaxWidth()) {
                     Text(when (resume?.step) {
-                        null -> if(current.personal!=null)"Start learning" else "Approve and start or resume"
+                        null -> when {
+                            current.personal!=null -> "Start learning"
+                            trial!=null -> if(trial.job==null)"Approve and start trial" else "Resume approved trial"
+                            else -> "Approve and start or resume"
+                        }
                         16 -> "Finish saving this study"
                         else -> "Approve and resume"
                     })

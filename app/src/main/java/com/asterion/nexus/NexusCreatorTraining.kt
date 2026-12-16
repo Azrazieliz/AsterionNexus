@@ -1033,6 +1033,10 @@ internal object NexusCreatorTraining {
                 progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+            if(intake is NexusCreatorForeground) {
+                if(backgroundCampaign==null)NexusImprovementCampaign.checkCreatorPurpose(c,checkNotNull(intake.purpose))
+                else require(intake.purpose==null && intake.personal==null && intake.resuming==null)
+            }
             if (intake is NexusCreatorForeground) intake.personal?.let { record ->
                 require(backgroundCampaign==null && intake.rememberSelection)
                 NexusCreatorPersonalPermit.requireOrigin(c,record.recipe)
@@ -1165,12 +1169,14 @@ internal object NexusCreatorTraining {
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
             val storedSelection=signedRequest?.json()
-            val personal=(intake as? NexusCreatorForeground)?.personal
+            val creator=intake as? NexusCreatorForeground
+            val personal=creator?.personal
             val campaign=if(personal!=null){
                 require(creatorStart==null && backgroundCampaign==null)
-                NexusImprovementCampaign.admitPersonalCreator(c,personal,reviewed,signal)
+                NexusImprovementCampaign.admitPersonalCreator(c,personal,reviewed,signal,
+                    checkNotNull(checkNotNull(creator).purpose as? NexusCreatorAdvance.Private))
                 null
-            }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart)
+            }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart,creator,backgroundCampaign)
             if(creatorStart==null)NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
             else require(campaign!=null&&campaign.length()==0&&focus==null)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)

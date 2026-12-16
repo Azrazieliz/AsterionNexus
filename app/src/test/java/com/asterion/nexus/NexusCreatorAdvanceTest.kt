@@ -25,6 +25,37 @@ class NexusCreatorAdvanceTest {
             campaign().put(advance.START,JSONObject())))assertNull(advance.offer(state))
     }
 
+    @Test fun reviewPurposeCannotBeReinterpretedAfterClosingOrReplacingACampaign(){
+        val selected=advance.purpose(campaign(),h("comparison"))
+        assertTrue(selected is NexusCreatorAdvance.Offer)
+        val idle=advance.purpose(null,"")
+        val closed=advance.purpose(campaign().put("phase","closed"),"")
+        assertTrue(idle is NexusCreatorAdvance.Private && closed is NexusCreatorAdvance.Private)
+        assertTrue(runCatching{advance.confirm(idle,closed)}.isFailure)
+        for(next in listOf(idle,closed,advance.purpose(campaign().put("id","another"),h("comparison")),
+            advance.purpose(campaign().put("settings",JSONObject().put("changed",true)),h("comparison")))){
+            assertTrue(runCatching{advance.confirm(selected,next)}.isFailure)
+        }
+        for(row in listOf(campaign().put("background",false),campaign().put("phase","monitoring"),
+            campaign().put(advance.PENDING,JSONObject()),campaign().put("phase","ready").put(advance.START,JSONObject()))){
+            assertTrue(runCatching{advance.purpose(row,h("comparison"))}.isFailure)
+        }
+        assertTrue(runCatching{advance.purpose(campaign(),h("stale"))}.isFailure)
+    }
+
+    @Test fun ordinaryTrialNeedsTheExactFrozenSuiteAndResumeBinding(){
+        val ready=campaign().put("phase","ready")
+        val first=advance.purpose(ready,h("initial"))
+        assertTrue(first is NexusCreatorAdvance.Trial)
+        assertTrue(runCatching{advance.confirm(first,advance.purpose(ready,h("other")))}.isFailure)
+        val resumed=advance.purpose(campaign().put("phase","claimed").put("job","one").put("approval",h("source")),h("comparison"))
+        val pin=NexusCreatorIntake.Pin("one",h("source"),"K06")
+        advance.confirm(resumed,resumed,pin)
+        assertTrue(runCatching{advance.confirm(resumed,resumed,pin.copy(job="two"))}.isFailure)
+        assertTrue(runCatching{advance.confirm(resumed,resumed,pin.copy(binding=h("other")))}.isFailure)
+        assertTrue(runCatching{advance.confirm(first,resumed)}.isFailure)
+    }
+
     private fun row(name:String,purpose:String)=NexusCreatorAdvance.Case(purpose,"K06",name,
         "clock/ticks=24\nclock/end=@different clock/start").row()
     private fun retained()=JSONObject().put("baseline",h("old")).put("automatic",true).put("activate",true)

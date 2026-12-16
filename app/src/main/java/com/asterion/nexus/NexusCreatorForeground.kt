@@ -11,7 +11,8 @@ import java.io.ByteArrayOutputStream
  * before reading any of the three separate local originals. */
 internal class NexusCreatorForeground private constructor(
     private val reviewed: Review, private val active: CancellationSignal,
-    internal val rememberSelection: Boolean
+    internal val rememberSelection: Boolean,
+    internal val purpose: NexusCreatorAdvance.Purpose?
 ) : NexusForegroundIntake {
     override val profile = "E09"
     override val job = reviewed.pin.job
@@ -19,6 +20,7 @@ internal class NexusCreatorForeground private constructor(
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
     internal val resuming get() = reviewed.resuming
     internal val personal get() = reviewed.personal
+    internal val approval get() = reviewed.approval
     internal fun source() = NexusCreatorResume.Source(reviewed.owner, reviewed.approval.sheetSha, binding,
         reviewed.documents.map { NexusCorpusProtocol.digest(it.toString()) })
     override fun continuation():JSONObject {
@@ -40,11 +42,16 @@ internal class NexusCreatorForeground private constructor(
                 personal.job==pin.job&&personal.binding==pin.binding&&pin.derivative=="K06"&&
                 personal.recipe.addresses==this.documents.map{NexusCorpusProtocol.digest(it.toString())})
         }
-        fun start(signal: CancellationSignal, remember: Boolean = false): NexusCreatorForeground {
+        fun start(signal: CancellationSignal, remember: Boolean = false,
+                  purpose:NexusCreatorAdvance.Purpose?=null): NexusCreatorForeground {
             signal.throwIfCanceled()
             require(approval.current(System.currentTimeMillis()))
-            require(resuming == null || remember)
-            return NexusCreatorForeground(this, signal, remember)
+            // A conditional offer is only a grant to project the next
+            // request. It can never enter the ordinary foreground runner.
+            require(purpose !is NexusCreatorAdvance.Offer)
+            require(!remember || purpose!=null)
+            if(personal!=null || resuming!=null)require(remember && purpose is NexusCreatorAdvance.Private)
+            return NexusCreatorForeground(this, signal, remember,purpose)
         }
     }
 

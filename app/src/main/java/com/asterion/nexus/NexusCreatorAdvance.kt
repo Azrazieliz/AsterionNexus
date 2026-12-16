@@ -19,10 +19,18 @@ internal object NexusCreatorAdvance {
     const val PENDING = "conditionalCreator"
     const val START = "approvedCreatorStart"
     private const val SCHEMA = "nexus.next-creator-acquisition/1"
+    private const val PROTECTED = "creatorExclusions"
     private val p = NexusCorpusProtocol
     private val store = NexusIntegratedExecutables
 
-    data class Offer(val campaign:String, val round:Int, val candidate:String, val comparison:String)
+    /** A UI selection is an expectation, never authority or a reusable
+     * permission. An unavailable read has no selection, not a private one. */
+    sealed interface Purpose
+    data class Private(val lastCampaign:String?):Purpose
+    data class Trial(val round:Int,val authority:String,val comparison:String,val charging:Boolean,
+                     val job:String?,val binding:String?):Purpose
+    data class Offer(val campaign:String, val round:Int, val candidate:String, val comparison:String,
+                     val authority:String):Purpose
     data class Case(val purpose:String, val kind:String="", val brief:String="", val expected:String="") {
         fun row() = NexusProductionComparison.creatorCase(purpose, brief, kind, expected)
     }
@@ -31,7 +39,34 @@ internal object NexusCreatorAdvance {
         if (s.optString("phase")!="review" || !NexusCreatorSuccession.enabled(s) ||
             !s.optBoolean("continueRetained") || !s.optBoolean("background") ||
             s.has(PENDING) || s.has(START) || !p.sha.matches(s.optString("comparison"))) return null
-        return Offer(s.getString("id"), s.getInt("round")+1, s.getString("trial"), s.getString("comparison"))
+        return Offer(s.getString("id"), s.getInt("round")+1, s.getString("trial").also{require(p.sha.matches(it))},
+            s.getString("comparison"),p.digest(s))
+    }
+
+    internal fun purpose(row:JSONObject?,comparison:String):Purpose {
+        if(row==null)return Private(null)
+        require(row.getString("profile")=="E09")
+        val phase=row.getString("phase")
+        if(phase in setOf("closed","finished"))return Private(p.digest(row))
+        if(row.has(PENDING)||row.has(START))throw NexusCreatorLessonSet.Problem(
+            "A follow-up is already reserved. Check its progress in Improvement campaign.")
+        if(phase!="ready" && row.optString("comparison")!=comparison)
+            throw NexusCreatorLessonSet.Problem("The comparison changed. Check the current Creator campaign first.")
+        offer(row)?.let{return it}
+        if(phase !in setOf("ready","claimed","learning"))throw NexusCreatorLessonSet.Problem(
+            "Creator is waiting for review or monitoring. Check Improvement campaign before choosing new lessons.")
+        val resume=phase!="ready"
+        return Trial(row.getInt("round"),p.digest(row),comparison,
+            row.optBoolean("background")&&row.optBoolean("continueRetained"),
+            if(resume)row.getString("job") else null,if(resume)row.getString("approval") else null)
+    }
+
+    internal fun confirm(selected:Purpose,now:Purpose,pin:NexusCreatorIntake.Pin?=null) {
+        if(selected!=now)throw NexusCreatorLessonSet.Problem(
+            "The Creator campaign changed. Start over to review its current permissions.")
+        if(pin!=null && selected is Trial && selected.job!=null &&
+            (pin.job!=selected.job||pin.binding!=selected.binding))throw NexusCreatorLessonSet.Problem(
+            "This trial needs the same approved lesson set. Choose the original files to continue.")
     }
 
     private fun file(c:Context, voucher:JSONObject):AtomicFile=file(File(c.noBackupFilesDir.canonicalFile,"nexus-improvement"),voucher)
@@ -73,6 +108,22 @@ internal object NexusCreatorAdvance {
 
     private fun MutableSet<String>.include(rows:JSONArray) {
         for(i in 0 until rows.length())add((rows.get(i) as String).also{require(p.sha.matches(it))})
+    }
+
+    /** Keep signed exclusions across monitored succession and failed
+     * interventions. The private ledger contains digests only. Never put
+     * these into originals, a native request or evaluator observations. */
+    internal fun protectClaim(state:JSONObject,approval:NexusCreatorApproval,prior:Set<String>){
+        require(state.getString("profile")=="E09" && state.getString("phase")=="ready")
+        val protected=linkedSetOf<String>()
+        if(state.has(PROTECTED))protected.include(state.getJSONArray(PROTECTED))
+        require(approval.teachingLineage.none { it in prior || it in protected }){
+            "The signed lesson set overlaps earlier Creator sources or reserves."
+        }
+        protected.addAll(approval.teachingLineage)
+        protected.addAll(approval.heldLineage)
+        for(raw in approval.lessons.values)protected.addAll(identities(NexusCreatorApproval.document(raw).getString("brief")))
+        state.put(PROTECTED,JSONArray(protected.toList()))
     }
 
     /** Compare a whole batch in order. Never relabel a protected case as
@@ -120,7 +171,7 @@ internal object NexusCreatorAdvance {
 
     fun prepare(c:Context, s:JSONObject, selected:Offer, intake:NexusCreatorForeground.Review,
                 cases:List<Case>, signal:CancellationSignal):JSONObject {
-        require(intake.personal==null) { "A personal foreground motion lesson cannot authorize a campaign." }
+        require(intake.personal==null && intake.resuming==null) { "A foreground lesson cannot authorize a follow-up." }
         require(offer(s)==selected)
         val trial = store.candidates(c,"E09").single().binding
         require(trial.sha==selected.candidate && trial.profile=="E09")
@@ -141,6 +192,7 @@ internal object NexusCreatorAdvance {
         for(roots in listOf(prior.getJSONArray("acquiredRoots"),s.getJSONArray("originals")))
             require(roots.length()>0 && (0 until roots.length()).all { roots.getString(it) in history })
         if(s.has("used"))history.include(s.getJSONArray("used"))
+        if(s.has(PROTECTED))history.include(s.getJSONArray(PROTECTED))
         require(intake.pin.job!=s.getString("job"))
         val current=checkNotNull(store.probeReview(c,"E09"))
         require(p.digest(current)==selected.comparison && current.getString("baseline")==parent.sha)

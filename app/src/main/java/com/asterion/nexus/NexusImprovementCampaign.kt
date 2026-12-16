@@ -284,11 +284,12 @@ internal object NexusImprovementCampaign {
     }
 
     internal fun admitPersonalCreator(c:Context,record:NexusCreatorPersonalVault.Record,
-                                      request:JSONObject,signal:CancellationSignal) {
+                                      request:JSONObject,signal:CancellationSignal,expected:NexusCreatorAdvance.Private) {
         transaction(c,"E09"){_,row->
             signal.throwIfCanceled()
             if(current(row)!=null)throw NexusCreatorLessonSet.Problem(
                 "A Creator campaign is active. Finish it before running a personal motion lesson.")
+            NexusCreatorAdvance.confirm(expected,creatorPurpose(c,row))
             val auth=request.getJSONObject("authority")
             val roots=auth.getJSONArray("originals")
             val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
@@ -303,13 +304,31 @@ internal object NexusImprovementCampaign {
         }
     }
 
-    fun creatorOffer(c:Context):NexusCreatorAdvance.Offer? {
-        val guard=guards.getValue("E09")
-        return synchronized(guard){
-            if(guard.busy.get())null else transaction(c,"E09"){_,row->
-                current(row)?.let{live(it);NexusCreatorAdvance.offer(it)}
-            }
+    private fun creatorPurpose(c:Context,row:JSONObject?):NexusCreatorAdvance.Purpose {
+        val active=current(row)
+        if(active!=null)try { live(active) } catch(_:IllegalArgumentException){
+            throw NexusCreatorLessonSet.Problem("The Creator campaign expired. Close it before choosing new lessons.")
         }
+        return NexusCreatorAdvance.purpose(row,if(active==null)"" else suite(c,"E09"))
+    }
+
+    /** A signed idle read is distinct from a busy/error result. Do not
+     * use cached status to infer that ordinary learning is allowed. */
+    fun creatorOffer(c:Context):NexusCreatorAdvance.Purpose {
+        val guard=guards.getValue("E09")
+        val row=try {
+            synchronized(guard){
+                if(guard.busy.get())throw Busy()
+                transaction(c,"E09"){_,state->state}
+            }
+        }catch(_:Busy){
+            throw NexusCreatorLessonSet.Problem("Creator is saving another operation. Check again after it finishes.")
+        }
+        return creatorPurpose(c,row)
+    }
+
+    internal fun checkCreatorPurpose(c:Context,expected:NexusCreatorAdvance.Purpose,pin:NexusCreatorIntake.Pin?=null) {
+        NexusCreatorAdvance.confirm(expected,creatorOffer(c),pin)
     }
 
     /** The independent trial is untouched: save the successor's signed
@@ -322,10 +341,12 @@ internal object NexusImprovementCampaign {
                 transaction(c,"E09"){file,row->
                     val s=checkNotNull(current(row))
                     live(s);origin(c,s)
+                    NexusCreatorAdvance.confirm(offer,creatorPurpose(c,row))
                     val voucher=NexusCreatorAdvance.prepare(c,s,offer,intake,cases,signal)
                     try {
                         signal.throwIfCanceled()
                         live(s)
+                        NexusCreatorAdvance.confirm(offer,creatorPurpose(c,row))
                         save(file,s.put(NexusCreatorAdvance.PENDING,voucher),"review",
                             "One fresh Creator job is approved only if this exact trial passes independent review, activation and matched monitoring. End this campaign to withdraw it.")
                     } catch(failure:Throwable){
@@ -362,9 +383,27 @@ internal object NexusImprovementCampaign {
 
     /** Called under the original learning lease, after explicit source approval
      * and before signing. An old journal cannot take a new campaign's grant. */
-    fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal,creatorStart:JSONObject?=null):JSONObject?{
+    fun claim(c:Context,q:JSONObject,signed:JSONObject?,signal:CancellationSignal,creatorStart:JSONObject?=null,
+              creator:NexusCreatorForeground?=null,backgroundCampaign:String?=null):JSONObject?{
         val profile=q.getString("profile")
         return transaction(c,profile){f,row->
+            signal.throwIfCanceled()
+            if(profile=="E09"){
+                val intake=checkNotNull(creator)
+                require(intake.personal==null && intake.job==q.getString("job"))
+                val purpose=intake.purpose
+                if(purpose!=null){
+                    require(creatorStart==null && backgroundCampaign==null && purpose !is NexusCreatorAdvance.Offer)
+                    // This must precede the idle early return: withdrawing a
+                    // campaign cannot reclassify the reviewed job as private.
+                    NexusCreatorAdvance.confirm(purpose,creatorPurpose(c,row))
+                }else{
+                    val active=checkNotNull(current(row))
+                    require((creatorStart!=null) != (backgroundCampaign!=null))
+                    if(backgroundCampaign!=null)require(active.getString("id")==backgroundCampaign &&
+                        active.get("background")==true && active.getString("phase")=="learning")
+                }
+            }else require(creator==null && creatorStart==null)
             val s=current(row)?:return@transaction null
             live(s)
             val job=q.getString("job")
@@ -398,9 +437,11 @@ internal object NexusImprovementCampaign {
                 require(originals.length()>0&&(0 until originals.length()).none{originals.getString(it) in excluded}){
                     "Use fresh teaching originals outside the earlier experiment."
                 }
+                if(creator!=null)NexusCreatorAdvance.protectClaim(s,creator.approval,excluded)
                 // One-use matrix, optimizer and larger-work grants cannot spill
                 // into a second acquisition, even inside one campaign.
                 val comparison=suite(c,profile)
+                (creator?.purpose as? NexusCreatorAdvance.Trial)?.let{require(it.comparison==comparison)}
                 if(s.has(NexusCreatorSuccession.FIELD)){
                     val work=store.probeReview(c,profile)
                     require(work!=null&&work.optBoolean("activate")&&work.has(NexusCreatorReview.FIELD)&&
