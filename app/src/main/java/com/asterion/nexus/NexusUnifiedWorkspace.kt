@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -141,11 +143,12 @@ data class NexusUnifiedEntry(
     val objectId:String="",
     val listingPage:Int=-1
 )
-@Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false){
+@Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,
+                                     modifier:Modifier=Modifier){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
         visualTransformation=if(secret)androidx.compose.ui.text.input.PasswordVisualTransformation()
             else androidx.compose.ui.text.input.VisualTransformation.None,
-        modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp),
+        modifier=modifier.fillMaxWidth(),shape=RoundedCornerShape(14.dp),
         colors=OutlinedTextFieldDefaults.colors(
             focusedBorderColor=C_SILVER,unfocusedBorderColor=C_BORDER,
             focusedTextColor=C_TEXT,unfocusedTextColor=C_TEXT,
@@ -201,7 +204,7 @@ fun NexusWorkspace(
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
+        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh,onExternalSearch={onCoreRoute("Search")})
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
         "Creators"->NexusAcquisitionModule(AcquisitionModule.Sources)
         // Different saved-state keys and different entry points. A private
@@ -1135,6 +1138,8 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
     val activity=LocalContext.current as Activity
     val video=NexusOnlineFederationPolicy.video(entry)
     val title=remember(entry){NexusOnlineFederationPolicy.displayTitle(entry)}
+    val sourceAction=if(onPreferRecommendation!=null||onDismissRecommendation!=null)
+        "Why this suggestion?" else "Source details"
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
     var details by remember(entry.web){mutableStateOf(false)}
@@ -1144,30 +1149,45 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
         val visual=video||!entry.preview.isNullOrBlank()
         val hidden=visual&&entry.creatorCardHidden()
         @Composable fun preview(frame:Modifier){
-                val ratio=if(video)16f/9f else if(cover).72f else 1f
-                BoxWithConstraints(frame.aspectRatio(ratio)
-                    .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-                    val density=LocalDensity.current
-                    val requested=with(density){maxOf(maxWidth,maxHeight).roundToPx()}
-                    var previewState by remember(entry.preview,entry.web,requested){mutableStateOf(RemotePreviewState.LOADING)}
-                    key(entry.preview,entry.web,requested,title){
-                        AndroidView(factory={context->android.widget.ImageView(context).apply{
-                            scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                            contentDescription=if(external&&video)null else title
-                            if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web,
-                                requestedPx=requested,onState={previewState=it})
-                            else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin,
-                                requestedPx=requested,onState={previewState=it})
-                        }},modifier=Modifier.fillMaxSize())
-                    }
-                    if(previewState!=RemotePreviewState.READY)Column(
-                        Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            BoxWithConstraints(frame.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+                // Size the request from the column, not its eventual height.
+                // A tall cover must not trigger another network request.
+                val requested=with(LocalDensity.current){(maxWidth/(if(cover).72f else 1f)).roundToPx()}
+                key(entry.preview,entry.web,entry.origin,entry.kind,requested,title){
+                    var previewState by remember{mutableStateOf(RemotePreviewState.LOADING)}
+                    var ratio by remember{mutableStateOf(if(video)16f/9f else if(cover).72f else 1f)}
+                    val ready=previewState==RemotePreviewState.READY
+                    if(ready)Spacer(Modifier.fillMaxWidth().aspectRatio(ratio))
+                    else Column(Modifier.fillMaxWidth().heightIn(min=56.dp).padding(8.dp),
+                        verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+                        if(!(external&&video))Text(title,color=C_TEXT,fontSize=12.sp,
+                            maxLines=2,overflow=TextOverflow.Ellipsis)
                         Text(if(previewState==RemotePreviewState.LOADING)"Loading preview" else "Preview unavailable",
                             color=C_MUTED,fontSize=11.sp)
-                        if(!(external&&video)&&previewState==RemotePreviewState.UNAVAILABLE)Text(title,color=C_TEXT,fontSize=12.sp,
-                            maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
+                    AndroidView(factory={context->android.widget.ImageView(context).apply{
+                        scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                        // The loader publishes on the main thread after it
+                        // renders. Never count a placeholder or hidden result.
+                        val state:(RemotePreviewState)->Unit={next->
+                            val image=drawable
+                            val shown=next==RemotePreviewState.READY&&image!=null
+                            if(shown&&image!=null&&image.intrinsicWidth>0&&image.intrinsicHeight>0)
+                                ratio=(image.intrinsicWidth.toFloat()/image.intrinsicHeight).coerceIn(.4f,4f)
+                            contentDescription=if(shown&&!(external&&video))title else null
+                            previewState=if(!shown&&next==RemotePreviewState.READY)
+                                RemotePreviewState.UNAVAILABLE else next
+                        }
+                        if(AdaptiveProviderActions.isItem(entry.kind))
+                            RemoteImageLoader.loadAdaptive(context,this,entry.preview,entry.origin,entry.web.orEmpty(),
+                                requestedPx=requested,onState=state)
+                        else if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,
+                            entry.web,requestedPx=requested,onState=state)
+                        else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin,
+                            requestedPx=requested,onState=state)
+                    }},modifier=Modifier.matchParentSize().alpha(if(ready)1f else 0f))
                 }
+            }
         }
         if(external&&video){
             // A successfully loaded poster can still be blurred by the publisher.
@@ -1193,7 +1213,7 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
         else Text(title,color=C_TEXT,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis,
             modifier=Modifier.padding(6.dp))
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-            DropdownMenuItem(text={Text("Source details")},onClick={menu=false;details=true})
+            DropdownMenuItem(text={Text(sourceAction)},onClick={menu=false;details=true})
             if(onPreferRecommendation!=null)DropdownMenuItem(text={Text("More like this")},onClick={
                 menu=false;onPreferRecommendation()
             })
@@ -1204,7 +1224,7 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
     }
     if(details){
         val (title,labels)=NexusOnlineFederationPolicy.sourceDetails(entry)
-        AlertDialog(onDismissRequest={details=false},title={Text("Source details")},
+        AlertDialog(onDismissRequest={details=false},title={Text(sourceAction)},
             text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(title,color=C_TEXT,fontWeight=FontWeight.Medium)
@@ -1372,7 +1392,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
 
 @Composable
 private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ALL",
-                                    initialSource:String?=null){
+                                    initialSource:String?=null,onExternalSearch:(()->Unit)?=null){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val modules=listOf("ADULT" to "Porn","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
@@ -1386,17 +1406,26 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     val surface=if(suggestions)NexusOriginalAdmission.Surface.Suggestions else NexusOriginalAdmission.Surface.Catalogue
     var acquiring by remember{mutableStateOf(false)}
     var refresh by remember{mutableIntStateOf(0)}
-    var catalogQuery by rememberSaveable{mutableStateOf("")}
-    var appliedQuery by remember{mutableStateOf(catalogQuery.trim().take(180))}
+    val querySaver=remember{androidx.compose.runtime.saveable.Saver<String,String>(
+        save={it.takeIf{raw->NexusCatalogScope.queryProblem(raw)==null}},
+        restore={it.takeIf{raw->NexusCatalogScope.queryProblem(raw)==null}})}
+    var catalogQuery by rememberSaveable(stateSaver=querySaver){mutableStateOf("")}
+    var queryProblem by rememberSaveable{mutableStateOf<String?>(null)}
+    var queryFocused by remember{mutableStateOf(false)}
+    var appliedQuery by rememberSaveable(stateSaver=querySaver){mutableStateOf(catalogQuery.trim())}
+    val updatingQuery=queryProblem!=null||catalogQuery.trim()!=appliedQuery
     var retryLoad by remember{mutableIntStateOf(0)}
-    LaunchedEffect(catalogQuery){
+    LaunchedEffect(catalogQuery,queryProblem){
+        if(queryProblem!=null)return@LaunchedEffect
         delay(300)
-        appliedQuery=catalogQuery.trim().take(180)
+        appliedQuery=catalogQuery.trim()
     }
     var sourceFilter by rememberSaveable(initialSource){mutableStateOf(initialSource)}
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
     var refreshingOnline by remember{mutableStateOf(false)}
+    var stoppingOnline by remember{mutableStateOf(false)}
+    var watchList by remember{mutableStateOf(false)}
     var onlineMessage by remember{mutableStateOf("")}
     var enrollment by remember{mutableStateOf(false)}
     var directImport by rememberSaveable{mutableStateOf(false)}
@@ -1404,8 +1433,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var controls by remember{mutableStateOf(false)}
     var filtersOpen by remember{mutableStateOf(false)}
     var pendingAreaAction by remember{mutableStateOf("")}
-    val feedKey=NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,
-        if(suggestions)refresh+preference.revision else refresh)
+    val feedKey=NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,refresh)
+        .copy(preferenceRevision=if(suggestions)preference.revision else 0)
     var rows by remember(feedKey){mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providers by remember(feedKey){mutableStateOf<List<IndexedSource>>(emptyList())}
     var busy by remember(feedKey){mutableStateOf(true)}
@@ -1471,22 +1500,32 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
     DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
     fun refreshDiscovery(){
-        if(refreshingOnline){onlineRefresh?.cancel();refreshingOnline=false;onlineMessage="Catalog refresh stopped";return}
+        if(refreshingOnline){
+            stoppingOnline=true
+            onlineMessage="Stopping the watched search check…"
+            onlineRefresh?.cancel()
+            return
+        }
         val selectedArea=area
-        onlineMessage="Checking external discovery topics"
+        val name=modules.firstOrNull{it.first==selectedArea}?.second?:"All content"
+        onlineMessage="Checking watched searches · "+name
         refreshingOnline=true
-        onlineRefresh=scope.launch{
+        onlineRefresh=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
                 val report=runInterruptible(Dispatchers.IO){SourceIndex.refreshNexusDiscovery(ctx,selectedArea)}
-                onlineMessage=when{
+                onlineMessage=name+" · "+when{
                     report.alreadyRunning->"A catalog refresh is already active"
-                    report.checked==0&&report.failed==0->"No saved external topics in this category"
+                    report.checked==0&&report.failed==0->"No watched searches checked"
                     else->"${report.checked} topic checks · ${report.failed} unavailable"
                 }
-                refresh++
-            }catch(cancelled:CancellationException){throw cancelled}
-            catch(error:Exception){onlineMessage=error.message.orEmpty().ifBlank{"Catalog refresh unavailable"}}
-            finally{refreshingOnline=false}
+                if(!report.alreadyRunning&&area==selectedArea&&report.checked+report.failed>0)refresh++
+            }catch(cancelled:CancellationException){
+                onlineMessage="Check stopped. Previously saved results are still available."
+                throw cancelled
+            }catch(error:Exception){
+                onlineMessage=if(error.message=="Resume downloads first")"Resume downloads before checking watched searches."
+                    else "Couldn’t check watched searches. Review the saved searches and try again."
+            }finally{refreshingOnline=false;stoppingOnline=false}
         }
     }
     val followingArea=NexusCatalogScope.followingArea(area)
@@ -1496,6 +1535,12 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
 
     var localSearch by rememberSaveable(initialSource){mutableStateOf(initialSource!=null)}
+    fun toggleSearch(){
+        controls=false
+        localSearch=!localSearch
+        if(!localSearch){catalogQuery="";queryProblem=null;queryFocused=false}
+    }
+    if(suggestions&&watchList)WatchedSearchesDialog{watchList=false;refresh++}
     var providerOptions by remember{mutableStateOf(false)}
     var chosenProvider by remember{mutableStateOf<String?>(null)}
     var assignProvider by remember{mutableStateOf<IndexedSource?>(null)}
@@ -1504,11 +1549,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     val sourceLabels=remember(providers){com.azrael.pixivdumpsync.SourceIndexPanel.websiteLabels(providers)}
     fun sourceLabel(site:IndexedSource)=sourceLabels[site.url]?:"Selected registration"
     val liveSync=currentProvider?.let{provider->remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}}
-    LaunchedEffect(message,onlineMessage){
-        val detail=message.ifBlank{onlineMessage}
-        if(detail.isNotBlank()&&!busy&&!acquiring&&!refreshingOnline)
-            android.widget.Toast.makeText(ctx,detail,android.widget.Toast.LENGTH_SHORT).show()
-    }
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){
         if(!chromeVisible){controls=false;filtersOpen=false;providerOptions=false;pendingAreaAction=""}
@@ -1538,15 +1578,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             NexusFloatingAction("More","Content and source options"){controls=true}
             DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
                 if(suggestions){
-                    DropdownMenuItem(text={Text(if(localSearch)"Hide suggestion search" else "Search suggestions")},onClick={
-                        controls=false;localSearch=!localSearch
-                        if(!localSearch)catalogQuery=""
-                    })
-                    DropdownMenuItem(text={Text(if(refreshingOnline)"Stop refresh" else "Refresh discovery")},enabled=!busy||refreshingOnline,onClick={
-                        controls=false;catalogPage=0;refreshDiscovery()
+                    DropdownMenuItem(text={Text(if(localSearch)"Clear and close search" else "Search suggestions")},onClick=::toggleSearch)
+                    DropdownMenuItem(text={Text("Watched searches")},onClick={controls=false;watchList=true})
+                    DropdownMenuItem(text={Text(if(refreshingOnline)"Stop check" else "Check watched searches")},
+                        enabled=!stoppingOnline&&(!busy||refreshingOnline),onClick={
+                        controls=false;refreshDiscovery()
                     })
                 }else{
-                    DropdownMenuItem(text={Text("Search indexed media")},onClick={controls=false;localSearch=!localSearch})
+                    DropdownMenuItem(text={Text(if(localSearch)"Clear and close search" else "Search indexed media")},
+                        onClick=::toggleSearch)
                     if(sourceFilter!=null)DropdownMenuItem(text={Text("Clear source filter")},onClick={controls=false;sourceFilter=null;catalogPage=0})
                     if(providers.isNotEmpty())DropdownMenuItem(text={Text("Provider options")},onClick={
                         controls=false;chosenProvider=null;providerOptions=true
@@ -1681,7 +1721,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
                     Text(when{
-                        catalogQuery.trim().take(180)!=appliedQuery->"Updating search…"
+                        queryProblem!=null->"Search not applied"
+                        updatingQuery->"Updating search…"
                         loadFailed&&rows.isEmpty()->"Saved catalogue unavailable"
                         loadFailed->"${rows.size} previous matches · read failed"
                         busy->"Reading saved catalogue"
@@ -1713,18 +1754,33 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         NexusOriginalNotice(ctx,admission,surface)
         if(suggestions)NexusSuggestionNotice(ctx,preference)
-        if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
-            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it.take(180)},
-            if(suggestions)"Find in retained suggestions" else "Find indexed source media")
+        if(onlineMessage.isNotBlank())Row(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp),
+            verticalAlignment=Alignment.CenterVertically){
+            Text(onlineMessage,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
+            if(refreshingOnline)TextButton(enabled=!stoppingOnline,onClick=::refreshDiscovery){Text("Stop")}
+            else NexusFloatingAction("Close","Close watched search message"){onlineMessage=""}
+        }
+        if(localSearch&&(chromeVisible||queryFocused||queryProblem!=null))UnifiedField(catalogQuery,{next->
+            queryProblem=NexusCatalogScope.queryProblem(next)
+            if(queryProblem==null)catalogQuery=next
+        },if(suggestions)"Find in retained suggestions" else "Find indexed source media",
+            modifier=Modifier.onFocusChanged{queryFocused=it.hasFocus})
+        queryProblem?.let{problem->
+            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(problem,color=NexusVisual.error,fontSize=12.sp,modifier=Modifier.weight(1f))
+                TextButton(onClick={catalogQuery=appliedQuery;queryProblem=null}){Text("Keep previous")}
+            }
+        }
         val feed=key(feedKey){rememberLazyStaggeredGridState()}
         val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey,loadFailed,appliedQuery,catalogQuery){
+        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey,loadFailed,updatingQuery){
             if((!suggestions||discovery)&&discoveryHasMore&&!busy&&!loadFailed&&
-                catalogQuery.trim().take(180)==appliedQuery&&emptyPageCount<3&&
+                !updatingQuery&&emptyPageCount<3&&
                 (rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
         }
-        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
+        if(updatingQuery)Box(Modifier.weight(1f).fillMaxWidth()){
+            if(queryProblem==null)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        }else LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
             modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=4.dp,bottom=8.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
             staggeredItems(rows,key={it.web?:it.title},span={entry->
@@ -1753,12 +1809,18 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     Text(when{
                         suggestions&&loadFailed->"Recommendations unavailable"
                         suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
-                        else->NexusCatalogScope.emptyHeading(loadFailed,catalogQuery.trim().take(180)!=appliedQuery,
+                        else->NexusCatalogScope.emptyHeading(loadFailed,updatingQuery,
                             discoveryHasMore,scoped.isNotEmpty(),sourceFilter!=null,appliedQuery.isNotBlank())
                     },color=C_TEXT,fontSize=16.sp)
                     if(suggestions&&catalogQuery.isNotBlank())TextButton(onClick={
                         catalogQuery="";catalogPage=0
                     }){Text("Clear suggestion search")}
+                    if(suggestions&&!loadFailed&&!discoveryHasMore&&catalogQuery.isBlank()){
+                        Text("Search once for new results. Only searches you choose to watch repeat.",
+                            color=C_MUTED,fontSize=12.sp)
+                        if(onExternalSearch!=null)TextButton(onClick=onExternalSearch){Text("Open external search")}
+                        TextButton(onClick={watchList=true}){Text("Watched searches")}
+                    }
                     if(!suggestions){
                         Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
                         TextButton(onClick={com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
@@ -1778,7 +1840,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         rows.isEmpty()->"Scan more saved suggestions";else->"More recommendations"})
                 }
             }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
-                TextButton(enabled=!busy&&catalogQuery.trim().take(180)==appliedQuery,onClick={
+                TextButton(enabled=!busy&&!updatingQuery,onClick={
                     emptyPageCount=0
                     if(loadFailed)retryLoad++ else catalogPage++
                 },modifier=Modifier.fillMaxWidth()){

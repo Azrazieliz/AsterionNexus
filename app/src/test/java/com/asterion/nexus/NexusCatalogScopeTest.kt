@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCatalogScopeTest {
+    @Test fun catalogueFilterNeverRunsAPrefixOrRetainsAnAddress(){
+        assertNull(NexusCatalogScope.queryProblem("雪".repeat(180)))
+        assertNotNull(NexusCatalogScope.queryProblem("雪".repeat(179)+"🎬"))
+        assertNotNull(NexusCatalogScope.queryProblem("雪\uD83C"))
+        assertNotNull(NexusCatalogScope.queryProblem("notes https://private.test/?sig=private"))
+        assertNotNull(NexusCatalogScope.queryProblem("artist access_token=private"))
+        assertNull(NexusCatalogScope.queryProblem("空の旅 02"))
+    }
     @Test fun failedOrPartialCatalogueIsNotEvidenceOfAnEmptyRegistrationList() {
         fun title(failed:Boolean=false,updating:Boolean=false,more:Boolean=false,
                   hasSources:Boolean=false,filtered:Boolean=false,hasQuery:Boolean=false)=
@@ -23,7 +31,8 @@ class NexusCatalogScopeTest {
         assertEquals(scope,scope.copy())
         listOf(scope.copy(area="ALL"),scope.copy(query="next"),
             scope.copy(source="https://example.org/b"),scope.copy(source=null),
-            scope.copy(discovery=false),scope.copy(suggestions=true),scope.copy(revision=1)
+            scope.copy(discovery=false),scope.copy(suggestions=true),scope.copy(revision=1),
+            scope.copy(preferenceRevision=1)
         ).forEach{assertFalse(it==scope)}
     }
 
