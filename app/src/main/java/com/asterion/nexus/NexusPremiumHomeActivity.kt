@@ -129,6 +129,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         androidx.lifecycle.ViewModelProvider(this)["search-link",NexusLinkDraft::class.java]
     }
     private fun closeLinkDraft(){linkDraft.discard();directDialog=false}
+    // Explicit navigation only. No setup, approval or automatic retry.
+    internal fun manageUploadSources(){navigate("Cloud")}
     internal fun inspectNativeAdmission(marker:String){
         when(marker){
             "PIXIV"->navigate(AcquisitionModule.Pixiv.route)
