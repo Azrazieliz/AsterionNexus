@@ -29,4 +29,28 @@ public class FgProviderAccountProofTest {
             catch(java.io.IOException expected){}
         }
     }
+
+    @Test public void stableNamespaceSurvivesOptionalFieldsWithoutWaivingConflicts()throws Exception{
+        JSONObject old=new JSONObject().put("errno",0).put("uk",1234L);
+        JSONObject richer=new JSONObject().put("errno",0).put("data",
+            new JSONObject().put("uk","1234").put("uid","5678"));
+        JSONObject publishing=new JSONObject().put("errno",0).put("uk","1234").put("user_id","92");
+        String prior=FgProviderAccountProof.subject(old);
+        FgProviderAccountProof.Observation read=FgProviderAccountProof.observe(richer);
+        FgProviderAccountProof.Observation write=FgProviderAccountProof.observe(publishing);
+        assertNotEquals(prior,read.subject());
+        assertTrue(read.includes(prior));assertTrue(write.includes(prior));
+        assertTrue(read.sameAccount(write));
+        // A missing former field is not proof of the complete old record.
+        assertFalse(FgProviderAccountProof.observe(old).includes(read.subject()));
+        FgProviderAccountProof.Observation conflict=FgProviderAccountProof.observe(
+            new JSONObject().put("errno",0).put("uk","1234").put("uid","5679"));
+        assertTrue(conflict.includes(prior));
+        assertFalse(read.sameAccount(conflict));assertTrue(read.contradicts(conflict));
+        FgProviderAccountProof.Observation foreign=FgProviderAccountProof.observe(
+            new JSONObject().put("errno",0).put("uid",1234L));
+        assertFalse(foreign.includes(prior));
+        assertFalse(FgProviderAccountProof.observe(old).sameAccount(foreign));
+    }
+
 }

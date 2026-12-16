@@ -74,6 +74,20 @@ class DownloadOverviewPolicyTest {
         assertFalse(rejected.sameSubject(rejected.copy(publicationId=16L)))
     }
 
+    @Test fun loginRejectionAndUploadBootstrapAreNotTheSameFailure(){
+        val renewal="Renew TeraBox access for this destination"
+        for(code in listOf(-6,-9,2)){
+            val rejected=checkNotNull(NduTeraboxClient.SessionRejected(code).message)
+            assertEquals(renewal,NexusPublicationIssue.storable(rejected))
+            assertTrue(NexusPublicationIssue.needsReconnect(rejected))
+        }
+        val bootstrap=checkNotNull(NduTeraboxClient.UploadBootstrapUnavailable().message)
+        val saved=NexusPublicationIssue.storable(bootstrap)
+        assertFalse(saved==renewal||NexusPublicationIssue.needsReconnect(saved))
+        assertTrue(NexusPublicationIssue.explain(saved).contains("accepted the account"))
+        assertFalse(NexusPublicationIssue.needsReconnect(NduTeraboxClient.SessionRejected(-99).message))
+    }
+
     @Test fun revisedSavingAndCleanupActionsRequireANewSelection(){
         val shown=UnifiedDownloadsUi.NexusQueueEntry("nexus-publication:1","Cloud","Original","",
             "DONE",100,44,44,null,null,null,null,"image/png",revision=12L,publicationId=15L,

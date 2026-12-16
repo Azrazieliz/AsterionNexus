@@ -15,6 +15,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgProviderRateGate
+import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.NduTeraboxClient
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -114,9 +117,9 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
         title={Text("Reconnect TeraBox · "+account.label)},
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text(if(publication)"Verify this account for browsing and uploads. Waiting transfers can resume to their original folders. Paused and cancelled jobs stay stopped."
-                    else "Verify access to this browsing account only. This will not select an upload destination.")
-                Text("Leave this blank to check saved access, or enter a new session for the same account. No other account will be added.")
+                Text(if(publication)"Renew access for this saved account. Its folders stay the same. This won’t turn on automatic saving or restart paused and cancelled requests."
+                    else "Renew browsing only. This doesn’t select a download account.")
+                Text("Leave blank to check the saved session, or paste the NDUS value or Cookie line from the same signed-in account.")
                 OutlinedTextField(input,{input=it},enabled=!busy,singleLine=true,label={Text("TeraBox session (ndus)")},
                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
                     visualTransformation=PasswordVisualTransformation())
@@ -138,14 +141,32 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                 catch(_:ChangedPublication){
                     problem="The selected request changed. Close this dialog and refresh the saving history."
                 }
-                catch(_:FgTeraboxClient.AccountUnproved){
-                    problem="Couldn’t prove this is the same account. Saved files and destinations are unchanged. Check the original session."
+                catch(_:NduSettings.InvalidSessionFormat){
+                    problem="Paste one NDUS value or one Cookie line. Don’t include other HTTP headers."
                 }
-                catch(_:Exception){problem=if(supplied.isBlank())"Saved access couldn’t be verified. Check your connection or supply a fresh session."
-                    else "Couldn’t confirm renewed access. Check this account and retry."}
+                catch(_:FgTeraboxClient.AccountUnproved){
+                    problem="TeraBox didn’t prove this is the original account. Saved transfers and folders are unchanged. Reconnect with the original account only."
+                }
+                catch(_:SavedTeraBoxBindingChanged){
+                    problem="The saved browsing and download accounts don’t match. Nothing was moved or retried. Review this account in TeraBox → Sources."
+                }
+                catch(e:FgTeraboxClient.MetadataFailure){
+                    problem=if(e.sessionExpired)"TeraBox rejected this session. Paste a fresh NDUS value from the original account."
+                        else "TeraBox couldn’t verify access (code ${e.providerCode}). Try again later."
+                }
+                catch(e:NduTeraboxClient.SessionRejected){
+                    problem=if(e.code in setOf(-6,-9,2))"TeraBox rejected this upload session. Paste a fresh NDUS value from the original account."
+                        else "TeraBox rejected upload access (code ${e.code}). The saved account was not replaced."
+                }
+                catch(e:FgProviderRateGate.RateLimitedException){
+                    val whenReady=DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(e.retryAtMs))
+                    problem="TeraBox is limiting requests. Try again after "+whenReady+"."
+                }
+                catch(_:Exception){problem=if(supplied.isBlank())"Saved access couldn’t be verified. Check your connection or paste a fresh session."
+                    else "Couldn’t verify and save renewed access. Check the connection and try again."}
                 finally{busy=false}
             }
-        }){Text(if(publication)"Verify and resume uploads" else "Verify and open")}},
+        }){Text("Verify access")}},
         dismissButton={TextButton(enabled=!busy,onClick={input="";dismiss()}){Text("Cancel")}}
     )
 }
@@ -235,7 +256,7 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
     if(account!=null){
         BrowseReconnect(account,{renew=null}){
             renew=null
-            notice="Access verified. Check which account is active for downloads."
+            notice="Account verified. Download destinations and saving settings are unchanged."
             reload()
         }
         return

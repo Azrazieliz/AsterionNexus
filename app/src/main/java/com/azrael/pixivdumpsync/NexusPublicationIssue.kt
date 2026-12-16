@@ -8,6 +8,7 @@ internal object NexusPublicationIssue {
     private val rejection=Regex("""rejected by terabox \(code (-?[0-9]{1,10})\)""")
     private val sessionFailure=Regex("""(?:File metadata|Upload part|Finalize upload|Precreate|Check directory) rejected by TeraBox \(code (?:-6|-9|2)\)""")
     private val metadataFailure=Regex("""TeraBox (?:directory listing|file metadata|login) error code (?:-6|-9|2) \(session may have expired\)""")
+    private val rejectedSession=Regex("""TeraBox session rejected \(code (?:-6|-9|2)\)""")
     private const val RENEW="Renew TeraBox access for this destination"
     private const val MAPPING="Download destination: mapping required"
     private const val AUTH_HINT="Review TeraBox sign-in"
@@ -21,6 +22,7 @@ internal object NexusPublicationIssue {
         PROOF("The saved copy could not be matched to the original. Keep the local copy and check the destination."),
         NETWORK("The connection was interrupted. Check the network and retry."),
         NEGOTIATION("TeraBox did not confirm the upload request. Wait and retry."),
+        BOOTSTRAP("TeraBox accepted the account but did not make uploads available. Try saving again later."),
         PART("A part of the file could not be sent. Retry saving to continue."),
         OTHER("Saving failed. Check the original and its destination, then retry.")
     }
@@ -28,7 +30,7 @@ internal object NexusPublicationIssue {
      * retry. Provider cooldowns and effective failures are checked again by
      * the outbox when a verified renewal actually commits. */
     fun needsReconnect(reason:String?):Boolean{
-        if(reason==AUTH_HINT||reason!=null&&sessionFailure.matches(reason))return true
+        if(reason==AUTH_HINT||reason!=null&&(sessionFailure.matches(reason)||rejectedSession.matches(reason)))return true
         val text=reason?.lowercase(Locale.ROOT)?:return false
         return listOf("session may have expired","expired or the account","renew terabox","signed in",
             "authorization changed","account changed","login error").any{text.contains(it)}
@@ -41,7 +43,7 @@ internal object NexusPublicationIssue {
         if(reason==SOURCE)return SOURCE
         if(reason.startsWith("Download destination:"))return MAPPING
         if(reason==RENEW||reason.startsWith("NDUS is expired or the account is not signed in on ")||
-            sessionFailure.matches(reason)||metadataFailure.matches(reason))return RENEW
+            sessionFailure.matches(reason)||metadataFailure.matches(reason)||rejectedSession.matches(reason))return RENEW
         if(needsReconnect(reason))return AUTH_HINT
         if(Issue.values().any{it.message==reason})return reason
         val text=reason.lowercase(Locale.ROOT)
@@ -60,6 +62,7 @@ internal object NexusPublicationIssue {
                 "hash proof","remote hash","bytes differ","bytes no longer match")->Issue.PROOF
             has("timeout","timed out","connection","unknownhost","unable to resolve host","network","route required")->Issue.NETWORK
             has("folder","directory","destination")->Issue.FOLDER
+            has("accepted account access but its upload session is unavailable")->Issue.BOOTSTRAP
             has("did not return json","no explicit provider status","upload id","negotiate","cloud path observation")->Issue.NEGOTIATION
             has("upload chunk","upload part")->Issue.PART
             else->Issue.OTHER

@@ -97,12 +97,23 @@ class NduTeraboxClient(private val ndus: String,
         if (attachCookie) conn.setRequestProperty("Cookie","ndus=$ndus")
         return conn
     }
-    private fun read(conn: HttpURLConnection): String {
+    private fun read(conn: HttpURLConnection,maximum:Int=1_000_000): String {
         try {
             val status=conn.responseCode
             if (status !in 200..299)
                 throw java.io.IOException("TeraBox HTTP $status")
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(1_000_000) }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { input->
+                val out=StringBuilder()
+                val block=CharArray(8192)
+                while(true){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("TeraBox request stopped")
+                    val n=input.read(block)
+                    if(n<0)break
+                    if(n==0||n>maximum-out.length)throw java.io.IOException("TeraBox response is incomplete or exceeds the limit")
+                    out.append(block,0,n)
+                }
+                out.toString()
+            }
         } finally { conn.disconnect() }
     }
     private fun urlFor(path: String, params: Map<String,String> = emptyMap()): String {
@@ -135,37 +146,42 @@ class NduTeraboxClient(private val ndus: String,
         if(code!=0)throw ProviderRejected(step,code)
     }
 
-    fun connect() = connectVerified(null)
-    internal fun connectVerified(renewal:com.openlocal.office.core.FgTeraboxClient.VerifiedRenewal?) {
-        // Check cookie before exposing any upload operation.
-        val login=request("/api/check/login")
-        val status=login.optInt("errno",Int.MIN_VALUE)
-        if(status!=0)
-            throw java.io.IOException(
-                if(status==-6 || status==-9 || status==2)
-                    "NDUS is expired or the account is not signed in on "+
-                    canonicalHost+" (TeraBox code "+status+")"
-                else "TeraBox NDUS login was not accepted (code "+status+")")
-        ok(login,"NDUS authentication")
-        renewal?.requirePublisher(login)
-        // Web token is necessary for precreate/create. Sources sometimes ship
-        // the token in a URL-encoded inline JS function.
-        val c=connection(base,"GET",true)
-        val html=read(c)
-        val patterns=listOf(
-            Regex("fn%28%22([a-zA-Z0-9_-]{8,})%22%29"),
-            Regex("window\\.jsToken\\s*=\\s*['\\\"]([^'\\\"]+)['\\\"]"),
-            Regex("[\"']jsToken[\"']\\s*:\\s*[\"']([^\"']+)[\"']")
-        )
-        jsToken=patterns.firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }.orEmpty()
-        bdstoken=listOf(
-            Regex("""(?i)["']bdstoken["']\\s*:\\s*["']([A-Za-z0-9_-]{8,})["']"""),
-            Regex("""(?i)bdstoken%22%3A%22([A-Za-z0-9_-]{8,})%22""")
-        ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }
-            ?: login.optJSONObject("data")?.optString("bdstoken").orEmpty()
+    internal class SessionRejected(val code:Int):java.io.IOException("TeraBox session rejected (code $code)")
+    internal class UploadBootstrapUnavailable(cause:Exception?=null):
+        java.io.IOException("TeraBox accepted account access but its upload session is unavailable",cause)
 
-        if (jsToken.isBlank())
-            throw java.io.IOException("NDUS login accepted, but TeraBox web token could not be read")
+    private fun authenticatedLogin():JSONObject {
+        val login=request("/api/check/login")
+        val status=login.opt("errno")?.toString()?.takeIf{it.matches(Regex("-?[0-9]{1,10}"))}?.toIntOrNull()
+            ?:throw java.io.IOException("TeraBox login returned no explicit provider status")
+        if(status!=0)throw SessionRejected(status)
+        return login
+    }
+
+    /** Reconnect checks authenticated login on the exact upload host;
+     * a temporary HTML/token failure isn't an account or credential failure.
+     * No upload is sent, and writers still require their own fresh bootstrap. */
+    internal fun verifyRenewal(renewal:com.openlocal.office.core.FgTeraboxClient.VerifiedRenewal){
+        renewal.requirePublisher(authenticatedLogin())
+    }
+
+    fun connect() {
+        val login=authenticatedLogin()
+        jsToken=""
+        bdstoken=""
+        try{
+            val html=read(connection(base,"GET",true),5*1024*1024)
+            jsToken=com.openlocal.office.core.FgProviderWriteToken.extract(html,8)
+            bdstoken=listOf(
+                Regex("""(?i)["']bdstoken["']\s*:\s*["']([A-Za-z0-9_-]{8,1024})["']"""),
+                Regex("""(?i)bdstoken%22%3A%22([A-Za-z0-9_-]{8,1024})%22""")
+            ).firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }
+                ?: login.optJSONObject("data")?.optString("bdstoken").orEmpty()
+        }catch(e:Exception){
+            if(Thread.currentThread().isInterrupted)throw e
+            throw UploadBootstrapUnavailable(e)
+        }
+        if(jsToken.isBlank())throw UploadBootstrapUnavailable()
     }
 
     fun createDirectory(path: String) {

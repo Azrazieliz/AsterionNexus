@@ -159,7 +159,7 @@ object NduSettings {
         check(!ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains("$browserScope:renewal"))
         check(ctx.getSharedPreferences(ACCOUNT_VAULT,0).edit()
             .putString(browserScope+":cipher",encoded).putString(browserScope+":scope",uploadScope)
-            .putString(browserScope+":domain",domain(ctx)).commit()){"Account upload session not saved"}
+            .putString(browserScope+":domain",domain(ctx)).remove(browserScope+":reviewed_session").commit()){"Account upload session not saved"}
     }
     /** Encrypted, immutable account lease for a queued upload. Selection of
      * another destination never changes credentials used by an existing job. */
@@ -235,12 +235,35 @@ object NduSettings {
                 check(active.edit().putString(SECRET,encoded).commit())
                 check(cookie(ctx)==token)
             }
-            NduCloudQueue(ctx).use{it.sessionRestored(scope)}
             check(client.sameAuthorizedSession(browser,token))
+            // Authentication commits independently of a busy upload ledger.
+            // A killed process leaves an exact, retryable acknowledgement
+            // for this already authenticated lease, not an upload grant.
             edit.putString("$browser:cipher",encoded)
+                .putString("$browser:reviewed_session",renewalWitness(scope,encoded))
         }else check(client.sameAuthorizedSession(browser,readSession(previous)))
         check(edit.commit()){"Failed to persist renewed access"}
     }
+    private fun renewalWitness(scope:String,cipher:String):String =
+        scope+":"+com.asterion.nexus.NexusOriginalStore.sourceKey(cipher)
+
+    /** Retry only explicit session rejection rows for this exact lease and
+     * account. A fresh enrollment/remap cannot consume an older witness.
+     * A failed ledger write leaves the witness for the next eligible pass. */
+    @Synchronized internal fun acknowledgeVerifiedSession(ctx:Context,account:UploadAccount):Boolean {
+        if(!stillAuthorized(ctx,account))return false
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        val marker=account.browserScope+":reviewed_session"
+        val expected=renewalWitness(account.scope,account.cipherIdentity)
+        if(vault.getString(marker,null)!=expected)return false
+        val browser=com.openlocal.office.core.FgTeraboxClient.forScope(ctx,account.browserScope)
+        check(browser.sameAuthorizedSession(account.browserScope,account.token))
+        NduCloudQueue(ctx).use{it.sessionRestored(account.scope)}
+        check(stillAuthorized(ctx,account)&&vault.getString(marker,null)==expected)
+        check(vault.edit().remove(marker).commit())
+        return true
+    }
+
     /** Receipt projection needs only the saved opaque identity pairing. It
      * cannot restore a session, obtain a credential or select an account. */
     internal fun browserForReceipt(ctx:Context,scope:String):String?{
@@ -292,17 +315,25 @@ object NduSettings {
             .putString(ACCOUNT_SCOPE,scope).putString(DOMAIN,host).commit()){"Upload account selection failed"}
         return scope
     }
+    internal class InvalidSessionFormat:IllegalArgumentException("Invalid TeraBox session")
+
     fun parseNdus(input: String): String {
-        val cleaned=input.trim()
-        val value = if (cleaned.contains(';') || cleaned.startsWith("ndus=",true)) {
-            val item=cleaned.removePrefix("Cookie:").split(';').firstOrNull {
-                it.trim().startsWith("ndus=",ignoreCase=true)
-            } ?: throw IllegalArgumentException("No ndus value found")
-            item.substringAfter('=').trim()
-        } else cleaned
-        require(value.length in 8..4096 && !value.contains('\r') &&
-            !value.contains('\n') && !value.contains(';') &&
-            !value.contains(' ')) { "Invalid NDUS cookie" }
+        val raw=input.trim()
+        if(raw.length>16*1024||raw.any{it.isISOControl()&&it!='\t'})throw InvalidSessionFormat()
+        val header=Regex("^(?:cookie|set-cookie)\\s*:\\s*",RegexOption.IGNORE_CASE)
+        val isHeader=header.containsMatchIn(raw)
+        val body=header.replaceFirst(raw,"")
+        val prefix=Regex("^ndus\\s*=",RegexOption.IGNORE_CASE)
+        val value=if(isHeader||body.contains(';')||prefix.containsMatchIn(body)){
+            val fields=body.split(';').map(String::trim).filter{prefix.containsMatchIn(it)}
+            if(fields.size!=1)throw InvalidSessionFormat()
+            fields.single().substringAfter('=').trim().let{quoted->
+                if(quoted.length>=2&&quoted.first()=='"'&&quoted.last()=='"')quoted.drop(1).dropLast(1) else quoted
+            }
+        }else body
+        // '=' is part of the opaque value, not another field delimiter.
+        if(value.length !in 12..4096||value.any{it.code !in 0x21..0x7e||it in ";,\"\\"})
+            throw InvalidSessionFormat()
         return value
     }
     fun cookie(ctx: Context): String? {

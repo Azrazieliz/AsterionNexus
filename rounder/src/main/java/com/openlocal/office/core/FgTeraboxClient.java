@@ -181,7 +181,10 @@ public final class FgTeraboxClient {
         }
     }
     private String loginSubject(String credential)throws Exception{
-        return FgProviderAccountProof.subject(api("/api/check/login",
+        return observeLogin(credential).subject();
+    }
+    private FgProviderAccountProof.Observation observeLogin(String credential)throws Exception{
+        return FgProviderAccountProof.observe(api("/api/check/login",
             Collections.singletonMap("web","1"),credential));
     }
     private byte[] subjectBinding(String scope){
@@ -214,22 +217,23 @@ public final class FgTeraboxClient {
     /** An in-memory grant for a single verified change, bound to the exact
      * account and pre-change credential. No account is added or selected. */
     public final class VerifiedRenewal{
-        private final String scope,previous,replacement,subject;
-        private VerifiedRenewal(String scope,String previous,String replacement,String subject){
-            this.scope=scope;this.previous=previous;this.replacement=replacement;this.subject=subject;
+        private final String scope,previous,replacement,priorSubject,subject;
+        private final FgProviderAccountProof.Observation browsing,previousObservation;
+        private VerifiedRenewal(String scope,String previous,String replacement,String priorSubject,String subject,
+                                FgProviderAccountProof.Observation browsing,FgProviderAccountProof.Observation previousObservation){
+            this.scope=scope;this.previous=previous;this.replacement=replacement;this.priorSubject=priorSubject;
+            this.subject=subject;this.browsing=browsing;this.previousObservation=previousObservation;
         }
         public void requirePublisher(JSONObject authenticatedLogin)throws Exception{
-            if(!previous.equals(replacement)&&
-                !FgProviderAccountProof.same(false,subject,FgProviderAccountProof.subject(authenticatedLogin)))
+            FgProviderAccountProof.Observation publisher=FgProviderAccountProof.observe(authenticatedLogin);
+            if((previousObservation!=null&&previousObservation.contradicts(publisher))||
+                (!previous.equals(replacement)&&!browsing.sameAccount(publisher)))
                 throw new AccountUnproved();
         }
         public void install()throws Exception{
             synchronized(SLOT_CHANGES){
                 requireScope(scope);
-                if(!previous.equals(cookie()))throw new AccountUnproved();
-                String stored=readSubject(scope);
-                if(!FgProviderAccountProof.same(previous.equals(replacement),stored!=null?stored:subject,subject))
-                    throw new AccountUnproved();
+                if(!previous.equals(cookie())||!java.util.Objects.equals(priorSubject,readSubject(scope)))throw new AccountUnproved();
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Reconnect cancelled");
                 SharedPreferences.Editor change=prefs.edit();
                 if(subject!=null)change.putString("account_subject",sealSubject(scope,subject)).remove("subject_retry_at");
@@ -259,29 +263,43 @@ public final class FgTeraboxClient {
      * by trusting a matching display name, path or number of accounts. */
     public VerifiedRenewal prepareRenewal(String scope,String token)throws Exception{
         requireScope(scope);
-        if(fixedScope==null||!scope.equals(fixedScope)||token==null||token.length()<12||
-           token.length()>4096||token.matches("(?s).*[;\\s].*"))throw new IOException("Invalid access");
-        String current=cookie(),next="ndus="+token;
+        if(fixedScope==null||!scope.equals(fixedScope)||(token!=null&&(token.length()<12||
+           token.length()>4096||token.matches("(?s).*[;\\s].*"))))throw new IOException("Invalid access");
+        String current=cookie(),next=token==null?current:"ndus="+token;
         String stored=readSubject(scope);
         boolean exact=current.equals(next);
-        if(!exact&&stored==null){
-            try{stored=loginSubject(current);}
-            catch(MetadataFailure expired){
-                if(expired.sessionExpired)throw new AccountUnproved();
-                throw expired;
+        FgProviderAccountProof.Observation browsing=null,previousObservation=null;
+        String nextSubject=stored;
+        if(!exact){
+            browsing=observeLogin(next);
+            if(!browsing.includes(stored)){
+                // An older proof may contain a formerly returned field. The
+                // only replacement bridge is an authenticated observation
+                // under the still-valid previous credential, bound to the
+                // complete prior proof. An expired unproved account stays held.
+                try{previousObservation=observeLogin(current);}
+                catch(MetadataFailure expired){
+                    if(expired.sessionExpired)throw new AccountUnproved();
+                    throw expired;
+                }
+                if(stored!=null&&!previousObservation.includes(stored)||
+                    !previousObservation.sameAccount(browsing))throw new AccountUnproved();
+                // Freeze the strongest known same-namespace observation, not
+                // a display name, file id or a slot count.
+                nextSubject=browsing.subject();
             }
-            if(stored==null)throw new AccountUnproved();
+        }else if(stored==null){
+            browsing=observeLogin(current);
+            nextSubject=browsing.subject();
         }
-        String subject=exact?stored:loginSubject(next);
-        if(!FgProviderAccountProof.same(exact,stored,subject))throw new AccountUnproved();
         Map<String,String> args=new LinkedHashMap<>();
         args.put("dir","/");args.put("page","1");args.put("num","1");args.put("web","1");
         JSONObject status=api("/api/list",args,next);
         if(!"0".equals(String.valueOf(status.opt("errno")))||status.optJSONArray("list")==null)
             throw new IOException("Unable to verify browsing access");
         requireScope(scope);
-        if(!current.equals(cookie()))throw new AccountUnproved();
-        return new VerifiedRenewal(scope,current,next,subject);
+        if(!current.equals(cookie())||!java.util.Objects.equals(stored,readSubject(scope)))throw new AccountUnproved();
+        return new VerifiedRenewal(scope,current,next,stored,nextSubject,browsing,previousObservation);
     }
 
     /** Compatibility entry point: only recheck the selected account. New
@@ -557,31 +575,6 @@ public final class FgTeraboxClient {
                value.equals("1024terabox.com")||
                value.equals("www.1024terabox.com");
     }
-    private static String parseCloudJsToken(String html)throws Exception {
-        if(html==null||html.isEmpty())return "";
-        final String[] markers={
-            "function%20fn%28a%29%7Bwindow.jsToken%20%3D%20a%7D%3Bfn%28%22",
-            "fn%28%22"
-        };
-        for(String marker:markers){
-            int begin=html.indexOf(marker);
-            if(begin<0)continue;
-            int from=begin+marker.length(),to=html.indexOf("%22%29",from);
-            if(to>from&&to-from<2048){
-                String token=URLDecoder.decode(html.substring(from,to),"UTF-8");
-                if(acceptableCloudToken(token))return token;
-            }
-        }
-        java.util.regex.Matcher m=java.util.regex.Pattern.compile(
-            "(?:window\\.)?jsToken\\s*[=:]\\s*['\"]([^'\"\\r\\n]{12,1024})['\"]")
-            .matcher(html);
-        if(m.find()&&acceptableCloudToken(m.group(1)))return m.group(1);
-        return "";
-    }
-    private static boolean acceptableCloudToken(String token){
-        return token!=null&&token.length()>=12&&token.length()<=1024&&
-            token.indexOf('\r')<0&&token.indexOf('\n')<0&&token.indexOf(' ')<0;
-    }
     private String cloudWebToken(String base,String userAgent)throws Exception {
         URL url=new URL(base+"/");
         for(int hop=0;hop<4;hop++){
@@ -616,7 +609,7 @@ public final class FgTeraboxClient {
                         out.write(buf,0,n);
                     }
                 }
-                String token=parseCloudJsToken(out.toString("UTF-8"));
+                String token=FgProviderWriteToken.extract(out.toString("UTF-8"),12);
                 if(!token.isEmpty())fgWriteBase="https://"+url.getHost();
                 return token;
             }finally{web.disconnect();}
@@ -639,7 +632,7 @@ public final class FgTeraboxClient {
                     android.util.Log.d("FG_TERA_WRITE",
                         "Cloud web bootstrap unavailable for "+base);
                 }
-                if(acceptableCloudToken(candidate)){
+                if(FgProviderWriteToken.valid(candidate,12)){
                     fgWriteJsToken=candidate;
                     fgWriteJsTokenTime=System.currentTimeMillis();
                     return candidate;

@@ -13,30 +13,75 @@ final class FgProviderAccountProof {
     private static final String[] FIELDS={"uk","uid","user_id"};
     private FgProviderAccountProof(){}
 
-    static String subject(JSONObject login)throws IOException{
+    static final class Observation {
+        private final String[] ids;
+        Observation(String[] values){ids=values.clone();}
+
+        private String digest(int mask)throws IOException{
+            StringBuilder identifiers=new StringBuilder();
+            for(int i=0;i<FIELDS.length;i++)if(ids[i]!=null&&(mask&(1<<i))!=0)
+                identifiers.append(FIELDS[i]).append(':').append(ids[i]).append(';');
+            if(identifiers.length()==0)return null;
+            try{
+                byte[] bytes=MessageDigest.getInstance("SHA-256").digest(
+                    ("terabox.com/account/v1/"+identifiers).getBytes(StandardCharsets.UTF_8));
+                StringBuilder hex=new StringBuilder(64);
+                for(byte b:bytes){
+                    hex.append(Character.forDigit((b>>>4)&15,16));
+                    hex.append(Character.forDigit(b&15,16));
+                }
+                return hex.toString();
+            }catch(java.security.NoSuchAlgorithmException impossible){
+                throw new IOException("Account verification unavailable");
+            }
+        }
+
+        String subject()throws IOException{return digest((1<<FIELDS.length)-1);}
+
+        /** v1 is a commitment to ALL the originally observed fields.
+         * Additional fields do not invalidate it: only use a subset which
+         * recreates that whole prior commitment, never a guess about it. */
+        boolean includes(String prior)throws IOException{
+            if(prior==null||!prior.matches("[0-9a-f]{64}"))return false;
+            for(int mask=1;mask<(1<<FIELDS.length);mask++)
+                if(prior.equals(digest(mask)))return true;
+            return false;
+        }
+
+        /** For two authenticated observations of the admitted account, one
+         * equal stable namespace is proof, but any explicit contradiction
+         * vetoes it. Missing fields are not matches or contradictions. */
+        boolean sameAccount(Observation other){
+            boolean shared=false;
+            for(int i=0;i<FIELDS.length;i++)if(ids[i]!=null&&other.ids[i]!=null){
+                if(!ids[i].equals(other.ids[i]))return false;
+                shared=true;
+            }
+            return shared;
+        }
+
+        boolean contradicts(Observation other){
+            for(int i=0;i<FIELDS.length;i++)if(ids[i]!=null&&other.ids[i]!=null&&!ids[i].equals(other.ids[i]))return true;
+            return false;
+        }
+    }
+
+    static Observation observe(JSONObject login)throws IOException{
         if(login==null||!"0".equals(String.valueOf(login.opt("errno"))))
             throw new IOException("Account verification unavailable");
         JSONObject data=login.optJSONObject("data");
-        StringBuilder identifiers=new StringBuilder();
-        for(String key:FIELDS){
-            String a=number(login,key);
-            String b=number(data,key);
+        String[] ids=new String[FIELDS.length];
+        for(int i=0;i<FIELDS.length;i++){
+            String a=number(login,FIELDS[i]);
+            String b=number(data,FIELDS[i]);
             if(a!=null&&b!=null&&!a.equals(b))throw new IOException("Account verification is ambiguous");
-            String id=a!=null?a:b;
-            if(id!=null)identifiers.append(key).append(':').append(id).append(';');
+            ids[i]=a!=null?a:b;
         }
-        if(identifiers.length()==0)return null;
-        try{
-            byte[] bytes=MessageDigest.getInstance("SHA-256").digest(
-                ("terabox.com/account/v1/"+identifiers).getBytes(StandardCharsets.UTF_8));
-            StringBuilder result=new StringBuilder(64);
-            for(byte b:bytes){
-                result.append(Character.forDigit((b>>>4)&15,16));
-                result.append(Character.forDigit(b&15,16));
-            }
-            return result.toString();
-        }catch(java.security.NoSuchAlgorithmException impossible){throw new IOException("Account verification unavailable");}
+        return new Observation(ids);
     }
+
+    static String subject(JSONObject login)throws IOException{return observe(login).subject();}
+
     private static String number(JSONObject object,String key)throws IOException{
         if(object==null||!object.has(key)||object.isNull(key))return null;
         Object raw=object.opt(key);

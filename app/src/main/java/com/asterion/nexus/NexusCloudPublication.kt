@@ -15,6 +15,7 @@ import java.io.InputStream
 
 internal class ArtworkIngressDeferred(message:String,val retryAfterPublication:Boolean=false):java.io.IOException(message)
 internal class GalleryDestinationDeferred(message:String,cause:Throwable?=null):java.io.IOException(message,cause)
+internal class SavedTeraBoxBindingChanged:java.io.IOException("Saved TeraBox download account needs review")
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
@@ -136,22 +137,30 @@ object NexusCloudPublication {
     @Synchronized internal fun renewAccount(context:Context,browserScope:String,input:String,
             publication:Boolean):FgTeraboxClient.Account{
         val cloud=FgTeraboxClient.forScope(context,browserScope)
-        val account=FgTeraboxClient.accounts(context).single{it.scope==browserScope}
-        check(publication==hasUploadAccount(context,browserScope)){"Account authorization changed"}
+        val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
+            ?:throw SavedTeraBoxBindingChanged()
+        if(publication!=hasUploadAccount(context,browserScope))throw SavedTeraBoxBindingChanged()
+        val supplied=input.takeIf{it.isNotBlank()}?.let(NduSettings::parseNdus)
         if(publication){
-            val lease=NduSettings.uploadAccounts(context).single{it.browserScope==browserScope}
-            check(cloud.sameAuthorizedSession(browserScope,lease.token)){"Account binding needs review"}
-            val token=if(input.isBlank())lease.token else NduSettings.parseNdus(input)
+            val lease=NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
+                ?:throw SavedTeraBoxBindingChanged()
+            if(!cloud.sameAuthorizedSession(browserScope,lease.token))throw SavedTeraBoxBindingChanged()
+            val token=supplied?:lease.token
             val change=cloud.prepareRenewal(browserScope,token)
-            NduTeraboxClient(token,lease.host).connectVerified(change)
-            check(NduSettings.stillAuthorized(context,lease)){"Destination changed during reconnect"}
+            NduTeraboxClient(token,lease.host).verifyRenewal(change)
+            if(!NduSettings.stillAuthorized(context,lease))throw SavedTeraBoxBindingChanged()
             NduSettings.renewAuthorized(context,lease,token,change)
+            // Credentials are already committed. A temporary ledger or
+            // Android scheduling problem must not report sign-in failure.
+            val renewed=NduSettings.uploadAccount(context,browserScope)
+            check(renewed!=null&&renewed.scope==lease.scope&&renewed.host==lease.host&&
+                NduSettings.stillAuthorized(context,renewed)&&cloud.sameAuthorizedSession(browserScope,renewed.token))
+            runCatching{NduSettings.acknowledgeVerifiedSession(context,renewed)}
             NduUploadEngine.reconsiderUnassigned()
-            // Existing account-scoped jobs only. No account selection,
-            // migration, replay of completed jobs, or automatic unpausing.
-            NduCloudScheduler.requestImmediate(context)
-        }else if(input.isBlank())cloud.listPage("/",1)
-        else cloud.prepareRenewal(browserScope,NduSettings.parseNdus(input)).install()
+            // No account selection, replay of completed jobs, pausing
+            // changes, or bypass of the existing power and consent gates.
+            runCatching{NduCloudScheduler.requestImmediate(context)}
+        }else cloud.prepareRenewal(browserScope,supplied).install()
         cloud.requireScope(browserScope)
         return account
     }

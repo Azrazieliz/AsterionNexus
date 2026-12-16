@@ -11,6 +11,18 @@ class NduProtocolTest {
         assertEquals("abcdef0123456789",NduSettings.parseNdus(
             "ndus=abcdef0123456789"))
     }
+    @Test fun pastedSingleCookieHeaderAndOpaquePaddingAreNotDropped(){
+        val token="abc123-_tESt456=="
+        for(input in listOf(token,"Cookie: ndus="+token,"COOKIE:\tNDUS = "+token,
+            "Set-Cookie: ndus=\""+token+"\"; Secure; HttpOnly","other=1; ndus="+token+"; ny=two")){
+            assertEquals(token,NduSettings.parseNdus(input))
+        }
+        for(input in listOf("cookie: other="+token,"ndus="+token+"; NDUS="+token,
+            "Cookie: ndus="+token+"\nInternal: yes","ndus="+token+"\"",
+            "ndus="+token+", unrelated=2")){
+            assertThrows(IllegalArgumentException::class.java){NduSettings.parseNdus(input)}
+        }
+    }
     @Test fun badCredentialsAreRejected() {
         listOf("abc","foo=zz; bar=aa","ndus=\r\nsecret","ndus=abc; oth=foo").forEach { input ->
             try { NduSettings.parseNdus(input); fail("Unsafe NDUS accepted") }

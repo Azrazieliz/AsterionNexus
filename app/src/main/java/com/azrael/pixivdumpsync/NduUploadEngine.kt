@@ -151,6 +151,14 @@ object NduUploadEngine {
         ChapterQueue(context).use{chapters->
         if(oneOff==0L)ChapterPublication.repair(context,chapters)
         val accounts=NduSettings.uploadAccounts(context)
+        // The same-account credential may have committed just before process
+        // death or a busy ledger. Rejoin only known login failures, never
+        // grant or resume another account, paused job or cancelled job.
+        for(account in accounts){
+            if(cancelled())break
+            runCatching{NduSettings.acknowledgeVerifiedSession(context,account)}
+        }
+
         var uploaded=0
         var attempted=0
         var error:String?=null
