@@ -272,6 +272,15 @@ internal fun NexusDeviceFolders(
         showPath(NexusDeviceTrail(uri.toString(),epoch,listOf(id),listOf(rootName(uri))))
         error=""
     }
+    // Home's direct shortcut should not strand the owner inside an old
+    // subfolder. Keep each folder's own selection and scroll state intact.
+    val openingRoot=requestedFolder==NexusDeviceTrail.rootRequest
+    LaunchedEffect(openingRoot,devicePath.restoring){
+        if(openingRoot&&!devicePath.restoring){
+            showPath(null);error="";observationMessage=""
+            onFolderRequestConsumed()
+        }
+    }
     val jump=remember(requestedFolder){CancellationSignal()}
     DisposableEffect(jump){onDispose{jump.cancel()}}
     fun cancelJump(){jump.cancel();onFolderRequestConsumed()}
@@ -436,7 +445,7 @@ internal fun NexusDeviceFolders(
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
         if(error.isNotBlank())Text(error,color=NexusVisual.error,fontSize=12.sp,modifier=Modifier.padding(10.dp))
         if(rootsUnavailable&&!loadingRoots)TextButton(onClick=::reload){Text("Could not read connected folders · Retry")}
-        if(openingFolder||loadingRoots||devicePath.restoring){
+        if(openingFolder||openingRoot||loadingRoots||devicePath.restoring){
             LinearProgressIndicator(Modifier.fillMaxWidth())
             if(openingFolder)TextButton(onClick=::cancelJump){Text("Cancel opening folder")}
         }else if(tree==null&&treeText.isNotEmpty()){

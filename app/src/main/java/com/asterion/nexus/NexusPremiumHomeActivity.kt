@@ -229,6 +229,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(activeSection!="Library:DeviceFolders"||value==registeredView)return
         recordFrame();restore(frame().copy(registered=value))
     }
+    private fun clearPhoneFilters(){
+        val current=frame()
+        val target=current.clearPhoneFilters()
+        if(target!=current){recordFrame();restore(target)}
+    }
     private fun returnToPrevious():Boolean{
         val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
         val target=frame().returnTarget(previous,::rememberDestination)?:return false
@@ -462,7 +467,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onQuery={ value-> onQueryChanged(value) },
                     category=category,
                     onCategory=::changeCategory,
-                    registeredView=registeredView,onRegisteredView=::changeRegisteredView,
+                    registeredView=registeredView,onRegisteredView=::changeRegisteredView,onShowAll=::clearPhoneFilters,
                     cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
                     onStorage=::changeStorage,searchSession=showSearch,onShowSearch={homeHandoff.cancel();showSearch=it},
                     loading=loading,
@@ -814,7 +819,7 @@ private val MutedColor=NexusVisual.muted
 @Composable
 private fun NexusHome(
     records:List<NexusRegistry.Item>,section:String,query:String,onQuery:(String)->Unit,
-    registeredView:NexusRegisteredView,onRegisteredView:(NexusRegisteredView)->Unit,
+    registeredView:NexusRegisteredView,onRegisteredView:(NexusRegisteredView)->Unit,onShowAll:()->Unit,
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,indexComplete:Boolean,indexFailure:Boolean,status:String,
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
     searchSession:Boolean,onShowSearch:(Boolean)->Unit,
@@ -976,6 +981,12 @@ private fun NexusHome(
         if(query.isNotEmpty())onQuery("")
         requestChrome()
     }
+    fun openPhoneRoot(){
+        homeHandoff.cancel()
+        focus.clearFocus()
+        requestedDeviceFolder=NexusDeviceTrail.rootRequest
+        if(section=="Library:DeviceFolders")onShowAll()else onRoute("Library:DeviceFolders")
+    }
     val currentReveal=rememberUpdatedState<()->Unit>{
         if(showSearch){
             focus.clearFocus()
@@ -1133,7 +1144,7 @@ private fun NexusHome(
                                 DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
                             }
                             if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
-                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
+                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("On this phone")},onClick={done(::openPhoneRoot)})
                             if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
                                 activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
@@ -1313,6 +1324,7 @@ private fun NexusHome(
                         when(route){
                             "Home"->if(!onReturn())select("Library","Home") else Unit
                             "Folders"->select("Library","Folders")
+                            "Library:DeviceFolders"->openPhoneRoot()
                             "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
@@ -1420,7 +1432,9 @@ private fun NexusHome(
                 Column(Modifier.fillMaxSize()){
                     if(selectionState.restoring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                     else if(!selecting){
+                        val narrowed=category!="All"||registeredView.filter.active||query.isNotBlank()
                         val filter=buildList{
+                            if(query.isNotBlank())add("Search results")
                             if(category!="All")add(if(category=="Asterion")"Asterion files" else category)
                             if(registeredView.filter.active)add("Filtered")
                             if(registeredView.order!="Relevance")add(registeredView.order)
@@ -1429,8 +1443,8 @@ private fun NexusHome(
                             homeHandoff.cancel()
                             revealFolderActions()
                             picking=true
-                        },showSearch,filter){close->RegisteredFilterOptions(close)}
-                        if(!showSearch)rootStrip()
+                        },showSearch,filter,if(narrowed)onShowAll else null){close->RegisteredFilterOptions(close)}
+                        if(!showSearch&&query.isBlank())rootStrip()
                     }else if(picking){
                         NexusSelectionBar(selectionState.menuKey,"Tap a file",
                             Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,

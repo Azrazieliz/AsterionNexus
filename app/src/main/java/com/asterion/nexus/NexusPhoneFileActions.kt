@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun NexusPhoneFileActions(
     addFile:()->Unit, connect:()->Unit, hasFiles:Boolean, select:()->Unit,
-    editing:Boolean, filter:String, options:@Composable (()->Unit)->Unit
+    editing:Boolean, filter:String, clear:(()->Unit)?, options:@Composable (()->Unit)->Unit
 ){
     var menu by remember{mutableStateOf(false)}
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=6.dp)){
@@ -28,7 +28,7 @@ internal fun NexusPhoneFileActions(
             }
         }
         @Composable fun RowScope.Controls(){
-            if(editing||stack)Text(filter.ifBlank{if(editing)"Search results" else "On this phone"},
+            if(editing||stack)Text(if(editing)"Search" else "On this phone",
                 Modifier.weight(1f).padding(start=6.dp),maxLines=2,overflow=TextOverflow.Ellipsis,
                 color=NexusVisual.silver,style=MaterialTheme.typography.labelMedium)
             if(hasFiles)TextButton(onClick=select,modifier=Modifier.heightIn(min=48.dp)){Text("Select")}
@@ -46,8 +46,11 @@ internal fun NexusPhoneFileActions(
                 if(!stack)Controls()
             }
             if(stack)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Controls()}
-            else if(!editing&&filter.isNotEmpty())Text(filter,Modifier.padding(horizontal=6.dp,vertical=3.dp),
-                style=MaterialTheme.typography.labelMedium,color=NexusVisual.silver,maxLines=2,overflow=TextOverflow.Ellipsis)
+            if(!editing&&filter.isNotEmpty())Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(filter,Modifier.weight(1f).padding(horizontal=6.dp,vertical=3.dp),
+                    style=MaterialTheme.typography.labelMedium,color=NexusVisual.silver,maxLines=2,overflow=TextOverflow.Ellipsis)
+                if(clear!=null)TextButton(onClick=clear,modifier=Modifier.heightIn(min=48.dp)){Text("Show all")}
+            }
         }
     }
 }
