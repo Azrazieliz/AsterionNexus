@@ -29,7 +29,7 @@ class FlowLinkEmitter(private val context: Context, private val db: GalleryDb) {
     private fun emit(type: String, payload: JSONObject) {
         db.recordEvent(type, payload.toString())
         context.sendBroadcast(Intent(ACTION_FLOWLINK).apply {
-            setPackage(null)
+            setPackage(context.packageName)
             putExtra("event_type", type)
             putExtra("payload_json", payload.toString())
         })
