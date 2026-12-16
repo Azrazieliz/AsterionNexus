@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.asterion.videoflow.DirectTransferIndex
+import com.azrael.galleryflow.DownloadResult
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
@@ -81,6 +82,7 @@ internal object NexusDirectBookReceiptFixture {
         val row=DirectTransferIndex(context).use{checkNotNull(it.exact(root))}
         check(row.phase=="DONE"&&row.received==size&&row.mime=="application/vnd.comicbook+zip")
         // Open the exact selected location through the production provider.
+        check(NexusDirectOriginal.evidence(context,row).local?.uri==NexusLibraryProvider.uriForLocalReceipt(context,item))
         val selected=Uri.parse(checkNotNull(row.uri))
         check(selected==NexusLibraryProvider.uriForItem(context,item))
         val provider=NexusLibraryProvider()
@@ -120,8 +122,84 @@ internal object NexusDirectBookReceiptFixture {
         check(NduSettings.browserForReceipt(context,upload)==browser)
         check(registry.remote(upload,proof.fsId)==null)
         check(handoff.verifyRetained(context,request).locationId==item.locationId)
+        val retained=NexusDirectOriginal.evidence(context,row)
+        check(retained.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&retained.publication?.fsId==proof.fsId)
         registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Another/$name",size,manifest.md5)
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
+        check(!NexusDirectOriginal.evidence(context,row).openable)
         check(temporary.readBytes().contentEquals(payload))
+        val png=ZipInputStream(payload.inputStream()).use{zip->check(zip.nextEntry.name=="001.png");zip.readBytes()}
+        repeatedBytes(context,png,provider)
+    }
+
+    /** Equal bytes in different selected slots are not interchangeable.
+     * Simulate WorkManager state edges only. Intake, name/account binding,
+     * ordered retention, retry ownership and stream reads are production. */
+    private fun repeatedBytes(context:Context,png:ByteArray,provider:NexusLibraryProvider){
+        val registry=NexusRegistry(context)
+        val account=UUID.randomUUID().toString()
+        val root=UUID.randomUUID()
+        val retry=UUID.randomUUID()
+        val sources=listOf("adaptive:$root:first","adaptive:$root:second")
+        val origins=sources.map{NexusOriginalStore.sourceKey(it)}
+        val witness=NexusOriginalStore.sourceKey(origins.joinToString())
+        val bytes=png.size.toLong()
+        val manifest=png.inputStream().use{NduBoundUpload.scan(it,bytes,128,{false})}
+        val items=sources.mapIndexed{index,source->
+            val folder="/Album ${index+1}"
+            val route=registry.reserveGalleryRoute(source,"images",account,folder)
+            val item=png.inputStream().use{registry.ingestForPublication(it,"Page ${index+1}.png","image/png",
+                "downloader/images",account,source,bytes,manifest.sha256)}
+            val uri=NexusLibraryProvider.uriFor(context,item.sha256)
+            NduCloudQueue(context).use{it.enqueueScoped("images",item.displayName,uri,account,route.destination)}
+            val saved=DownloadResult(uri.toString(),item.displayName,item.mime,bytes,item.sha256,null)
+            check(runCatching{NexusDirectOriginal.bind(context,source,account,saved.copy(bytes=bytes+1))}.isFailure)
+            check(runCatching{NexusDirectOriginal.bind(context,source,UUID.randomUUID().toString(),saved)}.isFailure)
+            NexusDirectOriginal.bind(context,source,account,saved)
+        }
+        check(items[0].contentUri!=items[1].contentUri&&items[0].sha256==items[1].sha256)
+        DirectTransferIndex(context).use{history->
+            history.offer(root,root,1000L,"Fixture album",null,true)
+            history.pinMembers(root,root,witness,origins)
+            check(runCatching{history.pinMembers(root,root,witness,origins.reversed())}.isFailure)
+            check(runCatching{history.pinMembers(root,root,"b".repeat(64),origins)}.isFailure)
+            check(runCatching{history.retainMember(root,root,witness,2,sources[1],items[0])}.isFailure)
+            history.retainMember(root,root,witness,1,sources[0],items[0])
+            history.writableDatabase.execSQL("UPDATE attempts SET listed=1,finished=1,phase='FAILED' WHERE job=?",
+                arrayOf(root.toString()))
+            val page=history.retainedPage("FAILED",null)
+            check(page.selections[root]==DirectTransferIndex.Selection(2,1))
+            val partial=page.rows.first{it.id==root}
+            check(history.members(partial).map{it.uri}==listOf(items[0].contentUri,null))
+            history.offer(retry,root,1001L,"Fixture album",root,true)
+            check(runCatching{history.members(partial)}.isFailure)
+            check(runCatching{history.retainMember(root,root,witness,2,sources[1],items[1])}.isFailure)
+            history.writableDatabase.delete("attempts","job=?",arrayOf(root.toString()))
+        }
+        DirectTransferIndex(context).use{history->
+            history.pinMembers(retry,root,witness,origins)
+            items.forEachIndexed{i,saved->history.retainMember(retry,root,witness,i+1,sources[i],saved)}
+            history.writableDatabase.execSQL("UPDATE attempts SET listed=1,finished=1,phase='DONE',uri=?,bytes=? WHERE job=?",
+                arrayOf(items[0].contentUri,2L*bytes,retry.toString()))
+            val page=history.retainedPage("DONE",null)
+            check(page.selections[root]==DirectTransferIndex.Selection(2,2))
+            val done=page.rows.first{it.id==retry}
+            check(runCatching{history.members(done.copy(received=bytes))}.isFailure)
+            check(runCatching{NexusDirectOriginal.evidence(context,done)}.isFailure)
+            val members=history.members(done)
+            check(members.map{it.uri}==items.map{it.contentUri})
+            members.forEachIndexed{i,member->
+                val local=checkNotNull(NexusDirectOriginal.evidence(context,done,member).local)
+                val item=NexusLibraryProvider.selectedOriginal(context,local.uri)
+                check(item.displayName==items[i].filename)
+                check(registry.galleryRouteForLocation(item.locationId).destination=="/Album ${i+1}")
+                ParcelFileDescriptor.AutoCloseInputStream(provider.openFile(local.uri,"r")).use{
+                    NduBoundUpload.verifyStream(it,manifest){false}
+                }
+            }
+            history.forget(root)
+            check(!history.hasMembers(root)&&runCatching{NexusDirectOriginal.evidence(context,done,members[0])}.isFailure)
+            check(items.all{registry.verifyOriginal(NexusLibraryProvider.selectedOriginal(context,Uri.parse(it.contentUri)))})
+        }
     }
 }

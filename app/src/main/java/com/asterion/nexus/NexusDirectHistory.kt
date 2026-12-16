@@ -2,6 +2,10 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.net.Uri
+import android.view.ViewGroup
+import androidx.activity.ComponentDialog
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,13 +83,13 @@ internal fun NexusDirectHistory(activity:Activity){
         scope.launch{
             try{
                 val row=runInterruptible(Dispatchers.IO){
-                    val checked=DirectTransferIndex(activity).use{index->
+                    val (checked,selection)=DirectTransferIndex(activity).use{index->
                         check(!index.pending(record.root))
-                        checkNotNull(index.exact(record.id))
+                        checkNotNull(index.exact(record.id)) to index.selections(listOf(record))[record.root]
                     }
                     check(checked.root==record.root&&checked.phase==record.phase&&checked.uri==record.uri&&
                         checked.retry==record.retry&&checked.finished==record.finished)
-                    UnifiedDownloadsUi.directEntry(activity,checked){epoch++}
+                    UnifiedDownloadsUi.directEntry(activity,checked,selection){epoch++}
                 }
                 if(!activity.isFinishing&&!activity.isDestroyed&&lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
                     command(row)
@@ -123,7 +127,8 @@ internal fun NexusDirectHistory(activity:Activity){
         if(window!=null){
             window.before?.let{before->item{TextButton(enabled=!busy,onClick={move(before)}){Text("Newer requests")}}}
             items(window.rows,key={it.id.toString()}){record->
-                val row=UnifiedDownloadsUi.directEntry(activity,record)
+                val selection=window.selections[record.root]
+                val row=UnifiedDownloadsUi.directEntry(activity,record,selection)
                 HorizontalDivider(color=NexusVisual.border)
                 Spacer(Modifier.height(10.dp))
                 Text(row.title,style=MaterialTheme.typography.titleMedium)
@@ -133,7 +138,11 @@ internal fun NexusDirectHistory(activity:Activity){
                     style=MaterialTheme.typography.bodyMedium)
                 NexusDownloadMeter.describe(row.transferred,row.expected,null)?.let{Text(it,style=MaterialTheme.typography.labelLarge)}
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(row.savedUri!=null&&row.state=="DONE")
+                    if(selection!=null&&row.state!="DONE")
+                        TextButton(enabled=!busy,onClick={showDirectMembers(activity,record)}){
+                            Text("Originals · ${selection.saved}/${selection.count} saved")
+                        }
+                    else if(!row.exactReceipt&&row.savedUri!=null&&row.state=="DONE")
                         TextButton(enabled=!busy,onClick={act(record){selected->
                             NexusFileOpen.openSaved(activity,Uri.parse(checkNotNull(selected.savedUri)),selected.mime,selected.title)
                         }}){Text("Open")}
@@ -157,5 +166,85 @@ internal fun NexusDirectHistory(activity:Activity){
                 act(record){checkNotNull(it.remove).invoke()}
             }){Text(if(saved)"Hide" else "Remove")}},
             dismissButton={TextButton(onClick={pending=null}){Text("Cancel")}})
+    }
+}
+
+/** One chooser for both Downloads and deep history, including partial
+ * selections. Never contact the publisher or read media just to list it. */
+internal fun showDirectMembers(activity:Activity,record:DirectTransferIndex.Record){
+    if(activity.isFinishing||activity.isDestroyed)return
+    val sheet=ComponentDialog(activity).apply{setOwnerActivity(activity)}
+    sheet.setContentView(ComposeView(activity).apply{
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent{NexusSkin{
+            Surface(shape=MaterialTheme.shapes.large){
+                NexusDirectMembers(activity,record){sheet.dismiss()}
+            }
+        }}
+    })
+    sheet.show()
+    val metrics=activity.resources.displayMetrics
+    sheet.window?.setLayout(minOf((metrics.widthPixels*.92f).toInt(),(metrics.density*480).toInt()),
+        ViewGroup.LayoutParams.WRAP_CONTENT)
+}
+
+@Composable
+private fun NexusDirectMembers(activity:Activity,record:DirectTransferIndex.Record,close:()->Unit){
+    val app=activity.applicationContext
+    var refresh by remember{mutableIntStateOf(0)}
+    var rows by remember(record.id,refresh){mutableStateOf<List<DirectTransferIndex.Member>?>(null)}
+    var failed by remember(record.id,refresh){mutableStateOf(false)}
+    LaunchedEffect(record.id,refresh){
+        try{
+            rows=runInterruptible(Dispatchers.IO){DirectTransferIndex(app).use{it.members(record)}}
+        }catch(cancel:CancellationException){throw cancel}
+        catch(_:Exception){failed=true}
+    }
+    Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("Selected originals",style=MaterialTheme.typography.titleLarge)
+        val known=rows
+        if(failed)Text("Selection changed or unavailable. Refresh or check Library.",color=NexusVisual.error)
+        else if(known==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        else{
+            Text("${known.count{it.uri!=null}} of ${known.size} saved · TeraBox saving is tracked separately.",
+                style=MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false).heightIn(max=360.dp)){
+                items(known,key={it.ordinal}){slot->
+                    var checking by remember(slot,refresh){mutableStateOf(slot.uri!=null)}
+                    var item by remember(slot,refresh){mutableStateOf<NexusRegistry.Item?>(null)}
+                    LaunchedEffect(slot,refresh){
+                        if(slot.uri!=null)try{
+                            item=runInterruptible(Dispatchers.IO){
+                                NexusDirectOriginal.selected(app,slot.origin,slot.uri,slot.bytes)
+                            }
+                        }catch(cancel:CancellationException){throw cancel}
+                        catch(_:Exception){item=null}
+                        finally{checking=false}
+                    }
+                    HorizontalDivider(color=NexusVisual.border)
+                    Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                        val saved=item
+                        Column(Modifier.weight(1f)){
+                            Text("${slot.ordinal}. "+(saved?.displayName?:when{
+                                checking->"Checking…"
+                                slot.uri==null->"No saved receipt yet"
+                                else->"Saved location unavailable"
+                            }),style=MaterialTheme.typography.bodyMedium)
+                            if(slot.bytes>0L)Text(NexusDownloadMeter.size(slot.bytes),
+                                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                        }
+                        if(saved!=null)TextButton(onClick={
+                            NexusSavedOriginalAccess.show(activity,saved.displayName,saved.mime){
+                                NexusDirectOriginal.evidence(app,record,slot)
+                            }
+                        }){Text("Open")}
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+            TextButton(onClick={refresh++}){Text("Refresh")}
+            TextButton(onClick=close){Text("Close")}
+        }
     }
 }
