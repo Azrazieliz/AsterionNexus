@@ -14,6 +14,23 @@ class NexusSearchSelectionTest {
         assertEquals(73L,pin.objectId)
         assertEquals(seconds*1000L,pin.modified)
     }
+    @Test fun quotedRemoteIdsAndObservedChecksumSurviveThePartialLookup(){
+        val id=9_007_199_254_740_993L
+        val row=current().put("fs_id",id.toString()).put("server_mtime",seconds.toString())
+            .put("md5","AB".repeat(16))
+        val byId=NexusSearchSelection.pin("/a",12L,id.toString(),0L){row}
+        val byTime=NexusSearchSelection.pin("/a",12L,"",seconds){row}
+        assertEquals(id,byId.objectId)
+        assertEquals("ab".repeat(16),byId.md5)
+        assertEquals(byId.suffix(),byTime.suffix())
+        assertTrue(runCatching{NexusSearchSelection.pin("/a",12L,(id-1L).toString(),0L){row}}.isFailure)
+        for(invalid in listOf("9007199254740993.0","9e3","9223372036854775808",id.toDouble())){
+            assertTrue(runCatching{NexusSearchSelection.pin("/a",12L,"",seconds){current().put("fs_id",invalid)}}.isFailure)
+        }
+        assertTrue(runCatching{NexusSearchSelection.pin("/a",12L,"73",0L){
+            current().put("server_mtime",Long.MAX_VALUE.toString())
+        }}.isFailure)
+    }
     @Test fun partialObservationCanOnlyGainMatchingEvidence(){
         val byId=NexusSearchSelection.pin("/a",12L,"73",0L){current()}
         val byTime=NexusSearchSelection.pin("/a",12L,"0",seconds){current()}

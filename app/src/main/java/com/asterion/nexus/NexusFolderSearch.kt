@@ -45,10 +45,19 @@ internal object NexusSearchSelection {
         if(expectedId!=null&&expectedTime>0)return FgCloudRevision.Selection(path,expectedId,size,expectedTime)
         check(expectedId!=null||expectedTime>0){"No retained revision. Refresh this source."}
         val row=observe()
-        val id=row.optLong("fs_id",-1)
-        val time=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0))
-        check((expectedId==null||expectedId==id)&&(expectedTime<=0||expectedTime==time)){"Selected revision changed"}
-        return FgCloudRevision.Selection(path,id,size,time).also{it.requireDetails(row)}
+        // Android optLong can decode a quoted number through Double. Keep
+        // adjacent provider identities above 2^53 distinguishable, including
+        // on the partial-id lookup made when opening an upload receipt.
+        val id=checkNotNull(row.opt("fs_id")?.toString()?.toLongOrNull())
+        val seconds=checkNotNull(row.opt("server_mtime")?.toString()?.toLongOrNull())
+        val time=FgCloudRevision.fromProviderSeconds(seconds)
+        check(id>0&&time>0&&(expectedId==null||expectedId==id)&&
+            (expectedTime<=0||expectedTime==time)){"Selected revision changed"}
+        // A legacy observation need not have a checksum. A valid checksum
+        // obtained while completing it must survive a deferred open.
+        val checksum=(row.opt("md5") as? String)?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
+        return FgCloudRevision.Selection(path,id,size,time,checksum).also{it.requireDetails(row)}
     }
 }
 
@@ -73,7 +82,7 @@ internal data class FolderMatch(
         client.requireScope(account.scope)
         val pin=NexusSearchSelection.pin(path,size,objectId,modified){client.fileDetails(path)}
         client.requireScope(account.scope)
-        return FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,pin.path,pin.size,pin.objectId.toString(),pin.modified)
+        return FgTeraboxDocumentsProvider.uriForAccountSelection(account.scope,pin)
     }
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }

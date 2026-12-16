@@ -64,6 +64,7 @@ internal object AcquisitionRecoverySimulation {
             directProjection(context)
             selectedAttemptRecovery(context)
             galleryShortResume(context)
+            publicSearchReceipts(context)
             comicSelection(context)
             publicationHistory(context)
             publicationIntake(context)
@@ -476,6 +477,36 @@ internal object AcquisitionRecoverySimulation {
             check(switchedOff)
         }
     }
+    /** Isolated synthetic provider responses only. No account lookup,
+     * provider network activity or background continuation. */
+    private fun publicSearchReceipts(context:IsolatedContext){
+        val query="Public selection"
+        val id=NexusPublicSearchJournal.newSession(context,query,0).id
+        val mode=File(context.noBackupFilesDir,"nexus-public-search/$id/mode-0")
+        val signed="https://publisher.example/show?signature=temporary"
+        fun response(page:Int)=org.json.JSONObject().put("query",query).put("mode",0)
+            .put("page",page).put("searched",1).put("has_more",true)
+            .put("items",org.json.JSONArray().put(org.json.JSONObject().put("url",signed)))
+        fun request(page:Int)=NexusPublicSearchJournal.request(context,id,query,0,page){response(page)}
+        check(runCatching{request(1)}.isFailure)
+        request(0)
+        val first=File(mode,"page-0.json")
+        check(!first.readText().contains("temporary"))
+        request(1)
+        check(runCatching{
+            NexusPublicSearchJournal.request(context,id,query,0,0){error("Synthetic failed retry")}
+        }.isFailure)
+        val rows=NexusPublicSearchJournal.restore(context,id,query,0)
+        check(rows.map{it.number}==listOf(1,0))
+        val failed=rows.last()
+        check(failed.state=="FAILED"&&failed.responseOrder<rows.first().responseOrder)
+        check(checkNotNull(failed.response).getJSONArray("items").getJSONObject(0).getString("url")==signed)
+        // Even a complete encrypted response from a different page is not
+        // the authority to advance. No recovery request is made automatically.
+        first.copyTo(File(mode,"page-1.json"),overwrite=true)
+        check(runCatching{NexusPublicSearchJournal.restore(context,id,query,0)}.isFailure)
+    }
+
     private fun galleryShortResume(context:IsolatedContext){
         val address="https://publisher.example/file.png"
         val media=com.azrael.galleryflow.MediaRef(com.azrael.galleryflow.SourceId.ADAPTIVE,

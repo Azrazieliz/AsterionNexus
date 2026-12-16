@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.io.InterruptedIOException
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 
@@ -18,6 +19,7 @@ import java.util.concurrent.locks.ReentrantLock
  */
 internal object NexusPublicSearchJournal {
     private const val VERSION=1
+    private const val SEALED="nexus-public-receipt:1\n"
     private val locks=Array(64){ReentrantLock(true)}
     data class Session(val id:String,val query:String,val mode:Int)
     data class Page(val number:Int,val order:Long,val responseOrder:Long,val state:String,val response:JSONObject?,val problem:String)
@@ -55,15 +57,50 @@ internal object NexusPublicSearchJournal {
     private fun active(){
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Public search interrupted")
     }
+    // A public provider can return a signed candidate or a temporary
+    // referer. Preserve the exact resolver bytes behind the same private
+    // Android Keystore as direct retries, not plaintext URL substitutions.
+    private fun domain(file:AtomicFile):String{
+        val mode=checkNotNull(file.baseFile.parentFile)
+        return SEALED+checkNotNull(mode.parentFile).name+"/"+mode.name+"/"+file.baseFile.name+"\n"
+    }
     private fun read(file:AtomicFile):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
-        return JSONObject(String(file.readFully(),Charsets.UTF_8))
+        val raw=String(file.readFully(),Charsets.UTF_8)
+        if(raw.startsWith(SEALED)){
+            val clear=DirectRetryVault.reveal(raw.substring(SEALED.length))
+            val expected=domain(file)
+            check(clear.startsWith(expected)){"Public search receipt belongs to a different request"}
+            return JSONObject(clear.substring(expected.length))
+        }
+        val legacy=JSONObject(raw)
+        // Migrate on the original session's lease. Never enqueue a
+        // request or follow a locator while opening prior local receipts.
+        if(file.baseFile.name!="binding.json")write(file,legacy)
+        return legacy
     }
     private fun write(file:AtomicFile,row:JSONObject){
+        val saved=if(file.baseFile.name=="binding.json")row.toString()
+            else SEALED+DirectRetryVault.protect(domain(file)+row.toString())
+        val bytes=saved.toByteArray(Charsets.UTF_8)
         val out=file.startWrite()
         try{
-            out.write(row.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)
+            out.write(bytes);out.fd.sync();file.finishWrite(out)
         }catch(e:Throwable){file.failWrite(out);throw e}
+        // Android AtomicFile may log a rename failure rather than throwing.
+        // A failed receipt or order reservation must not advance a page.
+        val digest=MessageDigest.getInstance("SHA-256")
+        val expected=digest.digest(bytes)
+        file.openRead().use{input->
+            check(input.channel.size()==bytes.size.toLong()){"Search receipt did not commit"}
+            val block=ByteArray(minOf(64*1024,bytes.size))
+            while(true){
+                val count=input.read(block)
+                if(count<0)break
+                digest.update(block,0,count)
+            }
+        }
+        check(MessageDigest.isEqual(expected,digest.digest())){"Search receipt did not commit"}
     }
     private fun <T> locked(c:Context,id:String,query:String,mode:Int,action:(File)->T):T{
         checkSession(id,query,mode);active()
@@ -77,8 +114,13 @@ internal object NexusPublicSearchJournal {
                     active()
                     val file=AtomicFile(File(dir,"binding.json"))
                     val value=read(file)
-                    if(value==null)write(file,JSONObject().put("version",VERSION).put("id",id)
-                        .put("query",query).put("mode",mode))
+                    if(value==null){
+                        check(checkNotNull(dir.list()).all{it=="lease"||it=="binding.json.new"}){
+                            "Missing binding for an earlier public search"
+                        }
+                        write(file,JSONObject().put("version",VERSION).put("id",id)
+                            .put("query",query).put("mode",mode).put("last_order",0L))
+                    }
                     else check(value.getInt("version")==VERSION&&value.getString("id")==id&&
                         value.getString("query")==query&&value.getInt("mode")==mode){"Public search session identity changed"}
                     return action(dir)
@@ -109,18 +151,36 @@ internal object NexusPublicSearchJournal {
         check(responseOrder in 0..order&&(response==null)==(responseOrder==0L))
         return Page(page,order,responseOrder,state,response,row.optString("problem"))
     }
-    private fun records(dir:File,query:String,mode:Int):List<Page>{
+    private fun readPage(dir:File,query:String,mode:Int,page:Int):Page?{
+        active()
+        return read(pageFile(dir,page))?.let{decode(it,query,mode,page)}
+    }
+    private fun records(dir:File,query:String,mode:Int):Sequence<Page>{
         val files=dir.listFiles()?:error("Public search journal unavailable")
-        return files.mapNotNull{f->
+        return files.asSequence().mapNotNull{f->
             val name=f.name.removeSuffix(".bak")
             Regex("page-([0-9]+)\\.json").matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
         }.distinct().map{n->
             require(n in 0..1000)
-            decode(checkNotNull(read(pageFile(dir,n))),query,mode,n)
-        }.sortedBy{it.order}
+            checkNotNull(readPage(dir,query,mode,n))
+        }
+    }
+    // Reserving an order before the pending receipt makes a crash a gap,
+    // never two attempts with one identity. Only the first pre-upgrade
+    // request needs to walk all files, one page in memory at a time.
+    private fun reserveOrder(dir:File,query:String,mode:Int,minimum:Long):Long{
+        val file=AtomicFile(File(dir,"binding.json"))
+        val binding=checkNotNull(read(file))
+        val latest=if(binding.has("last_order"))binding.getLong("last_order")
+            else records(dir,query,mode).maxOfOrNull{it.order}?:0L
+        check(latest>=minimum){"Public search order changed"}
+        val next=Math.addExact(latest,1L)
+        active()
+        write(file,binding.put("last_order",next))
+        return next
     }
     fun restore(c:Context,id:String,query:String,mode:Int):List<Page> =
-        locked(c,id,query,mode){records(it,query,mode)}
+        locked(c,id,query,mode){records(it,query,mode).sortedBy{row->row.order}.toList()}
 
     private fun array(row:JSONObject?,key:String):List<JSONObject>{
         val a=row?.optJSONArray(key)?:return emptyList()
@@ -169,25 +229,28 @@ internal object NexusPublicSearchJournal {
     fun request(c:Context,id:String,query:String,mode:Int,page:Int,action:(Engine)->JSONObject):JSONObject =
         locked(c,id,query,mode){dir->
             require(page in 0..1000)
-            val history=records(dir,query,mode)
-            val old=history.singleOrNull{it.number==page}
-            require(old!=null||page==0||history.any{it.number==page-1&&it.response!=null}){
+            val old=readPage(dir,query,mode,page)
+            val previous=if(old==null&&page>0)readPage(dir,query,mode,page-1)else null
+            require(old!=null||page==0||previous?.response!=null){
                 "Earlier public search page has not been retained"
             }
-            val order=Math.addExact(history.maxOfOrNull{it.order}?:0L,1L)
+            val order=reserveOrder(dir,query,mode,old?.order?:previous?.order?:0L)
             val file=pageFile(dir,page)
             write(file,record(page,order,old?.responseOrder?:0L,"PENDING",old?.response,"Request interrupted before a complete response"))
-            try{
+            val combined=try{
                 active()
                 val next=action(Engine(dir))
                 active();check(responseMatches(next,query,mode,page))
-                val combined=mergeResponse(old?.response,next)
-                write(file,record(page,order,order,"RECEIVED",combined,""))
-                combined
+                mergeResponse(old?.response,next)
             }catch(e:Exception){
                 if(!Thread.currentThread().isInterrupted&&e !is InterruptedException&&e !is InterruptedIOException)
-                    write(file,record(page,order,old?.responseOrder?:0L,"FAILED",old?.response,(e.message?:e.javaClass.simpleName).take(300)))
+                    write(file,record(page,order,old?.responseOrder?:0L,"FAILED",old?.response,"Provider request incomplete. Retry this page."))
                 throw e
             }
+            // If publication itself is interrupted, leave that exact
+            // atomic record (pending or committed) for the next local read.
+            active()
+            write(file,record(page,order,order,"RECEIVED",combined,""))
+            combined
         }
 }
