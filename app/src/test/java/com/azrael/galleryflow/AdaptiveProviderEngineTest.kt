@@ -654,6 +654,50 @@ class AdaptiveProviderEngineTest {
             engine.album(root, urls.last(), listOf(catalog.recipe)).originals.single().candidate.url)
     }
 
+    @Test fun aSurvivingSectionCannotTruncateANewlySplitAlbum(){
+        val cached=AdaptiveRecipe(null,"section#shots img",MediaKind.IMAGE)
+        evidence.pages[first]="""
+            <main><article><section id=shots><img data-full="/one.jpg"></section>
+            <figure><img src="/thumb.jpg" srcset="/small.jpg 600w, /two.jpg 1800w"></figure>
+            <section id=more><img src="/preview.jpg" data-highres="/three.jpg"></section>
+            <aside><img data-full="/unrelated.jpg"></aside></article></main>"""
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached),allowRepair=false)}
+        assertTrue(evidence.probed.isEmpty())
+        val repaired=engine.album(first,first,listOf(cached))
+        val expected=listOf(root+"one.jpg",root+"two.jpg",root+"three.jpg")
+        assertEquals(expected,repaired.originals.map{it.candidate.url})
+        assertEquals(expected,evidence.probed)
+        assertEquals(expected,engine.album(first,first,listOf(repaired.recipe),allowRepair=false)
+            .originals.map{it.candidate.url})
+    }
+
+    @Test fun aReducedOrReorderedBrowserFallbackCannotHideAMissingPublishedPhoto(){
+        fun section(vararg photos:String)="<main><article>"+
+            photos.joinToString(""){"<img data-full='/$it.jpg'>"}+"</article></main>"
+        evidence.pages[first]=section("one","two","three")
+        evidence.invalid+=root+"three.jpg"
+        for(reduced in listOf(section("one","two"),section("two","one","new"),section("one","two","new"))){
+            evidence.renderedPages[first]=reduced
+            assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        }
+        evidence.renderedPages.clear()
+        evidence.invalid.clear()
+        evidence.pages[first]="<main><article><img data-full='/one.jpg'><img data-full='data:,'></article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+    }
+
+    @Test fun pureExplicitLinksKeepAllSectionsButDoNotMergeAdjacentPosts(){
+        val cached=AdaptiveRecipe(null,"section#shots a[download]",MediaKind.IMAGE)
+        val a="<section id=shots><a download href='/one.jpg'>First</a></section>"
+        val b="<section><a download href='/two.jpg'>Last</a></section>"
+        evidence.pages[first]="<main><article>$a$b</article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached),allowRepair=false)}
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            engine.album(first,first,listOf(cached)).originals.map{it.candidate.url})
+        evidence.pages[first]="<main><article>$a</article><article>$b</article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached))}
+    }
+
     @Test fun mixedMarkedPicturesRequireCompletePublicationOrderEvenWithACachedRecipe(){
         val old=AdaptiveRecipe(null,"section#shots img",MediaKind.IMAGE)
         evidence.pages[first]="""

@@ -62,11 +62,13 @@ internal object RenderedCatalogueEvidence {
             // separate groups. Preserve the order of explicitly published
             // members without introducing duplicate clickable links or
             // exporting nearby text, form values, or arbitrary attributes.
-            const pictureKeys=['data-full-src','data-full','data-original','data-orig-file','data-zoom-image'];
+            const pictureKeys=['data-full-src','data-full','data-highres','data-original','data-orig-file','data-zoom-image'];
             const pictureSelector=pictureKeys.map(k=>'img['+k+']').join(',');
             const originalSelector='a[download],a[rel~=original i]';
             const excluded=rejected+',nav,header,footer,.preview,.trailer,.teaser';
-            if(document.querySelector(pictureSelector)&&document.querySelector(originalSelector)){
+            // Preserve article boundaries even for a single markup family.
+            // The compact stream otherwise flattens adjacent posts into one.
+            if(document.querySelector(pictureSelector)||document.querySelector(originalSelector)){
                 const claims=document.querySelectorAll(pictureSelector+','+originalSelector);
                 if(claims.length>12500)return null;
                 const attributes=(el,keys)=>keys.filter(k=>el.hasAttribute(k)).map(
