@@ -5,13 +5,18 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /**
- * E05 first-window detached targets only. Evaluates the fixed, freshly
- * initialized audio.codec.encoder on actual study PCM before training.
+ * Starter-window detached targets only. Evaluates the fixed, freshly
+ * initialized E05 audio.codec.encoder or E06 waveform.codec.encoder on
+ * actual study PCM before training. Each profile keeps its pinned widths.
  * Not a checkpoint loader, inference service or persistent model. Parameters
  * use Files' named-counter initializer (owned_training.rs); the only
  * stochastic observations are separate, source-pinned noise/time draws.
  */
-internal class NexusSoundEncoder(private val seed: Long) {
+internal class NexusSoundEncoder(private val seed: Long, private val profile: String = "E05") {
+    init { require(profile == "E05" || profile == "E06") }
+    private val frames = if (profile == "E05") NexusSoundIntake.FRAMES else NexusVoiceIntake.FRAMES
+    private val widths = if (profile == "E05") listOf(4, 8, 8) else listOf(4)
+    private val stem = if (profile == "E05") "audio" else "waveform"
     private val p = NexusCorpusProtocol
     private val weights = mutableMapOf<String, FloatArray>()
 
@@ -36,9 +41,9 @@ internal class NexusSoundEncoder(private val seed: Long) {
 
     private fun kernel(layer: String, output: Int, input: Int, size: Int) = weights.getOrPut(layer) {
         val scale = StrictMath.sqrt(1.0 / (input * size))
-        // These ten known ASCII descriptors have only decimal scales in
+        // These known ASCII descriptors have only decimal scales in
         // [0.17,0.36]. Do not let Android quote '/' or reorder JSON keys.
-        val spec = """{"initializer":{"kind":"normal","mean":0,"standard_deviation":$scale},"name":"parameter/audio.codec.encoder.$layer.weight","seed":$seed,"shape":[$output,$input,$size]}"""
+        val spec = """{"initializer":{"kind":"normal","mean":0,"standard_deviation":$scale},"name":"parameter/$stem.codec.encoder.$layer.weight","seed":$seed,"shape":[$output,$input,$size]}"""
         val domain = p.utf8("native-acquisition-initializer")
         val body = p.utf8(spec)
         val hash = MessageDigest.getInstance("SHA-256")
@@ -90,25 +95,25 @@ internal class NexusSoundEncoder(private val seed: Long) {
     }
 
     fun encode(pcm: FloatArray): FloatArray {
-        val frames = NexusSoundIntake.FRAMES
         require(pcm.size == frames * 2 && pcm.all { it.isFinite() && it in -1f..1f })
         var x = Array(2) { pcm.copyOfRange(it * frames, (it + 1) * frames) }
-        for ((i, width) in listOf(4, 8, 8).withIndex()) {
+        for ((i, width) in widths.withIndex()) {
             val layer = 2 * i
             val skip = conv(x, layer.toString(), width, 4, 2)
             val first = conv(activate(skip), "${layer + 1}.first", width, 3, 1)
             val second = conv(activate(first), "${layer + 1}.second", width, 3, 1)
             x = Array(width) { c -> FloatArray(skip[c].size) { j -> skip[c][j] + second[c][j] } }
         }
-        val latent = conv(x, "6", 2, 1, 1)
-        return FloatArray(frames / 4) { latent[it / (frames / 8)][it % (frames / 8)] }
+        val latent = conv(x, (widths.size * 2).toString(), 2, 1, 1)
+        val extent = frames / (1 shl widths.size)
+        return FloatArray(extent * 2) { latent[it / extent][it % extent] }
             .also { require(it.all(Float::isFinite)) }
     }
 
     data class Flow(val time: Float, val state: FloatArray, val velocity: FloatArray)
     fun project(pcm: FloatArray, waveSha: String): Flow {
         val target = encode(pcm)
-        val draw = Stream(p.digest("nexus.e05.detached-flow/1:$seed:$waveSha"))
+        val draw = Stream(p.digest("nexus.${profile.lowercase()}.detached-flow/1:$seed:$waveSha"))
         // Open interval on a reproducible 23-bit grid, distinct counter
         // lane from the two Gaussian uniforms at each coordinate.
         val time = ((draw.uniform(0, 2) * 8388608).toInt().coerceAtMost(8388607) + 0.5f) / 8388608f

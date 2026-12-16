@@ -24,6 +24,14 @@ internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
 
 @Composable
 internal fun NexusVoiceIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, integrated: Boolean) {
+    var signedImport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (integrated) {
+        if (!signedImport) NexusGuidedAudioUi("E06", protect, onAcquired)
+        androidx.compose.material3.TextButton(onClick = { signedImport = !signedImport }) {
+            Text(if (signedImport) "Return to ordinary Voice learning" else "Advanced · import a signed Voice study")
+        }
+        if (!signedImport) return
+    }
     val app = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()

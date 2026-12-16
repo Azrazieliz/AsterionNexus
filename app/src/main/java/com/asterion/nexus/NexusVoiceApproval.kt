@@ -12,7 +12,7 @@ internal class NexusVoiceApproval private constructor(
     val scopeSha: String, val sheetSha: String, val boundaries: String,
     val start: Long, val end: Long, val speech: String, val singing: String,
     val inventory: String, val phones: Set<Int>, val hop: Int, val observations: Map<String, String>,
-    val maximumStorageBytes: Long
+    val maximumStorageBytes: Long, val initializationSeed: Long? = null
 ) {
     fun current(now: Long) = now >= start && now < end
 
@@ -46,7 +46,8 @@ internal class NexusVoiceApproval private constructor(
             require(p.utf8(text).contentEquals(bytes))
             val envelope = document(text)
             envelope.exact(setOf("schema", "signed", "ownerSpkiHex", "signatureDerHex"))
-            require(envelope.get("schema") == "nexus.initial-voice-approval/1")
+            val localInitialization = envelope.get("schema") == "nexus.initial-voice-approval/2"
+            require(localInitialization || envelope.get("schema") == "nexus.initial-voice-approval/1")
             val key = envelope.get("ownerSpkiHex") as String
             val signed = envelope.get("signed") as String
             val signature = envelope.get("signatureDerHex") as String
@@ -55,8 +56,11 @@ internal class NexusVoiceApproval private constructor(
             val q = document(signed)
             q.exact(setOf("schema", "profile", "ownerSpkiPin", "scope", "template", "selection", "observations",
                 "heldOut", "phone_inventory", "acoustic_hop_samples", "notBeforeUtcMs", "expiresAtUtcMs",
-                "boundaries", "steps", "checkpoint", "maximumStorageBytes"))
-            require(q.get("schema") == "nexus.initial-voice-selection/1" && q.get("profile") == "E06" &&
+                "boundaries", "steps", "checkpoint", "maximumStorageBytes") +
+                if (localInitialization) setOf("initializationSeed") else emptySet())
+            val initializationSeed = if (localInitialization)
+                p.integer(q, "initializationSeed", 0, 9007199254740991L) else null
+            require(q.get("schema") == (if (localInitialization) "nexus.initial-voice-selection/2" else "nexus.initial-voice-selection/1") && q.get("profile") == "E06" &&
                 q.get("scope") == "unsealed-private-voice-construction-and-study-retention" &&
                 q.pin("ownerSpkiPin") == independentOwnerPin && q.pin("template") == NexusVoiceIntake.TEMPLATE)
             p.integer(q, "steps", 16, 16)
@@ -140,7 +144,7 @@ internal class NexusVoiceApproval private constructor(
             }.toSet()
             require(phones.size == inventory.length())
             return NexusVoiceApproval(p.digest(signed), p.digest(text), limits, start, end, speech, singing,
-                inventory.toString(), phones, hop, labels.toMap(), maximum)
+                inventory.toString(), phones, hop, labels.toMap(), maximum, initializationSeed)
         }
     }
 }

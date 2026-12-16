@@ -37,6 +37,14 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit) 
 
 @Composable
 internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, integrated: Boolean) {
+    var signedImport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (integrated) {
+        if (!signedImport) NexusGuidedAudioUi("E05", protect, onAcquired)
+        TextButton(onClick = { signedImport = !signedImport }) {
+            Text(if (signedImport) "Return to ordinary Sound learning" else "Advanced · import a signed Sound study")
+        }
+        if (!signedImport) return
+    }
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle

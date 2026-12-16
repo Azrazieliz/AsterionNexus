@@ -201,7 +201,7 @@ internal object NexusVoiceIntake {
         val architecture = template.getJSONObject("architecture")
         architecture.getJSONObject("source").put("ownedAssets", bank.assets).put("approvalBinding", approved.binding)
         val plan = JSONObject().put("steps", STEPS).put("checkpoint_every", SLICE)
-            .put("seed", approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
+            .put("seed", permit.initializationSeed ?: approved.binding.take(12).toLong(16)).put("learning_rate", 0.001)
             .put("weight_decay", 0.01).put("gradient_clip", 1.0).put("maximum_sample_bytes", 1 shl 20)
             .put("device", "cpu").put("stages", template.getJSONArray("stages"))
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1").put("profile", "E06")
