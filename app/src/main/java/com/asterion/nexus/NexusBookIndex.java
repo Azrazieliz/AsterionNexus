@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class NexusBookIndex {
     static final int JOB_ID=28172;
-    private static final int MAX_CHAPTERS=30000;
+    private static final long TURN_MS=45000L;
+    private final long deadline;
     private static final int MAX_TEXT_CHARS=2_000_000;
     static final int PLAIN_PAGE=32768;
     private final Context app;
@@ -135,7 +136,11 @@ public final class NexusBookIndex {
             throw new IllegalStateException("No destructive book-index migration");
         }
     }
-    public NexusBookIndex(Context context){app=context.getApplicationContext();}
+    public NexusBookIndex(Context context){this(context,Long.MAX_VALUE);}
+    NexusBookIndex(Context context,long until){
+        app=context.getApplicationContext();
+        deadline=until;
+    }
     // Coverage and search use a separate read-only connection. Never
     // attach a second database to the index writer or its WAL session.
     SQLiteDatabase coverageReader(){
@@ -192,16 +197,22 @@ public final class NexusBookIndex {
         if(changed>0)schedule();
     }
     static final class Pending {
-        final String sha,mime,title;final int next;final long location;
-        Pending(String sha,String mime,String title,int next,long location){
-            this.sha=sha;this.mime=mime;this.title=title;this.next=next;this.location=location;
+        final String sha,mime,title;final int next,total;final long location;
+        Pending(String sha,String mime,String title,int next,long location,int total){
+            this.sha=sha;this.mime=mime;this.title=title;this.next=next;this.location=location;this.total=total;
+        }
+        // Page-count limits belong to the selected format's actual reader.
+        // No Reader-supported count is a reason to allocate all page bodies.
+        void requireExtent(int count)throws IOException{
+            if(count<1||next<0||next>count||total<0||next>0&&total!=count)
+                throw new IOException("Indexed sections no longer match this document");
         }
     }
     Pending nextPending(){
         DB helper=new DB(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT sha,mime,title,next_chapter,source_location FROM books WHERE state IN ('queued','running') ORDER BY updated ASC LIMIT 1",null)){
-            return c.moveToFirst()?new Pending(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getLong(4)):null;
+            "SELECT sha,mime,title,next_chapter,source_location,chapter_count FROM books WHERE state IN ('queued','running') ORDER BY updated ASC LIMIT 1",null)){
+            return c.moveToFirst()?new Pending(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getLong(4),c.getInt(5)):null;
         }finally{helper.close();}
     }
     /** Legacy jobs have no selected location. Use the same evidence as
@@ -261,7 +272,18 @@ public final class NexusBookIndex {
                 mark(pending.sha,"failed","The text index no longer matches the original. Verify the file and retry from the beginning.",0,0);
             }else if(error instanceof EOFException&&"text/plain".equalsIgnoreCase(source.mime)){
                 mark(pending.sha,"failed","The text stream ended early. Restore the original and retry from the last saved section.",-1,-1);
-            }else if(error instanceof TextIndexStorage||error instanceof android.database.sqlite.SQLiteFullException){
+            }else if(error instanceof NexusPhoneBudget.NotReady pressure){
+                String reason=switch(pressure.getReason()){
+                    case HEAT -> "Phone too warm for OCR";
+                    case MEMORY -> "Not enough free memory for OCR";
+                    case POWER -> "Waiting for more battery charge";
+                };
+                mark(pending.sha,"queued",reason+". Saved sections kept; retrying automatically.",-1,-1);
+                // Keep the existing JobScheduler backoff. Do not immediately
+                // reopen the same source or spin through the other books.
+                throw pressure;
+            }else if(error instanceof TextIndexStorage||error instanceof NexusBookOcr.StorageUnavailable||
+                    error instanceof android.database.sqlite.SQLiteFullException){
                 mark(pending.sha,"failed","Free phone storage and retry indexing. Saved sections were kept.",-1,-1);
             }else{
                 mark(pending.sha,"failed",error.getClass().getSimpleName(),-1,-1);
@@ -272,11 +294,30 @@ public final class NexusBookIndex {
     private static boolean interrupted(AtomicBoolean stop){
         return stop.get()||Thread.currentThread().isInterrupted();
     }
+    /** Keep an opened archive for adjacent pages while another page of
+     * comparable cost would fit. No resumable state lives in this clock. */
+    static final class Turn {
+        private final long until;
+        private long previous=-1L,slowest;
+        Turn(long now,long deadline){until=Math.min(deadline,now+TURN_MS);}
+        boolean admits(long now){
+            if(now>=until||now<previous)return false;
+            if(previous>=0)slowest=Math.max(slowest,now-previous);
+            previous=now;
+            return slowest<until-now;
+        }
+    }
+    private Turn turn(){return new Turn(android.os.SystemClock.elapsedRealtime(),deadline);}
+    private boolean yieldPage(Turn turn,Pending p,int page,int count,AtomicBoolean stop){
+        if(!interrupted(stop)&&turn.admits(android.os.SystemClock.elapsedRealtime()))return false;
+        mark(p.sha,"queued","",page,count);
+        return true;
+    }
     private void indexEpub(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
         Uri uri=NexusLibraryProvider.uriForItem(app,item);
         try(BookArchive archive=new BookArchive(app,uri,true)){
             int count=archive.chapterCount();
-            if(count<=0||count>MAX_CHAPTERS)throw new IOException("EPUB chapter count invalid");
+            p.requireExtent(count);
             // This metadata was read as part of the actual package opening.
             // Retain it once, without re-reading/indexing the chapters.
             DB helper=new DB(app);
@@ -286,8 +327,9 @@ public final class NexusBookIndex {
                     new Object[]{languages==null?"[]":languages.toString(),p.sha});
             }finally{helper.close();}
             if(p.next>0)restoreDeclaredTitles(p.sha,archive,stop);
+            Turn turn=turn();
             for(int i=p.next;i<count;i++){
-                if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
+                if(yieldPage(turn,p,i,count,stop))return;
                 JSONObject chapter=archive.chapter(i);
                 String title=chapter.optString("title","Chapter "+(i+1));
                 String html=chapter.optString("html","");
@@ -305,7 +347,7 @@ public final class NexusBookIndex {
      * matches, without rereading members or rescheduling downloads. */
     void restoreDeclaredTitles(String sha,BookArchive archive,AtomicBoolean stop){
         int count=archive.chapterCount();
-        if(sha==null||count<1||count>MAX_CHAPTERS)return;
+        if(sha==null||count<1)return;
         DB helper=new DB(app);
         try{
             ArrayList<String> batch=new ArrayList<>(128);
@@ -327,6 +369,13 @@ public final class NexusBookIndex {
         }finally{helper.close();}
     }
     private static final class TextIndexStorage extends RuntimeException {}
+    static long indexHeadroom(long bodyBytes,int titleChars,int projectedChars,long pageBytes){
+        if(bodyBytes<0||titleChars<0||projectedChars<0||pageBytes<1)
+            throw new IllegalArgumentException("Invalid book index extent");
+        // The text, FTS terms, postings and WAL are admitted one section
+        // at a time. Three UTF-8 bytes per UTF-16 unit also bounds pairs.
+        return 4L*(bodyBytes+3L*titleChars+3L*projectedChars)+16L*pageBytes;
+    }
     record PlainAt(NexusPlainCursor cursor,String previous){}
     /** A pre-upgrade book may already have thousands of complete native
      * sections. Recover byte and UTF-16 counts from the private projection
@@ -375,7 +424,10 @@ public final class NexusBookIndex {
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT));
             char[] chars=new char[PLAIN_PAGE];
             char carry=progress.carry(reader,item.length);
-            long started=android.os.SystemClock.elapsedRealtime();
+            Turn turn=turn();
+            if(!turn.admits(android.os.SystemClock.elapsedRealtime())){
+                mark(p.sha,"queued","",-1,-1);return;
+            }
             while(true){
                 int n=0;
                 while(n<chars.length){
@@ -403,7 +455,7 @@ public final class NexusBookIndex {
                 progress=after;
                 // Yield to the same durable queue. The next slice rejoins
                 // the admitted source rather than decoding the prefix again.
-                if(after.bytes()<item.length&&android.os.SystemClock.elapsedRealtime()-started>=45000L){
+                if(after.bytes()<item.length&&!turn.admits(android.os.SystemClock.elapsedRealtime())){
                     mark(p.sha,"queued","",-1,-1);return;
                 }
             }
@@ -437,14 +489,16 @@ public final class NexusBookIndex {
         catch(Exception e){fd.close();throw e;}
         try(android.graphics.pdf.PdfRenderer pdf=renderer){
             int count=pdf.getPageCount();
-            if(count<=0||count>MAX_CHAPTERS)throw new IOException("PDF page count invalid");
-            int ocrPages=0;
+            if(!NexusPdfSession.supportsPages(count))throw new IOException("PDF page count invalid");
+            p.requireExtent(count);
+            Turn turn=turn();
             for(int i=p.next;i<count;i++){
-                if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
+                if(yieldPage(turn,p,i,count,stop))return;
                 StringBuilder body=new StringBuilder();
                 try(android.graphics.pdf.PdfRenderer.Page page=pdf.openPage(i)){
                     if(android.os.Build.VERSION.SDK_INT>=35){
                         for(android.graphics.pdf.content.PdfPageTextContent part:page.getTextContents()){
+                            if(interrupted(stop))throw new InterruptedIOException("PDF indexing stopped");
                             body.append(part.getText()).append('\n');
                             if(body.length()>MAX_TEXT_CHARS)throw new IOException("PDF page text budget exceeded");
                         }
@@ -452,46 +506,27 @@ public final class NexusBookIndex {
                     String text=body.toString().trim();
                     if(!text.isEmpty())record(p.sha,i,"Page "+(i+1),text,count);
                     else{
-                        byte[] image=renderPdfPage(page);
-                        try(InputStream input=new ByteArrayInputStream(image)){
-                            recordOcr(p.sha,i,"Page "+(i+1),count,input);
-                        }
-                        ocrPages++;
+                        recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->
+                            NexusPdfTextEdition.scan(app,page,language,()->interrupted(stop)));
                     }
                 }
-                // Yield after heavy OCR so reader/playback and other jobs can run.
-                if(ocrPages>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
             finishCoverage(item,count,stop);
         }
     }
-    private static byte[] renderPdfPage(android.graphics.pdf.PdfRenderer.Page page)throws IOException{
-        double scale=Math.min(2000.0/Math.max(1,page.getWidth()),2400.0/Math.max(1,page.getHeight()));
-        int width=Math.max(1,(int)Math.round(page.getWidth()*scale));
-        int height=Math.max(1,(int)Math.round(page.getHeight()*scale));
-        android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888);
-        try{
-            image.eraseColor(android.graphics.Color.WHITE);
-            page.render(image,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-            ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-            if(!image.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bytes))throw new IOException("PDF OCR render failed");
-            return bytes.toByteArray();
-        }finally{image.recycle();}
-    }
     private void indexComic(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception{
         try(BookArchive archive=new BookArchive(app,NexusLibraryProvider.uriForItem(app,item),false)){
             int count=archive.imageCount();
-            if(count<=0||count>MAX_CHAPTERS)throw new IOException("Comic has no supported pages");
-            int processed=0;
+            p.requireExtent(count);
+            Turn turn=turn();
             for(int i=p.next;i<count;i++){
-                if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
+                if(yieldPage(turn,p,i,count,stop))return;
                 String path=Uri.parse(archive.archiveEntry(i)).getEncodedPath();
                 android.webkit.WebResourceResponse response=archive.response(path);
                 if(response==null||response.getData()==null)throw new IOException("Comic page unavailable");
                 try(InputStream page=response.getData()){
-                    recordOcr(p.sha,i,"Page "+(i+1),count,page);
+                    recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->NexusBookOcr.recognize(app,page,language));
                 }
-                if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
             }
             finishCoverage(item,count,stop);
         }
@@ -499,22 +534,28 @@ public final class NexusBookIndex {
     private void indexRar(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception{
         try(NexusRarBook book=NexusCloudRetention.openRar(app,item)){
             int count=book.count();
-            if(count<=0||count>MAX_CHAPTERS)throw new IOException("Comic page count unsupported");
-            int processed=0;
+            p.requireExtent(count);
+            Turn turn=turn();
             for(int i=p.next;i<count;i++){
-                if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
-                try(InputStream page=new ByteArrayInputStream(book.page(i))){
-                    recordOcr(p.sha,i,"Page "+(i+1),count,page);
-                }
-                if(++processed>=2&&i+1<count){mark(p.sha,"queued","",i+1,count);return;}
+                if(yieldPage(turn,p,i,count,stop))return;
+                final int index=i;
+                recordOcr(p.sha,i,"Page "+(i+1),count,stop,language->{
+                    try(InputStream page=new ByteArrayInputStream(book.page(index))){
+                        return NexusBookOcr.recognize(app,page,language);
+                    }
+                });
             }
             finishCoverage(item,count,stop);
         }
     }
-    private void recordOcr(String sha,int page,String title,int count,InputStream input)throws Exception{
+    private interface OcrCapture { NexusBookOcr.Result read(String language)throws Exception; }
+    private void recordOcr(String sha,int page,String title,int count,AtomicBoolean stop,OcrCapture input)throws Exception{
+        if(interrupted(stop))throw new InterruptedIOException("OCR cancelled");
+        NexusPhoneBudget.INSTANCE.ready(app,new android.os.CancellationSignal());
         NexusTranslationQueue queue=new NexusTranslationQueue(app);
         String language=queue.ownerOcrLanguage(sha);
-        NexusBookOcr.Result result=NexusBookOcr.recognize(app,input,language);
+        NexusBookOcr.Result result=input.read(language);
+        if(interrupted(stop))throw new InterruptedIOException("OCR cancelled");
         if(!Objects.equals(language,queue.ownerOcrLanguage(sha)))
             throw new IOException("OCR language changed during recognition");
 
@@ -606,13 +647,10 @@ public final class NexusBookIndex {
     private interface WordPage { String load(int page)throws Exception; }
     private void indexDocxPages(Pending p,NexusRegistry.Item item,AtomicBoolean stop,int blocks,WordPage page)throws Exception {
         int chunks=(blocks+35)/36;
-        if(chunks<=0||chunks>MAX_CHAPTERS||p.next<0||p.next>chunks)
-            throw new IOException("Document block count invalid");
-        long started=android.os.SystemClock.elapsedRealtime();
+        p.requireExtent(chunks);
+        Turn turn=turn();
         for(int i=p.next;i<chunks;i++){
-            if(interrupted(stop)||i>p.next&&android.os.SystemClock.elapsedRealtime()-started>=45000L){
-                mark(p.sha,"queued","",i,chunks);return;
-            }
+            if(yieldPage(turn,p,i,chunks,stop))return;
             JSONArray fragments=new JSONArray(page.load(i));
             if(fragments.length()!=Math.min(36,blocks-i*36))throw new IOException("Incomplete document page");
             StringBuilder plain=new StringBuilder();
@@ -661,12 +699,9 @@ public final class NexusBookIndex {
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
         try{
-            if(plain!=null){
-                // Headroom for text + token projections, postings and WAL.
-                // Do not reserve an additional copy of the complete book.
-                long headroom=4L*(plain.pageBytes()+projected.text.length())+16L*db.getPageSize();
-                if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
-            }
+            long headroom=indexHeadroom(plain!=null?plain.pageBytes():3L*body.length(),
+                title.length(),projected.text.length(),db.getPageSize());
+            if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
             ContentValues row=new ContentValues();
             row.put("sha",sha);row.put("chapter",chapter);
             row.put("title",title);row.put("characters",body.length());

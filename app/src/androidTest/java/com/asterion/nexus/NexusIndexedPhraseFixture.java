@@ -195,7 +195,27 @@ public final class NexusIndexedPhraseFixture {
             catch(NexusPlainCursor.Mismatch expected){}
         }
     }
+    private static void pageWork(){
+        check(NexusPdfSession.supportsPages(30_001)&&NexusPdfSession.supportsPages(100_000));
+        check(!NexusPdfSession.supportsPages(0)&&!NexusPdfSession.supportsPages(100_001));
+        var pending=new NexusBookIndex.Pending("hash","application/vnd.comicbook+zip","Comic",31_000,7,38_000);
+        try{pending.requireExtent(38_000);}catch(java.io.IOException e){throw new AssertionError(e);}
+        for(int changed:new int[]{0,30_999,37_999,38_001}){
+            try{pending.requireExtent(changed);throw new AssertionError("Changed comic extent");}
+            catch(java.io.IOException expected){}
+        }
+        var fast=new NexusBookIndex.Turn(100,100_000);
+        check(fast.admits(100)&&fast.admits(110)&&fast.admits(120)&&fast.admits(130));
+        check(!fast.admits(45_100));
+        var slow=new NexusBookIndex.Turn(500,100_000);
+        check(slow.admits(500)&&!slow.admits(30_500));
+        var nearDeadline=new NexusBookIndex.Turn(100,110);
+        check(nearDeadline.admits(100)&&!nearDeadline.admits(106));
+        check(!new NexusBookIndex.Turn(100,50).admits(100));
+        check(NexusBookIndex.indexHeadroom(100,4,8,4096)==4L*136+16L*4096);
+    }
     public static void verify(){
+        pageWork();
         try{plainResume();}catch(java.io.IOException unexpected){throw new AssertionError(unexpected);}
         bookmarks();
         scriptWindows();
