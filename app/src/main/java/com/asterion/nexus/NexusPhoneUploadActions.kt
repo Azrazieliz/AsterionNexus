@@ -58,6 +58,7 @@ internal object NexusPhoneUploadActions {
 
     private fun <T> task(a:Activity,title:String,message:String,problem:String,
                          action:(()->Boolean,(String)->Unit)->T,finished:(()->Unit)?=null,success:(T)->Unit){
+        if(!active(a))return
         val stop=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(title).setMessage(message).setCancelable(false)
             .setNegativeButton("Stop",null).show()
@@ -66,8 +67,14 @@ internal object NexusPhoneUploadActions {
         }
         worker.execute{
             fun stopped()=stop.get()||!active(a)
+            // A fast local hash can report several times per frame. Keep
+            // Stop responsive without queuing a Runnable for each sample.
+            val pending=java.util.concurrent.atomic.AtomicReference<String?>(null)
             val result=runCatching{action(::stopped){text->
-                a.runOnUiThread{if(dialog.isShowing&&!stopped())dialog.setMessage(text)}
+                if(pending.getAndSet(text)==null)a.runOnUiThread{
+                    val latest=pending.getAndSet(null)
+                    if(latest!=null&&dialog.isShowing&&!stopped())dialog.setMessage(latest)
+                }
             }}
             a.runOnUiThread{
                 if(!active(a))return@runOnUiThread
@@ -103,19 +110,54 @@ internal object NexusPhoneUploadActions {
                 }
             }.also{NexusPhoneUpload.requireSelectionGrants(c,uris);guard()}
         }){checked->
-            if(checked.unavailable.isEmpty())namedFiles(a,folder,checked.ready,onEnqueued)
-            else{
-                val reasons=checked.unavailable.entries.joinToString("\n\n"){(ordinal,reason)->"File $ordinal · $reason"}
-                val count=checked.ready.size
-                val dialog=AlertDialog.Builder(a).setTitle("$count of ${uris.size} available")
-                    .setMessage("Nothing has been queued. These selections cannot be included:\n\n"+reasons)
-                    .setNegativeButton(if(count==0)"Close" else "Cancel",null)
-                if(count>0)dialog.setPositiveButton("Review $count available"){_,_->
-                    namedFiles(a,folder,checked.ready,onEnqueued)
-                }
-                dialog.show()
-            }
+            reviewedSelection(a,folder,uris.size,checked,onEnqueued){"File $it"}
         }
+    }
+
+    /** File batches can run to thousands of rows. Ask Android to measure
+     * only the visible rows; never lay out one TextView for an entire list.
+     * Edit choices deliberately share the same source and destination labels. */
+    private class Lines(private val size:Int,private val line:(Int)->String):android.widget.BaseAdapter(){
+        override fun getCount()=size
+        override fun getItem(position:Int)=line(position)
+        override fun getItemId(position:Int)=position.toLong()
+        override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+            val row=convertView as? android.widget.TextView?:android.widget.TextView(parent.context).apply{
+                val design=com.azrael.pixivdumpsync.NocturneDesign
+                val side=design.px(context,22)
+                val top=design.px(context,12)
+                setPaddingRelative(side,top,side,top)
+                minHeight=design.px(context,48)
+                textSize=16f
+                gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                setSingleLine(false)
+                importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            }
+            row.text=getItem(position)
+            return row
+        }
+    }
+
+    private fun AlertDialog.Builder.fileList(header:String,count:Int,line:(Int)->String):AlertDialog.Builder{
+        if(count==1)return setMessage(header+"\n\n"+line(0))
+        return setAdapter(Lines(count+1){index->if(index==0)header else line(index-1)},null)
+    }
+
+    private fun reviewedSelection(a:Activity,folder:NexusPhoneUpload.Folder,selected:Int,
+                                  checked:NexusPhoneUpload.Inspection<NexusPhoneUpload.Original>,
+                                  onEnqueued:(()->Unit)?,label:(Int)->String){
+        val unavailable=checked.unavailable.entries.toList()
+        if(unavailable.isEmpty()){namedFiles(a,folder,checked.ready,onEnqueued);return}
+        val count=checked.ready.size
+        val dialog=AlertDialog.Builder(a).setTitle("$count of $selected available")
+            .fileList("Nothing has been queued. These selections cannot be included:",unavailable.size){index->
+                val (ordinal,reason)=unavailable[index]
+                label(ordinal)+"\n"+reason
+            }.setNegativeButton(if(count==0)"Close" else "Cancel",null)
+        if(count>0)dialog.setPositiveButton("Review $count available"){_,_->
+            namedFiles(a,folder,checked.ready,onEnqueued)
+        }
+        dialog.show()
     }
 
     /** Caller passes an owned final publication, not an arbitrary content
@@ -161,20 +203,9 @@ internal object NexusPhoneUploadActions {
                         NexusPhoneUpload.library(c,NexusLibraryProvider.uriForItem(c,item),item)
                     }
                 }){checked->
-                    if(checked.unavailable.isEmpty())namedFiles(a,folder,checked.ready)
-                    else{
-                        val reasons=checked.unavailable.entries.joinToString("\n\n"){(ordinal,reason)->
-                            val item=chosen[ordinal-1]
-                            "$ordinal · "+NexusCloudTreeActions.literal(item.displayName)+" · "+item.sha256.take(10)+"…\n"+reason
-                        }
-                        val count=checked.ready.size
-                        val dialog=AlertDialog.Builder(a).setTitle("$count of "+chosen.size+" available")
-                            .setMessage("Nothing has been queued. These selections cannot be included:\n\n"+reasons)
-                            .setNegativeButton(if(count==0)"Close" else "Cancel",null)
-                        if(count>0)dialog.setPositiveButton("Review $count available"){_,_->
-                            namedFiles(a,folder,checked.ready)
-                        }
-                        dialog.show()
+                    reviewedSelection(a,folder,chosen.size,checked,null){ordinal->
+                        val item=chosen[ordinal-1]
+                        "$ordinal · "+NexusCloudTreeActions.literal(item.displayName)+" · Library #"+item.locationId
                     }
                 }
             }
@@ -199,6 +230,7 @@ internal object NexusPhoneUploadActions {
     }
 
     private fun edit(a:Activity,item:NexusPhoneUpload.Original,title:String,confirm:String,
+                     back:(()->Unit)?=null,
                      done:(NexusPhoneUpload.Original)->Unit){
         val initial=item.name.takeIf(NexusPhoneUpload::displayable).orEmpty()
         val dot=item.name.lastIndexOf('.')
@@ -217,7 +249,9 @@ internal object NexusPhoneUploadActions {
             else "Enter the name without $suffix. Nexus keeps the extension and the original file."
         val dialog=AlertDialog.Builder(a).setTitle(title)
             .setMessage(source+help)
-            .setView(field).setPositiveButton(confirm,null).setNegativeButton("Cancel",null).show()
+            .setView(field).setPositiveButton(confirm,null)
+            .setNegativeButton(if(back==null)"Cancel" else "Back"){_,_->back?.invoke()}
+            .setOnCancelListener{back?.invoke()}.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             val base=field.text.toString()
             val name=base+suffix
@@ -231,25 +265,28 @@ internal object NexusPhoneUploadActions {
     }
 
     private fun editAt(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,index:Int,title:String,
-                       onEnqueued:(()->Unit)?){
-        edit(a,items[index],title,"Review"){edited->
+                       onEnqueued:(()->Unit)?,back:(()->Unit)?=null){
+        edit(a,items[index],title,"Review",back){edited->
             namedFiles(a,folder,items.toMutableList().apply{set(index,edited)},onEnqueued)
         }
     }
 
     private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,onEnqueued:(()->Unit)?=null){
-        val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
-        if(index>=0){
-            val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
-            editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}",onEnqueued)
-            return
+        task<Pair<Int,NexusPhoneUpload.Request?>>(a,"Upload to TeraBox","Checking filenames, access and storage…",
+            "Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
+            val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
+            if(index>=0)index to null else index to NexusPhoneUpload.review(a.applicationContext,folder,items,stop)
+        }){(index,request)->
+            if(request!=null)review(a,request,onEnqueued)
+            else{
+                val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
+                editAt(a,folder,items,index,title+" · "+(index+1)+" of "+items.size,onEnqueued)
+            }
         }
-        task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
-            NexusPhoneUpload.review(a.applicationContext,folder,items,stop)
-        }){review(a,it,onEnqueued)}
     }
 
     private fun review(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
+        if(!active(a))return
         val folder=request.folder
         val files=request.originals
         val total=NexusDownloadMeter.size(files.sumOf{it.bytes})
@@ -257,14 +294,8 @@ internal object NexusPhoneUploadActions {
             append(NexusCloudTreeActions.literal(folder.label)).append(" · ")
                 .append(NexusCloudTreeActions.literal(folder.path)).append("\n\n")
             if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
-            for((index,file) in files.withIndex()){
-                if(files.size>1)append(index+1).append(" · ")
-                file.registered?.let{append("Library #").append(it.locationId).append(" · ").append(file.sha.take(10)).append("… · ")}
-                (file.pickedName?:file.registered?.displayName)?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
-                append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
-            }
-            append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "
-                else "\nNexus checks a private copy of each file before sending it. The original stays in place. ")
+            append(if(files.all{it.libraryId!=null})"Nexus verifies the Library original in place before sending it. "
+                else "Nexus checks a private copy of each file before sending it. The original stays in place. ")
             if(files.any{it.edition&&it.mime in setOf("application/epub+zip",NexusDocxEdition.MIME)})
                 append("Sends the whole document, including embedded resources, comments and metadata. ")
             if(files.any{it.edition&&it.mime=="application/vnd.comicbook+zip"})
@@ -272,13 +303,23 @@ internal object NexusPhoneUploadActions {
             append("Only these files may be sent and retried in the background. Automatic saving settings stay unchanged. ")
             append("No overwrites. Saved means the remote bytes were verified.")
         }
-        AlertDialog.Builder(a).setTitle("Upload ${files.size} · $total?").setMessage(detail)
+        fun describe(index:Int)=buildString{
+            val file=files[index]
+            if(files.size>1)append(index+1).append(" · ")
+            file.registered?.let{append("Library #").append(it.locationId).append(" · ").append(file.sha.take(10)).append("… · ")}
+            (file.pickedName?:file.registered?.displayName)?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
+            append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes))
+        }
+        AlertDialog.Builder(a).setTitle("Upload "+files.size+" · $total?").fileList(detail,files.size,::describe)
             .setNeutralButton(if(files.size==1)"Edit name" else "Edit names"){_,_->
-                if(files.size==1)editAt(a,folder,files,0,"TeraBox filename",onEnqueued)
+                if(files.size==1)editAt(a,folder,files,0,"TeraBox filename",onEnqueued){review(a,request,onEnqueued)}
                 else AlertDialog.Builder(a).setTitle("Choose a remote filename to edit")
-                    .setItems(files.mapIndexed{i,f->"${i+1} · ${NexusCloudTreeActions.literal(f.name)} · "+NexusDownloadMeter.size(f.bytes)}.toTypedArray()){_,index->
-                        editAt(a,folder,files,index,"TeraBox filename · ${index+1} of ${files.size}",onEnqueued)
-                    }.setNegativeButton("Back"){_,_->review(a,request,onEnqueued)}.show()
+                    .setAdapter(Lines(files.size,::describe)){_,index->
+                        editAt(a,folder,files,index,"TeraBox filename · "+(index+1)+" of "+files.size,onEnqueued){
+                            review(a,request,onEnqueued)
+                        }
+                    }.setOnCancelListener{review(a,request,onEnqueued)}
+                    .setNegativeButton("Back"){_,_->review(a,request,onEnqueued)}.show()
             }
             .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request,onEnqueued)}.show()
     }
@@ -323,8 +364,8 @@ internal object NexusPhoneUploadActions {
             }
         },finished=onEnqueued){results->
             val dialog=AlertDialog.Builder(a).setTitle("Upload requests")
-                .setMessage(NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path)+
-                    "\n\n"+results.joinToString("\n\n"))
+                .fileList(NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path),
+                    results.size){results[it]}
                 .setNegativeButton("Close",null)
             if(onEnqueued==null)dialog.setPositiveButton("Upload history"){_,_->a.startActivity(MainActivity.savingHistory(a))}
             dialog.show()
