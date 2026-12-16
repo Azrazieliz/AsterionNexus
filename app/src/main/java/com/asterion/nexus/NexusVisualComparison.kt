@@ -2,8 +2,10 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.view.ViewGroup
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.BackHandler
@@ -13,10 +15,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,6 +33,10 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ailm.android.runtime.NexusVisualCursor
 import com.ailm.android.runtime.NexusVisualItem
 import com.ailm.android.runtime.NexusVisualPage
@@ -36,7 +45,10 @@ import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import java.util.Locale
@@ -64,9 +76,57 @@ internal fun showNexusVisualComparison(activity: Activity,id: Int,source: Standa
     dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT)
 }
 
+/** Saved state deliberately contains neither an original URI nor a cloud
+ * path. A reused row number cannot select different artwork on restoration. */
+internal object NexusVisualSelection {
+    fun witness(id:Int,source:StandaloneRuntime.NexusRatingSource):String =
+        NexusOriginalStore.sourceKey(buildString {
+            for(value in listOf("visual-v1",id.toString(),source.uri,source.bytes?.toString(),
+                source.modified?.toString(),source.sha256,source.account,source.path,
+                source.remoteId?.toString(),source.checksum)){
+                append(value?.length?:-1).append(':').append(value.orEmpty())
+            }
+        })
+}
+
+private val visualCursorSaver=Saver<NexusVisualCursor?,Bundle>(
+    save={cursor->cursor?.let{c->Bundle().apply {
+        putString("stamp",c.stamp);putString("key",c.key);putInt("id",c.id)
+        c.score?.let{putDouble("score",it)}
+        putBoolean("reverse",c.reverse);putInt("start",c.start)
+    }}},
+    restore=restore@{b->
+        val stamp=b.getString("stamp")?:return@restore null
+        val key=b.getString("key")?:return@restore null
+        val id=b.getInt("id")
+        val start=b.getInt("start",-1)
+        val score=if(b.containsKey("score"))b.getDouble("score") else null
+        if(id<=0||start<0||!b.containsKey("reverse")||
+            (score!=null && score !in -1.0..1.0)||
+            !(key.startsWith("filename:")&&score==null || key.startsWith("image:")&&score!=null))
+            return@restore null
+        NexusVisualCursor(stamp,key,id,score,b.getBoolean("reverse"),start)
+    })
+
+private data class VisualOriginal(val uri:Uri,val device:NexusObservedDeviceImage?=null){
+    fun open(activity:Activity,item:NexusVisualItem){
+        if(device==null){
+            check(NexusFileOpen.openNative(activity,uri,item.mime,item.name,-1L))
+            return
+        }
+        check(item.mime.startsWith("image/",ignoreCase=true))
+        // Same viewer contract as the device-folder grid. Preserve the
+        // observation over the gap between SHA verification and decode.
+        activity.startActivity(Intent(activity,NexusImageViewerActivity::class.java)
+            .setDataAndType(uri,item.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra("title",item.name).putExtra("observed_bytes",device.bytes)
+            .putExtra("observed_modified",device.modified))
+    }
+}
+
 /** A similarity score belongs to the analysed bytes. A gallery label, the
  * presence of an old thumbnail or a path match cannot authorize a new copy. */
-private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean):Uri {
+private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean):VisualOriginal {
     val source=item.source
     check(StandaloneRuntime.nexusRatingSource(item.id)==source)
     val uri=Uri.parse(source.uri)
@@ -74,7 +134,7 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     val selectedUri=when(uri.authority){
         context.packageName+".library" -> {
             check(source.account==null && NexusLibraryProvider.selectedOriginal(context,uri).sha256==source.sha256)
-            uri
+            VisualOriginal(uri)
         }
         FgTeraboxDocumentsProvider.AUTHORITY -> {
             val selected=FgTeraboxDocumentsProvider.scopedFile(uri)
@@ -89,31 +149,32 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
             // Catalog intake deliberately stores a stable path URI. Never
             // let preview lookup or the deferred viewer pick a newer object
             // there after this descriptor and score have been selected.
-            val key=NexusCloudPreviewKey.select(selected.path,FgTeraboxDocumentsProvider.revisionForUri(uri),
+            val version=FgTeraboxDocumentsProvider.revisionForUri(uri)
+            check(version==null||version.matchesChecksum(checksum))
+            val key=NexusCloudPreviewKey.select(selected.path,version,
                 selected.size,selected.size,source.modified?:0L,id.toString())
-            val indexed=key.modified.takeIf{it>0L}?.let{FgCloudRevision.Selection(selected.path,id,key.size,it)}
+            val indexed=key.modified.takeIf{it>0L}?.let{FgCloudRevision.Selection(selected.path,id,key.size,it,checksum)}
             val revision=if(open || indexed==null){
                 val bound=NexusViewerOriginalPin().bind(account,selected.path,selected.size,indexed,
-                    client.fileDetails(selected.path))
+                    client.selectedFileDetails(selected.path))
                 client.requireScope(account)
                 bound.requireRetained(account,selected.path,id,selected.size,checksum)
                 bound.revision
             }else indexed
-            FgTeraboxDocumentsProvider.uriForAccountVersion(account,selected.path,revision.size,
-                revision.objectId.toString(),revision.modified)
+            VisualOriginal(FgTeraboxDocumentsProvider.uriForAccountSelection(account,
+                FgCloudRevision.Selection(selected.path,id,revision.size,revision.modified,checksum)))
         }
         else -> {
             check(source.account==null)
-            val observed=NexusDeviceRevision.observe(context,uri)
-            if(observed?.size()!=null && source.bytes!=null)check(source.bytes==observed.size())
-            val modified=source.modified
-            if(observed?.modified()!=null && modified!=null && modified>0)check(modified==observed.modified())
+            val observed=checkNotNull(NexusDeviceRevision.observe(context,uri))
+            val listed=NexusObservedDeviceImage(source.bytes?:-1L,source.modified?:0L)
+            check(listed.matches(observed.size(),observed.modified()))
             if(open) {
-                val digest=NexusLocalRatingSource.digest(observed?.revision(uri),
+                val digest=NexusLocalRatingSource.digest(observed.revision(uri),
                     { NexusDeviceRevision.read(context,uri) }) { context.contentResolver.openInputStream(uri) }
                 check(source.sha256==digest && observed==NexusDeviceRevision.observe(context,uri))
             }
-            uri
+            VisualOriginal(uri,NexusObservedDeviceImage(observed.size()?:listed.bytes,observed.modified()?:listed.modified))
         }
     }
     check(StandaloneRuntime.nexusRatingSource(item.id)==source)
@@ -126,9 +187,9 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     var unavailable by remember(item.source,retry){mutableStateOf(false)}
     val image by key(item.source,retry){ produceState<Bitmap?>(null) {
         try {
-            val uri=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,false)}
-            val thumbnail=NexusMediaPreviews.thumbnailOnly(app,uri)
-            if(thumbnail!=null)runInterruptible(Dispatchers.IO){check(uri==verifiedVisualUri(app,item,false))}
+            val original=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,false)}
+            val thumbnail=NexusMediaPreviews.thumbnailOnly(app,original.uri)
+            if(thumbnail!=null)runInterruptible(Dispatchers.IO){check(original==verifiedVisualUri(app,item,false))}
             value=thumbnail; unavailable=thumbnail==null
         }catch(e:CancellationException){throw e}
         catch(_:Exception){unavailable=true}
@@ -156,37 +217,103 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     }
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
-    var typed by remember{mutableStateOf(initialName)}
-    var filename by remember{mutableStateOf(initialName)}
-    var reference by remember{mutableStateOf(original)}
-    var expected by remember{mutableStateOf(source)}
-    var pickerCursor by remember{mutableStateOf<NexusVisualCursor?>(null)}
-    var rankingCursor by remember{mutableStateOf<NexusVisualCursor?>(null)}
+    val lifecycle=(activity as? LifecycleOwner)?.lifecycle?:LocalLifecycleOwner.current.lifecycle
+    var started by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
+    var foreground by remember(lifecycle){mutableIntStateOf(0)}
+    var typed by rememberSaveable{mutableStateOf(initialName)}
+    var filename by rememberSaveable{mutableStateOf(initialName)}
+    var reference by rememberSaveable{mutableStateOf(original)}
+    var expected by rememberSaveable{mutableStateOf(
+        if(original!=null && source!=null)NexusVisualSelection.witness(original,source) else null)}
+    var pickerCursor by rememberSaveable(stateSaver=visualCursorSaver){mutableStateOf<NexusVisualCursor?>(null)}
+    var rankingCursor by rememberSaveable(stateSaver=visualCursorSaver){mutableStateOf<NexusVisualCursor?>(null)}
+    // Keep both scroll positions even while one pane, or its loading state,
+    // is not composed. A different page or reference starts at its own edge.
+    val pickerGrid=key("picker",filename,pickerCursor?.start){rememberLazyGridState()}
+    val rankedGrid=key("ranked",reference,rankingCursor?.start){rememberLazyGridState()}
     var retry by remember{mutableIntStateOf(0)}
     val cursor=if(reference==null)pickerCursor else rankingCursor
-    var page by remember(reference,filename,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
-    var problem by remember(reference,filename,cursor,retry){mutableStateOf<String?>(null)}
+    var cached by remember(reference,expected,filename,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
+    var page by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<NexusVisualPage?>(null)}
+    var problem by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<String?>(null)}
     var opening by remember{mutableStateOf<Int?>(null)}
+    var openWork by remember{mutableStateOf<Job?>(null)}
+    fun cancelOpening(){
+        val pending=openWork
+        openWork=null;opening=null
+        pending?.cancel()
+    }
+    DisposableEffect(lifecycle){
+        val observer=LifecycleEventObserver{_,event->
+            if(event==Lifecycle.Event.ON_START)started=true
+            if(event==Lifecycle.Event.ON_STOP){
+                started=false;foreground++
+                cancelOpening()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer);cancelOpening()}
+    }
     fun backToPicker(){
         reference=null;expected=null;rankingCursor=null
     }
     BackHandler(original==null && reference!=null) { backToPicker() }
+    BackHandler(opening!=null){cancelOpening()}
     fun submit(){
         focus.clearFocus()
         filename=typed.trim();pickerCursor=null;retry++
     }
-    LaunchedEffect(reference,filename,cursor,retry) {
+    LaunchedEffect(reference,expected,filename,cursor,retry,started,foreground) {
+        if(!started)return@LaunchedEffect
+        val generation=foreground
         val id=reference
         val search=if(id==null)filename else ""
-        val selected=expected
+        val witness=expected
+        val previous=cached
         try {
-            page=runInterruptible(Dispatchers.IO) {
+            val result=runInterruptible(Dispatchers.IO) {
                 StandaloneRuntime.initialize(app)
-                StandaloneRuntime.nexusVisualPage(id,search,cursor,selected)
+                val selected=id?.let{
+                    val current=StandaloneRuntime.nexusRatingSource(it)
+                    check(current!=null && NexusVisualSelection.witness(it,current)==witness){
+                        "The reference changed. Reopen the original to compare it."
+                    }
+                    current
+                }
+                // A short trip to the viewer should not rerank the entire
+                // catalogue, but a permission or analysis change must do so.
+                previous?.takeIf{it.reference?.source==selected && StandaloneRuntime.nexusVisualPageCurrent(it)}
+                    ?: StandaloneRuntime.nexusVisualPage(id,search,cursor,selected)
             }
+            if(started && foreground==generation){cached=result;page=result}
         }catch(e:CancellationException){throw e}
         catch(_:InterruptedException){throw CancellationException("Visual search cancelled")}
         catch(e:Exception){problem=e.message?.take(150)?:"The visual index is unavailable."}
+    }
+    fun choose(item:NexusVisualItem,result:NexusVisualPage){
+        if(!started||opening!=null)return
+        val compare=reference==null
+        opening=item.id;problem=null
+        val job=scope.launch(start=CoroutineStart.LAZY){
+            try{
+                val verified=runInterruptible(Dispatchers.IO){
+                    check(StandaloneRuntime.nexusVisualPageCurrent(result))
+                    verifiedVisualUri(app,item,true).also{
+                        check(StandaloneRuntime.nexusVisualPageCurrent(result))
+                    }
+                }
+                ensureActive()
+                if(!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))return@launch
+                if(compare){
+                    expected=NexusVisualSelection.witness(item.id,item.source)
+                    reference=item.id;rankingCursor=null
+                }else verified.open(requireNotNull(activity),item)
+            }catch(e:CancellationException){throw e}
+            catch(_:Exception){problem="The artwork or its access changed. Reconnect or refresh the catalogue."}
+            finally{if(openWork===coroutineContext[Job]){opening=null;openWork=null}}
+        }
+        openWork=job
+        job.start()
     }
     Column(Modifier.fillMaxSize().padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(reference==null){
@@ -226,20 +353,11 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
         } else {
             key(result.first,reference,filename){
                 LazyVerticalGrid(columns=GridCells.Adaptive(134.dp),modifier=Modifier.weight(1f),
+                    state=if(reference==null)pickerGrid else rankedGrid,
                     verticalArrangement=Arrangement.spacedBy(10.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(result.items,key={it.id}){item->
                         Column(Modifier.fillMaxWidth().clickable(enabled=opening==null) {
-                            val compare=reference==null
-                            opening=item.id;problem=null
-                            scope.launch{
-                                try{
-                                    val uri=runInterruptible(Dispatchers.IO){verifiedVisualUri(app,item,true)}
-                                    if(compare){expected=item.source;reference=item.id;rankingCursor=null}
-                                    else check(NexusFileOpen.openNative(requireNotNull(activity),uri,item.mime,item.name,-1L))
-                                }catch(e:CancellationException){throw e}
-                                catch(_:Exception){problem="The original changed or access was lost. Reconnect or refresh the catalogue."}
-                                finally{opening=null}
-                            }
+                            choose(item,result)
                         }){
                             VisualArt(item,Modifier.fillMaxWidth().aspectRatio(1f))
                             Text(item.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)

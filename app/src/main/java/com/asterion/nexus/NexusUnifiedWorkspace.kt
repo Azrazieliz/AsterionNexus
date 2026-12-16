@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -470,12 +471,19 @@ private fun NexusPrivateSearch(
 ){
     var visual by rememberSaveable{mutableStateOf(false)}
     var nativeVisual by rememberSaveable{mutableStateOf(false)}
+    val panels=rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(visual){visual=false}
     var draft by rememberSaveable{mutableStateOf("")}
     var submitted by rememberSaveable{mutableStateOf("")}
     var request by rememberSaveable{mutableIntStateOf(0)}
     var invalid by remember{mutableStateOf(false)}
     val focus=LocalFocusManager.current
+    fun edit(value:String){
+        if(value==draft)return
+        panels.removeState("artwork")
+        panels.removeState("text")
+        draft=value;submitted="";invalid=false
+    }
     fun submit(){
         val query=draft.trim()
         invalid=query.length !in 2..180
@@ -496,8 +504,10 @@ private fun NexusPrivateSearch(
                     color=C_MUTED,modifier=Modifier.padding(10.dp))
                 NexusRetainedWorkShelf(NexusResultIndex.Filter(profile="E08",mediaOnly=true,mime="application/json",
                     query=draft.trim().take(180)),"Choose an observed image")
-                if(draft.isNotBlank())TextButton(onClick={draft=""}){Text("Clear name filter")}
-            }else NexusVisualComparison(initialName=draft.trim().take(180))
+                if(draft.isNotBlank())TextButton(onClick={edit("")}){Text("Clear name filter")}
+            }else panels.SaveableStateProvider("artwork"){
+                NexusVisualComparison(initialName=draft.trim().take(180))
+            }
             return@Column
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),
@@ -506,7 +516,7 @@ private fun NexusPrivateSearch(
             AssistChip(onClick={focus.clearFocus();visual=true},label={Text("By image")})
             AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:SemanticSearch")},label={Text("Descriptions")})
         }
-        OutlinedTextField(value=draft,onValueChange={draft=it;submitted="";invalid=false},
+        OutlinedTextField(value=draft,onValueChange={edit(it)},
             placeholder={Text("File names and book text")},singleLine=true,isError=invalid,
             modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
@@ -516,7 +526,9 @@ private fun NexusPrivateSearch(
             Text(if(invalid)"Enter 2–180 characters" else "Names and book text in your connected Library",
                 modifier=Modifier.padding(10.dp),color=C_MUTED)
         }else Box(Modifier.weight(1f).fillMaxWidth()){
-            key(submitted,request){NexusFederatedLibraryResults(submitted,onOpen,onSearchFolder)}
+            panels.SaveableStateProvider("text"){
+                key(submitted,request){NexusFederatedLibraryResults(submitted,onOpen,onSearchFolder)}
+            }
         }
     }
 }

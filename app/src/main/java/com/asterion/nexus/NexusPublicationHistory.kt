@@ -21,8 +21,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.azrael.pixivdumpsync.AppPower
+import com.azrael.pixivdumpsync.DownloadLiveRate
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.NduUploadWireMeter
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.openlocal.office.core.FgTeraboxClient
 import java.text.DateFormat
@@ -172,6 +174,20 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     val observed=window
     val now=System.currentTimeMillis()
     val canAct=busy==null&&present&&!connecting
+    // Sample one local, ephemeral wire reading. This never polls SQLite
+    // or the provider, so a stopped send expires even during a slow page read.
+    val watchWire=canAct&&pending==null&&renewRequest==null&&observed?.let{seen->
+        seen.powered&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&it.state in setOf("PENDING","VERIFY_PENDING")}
+    }==true
+    var wire by remember(readSignal){mutableStateOf<NduUploadWireMeter.Reading?>(null)}
+    LaunchedEffect(readSignal,watchWire){
+        wire=null
+        if(!watchWire)return@LaunchedEffect
+        while(true){
+            wire=runCatching{NduUploadWireMeter.live.reading()}.getOrNull()
+            delay(1_000L)
+        }
+    }
     LazyColumn(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),state=list,
         contentPadding=PaddingValues(horizontal=20.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{
@@ -221,27 +237,43 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
             items(observed.visible,key={it.first.ledgerId}){(saved,entry)->
                 HorizontalDivider(color=NexusVisual.border)
                 Spacer(Modifier.height(10.dp))
+                val sending=wire?.takeIf{watchWire&&entry.state!="HELD"&&it.row.id==saved.ledgerId&&
+                    it.row.revision==saved.revision&&it.row.epoch==saved.oneOffEpoch&&
+                    saved.state in setOf("PENDING","VERIFY_PENDING")}
                 val label=when{
                     entry.state=="DONE"->"Saved"
-                    entry.state=="FAILED"->"Saving failed"
                     saved.state=="CANCELLED"->"Cancelled"
                     saved.state=="PAUSED"->"Paused"
                     entry.state=="HELD"->"On hold"
+                    sending!=null->"Sending from phone"
+                    entry.state=="FAILED"->"Saving failed"
                     saved.state=="VERIFY_PENDING"->"Check pending"
                     observed.positions.containsKey(saved.ledgerId)->"Upload not yet verified"
                     else->"Waiting to save"
                 }
                 Text(entry.source+" · "+label,style=MaterialTheme.typography.labelMedium,
-                    color=if(entry.state=="FAILED")NexusVisual.error else NexusVisual.muted)
+                    color=if(entry.state=="FAILED"&&sending==null)NexusVisual.error else NexusVisual.muted)
                 Text(NexusCloudTreeActions.literal(entry.title),style=MaterialTheme.typography.titleMedium)
                 entry.destination?.let{Text("To "+NexusCloudTreeActions.literal(it),style=MaterialTheme.typography.bodyMedium)}
-                Text(entry.detail,style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
-                observed.positions[saved.ledgerId]?.let{position->
+                if(sending==null)Text(entry.detail,style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                if(sending!=null){
+                    val coverage=sending.accepted+sending.sent
+                    val eta=DownloadLiveRate.etaSeconds(coverage,sending.extent,sending.rate)
+                    Text(NexusDownloadMeter.size(sending.accepted)+" accepted · "+
+                        NexusDownloadMeter.size(sending.sent)+" / "+NexusDownloadMeter.size(sending.partBytes)+" sent in this part",
+                        style=MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(progress={coverage.toFloat()/sending.extent.toFloat()},
+                        modifier=Modifier.fillMaxWidth())
+                    val facts=listOfNotNull(sending.rate?.let{NexusDownloadMeter.size(it)+"/s"},
+                        eta?.let{"~"+DownloadLiveRate.etaLabel(it)+" to send"}, "Receipt not yet verified")
+                    Text(facts.joinToString(" · "),style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                }else observed.positions[saved.ledgerId]?.let{position->
                     val phase=when(position.phase){
-                        NduCloudQueue.TransferPhase.SOURCE->"Phone file check"
-                        NduCloudQueue.TransferPhase.PARTS->"Upload position"
-                        NduCloudQueue.TransferPhase.STAGE->"Temporary copy check"
-                        NduCloudQueue.TransferPhase.FINAL->"Final copy check"
+                        NduCloudQueue.TransferPhase.SOURCE->"Local file check"
+                        NduCloudQueue.TransferPhase.PARTS->"Historical processing position"
+                        NduCloudQueue.TransferPhase.ACCEPTED->"Last accepted by TeraBox"
+                        NduCloudQueue.TransferPhase.STAGE->"Temporary copy readback"
+                        NduCloudQueue.TransferPhase.FINAL->"Final copy readback"
                     }
                     Text(phase+" · "+NexusDownloadMeter.size(position.bytes)+" / "+NexusDownloadMeter.size(position.extent),
                         style=MaterialTheme.typography.labelMedium)
