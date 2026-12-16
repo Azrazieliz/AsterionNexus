@@ -1409,7 +1409,7 @@ object UnifiedDownloadsUi {
         val routeSite:String?=null,val routeBlocked:Boolean=false,
         val destination:String?=null,val revision:Long=0L,
         val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null,
-        val reconnectPublication:Boolean=false
+        val reconnectPublication:Boolean=false,val recordedAt:Long=0L
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
@@ -1646,7 +1646,7 @@ object UnifiedDownloadsUi {
             if(last==null)detail else "$detail · Last seen: $last",phase,job.percent,job.received,job.expected,
             label,if(label!=null)({submitAction(false)}) else null,{submitAction(true)},
             job.uri,job.mime?:"video/*",phase=="ACTIVE"&&job.receiving,
-            routeBlocked=phase=="HELD"&&job.blocked,destination=destination)
+            routeBlocked=phase=="HELD"&&job.blocked,destination=destination,recordedAt=job.stamp)
     }
 
     private fun project(row:Row):NexusQueueEntry=
@@ -1657,7 +1657,8 @@ object UnifiedDownloadsUi {
                 row.actionText?.takeUnless{it=="COOLDOWN"},
                 if(row.hasPrimaryAction && row.actionText!=null &&
                     row.actionText!="COOLDOWN")row.action else null,
-                row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite
+                row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite,
+                recordedAt=maxOf(row.updated,row.transferUpdated)
             )
 
     /** Preserve each state's recent records independently. A large saved

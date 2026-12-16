@@ -17,7 +17,11 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusDownloadBlocked
+import com.asterion.nexus.NexusDownloadRecovery
+import com.asterion.nexus.NexusDownloadRequirement
 import com.asterion.nexus.NexusLibraryProvider
+import com.azrael.pixivdumpsync.AppPower
 import com.asterion.nexus.NexusRegistry
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.DirectRetryVault
@@ -50,8 +54,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
         if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
             return Result.failure(workDataOf("problem" to "Request stopped by owner."))
-        val power=com.azrael.pixivdumpsync.AppPower.ticket(app)
-        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.current(app,power)
+        val power=AppPower.ticket(app)
+        fun powerOff()=!AppPower.current(app,power)
         fun cancelled()=isStopped||powerOff()||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
         val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
@@ -100,15 +104,23 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     CreatorTransferGrant.State.RETIRED->throw SelectedPageTransfer.SourceRetired()
                 }
             }
-            val manager=app.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
-            val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(if(selected==null)"Nexus · Direct download" else "Nexus · Selected item").setContentText(title(address))
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setContentIntent(com.asterion.nexus.NexusDownloadNotice.open(app,id))
-                .setOngoing(true).build()
-            setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
-                notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
+            try{
+                val manager=checkNotNull(app.getSystemService(NotificationManager::class.java))
+                manager.createNotificationChannel(NotificationChannel(CHANNEL,"Direct downloads",NotificationManager.IMPORTANCE_LOW))
+                val notification=Notification.Builder(app,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle(if(selected==null)"Nexus · Direct download" else "Nexus · Selected item").setContentText(title(address))
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .setContentIntent(com.asterion.nexus.NexusDownloadNotice.open(app,id))
+                    .setOngoing(true).build()
+                setForegroundAsync(ForegroundInfo(0x40000000 or (id.hashCode() and 0x3fffffff),
+                    notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)).get(15,TimeUnit.SECONDS)
+            }catch(cancelled:java.util.concurrent.CancellationException){throw cancelled}
+            catch(interrupted:InterruptedException){throw interrupted}
+            catch(failure:Exception){
+                // This gate occurs before any provider retrieval or byte
+                // validation. Do not report it as a damaged original.
+                throw NexusDownloadBlocked(NexusDownloadRequirement.ANDROID,failure)
+            }
             if(selected!=null){
                 var last=0L
                 var previous=-1L
@@ -185,8 +197,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             // Reuse the app's keystore-sealed locator for explicit retry only.
             // Exceptions/provider URLs are not echoed into UI or logs.
             if(isStopped||powerOff())return Result.retry()
-            val routeBlocked=e is NexusDirectAcquisition.RouteRequired||
-                e.message.orEmpty().startsWith("Acquisition route changed;")||e.message.orEmpty().contains("VPN",true)
+            val routeBlocked=NexusDownloadRecovery.requirement(e)?.needsNetwork==true
             Result.failure(workDataOf("problem" to safeFailure(e),"routeBlocked" to routeBlocked,
                 "retrySealedAddress" to sealed))
         }finally{
@@ -215,6 +226,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             }.build()
         internal fun safeFailure(e:Exception):String {
             // Fixed messages only; never interpolate publisher URLs or response text.
+            NexusDownloadRecovery.requirement(e)?.let{return it.guidance}
             val message=e.message.orEmpty()
             val causes=generateSequence<Throwable>(e){it.cause}.take(8).toList()
             val http=causes.filterIsInstance<com.azrael.galleryflow.HttpStatusException>().firstOrNull()?.code
@@ -223,14 +235,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                         ?.substringBefore(';')?.toIntOrNull()
                 }
             return when {
-                e is NexusDirectAcquisition.RouteRequired||message.startsWith("Acquisition route changed;")->
-                    "Download needs an active authorized VPN or valid configured proxy. Open Network route, then retry."
                 e is SelectedPageTransfer.FragmentUnavailable->"This page didn’t identify the selected fragment. Choose an exact item link."
                 e is SelectedPageTransfer.SelectionChanged->"The provider changed the selected page. Check its exact address."
                 e is com.azrael.galleryflow.AdaptiveInspectionLimit||message.contains("inspection budget",true)||
                     message.contains("inspection size limit",true)->"This selection exceeds the inspection budget. Choose a narrower item."
                 message.contains("redirected away from the selected item",true)->"The publisher opened another item. Check the original link."
-                e is com.asterion.nexus.GalleryDestinationDeferred->"Check TeraBox access and the saved destination, then retry."
                 http==401||http==403||e is com.azrael.galleryflow.InteractiveProviderRequiredException->
                     "Check this provider’s authorized account access, then retry."
                 http==429->"The provider is rate limiting downloads. Retry later."
@@ -279,12 +288,14 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         }
         /** Invoke off the main thread; report the ID only once WorkManager confirms insertion. */
         internal fun submit(context:Context,address:String,job:UUID=UUID.randomUUID()):UUID{
+            NexusDownloadRecovery.power(context)
             NexusDirectAcquisition.admissionProblem(address)?.let{throw IllegalArgumentException(it)}
             val destination=NexusCloudPublication.directDestination(context)
             val sealed=DirectRetryVault.protect(DirectSubmission(job,address,destination).encode())
             return enqueue(context,address,sealed,job,job,destination!=null)
         }
         internal fun submitSelected(context:Context,address:String,area:String,job:UUID):UUID{
+            NexusDownloadRecovery.power(context)
             val value=SelectedPageTransfer.request(context,address,area).encoded()
             return enqueue(context,value,DirectRetryVault.protect(DirectSubmission(job,value,null).encode()),job,job,true)
         }
@@ -499,6 +510,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
 
         @Synchronized private fun enqueue(context:Context,address:String,sealed:String,job:UUID,root:UUID,
                                           publication:Boolean,previousOrder:Long=0L,previous:UUID?=null):UUID{
+            val power=NexusDownloadRecovery.power(context)
             val stamp=maxOf(System.currentTimeMillis(),Math.addExact(previousOrder,1L))
             val request=buildDirect(address,sealed,job,root,stamp)
             val work=WorkManager.getInstance(context)
@@ -508,6 +520,13 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             }catch(e:Exception){
                 DirectTransferControl.release(context,job)
                 throw e
+            }
+            if(!AppPower.current(context,power)){
+                // No scheduler call was made. Withdraw only this private
+                // uncommitted attempt and keep an older retryable record.
+                DirectTransferIndex(context).use{it.abandon(job)}
+                DirectTransferControl.release(context,job)
+                throw NexusDownloadBlocked(NexusDownloadRequirement.POWER)
             }
             try{
                 work.enqueueUniqueWork(uniqueName(root),ExistingWorkPolicy.KEEP,request).result.get(8,TimeUnit.SECONDS)

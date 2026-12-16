@@ -1785,13 +1785,41 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
     var accessNeeded by remember(selected){mutableStateOf(false)}
     var accessSheet by remember(selected){mutableStateOf(false)}
     var accessReady by remember(selected){mutableStateOf(false)}
-    fun requireDestination(){
-        accessNeeded=true;accessReady=false
-        submitProblem="Choose a TeraBox download account. Your link and module are still here."
+    var requirement by remember(selected){mutableStateOf<NexusDownloadRequirement?>(null)}
+    var resumePower by remember(selected){mutableStateOf(false)}
+    var changingPower by remember{mutableStateOf(false)}
+    fun blocked(failure:Exception,fallback:String){
+        val issue=NexusDownloadRecovery.requirement(failure)
+        requirement=issue
+        submitProblem=issue?.guidance?:fallback
+        accessNeeded=issue==NexusDownloadRequirement.ACCOUNT
+        accessReady=false
     }
     if(accessSheet)NexusDownloadAccess({accessSheet=false}){
-        accessSheet=false;accessReady=true;accessNeeded=false;submitProblem=null
+        accessSheet=false;accessReady=true;accessNeeded=false;requirement=null;submitProblem=null
     }
+    if(resumePower)AlertDialog(
+        onDismissRequest={resumePower=false}, title={Text("Resume acquisition?")},
+        text={Text("Re-enable scheduled sources, background downloads and authorized cloud uploads. This link won’t be submitted automatically.")},
+        confirmButton={TextButton(onClick={
+            resumePower=false
+            if(changingPower)return@TextButton
+            changingPower=true
+            jobScope.launch{
+                try{
+                    withContext(Dispatchers.IO){
+                        com.azrael.pixivdumpsync.AppPower.set(app,true)
+                        NexusDownloadRecovery.power(app)
+                    }
+                    requirement=null
+                    submitProblem="Acquisition resumed. Review your selection and tap Acquire."
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(_:Exception){submitProblem="Could not confirm resume. Check Downloads before retrying."}
+                finally{changingPower=false}
+            }
+        }){Text("Resume acquisition")}},
+        dismissButton={TextButton(onClick={resumePower=false}){Text("Cancel")}}
+    )
     var module by remember(selected){mutableStateOf(draft.selection(selected)?.area)}
     var choosing by remember(selected){mutableStateOf(false)}
     val registerable=remember(selected){
@@ -1875,7 +1903,7 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         value=url,onValueChange={
                             refusedPaste=it.length>4096
                             if(!refusedPaste){url=it;draft.address=it}
-                            submitProblem=null;attempted=false
+                            submitProblem=null;attempted=false;requirement=null;accessNeeded=false
                         },enabled=!submitting,
                         singleLine=true,label={Text("Item or website link")},isError=problem!=null,
                         modifier=Modifier.fillMaxWidth().padding(top=14.dp),
@@ -1937,8 +1965,27 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                 }
                 if(receipt==null&&submitting)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
                 if(nativeReview==null)submitProblem?.let{Text(it,color=MaterialTheme.colorScheme.error)}
-                if(accessNeeded&&receipt==null&&nativeReview==null&&!index)
-                    TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
+                if(receipt==null&&nativeReview==null&&!index){
+                    val issue=requirement
+                    if(accessNeeded)TextButton(enabled=!submitting,onClick={accessSheet=true}){Text("Download account")}
+                    if(issue?.needsNetwork==true)TextButton(enabled=!submitting,onClick={
+                        NexusNetworkRouteDialog.show(activity,com.asterion.videoflow.NetworkRoute.siteKey(selected))
+                    }){Text("Network route")}
+                    if(issue==NexusDownloadRequirement.POWER)
+                        TextButton(enabled=!submitting&&!changingPower,onClick={resumePower=true}){
+                            Text(if(changingPower)"Resuming…" else "Resume acquisition")
+                        }
+                    if(issue==NexusDownloadRequirement.FOLDER)
+                        TextButton(enabled=!submitting,onClick={
+                            jobScope.launch{
+                                val account=try{withContext(Dispatchers.IO){NexusCloudPublication.publicationScope(app)}}
+                                catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                                catch(_:Exception){""}
+                                if(account.isBlank())accessSheet=true
+                                else NexusPublicationFolders.showMappings(activity,account)
+                            }
+                        }){Text("Download destinations")}
+                }
                 if(accessReady&&receipt==null&&nativeReview==null&&!index&&!submitting)
                     Text("Review your selection and tap Acquire when ready.",style=MaterialTheme.typography.bodySmall)
                 if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error,
@@ -1980,8 +2027,8 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                     }finally{submitting=false}
                 }
             }){Text("Index website")}
-            else TextButton(enabled=!submitting&&selected.isNotEmpty()&&(!needsModule||selectedArea!=null),onClick={
-                attempted=true;submitProblem=null;accessReady=false;accessNeeded=false
+            else TextButton(enabled=!submitting&&!changingPower&&selected.isNotEmpty()&&(!needsModule||selectedArea!=null),onClick={
+                attempted=true;submitProblem=null;accessReady=false;accessNeeded=false;requirement=null
                 if(route.route==NexusSelectedLink.Route.NATIVE){
                     val area=selectedArea?:return@TextButton
                     submitting=true;nativeAction="DOWNLOADS"
@@ -1991,8 +2038,10 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                                 acquireNexusEntry(activity,NexusSelectedLink.nativeEntry(selected,area))
                             }
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(_:GalleryDestinationDeferred){nativeAction=null;requireDestination()}
-                        catch(_:Exception){submitProblem="Couldn’t confirm this original. Check access and Downloads before retrying."}
+                        catch(e:Exception){
+                            if(NexusDownloadRecovery.requirement(e)!=null)nativeAction=null
+                            blocked(e,"Couldn’t confirm this original. Check access and Downloads before retrying.")
+                        }
                         finally{submitting=false}
                     }
                 }else if(route.route==NexusSelectedLink.Route.DIRECT_VIDEO||route.route==NexusSelectedLink.Route.ONE_OFF){
@@ -2010,8 +2059,10 @@ internal fun NexusAcquireDialog(onCancel:()->Unit,onDownloads:(String)->Unit,
                         }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                             receipt=e.job.toString();confirmed=false
                         }catch(e:kotlinx.coroutines.CancellationException){throw e}
-                        catch(_:GalleryDestinationDeferred){receipt=null;requireDestination()}
-                        catch(e:Exception){receipt=null;submitProblem="Could not submit this download. Check Downloads before retrying."}
+                        catch(e:Exception){
+                            receipt=null
+                            blocked(e,"Could not submit this download. Check Downloads before retrying.")
+                        }
                         finally{submitting=false}
                     }
                 }

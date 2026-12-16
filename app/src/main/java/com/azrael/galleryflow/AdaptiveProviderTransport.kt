@@ -316,7 +316,8 @@ internal class AdaptiveProviderTransport(
                 val route=NetworkRoute.configured(context,provider)
                 val network=when{
                     transfer||route?.mode=="vpn"->NetworkRoute.acquisitionVpn(context,provider,current.toString())
-                    route?.mode in setOf("http","socks5")->throw IOException("This transport requires Android VPN; configured proxy cannot be applied safely")
+                    route?.mode in setOf("http","socks5")->throw com.asterion.nexus.NexusDownloadBlocked(
+                        com.asterion.nexus.NexusDownloadRequirement.VPN)
                     NetworkRoute.isVpnActive(context)->NetworkRoute.activeVpnNetwork(context)
                     else->null
                 }

@@ -93,6 +93,18 @@ class NexusDownloadBoardPolicyTest {
         assertFalse(page.failed().fresh)
     }
 
+    @Test fun boardShowsAFreshRecentAcquisitionFailureWithoutChoosingACloudHandoff(){
+        val old=Status("old","FAILED",recordedAt=100L)
+        val current=Status("recent","FAILED",recordedAt=112L)
+        val saving=Status("saving","FAILED",storageStage=true,recordedAt=999L)
+        val received=Status("received","ACTIVE",downloading=true,recordedAt=115L)
+        val page=snapshot(old,received,saving,current)
+        assertEquals(current,page.recentFailed())
+        assertEquals(listOf(received),page.rows("Board"))
+        assertNull(page.failed().recentFailed())
+        assertNull(snapshot(saving,received).recentFailed())
+    }
+
     @Test fun noReadableQueueOrCancelledReadCannotPublishSuccess(){
         val pass=NexusDownloadBoardPolicy.Sources()
         val rows=mutableListOf<Status>()

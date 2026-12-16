@@ -1218,7 +1218,7 @@ internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
 internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
     val url=requireNotNull(item.web){"No original source selected"}
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
-    check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
+    NexusDownloadRecovery.power(activity)
     val requestedArea=item.area.uppercase(java.util.Locale.ROOT)
     val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,requestedArea)
         ?:requestedArea
@@ -1868,7 +1868,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                             }catch(e:com.asterion.videoflow.NexusDirectAcquisitionWorker.Unconfirmed){
                                 directReceipt=e.job.toString();directConfirmed=false
                             }catch(e:CancellationException){throw e}
-                            catch(e:Exception){directReceipt=null;error="Could not submit the direct download."}
+                            catch(e:Exception){
+                                directReceipt=null
+                                error=NexusDownloadRecovery.requirement(e)?.guidance?:"Could not submit the direct download."
+                            }
                             finally{acquiring=false}
                         }
                         return@TextButton
@@ -2098,7 +2101,8 @@ private fun NexusUnifiedTransfers(){
                             NexusDownloadBoardPolicy.project(UnifiedDownloadsUi.snapshotForNexus(ctx)){row->
                                 NexusDownloadBoardPolicy.Status(
                                     key=row.key,state=row.state,downloading=row.isDownloading,
-                                    storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri)
+                                    storageStage=row.isStorageStage,hasAction=row.perform!=null,savedUri=row.savedUri,
+                                    recordedAt=row.recordedAt)
                             }
                         }
                         // A notification can pin a different UUID during any
@@ -2163,6 +2167,26 @@ private fun NexusUnifiedTransfers(){
         performDownloadAction("Saving history could not be opened."){
             ctx.startActivity(com.asterion.videoflow.MainActivity.savingHistory(ctx))
             showCounts=false
+        }
+    }
+    fun primary(row:UnifiedDownloadsUi.NexusQueueEntry){
+        if(row.publicationId!=null){
+            savingAction(row,NexusPublicationSelection.Operation.PRIMARY)
+            return
+        }
+        performDownloadAction("This action changed or could not start. Refresh and try again."){
+            val action=currentRecord(row)?.perform?:error("Download action changed")
+            if(row.key !in pendingCommands){
+                action.invoke()
+                pendingCommands[row.key]=readNumber
+            }
+        }
+        refresh()
+    }
+    fun networkRoute(row:UnifiedDownloadsUi.NexusQueueEntry){
+        performDownloadAction("Could not open this source’s network settings."){
+            val current=currentRecord(row)?:error("Route selection changed")
+            NexusNetworkRouteDialog.show(ctx,current.routeSite)
         }
     }
     fun moving(row:UnifiedDownloadsUi.NexusQueueEntry):Boolean=
@@ -2314,6 +2338,27 @@ private fun NexusUnifiedTransfers(){
                         }
                         TextButton(onClick={selectView("Active")}){Text("Active work"+(activeCount?.let{" · "+it}?:""))}
                     }
+                    if(filter=="Board"&&latestReadOk)snapshot.recentFailed()?.let{recentFailure->
+                        val pending=recentFailure.key in pendingCommands
+                        Column(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                            Text("Recent failed download · "+recentFailure.source,color=NexusVisual.error,
+                                style=MaterialTheme.typography.labelMedium)
+                            Text(recentFailure.title,color=C_TEXT,style=MaterialTheme.typography.titleMedium,
+                                maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Text(recentFailure.detail.ifBlank{"No failure reason recorded."},
+                                color=C_MUTED,style=MaterialTheme.typography.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                TextButton(onClick={issueDetails=recentFailure}){Text("Details")}
+                                if(recentFailure.routeBlocked||recentFailure.routeSite!=null)
+                                    TextButton(enabled=!pending,onClick={networkRoute(recentFailure)}){Text("Network route")}
+                                if(!powered)TextButton(enabled=!changingPower,onClick={pendingPower=true}){Text("Resume acquisition")}
+                                else if(recentFailure.perform!=null&&!recentFailure.actionLabel.isNullOrBlank())
+                                    TextButton(enabled=!pending,onClick={primary(recentFailure)}){
+                                        Text(if(pending)"Checking…" else recentFailure.actionLabel)
+                                    }
+                            }
+                        }
+                    }
                     HorizontalDivider(color=C_BORDER)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text(sourceView?.label?.let{it+" · recent"}?:
@@ -2400,7 +2445,6 @@ private fun NexusUnifiedTransfers(){
                     }
                     if(item.detail.isNotBlank()&&(item.state!="DONE"||item.key.startsWith("nexus-direct:")||item.perform!=null))
                         Text(when{
-                            item.routeBlocked->"Authorized network route required"
                             item.isDownloading&&!moving(item)->"Worker active · no recent byte movement confirmed"
                             else->item.detail
                         },
@@ -2447,28 +2491,12 @@ private fun NexusUnifiedTransfers(){
                         }
                         if(item.perform!=null&&!item.actionLabel.isNullOrBlank()&&
                             !(canOpen&&item.actionLabel.equals("open",ignoreCase=true))){
-                            TextButton(enabled=enabled,onClick={
-                                if(item.publicationId!=null){
-                                    savingAction(item,NexusPublicationSelection.Operation.PRIMARY)
-                                    return@TextButton
-                                }
-                                performDownloadAction("This action changed or could not start. Refresh and try again."){
-                                    val action=currentRecord(item)?.perform?:error("Download action changed")
-                                    if(item.key !in pendingCommands){
-                                        action.invoke()
-                                        pendingCommands[item.key]=readNumber
-                                    }
-                                }
-                                refresh()
-                            }){Text(if(pending)"Checking…" else item.actionLabel)}
+                            TextButton(enabled=enabled,onClick={primary(item)}){
+                                Text(if(pending)"Checking…" else item.actionLabel)
+                            }
                         }
                         if(item.routeBlocked||item.routeSite!=null){
-                            TextButton(enabled=enabled,onClick={
-                                performDownloadAction("Could not open this source's network settings."){
-                                    val current=currentRecord(item)?:error("Route selection changed")
-                                    NexusNetworkRouteDialog.show(ctx,current.routeSite)
-                                }
-                            }){Text("Network route")}
+                            TextButton(enabled=enabled,onClick={networkRoute(item)}){Text("Network route")}
                         }
                         TextButton(onClick={issueDetails=item}){Text("Details")}
                         if(item.remove!=null)TextButton(enabled=enabled,onClick={pendingRemove=item}){

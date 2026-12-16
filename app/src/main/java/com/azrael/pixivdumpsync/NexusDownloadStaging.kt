@@ -37,6 +37,7 @@ internal object NexusDownloadStaging {
     fun enqueue(context: Context, url: String, folder: String, filename: String, referer: String?,
                 cookie: String? = null, userAgent: String = HttpClient.USER_AGENT,
                 uploadScope: String? = NexusCloudPublication.directDestination(context)): Long? {
+        val power=com.asterion.nexus.NexusDownloadRecovery.power(context)
         val scope=uploadScope?.takeIf{selected->NduSettings.uploadAccounts(context).any{it.scope==selected}}
             ?:throw com.asterion.nexus.GalleryDestinationDeferred("Choose the TeraBox upload account before starting this download")
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
@@ -49,7 +50,11 @@ internal object NexusDownloadStaging {
             if (!dedup.reserve(url)) return@use null
             var id = -1L
             try {
-                id = manager.enqueue(request(context, url, name, referer, cookie, userAgent))
+                val transfer=request(context,url,name,referer,cookie,userAgent)
+                if(!AppPower.current(context,power))
+                    throw com.asterion.nexus.NexusDownloadBlocked(com.asterion.nexus.NexusDownloadRequirement.POWER)
+                id=manager.enqueue(transfer)
+                check(id>0L){"Android did not retain this download"}
                 DirectDownloadTracker.record(context, id, name, folder, url, requiresPublication = true)
                 DirectDownloadRetry.remember(context, id, url, folder, name, referer, staged = true,
                     uploadScope = scope,destination=destination)

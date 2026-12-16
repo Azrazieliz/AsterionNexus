@@ -13,7 +13,8 @@ internal object NexusDownloadBoardPolicy {
         val downloading:Boolean=false,
         val storageStage:Boolean=false,
         val hasAction:Boolean=false,
-        val savedUri:String?=null
+        val savedUri:String?=null,
+        val recordedAt:Long=0L
     )
 
     data class Read<T>(val rows:List<T>,val unavailable:Set<String>)
@@ -58,13 +59,15 @@ internal object NexusDownloadBoardPolicy {
         val storageActions:Int,
         val loaded:Boolean,
         val fresh:Boolean,
-        val unavailable:Set<String> = emptySet()
+        val unavailable:Set<String> = emptySet(),
+        private val lastFailed:T? = null
     ) {
         fun rows(filter:String):List<T> =
             if(filter=="Board"&&!fresh) emptyList() else groups[filter].orEmpty()
 
         // A failed refresh is not proof of zero work. Keep previous history read-only.
         fun count(filter:String):Int? = if(fresh) rows(filter).size else null
+        fun recentFailed():T?=lastFailed.takeIf{fresh}
         fun failed():Snapshot<T> = Snapshot(groups,storageActions,loaded,false,unavailable)
     }
 
@@ -81,6 +84,7 @@ internal object NexusDownloadBoardPolicy {
         }.toHashSet()
         val groups=filters.associateWith { mutableListOf<T>() }
         var storageActions=0
+        var lastFailure:Pair<T,Long>?=null
         for((item,row) in records) {
             // Suppress a duplicate completion, never a remaining cleanup obligation.
             if(row.storageStage && row.state=="DONE" && !row.hasAction &&
@@ -93,6 +97,8 @@ internal object NexusDownloadBoardPolicy {
                 }
                 continue
             }
+            if(row.state=="FAILED"&&(lastFailure==null||row.recordedAt>lastFailure.second))
+                lastFailure=item to row.recordedAt
             val group=when(row.state) {
                 "ACTIVE" -> {
                     if(isBoardRow(row.downloading,row.storageStage)) groups.getValue("Board").add(item)
@@ -106,6 +112,6 @@ internal object NexusDownloadBoardPolicy {
             }
             groups.getValue(group).add(item)
         }
-        return Snapshot(groups,storageActions,true,true,source.unavailable)
+        return Snapshot(groups,storageActions,true,true,source.unavailable,lastFailure?.first)
     }
 }
