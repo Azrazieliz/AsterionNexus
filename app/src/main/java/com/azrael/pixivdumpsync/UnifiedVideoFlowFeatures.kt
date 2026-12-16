@@ -17,6 +17,7 @@ import android.widget.Switch
 import android.widget.Toast
 import com.asterion.videoflow.NetworkRoute
 import com.asterion.videoflow.Scheduling
+import com.asterion.videoflow.VideoCatalogScan
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoWatchCommands
 import com.asterion.videoflow.VideoDiagnosticsReport
@@ -120,18 +121,35 @@ internal object UnifiedVideoFlowFeatures {
 
     fun sources(a:Activity,p:LinearLayout,refresh:()->Unit) {
         val card=ui.card(a,12)
-        card.addView(ui.text(a,"Monitored video sources",
+        card.addView(ui.text(a,"Video pages",
             17f,ui.white,true))
         val auto=Switch(a).apply{
-            text="Automatic source checks";textSize=14f;setTextColor(ui.white)
+            text="Schedule checks for enabled pages";textSize=14f;setTextColor(ui.white)
             isChecked=a.getSharedPreferences("video_options",0).getBoolean("auto",true)
-            setOnCheckedChangeListener{_,on->Scheduling.configure(a,on)}
         }
         card.addView(auto,ui.lp(a,8))
+        val summary=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        card.addView(summary,ui.lp(a,4))
         val host=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         var busy=false
         val app=a.applicationContext
-        fun editSource(work:(VideoDb)->Boolean,done:(Boolean)->Unit){
+        fun readSummary(db:VideoDb)=VideoMonitorSummary.read(
+            {after->db.watchPage(after,VideoMonitorSummary.WINDOW,videoPanel=true)},
+            {watch->VideoCatalogScan.eligible(app,watch,null)})
+        fun refreshSummary(){
+            summary.removeAllViews()
+            val text=ui.text(a,"Checking enabled pages…",13f,ui.secondary)
+            summary.addView(text)
+            AsterionAccountPanels.readWhileAttached(text,{VideoDb(app).use{readSummary(it)}}){result->
+                if(!a.isFinishing&&!a.isDestroyed)text.text=result.getOrNull()?.describe(AppPower.enabled(app),auto.isChecked)
+                    ?:"Could not check which pages are enabled."
+            }
+        }
+        auto.setOnCheckedChangeListener{_,on->
+            Scheduling.configure(a,on)
+            refreshSummary()
+        }
+        fun <T> editSource(work:(VideoDb)->T,done:(T)->Unit){
             if(busy){notice(a,"Source list is updating");return}
             busy=true
             thread(name="nexus-video-source-edit"){
@@ -165,21 +183,36 @@ internal object UnifiedVideoFlowFeatures {
                         true
                     }){
                         dialog.dismiss()
-                        notice(a,"Monitoring new videos on this page")
+                        notice(a,when{
+                            !AppPower.enabled(app)->"Page enabled. Nexus is paused."
+                            !auto.isChecked->"Page enabled. The automatic schedule is off."
+                            else->"New video checks enabled for this page."
+                        })
                         refresh()
                     }
                 }
             }
             dialog.show()
         },{
-            if(!AppPower.enabled(a))notice(a,"Resume the app before scanning")
-            else if(!VideoEngine.launch(a,true))notice(a,"Unable to schedule video source scan")
-            else notice(a,"Source check requested")
+            val power=AppPower.ticket(app)
+            if(!AppPower.current(app,power))notice(a,"Resume the app before scanning")
+            else editSource({db->
+                when{
+                    readSummary(db).eligible==0->"No enabled pages to check. Choose ⋯ on a page to turn on checks."
+                    !AppPower.current(app,power)->"Nexus power changed. Tap Check enabled again."
+                    !VideoEngine.launch(app,true)->"Unable to schedule video source scan"
+                    else->"Source check requested"
+                }
+            }){message->
+                notice(a,message)
+                refreshSummary()
+            }
         })
         p.addView(card,ui.lp(a,8))
         p.addView(host,ui.lp(a,4))
         fun showPage(after:Long,previous:List<Long>):Unit{
             if(busy)return
+            refreshSummary()
             busy=true
             val loading=ui.text(a,"Reading monitored sources…",12f,ui.secondary)
             host.addView(loading,ui.lp(a,4))
@@ -209,8 +242,9 @@ internal object UnifiedVideoFlowFeatures {
                     val live=watch.enabled&&SiteControls.sync(app,watch.address)
                     val history=watch.enabled&&SiteControls.backfill(app,watch.address)
                     val activity=when{
-                        live&&history->"New and older videos"
+                        live&&history&&!watch.backfillComplete->"New and older videos"
                         live->"New videos"
+                        history&&watch.backfillComplete->"Older pages complete"
                         history->"Older pages"
                         else->"Paused"
                     }
