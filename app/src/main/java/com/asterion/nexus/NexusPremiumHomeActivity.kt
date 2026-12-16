@@ -459,7 +459,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     indexComplete=indexComplete,indexFailure=indexFailure,
                     status=error,
                     onMore={loadPage(reset=false)},
-                    onImport={openDocument.launch(arrayOf("*/*"))},
+                    onImport={
+                        try{openDocument.launch(arrayOf("*/*"))}
+                        catch(_:android.content.ActivityNotFoundException){filePickerUnavailable()}
+                        catch(_:SecurityException){filePickerUnavailable()}
+                    },
                     onOpenFile={
                         homeHandoff.cancel()
                         try{openExistingDocument.launch(arrayOf("*/*"))}
@@ -691,8 +695,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
     }
 
+    // Submissions, UI publications and shutdown all run on the main thread.
+    // A provider can finish after interruption; never attach its late result
+    // to the Activity that closed the worker.
+    private fun libraryWorkerActive():Boolean=!isFinishing&&!isDestroyed&&!worker.isShutdown
+
+    private fun filePickerUnavailable(){
+        if(libraryWorkerActive())android.widget.Toast.makeText(this,
+            "The Android file picker is unavailable.",android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun loadPage(reset:Boolean,preserveWindow:Boolean=false){
-        if(!reset&&(loading||!hasMore))return
+        if(!libraryWorkerActive()||!reset&&(loading||!hasMore))return
         val version=generation.incrementAndGet()
         if(activeSection!="Library:DeviceFolders"){
             loading=false;hasMore=false;indexComplete=false;indexFailure=false
@@ -709,6 +723,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         val offset=if(reset)0 else nextOffset
         loading=true;indexComplete=false;indexFailure=false
+        fun retryNotice(status:String)=runOnUiThread{
+            if(version==generation.get()&&libraryWorkerActive()){
+                loading=false;indexFailure=true;indexComplete=false
+                error=status
+            }
+        }
         worker.execute{
             try{
                 val registry=NexusRegistry(applicationContext)
@@ -724,7 +744,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     more=page.size==batch
                 }while(more&&found.size<target)
                 runOnUiThread{
-                    if(version!=generation.get()||isFinishing||isDestroyed)return@runOnUiThread
+                    if(version!=generation.get()||!libraryWorkerActive())return@runOnUiThread
                     androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot{
                         if(reset)records.clear()
                         val existing=records.mapTo(HashSet()){it.locationId}
@@ -735,19 +755,25 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         error=records.size.toString()+" indexed originals loaded"
                     }
                 }
-            }catch(t:Exception){
-                runOnUiThread{
-                    if(version==generation.get()){
-                        loading=false;indexFailure=true;indexComplete=false
-                        error="The registered-originals index is unavailable. Retry to reload it."
-                    }
-                }
+            }catch(_:InterruptedException){
+                Thread.currentThread().interrupt()
+                retryNotice("Reading the index stopped. Retry to reload it.")
+            }catch(_:kotlinx.coroutines.CancellationException){
+                retryNotice("Reading the index stopped. Retry to reload it.")
+            }catch(_:android.os.OperationCanceledException){
+                retryNotice("Reading the index stopped. Retry to reload it.")
+            }catch(_:Exception){
+                retryNotice(if(Thread.currentThread().isInterrupted)"Reading the index stopped. Retry to reload it."
+                    else "The registered-originals index is unavailable. Retry to reload it.")
             }
         }
     }
 
     private fun importDocument(uri:Uri){
+        if(!libraryWorkerActive())return
         error="Importing selected file"
+        fun importNotice(status:String)=runOnUiThread{if(libraryWorkerActive())error=status}
+        val stopped="Import stopped. Check Library before selecting the file again."
         worker.execute{
             try{
                 var name=uri.lastPathSegment?:"Selected original"
@@ -770,18 +796,28 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         uri.toString(),length,null)
                 }?:throw java.io.IOException("Selected file cannot be opened")
                 runOnUiThread{
+                    if(!libraryWorkerActive())return@runOnUiThread
                     error="Indexed "+result.displayName
                     loadPage(reset=true)
                 }
-            }catch(e:Exception){
-                runOnUiThread{error="Import failed: "+e.javaClass.simpleName+
-                    ": "+e.message.orEmpty().take(120)}
+            }catch(_:InterruptedException){
+                Thread.currentThread().interrupt()
+                importNotice(stopped)
+            }catch(_:kotlinx.coroutines.CancellationException){
+                importNotice(stopped)
+            }catch(_:android.os.OperationCanceledException){
+                importNotice(stopped)
+            }catch(_:Exception){
+                importNotice(if(Thread.currentThread().isInterrupted)stopped else
+                    "Could not import this file. Check access and available storage, then select it again.")
             }
         }
     }
 
     override fun onDestroy(){
         queryTask?.let(queryHandler::removeCallbacks)
+        queryTask=null
+        generation.incrementAndGet()
         worker.shutdownNow();super.onDestroy()
     }
 }

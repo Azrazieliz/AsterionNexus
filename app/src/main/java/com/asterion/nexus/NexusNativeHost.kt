@@ -8,6 +8,7 @@ import org.asterion.runtime.NativePackage
 import org.json.JSONObject
 import org.asterion.runtime.NativeAcceleration
 import org.asterion.runtime.NexusCorpusClient
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Application-owned bridge to the actual shared runtime. The runtime
  * selects and admits its own compute resources; Nexus supplies the installed
@@ -20,7 +21,6 @@ import org.asterion.runtime.NexusCorpusClient
 internal object NexusNativeHost {
     private var initialized = false
     private var workspaceClient: NexusCorpusClient? = null
-    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
 
     @Synchronized fun initialize(context: Context) {
         if (!initialized) {
@@ -31,25 +31,47 @@ internal object NexusNativeHost {
             // neutral files; invoking it here would break retained indexed
             // workspace documents. Both native formats share the runtime's
             // actual process ledger, including driver and SQLite reservations.
-            if(Build.VERSION.SDK_INT>=29){
-                val manager=app.getSystemService(PowerManager::class.java)
-                if(manager!=null){
-                    val listener=PowerManager.OnThermalStatusChangedListener{status->
-                        try{NativeAcceleration.thermalStatus(status)}
-                        catch(failure:Exception){Log.w("NexusNativeHost","Native thermal notification unavailable",failure)}
-                    }
-                    try{
-                        manager.addThermalStatusListener(app.mainExecutor,listener)
-                        thermalListener=listener
-                        listener.onThermalStatusChanged(manager.currentThermalStatus)
-                    }catch(failure:Exception){
-                        // Native NDK thermal polling remains active. A failed
-                        // Java listener must not disable ordinary inspection.
-                        Log.w("NexusNativeHost","Android thermal listener unavailable",failure)
-                    }
-                }
-            }
+            if(Build.VERSION.SDK_INT>=29)listenForThermalStatus(app)
             initialized = true
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun listenForThermalStatus(app:Context){
+        val manager=app.getSystemService(PowerManager::class.java)?:return
+        val available=AtomicBoolean(true)
+        fun detach(listener:PowerManager.OnThermalStatusChangedListener){
+            try{manager.removeThermalStatusListener(listener)}
+            catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+            catch(_:RuntimeException){Log.w("NexusNativeHost","Optional thermal listener could not be removed")}
+        }
+        val listener=object:PowerManager.OnThermalStatusChangedListener{
+            override fun onThermalStatusChanged(status:Int){
+                if(!available.get())return
+                try{NativeAcceleration.thermalStatus(status)}
+                catch(failure:LinkageError){
+                    // The initial notification and later main-executor callbacks
+                    // are optional; the native NDK monitor remains authoritative.
+                    // Do not change runtime initialization or waive thermal gates.
+                    if(available.compareAndSet(true,false)){
+                        Log.e("NexusNativeHost","Unavailable optional thermal JNI callback: "+failure.javaClass.simpleName)
+                        detach(this)
+                    }
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(failure:Exception){Log.w("NexusNativeHost","Native thermal notification unavailable",failure)}
+            }
+        }
+        var registered=false
+        try{
+            manager.addThermalStatusListener(app.mainExecutor,listener)
+            registered=true
+            listener.onThermalStatusChanged(manager.currentThermalStatus)
+        }catch(cancelled:kotlinx.coroutines.CancellationException){
+            if(available.getAndSet(false)&&registered)detach(listener)
+            throw cancelled
+        }catch(failure:Exception){
+            if(available.getAndSet(false)&&registered)detach(listener)
+            Log.w("NexusNativeHost","Android thermal listener unavailable",failure)
         }
     }
 

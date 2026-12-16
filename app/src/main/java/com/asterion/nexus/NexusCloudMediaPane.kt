@@ -550,6 +550,15 @@ internal fun NexusCloudMediaPane(
         }
     }
     fun more() = requestMore()
+    // A verified edit can finish while edge paging still owns the directory.
+    // Ask this same folder to refresh when it is idle, not to replay the edit.
+    var refreshAfterAction by remember(directory){mutableStateOf(false)}
+    LaunchedEffect(directory,busy,refreshAfterAction){
+        if(refreshAfterAction&&!directory.busy){
+            refreshAfterAction=false
+            requestMore(refresh=true)
+        }
+    }
     // Sorting is a real whole-directory metadata operation. Do not label
     // an arbitrary loaded prefix as a complete sorted folder.
     LaunchedEffect(viewOrder,viewFilter,query,rows.size,hasMore,busy,failed,directory.next.toMap()){
@@ -644,7 +653,7 @@ internal fun NexusCloudMediaPane(
         val expected=listOf(item.version)
         NexusFileDetails.showCloud(activity,item.uri,item.mime,item.name){
             if(selectedKeys==expected)selectedKeys=emptyList()
-            requestMore(refresh=true)
+            refreshAfterAction=true
         }
     }
 
@@ -656,7 +665,7 @@ internal fun NexusCloudMediaPane(
         val sources=remember(rows){
             rows.asSequence().filter{it.mime.startsWith("image/")}.associateBy{galleryWitness(it.version)}
         }
-        val cloudChanged by rememberUpdatedState { requestMore(refresh=true) }
+        val cloudChanged by rememberUpdatedState { refreshAfterAction=true }
         val images=remember(sources){
             sources.map{(key,entry)->NexusGalleryItem(key,entry.uri,entry.mime,entry.name,entry.version,
                 cloudChanged={cloudChanged()})}
@@ -683,7 +692,7 @@ internal fun NexusCloudMediaPane(
                     val targets=selectedItems.map{
                         NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
                     }
-                    NexusCloudTreeActions.show(activity,targets){requestMore(refresh=true)}
+                    NexusCloudTreeActions.show(activity,targets){refreshAfterAction=true}
                 }
                 val primary=when{
                     !browse.available->NexusSelectionAction("Check account",run=onManageSources)
