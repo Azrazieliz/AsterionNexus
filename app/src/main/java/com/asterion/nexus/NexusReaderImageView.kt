@@ -25,9 +25,16 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
     private var reading = false
     private var scaledInGesture = false
+    private var readingZoom = 2f
+    private var turnPointer = -1
+    private var turnX = 0f
+    private var turnY = 0f
+    private var tapDownTime = -1L
+    private val swipeThreshold = 64f * resources.displayMetrics.density
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             scaledInGesture = true
+            turnPointer = -1
             return true
         }
 
@@ -37,10 +44,14 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
         }
     })
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(event: MotionEvent) = true
+        override fun onDown(event: MotionEvent): Boolean {
+            tapDownTime = event.downTime
+            return true
+        }
 
         override fun onDoubleTap(event: MotionEvent): Boolean {
-            zoomAt(if (zoom > 1f) 1f else 2f, event.x, event.y)
+            turnPointer = -1
+            zoomAt(if (zoom > 1f) 1f else readingZoom, event.x, event.y)
             return true
         }
 
@@ -53,7 +64,8 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
         }
 
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
-            if(zoom<=1.01f&&!scaledInGesture&&!scaleDetector.isInProgress){
+            if (event.downTime != tapDownTime || scaledInGesture) return false
+            if(zoom<=1.01f&&!scaleDetector.isInProgress){
                 val delta=NexusReaderPagePolicy.tapDelta(event.x,width.toFloat())
                 if(delta!=0){pageBy(delta);return true}
             }
@@ -80,13 +92,19 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     }
 
     fun clearPageDetail() {
+        turnPointer = -1
+        tapDownTime = -1L
         detail?.stop()
         detail = null
     }
 
     fun setReadingActive(active: Boolean) {
         reading = active
-        if (active) layoutPage() else detail?.stop()
+        if (active) layoutPage() else {
+            turnPointer = -1
+            tapDownTime = -1L
+            detail?.stop()
+        }
     }
 
     fun retryPageDetail() {
@@ -95,7 +113,8 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     }
 
     private fun zoomAt(requested: Float, x: Float, y: Float) {
-        val next = requested.coerceIn(1f, 4f)
+        if (!requested.isFinite() || !x.isFinite() || !y.isFinite()) return
+        val next = requested.coerceIn(1f, 2f * readingZoom)
         left = x - (x - left) * next / zoom
         top = y - (y - top) * next / zoom
         zoom = next
@@ -109,6 +128,8 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
             return
         }
         val fit = minOf(width.toFloat() / image.intrinsicWidth, height.toFloat() / image.intrinsicHeight)
+        readingZoom = NexusReaderPagePolicy.readingZoom(image.intrinsicWidth * fit,
+            image.intrinsicHeight * fit, width, height)
         drawWidth = image.intrinsicWidth * fit * zoom
         drawHeight = image.intrinsicHeight * fit * zoom
         left = if (drawWidth <= width) (width - drawWidth) / 2f else left.coerceIn(width - drawWidth, 0f)
@@ -159,12 +180,32 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            scaledInGesture = false
-
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                scaledInGesture = false
+                turnPointer = if (zoom == 1f && !scaleDetector.isInProgress) event.getPointerId(0) else -1
+                turnX = event.x
+                turnY = event.y
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                turnPointer = -1
+                tapDownTime = -1L
+            }
         }
         scaleDetector.onTouchEvent(event)
         gestures.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            val eligible = turnPointer == event.getPointerId(0)
+            turnPointer = -1
+            if (eligible) {
+                val delta = NexusReaderPagePolicy.pageSwipe(event.x - turnX, event.y - turnY,
+                    swipeThreshold, scaledInGesture || scaleDetector.isInProgress || zoom != 1f)
+                if (delta != 0) {
+                    tapDownTime = -1L
+                    pageBy(delta)
+                }
+            }
+        }
         return true
     }
 
