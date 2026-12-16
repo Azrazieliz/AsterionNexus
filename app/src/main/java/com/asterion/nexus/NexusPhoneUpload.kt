@@ -100,6 +100,8 @@ internal object NexusPhoneUpload {
             "com.android.providers.media.documents"->null
             else->return false
         }
+        if(c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false
         val info=c.packageManager.resolveContentProvider(authority,0)?:return false
         val flags=info.applicationInfo?.flags?:return false
         return (pkg==null||info.packageName==pkg)&&
@@ -112,7 +114,11 @@ internal object NexusPhoneUpload {
         val resolver=c.contentResolver
         val (name,bytes)=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{
             check(it.moveToFirst())
-            it.getString(0) to if(it.isNull(1)) -1L else it.getLong(1)
+            val display=it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+            val extent=it.getColumnIndex(OpenableColumns.SIZE)
+            val reported=if(extent<0||it.isNull(extent)) -1L else checkNotNull(it.getString(extent).toLongOrNull())
+            check(reported>=-1L&&!it.moveToNext())
+            display to reported
         }?:throw Refused("Cannot read the selected document. Reopen it from device storage.")
         if(name.isNullOrBlank()||!displayable(name))
             throw Refused("A selected name is empty or contains hidden direction or control characters. Rename it on the phone first.")

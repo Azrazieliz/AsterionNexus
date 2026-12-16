@@ -139,7 +139,43 @@ public final class NexusIndexedPhraseFixture {
             check(NexusRegistry.readBookmark(db,null,first).mode==1);
         }
     }
+    private static void plainResume()throws java.io.IOException{
+        try(SQLiteDatabase db=SQLiteDatabase.create(null)){
+            db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,source_location INTEGER,state TEXT,next_chapter INTEGER,chapter_count INTEGER,error TEXT,updated INTEGER)");
+            db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,source_method TEXT,characters INTEGER)");
+            db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(chapter_id,title,body,tokenize=unicode61)");
+            db.execSQL("INSERT INTO books VALUES('old',12,'running',1,0,NULL,1)");
+            char[] chars=new char[NexusBookIndex.PLAIN_PAGE];
+            java.util.Arrays.fill(chars,'漢');
+            String page=new String(chars);
+            long prefix=chars.length*3L,length=prefix+4;
+            db.execSQL("INSERT INTO chapters VALUES(1,'old',0,'native_text',?)",new Object[]{chars.length});
+            db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(1,1,'',?)",new Object[]{page});
+            NexusBookIndex.addPlainOffset(db);
+            var old=NexusBookIndex.resumePlain(db,"old",12,length,1);
+            check(old.cursor().bytes()==prefix&&old.cursor().units()==chars.length&&old.previous().equals(page));
+            String tail="😀";
+            var after=old.cursor().advance(tail,length);
+            var pending=new NexusBookIndex.PlainWrite(12,after,4,after.stamp("old",12,length,tail));
+            for(boolean commit:new boolean[]{false,true}){
+                db.beginTransactionNonExclusive();
+                try{
+                    db.execSQL("INSERT INTO chapters VALUES(2,'old',1,'native_text',2)");
+                    db.execSQL("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(2,2,'',?)",new Object[]{tail});
+                    NexusBookIndex.commitPlain(db,"old",1,pending);
+                    if(commit)db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                check(NexusBookIndex.resumePlain(db,"old",12,length,commit?2:1).cursor().equals(commit?after:old.cursor()));
+            }
+            try{NexusBookIndex.resumePlain(db,"old",13,length,2);throw new AssertionError();}
+            catch(NexusPlainCursor.Mismatch expected){}
+            db.execSQL("UPDATE books SET plain_bytes=plain_bytes-1 WHERE sha='old'");
+            try{NexusBookIndex.resumePlain(db,"old",12,length,2);throw new AssertionError();}
+            catch(NexusPlainCursor.Mismatch expected){}
+        }
+    }
     public static void verify(){
+        try{plainResume();}catch(java.io.IOException unexpected){throw new AssertionError(unexpected);}
         bookmarks();
         scriptWindows();
         boundaries();

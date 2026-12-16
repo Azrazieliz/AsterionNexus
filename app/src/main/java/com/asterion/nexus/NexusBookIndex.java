@@ -50,8 +50,13 @@ public final class NexusBookIndex {
             "sha IN (SELECT sha FROM chapters WHERE cjk_full=0 AND cjk_ready=1)");
         db.execSQL("UPDATE chapters SET cjk_ready=0 WHERE cjk_full=0 AND cjk_ready=1");
     }
+    static void addPlainOffset(SQLiteDatabase db){
+        db.execSQL("ALTER TABLE books ADD COLUMN plain_bytes INTEGER");
+        db.execSQL("ALTER TABLE books ADD COLUMN plain_units INTEGER");
+        db.execSQL("ALTER TABLE books ADD COLUMN plain_stamp BLOB");
+    }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,10);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,11);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -67,6 +72,7 @@ public final class NexusBookIndex {
             addV8(db);
             addV9(db);
             addScriptEvidence(db);
+            addPlainOffset(db);
         }
         private void addV9(SQLiteDatabase db){
             // Old jobs have no selected-row evidence. Do not invent it by
@@ -123,6 +129,7 @@ public final class NexusBookIndex {
             if(before==7&&after>=8){addV8(db);before=8;}
             if(before==8&&after>=9){addV9(db);before=9;}
             if(before==9&&after>=10){addScriptEvidence(db);before=10;}
+            if(before==10&&after>=11){addPlainOffset(db);before=11;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -222,6 +229,12 @@ public final class NexusBookIndex {
                 mark(pending.sha,"waiting_remote","Waiting for the verified TeraBox original",-1,-1);
             }else if(error instanceof NexusBookOcr.EngineUnavailable){
                 mark(pending.sha,"blocked_ocr","Compatible native offline OCR model unavailable",-1,-1);
+            }else if(error instanceof NexusPlainCursor.Mismatch){
+                mark(pending.sha,"failed","The text index no longer matches the original. Verify the file and retry from the beginning.",0,0);
+            }else if(error instanceof EOFException&&"text/plain".equalsIgnoreCase(source.mime)){
+                mark(pending.sha,"failed","The text stream ended early. Restore the original and retry from the last saved section.",-1,-1);
+            }else if(error instanceof TextIndexStorage||error instanceof android.database.sqlite.SQLiteFullException){
+                mark(pending.sha,"failed","Free phone storage and retry indexing. Saved sections were kept.",-1,-1);
             }else{
                 mark(pending.sha,"failed",error.getClass().getSimpleName(),-1,-1);
             }
@@ -285,33 +298,90 @@ public final class NexusBookIndex {
             }
         }finally{helper.close();}
     }
+    private static final class TextIndexStorage extends RuntimeException {}
+    record PlainAt(NexusPlainCursor cursor,String previous){}
+    /** A pre-upgrade book may already have thousands of complete native
+     * sections. Recover byte and UTF-16 counts from the private projection
+     * once, without fetching the same cloud prefix again. */
+    static PlainAt resumePlain(SQLiteDatabase db,String sha,long location,long length,int next)throws IOException{
+        if(next==0)return new PlainAt(NexusPlainCursor.START,"");
+        String[] args={sha,Integer.toString(next)};
+        String previous;
+        NexusPlainCursor saved=null;
+        try(Cursor row=db.rawQuery("SELECT t.body,b.plain_bytes,b.plain_units,b.plain_stamp,b.source_location "+
+            "FROM books b JOIN chapters c ON c.sha=b.sha AND c.chapter=b.next_chapter-1 "+
+            "JOIN book_text t ON t.docid=c.rowid WHERE b.sha=? AND b.next_chapter=? AND b.state='running' "+
+            "AND c.source_method='native_text' AND c.characters BETWEEN 1 AND 32769",args)){
+            if(!row.moveToFirst()||row.isNull(0)||!row.isNull(4)&&row.getLong(4)!=location)
+                throw new NexusPlainCursor.Mismatch();
+            previous=row.getString(0);
+            if(!row.isNull(1)||!row.isNull(2)||!row.isNull(3)){
+                if(row.isNull(1)||row.isNull(2)||row.isNull(3)||row.isNull(4))throw new NexusPlainCursor.Mismatch();
+                saved=new NexusPlainCursor(next,row.getLong(1),row.getLong(2));
+                if(!java.security.MessageDigest.isEqual(row.getBlob(3),saved.stamp(sha,location,length,previous)))
+                    throw new NexusPlainCursor.Mismatch();
+            }
+        }
+        if(saved==null){
+            try(Cursor c=db.rawQuery("SELECT COUNT(*),SUM(length(CAST(t.body AS BLOB))),SUM(c.characters) "+
+                "FROM chapters c JOIN book_text t ON t.docid=c.rowid WHERE c.sha=? AND c.chapter>=0 AND c.chapter<? "+
+                "AND c.source_method='native_text' AND c.characters BETWEEN 1 AND 32769",args)){
+                if(!c.moveToFirst()||c.getInt(0)!=next)throw new NexusPlainCursor.Mismatch();
+                saved=new NexusPlainCursor(next,c.getLong(1),c.getLong(2));
+                saved.stamp(sha,location,length,previous);
+            }
+        }
+        return new PlainAt(saved,previous);
+    }
     private void indexPlainText(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
-        try(Reader reader=new InputStreamReader(openSource(item),
+        PlainAt from;
+        DB helper=new DB(app);
+        try{from=resumePlain(helper.getReadableDatabase(),p.sha,item.locationId,item.length,p.next);}
+        finally{helper.close();}
+        NexusPlainCursor progress=from.cursor();
+        try(InputStream input=openSource(item)){
+            if(p.next>0)progress.resume(input,from.previous(),stop);
+            Reader reader=new InputStreamReader(input,
                 java.nio.charset.StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT))){
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT));
             char[] chars=new char[PLAIN_PAGE];
-            int i=0,n;
-            char carry=0;
+            char carry=progress.carry(reader,item.length);
+            long started=android.os.SystemClock.elapsedRealtime();
             while(true){
-                n=0;
+                int n=0;
                 while(n<chars.length){
                     if(interrupted(stop)){mark(p.sha,"queued","",-1,-1);return;}
                     int read=reader.read(chars,n,chars.length-n);
                     if(read<0)break;
+                    if(read==0)throw new IOException("Text stream made no progress");
                     n+=read;
                 }
-                if(n==0)break;
+                if(n==0){
+                    if(progress.bytes()<item.length)throw new EOFException("Missing text sections");
+                    break;
+                }
                 if(interrupted(stop)){mark(p.sha,"queued","",-1,-1);return;}
-                if(i>=MAX_CHAPTERS)throw new IOException("Text exceeds chapter budget");
                 PlainSplit split=plainSplit(chars,n,carry);
                 carry=split.carry();
-                if(i>=p.next)record(p.sha,i,"Text section "+(i+1),split.text(),0);
-                i++;
+                if(n<PLAIN_PAGE&&split.text().getBytes(java.nio.charset.StandardCharsets.UTF_8).length<item.length-progress.bytes())
+                    throw new EOFException("Incomplete text section");
+                var after=progress.advance(split.text(),item.length);
+                if(n<PLAIN_PAGE)after.requireEnd(item.length);
+                record(p.sha,progress.pages(),"Text section "+after.pages(),split.text(),0,"native_text","","",
+                    split.text().isBlank()?"empty":"native_text",false,null,
+                    new PlainWrite(item.locationId,after,after.bytes()-progress.bytes(),
+                        after.stamp(p.sha,item.locationId,item.length,split.text())));
+                progress=after;
+                // Yield to the same durable queue. The next slice rejoins
+                // the admitted source rather than decoding the prefix again.
+                if(after.bytes()<item.length&&android.os.SystemClock.elapsedRealtime()-started>=45000L){
+                    mark(p.sha,"queued","",-1,-1);return;
+                }
             }
-            if(carry!=0)throw new IOException("Truncated Unicode source");
-            if(i==0)throw new IOException("Empty text");
-            finishCoverage(item,i,stop);
+            if(carry!=0)throw new NexusPlainCursor.Mismatch();
+            progress.requireEnd(item.length);
+            finishCoverage(item,progress.pages(),stop);
         }
     }
     record PlainSplit(String text,char carry){}
@@ -510,10 +580,38 @@ public final class NexusBookIndex {
     }
     private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
                         String coverage,boolean declaredTitle,String language){
+        record(sha,chapter,title,body,total,method,model,version,coverage,declaredTitle,language,null);
+    }
+    record PlainWrite(long location,NexusPlainCursor cursor,long pageBytes,byte[] stamp){}
+    static void commitPlain(SQLiteDatabase db,String sha,int chapter,PlainWrite plain){
+        var state=plain.cursor();
+        if(state.pages()!=chapter+1||!db.inTransaction())throw new IllegalStateException("Unbound text checkpoint");
+        ContentValues update=new ContentValues();
+        update.put("next_chapter",state.pages());update.put("chapter_count",0);
+        update.put("source_location",plain.location());update.put("updated",System.currentTimeMillis());
+        update.put("plain_bytes",state.bytes());update.put("plain_units",state.units());
+        update.put("plain_stamp",plain.stamp());update.putNull("error");
+        if(db.update("books",update,"sha=? AND next_chapter=? AND state='running' "+
+            "AND (source_location IS NULL OR source_location=?)",
+            new String[]{sha,Integer.toString(chapter),Long.toString(plain.location())})!=1)
+            throw new IllegalStateException("Text checkpoint changed");
+    }
+    private void record(String sha,int chapter,String title,String body,int total,String method,String model,String version,
+                        String coverage,boolean declaredTitle,String language,PlainWrite plain){
+        String indexedTitle=declaredTitle?title:"";
+        NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
+        terms.append(indexedTitle);terms.append("\n");terms.append(body);
+        NexusCjkTerms.Terms projected=terms.finish();
         DB helper=new DB(app);
         SQLiteDatabase db=helper.getWritableDatabase();
         db.beginTransaction();
         try{
+            if(plain!=null){
+                // Headroom for text + token projections, postings and WAL.
+                // Do not reserve an additional copy of the complete book.
+                long headroom=4L*(plain.pageBytes()+projected.text.length())+16L*db.getPageSize();
+                if(NexusPhoneBudget.INSTANCE.spendable(app.getFilesDir())<headroom)throw new TextIndexStorage();
+            }
             ContentValues row=new ContentValues();
             row.put("sha",sha);row.put("chapter",chapter);
             row.put("title",title);row.put("characters",body.length());
@@ -524,16 +622,15 @@ public final class NexusBookIndex {
                 if(!c.moveToFirst())throw new IllegalStateException("Chapter ledger insert failed");
                 id=c.getLong(0);
             }
-            String indexedTitle=declaredTitle?title:"";
             db.execSQL("INSERT OR REPLACE INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",
                 new Object[]{id,id,indexedTitle,body});
             db.execSQL("UPDATE chapters SET title=?,characters=?,source_method=?,model_id=?,model_version=?,coverage=?,declared_title=?,ocr_language=? WHERE rowid=?",
                 new Object[]{title,body.length(),method,model,version,coverage,declaredTitle?1:0,language,id});
-            NexusCjkTerms.Builder terms=new NexusCjkTerms.Builder();
-            terms.append(indexedTitle);terms.append("\n");terms.append(body);
-            writeCjk(db,id,terms.finish());
-            if(total==0)NexusPlainBoundary.capture(db,id);
-            db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
+            writeCjk(db,id,projected);
+            if(plain!=null){
+                NexusPlainBoundary.capture(db,id);
+                commitPlain(db,sha,chapter,plain);
+            }else db.execSQL("UPDATE books SET next_chapter=?,chapter_count=?,state='running',error=NULL,updated=? WHERE sha=?",
                 new Object[]{chapter+1,total,System.currentTimeMillis(),sha});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}

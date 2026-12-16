@@ -31,6 +31,8 @@ internal class NexusDeviceFolderSpool(
     data class Window(val rows:List<DeviceChild>,val span:NexusDeviceSpan,val seen:Int,
                       val layout:NexusFolderPolicy.PhysicalLayout,val hasFiles:Boolean)
     data class Images(val rows:List<DeviceChild>,val before:Int,val more:Boolean)
+    data class Selection(val rows:List<DeviceChild>,val missing:Int)
+    class SelectionTooLarge:IOException("Select a smaller set or narrow the folder filter.")
     data class Queue(val token:String,val chosen:NexusFileOpen.PlaybackItem)
     private val gate=Mutex()
     @Volatile private var retired=false
@@ -179,7 +181,7 @@ internal class NexusDeviceFolderSpool(
     private fun Cursor.child():DeviceChild{
         val id=getString(0)
         return DeviceChild(id,getString(1),getString(2),getLong(3),getLong(4),
-            DocumentsContract.buildDocumentUriUsingTree(tree,id),getString(5))
+            DocumentsContract.buildDocumentUriUsingTree(tree,id),getString(5),getString(6))
     }
     private fun SQLiteDatabase.rows(signal:CancellationSignal,where:String,vararg args:String):List<DeviceChild> =
         rawQuery(SELECT+where,arrayOf(*args),signal).use{c->
@@ -210,7 +212,7 @@ internal class NexusDeviceFolderSpool(
         project(db,signal,view)
         require(through in 1..matching)
         var room=selectionRoom()-prior.size*96L
-        if(room<through*96L)throw IOException("Select a smaller set or narrow the folder filter.")
+        if(room<through*96L)throw SelectionTooLarge()
         val selected=prior.toMutableSet()
         db.rawQuery("SELECT d.version FROM shown s JOIN docs d ON s.src=d.n WHERE ord<=? ORDER BY ord",
             arrayOf(through.toString()),signal).use{c->
@@ -219,7 +221,7 @@ internal class NexusDeviceFolderSpool(
                 signal.throwIfCanceled()
                 val key=c.getString(0)
                 room-=160L+key.length*4L
-                if(room<0)throw IOException("Select a smaller set or narrow the folder filter.")
+                if(room<0)throw SelectionTooLarge()
                 selected+=key
             }
         }
@@ -228,11 +230,10 @@ internal class NexusDeviceFolderSpool(
 
     /** Resolve the exact selection, including off-screen pages, only on
      * explicit action. A changed grant, filter or version is not a match. */
-    suspend fun selected(view:View,versions:List<String>):List<DeviceChild> = read{db,signal->
+    suspend fun selected(view:View,versions:List<String>):Selection = read{db,signal->
         require(versions.isNotEmpty())
-        val scope=selectionRoom()
-        if(versions.sumOf{1024L+it.length*16L}>scope)
-            throw IOException("Choose fewer files in each operation.")
+        var scope=selectionRoom()-versions.sumOf{1024L+it.length*16L}
+        if(scope<0L)throw SelectionTooLarge()
         val needed=versions.toMutableSet()
         require(needed.size==versions.size)
         val found=HashMap<String,DeviceChild>()
@@ -240,19 +241,22 @@ internal class NexusDeviceFolderSpool(
         fun collect(){
             needed.toList().chunked(160).forEach{batch->
                 db.rows(signal,"d.version IN ("+batch.joinToString(","){"?"}+")",*batch.toTypedArray()).forEach{
+                    // Version tokens are compact even when provider IDs and
+                    // names are very long. Also budget for the resolved rows.
+                    scope-=8L*(it.id.length+it.name.length+it.mime.length+it.uri.toString().length)
+                    if(scope<0L)throw SelectionTooLarge()
                     needed.remove(it.version);found[it.version]=it
                 }
             }
         }
         collect()
-        if(needed.isNotEmpty()){
+        if(needed.any(NexusDeviceChoice::recoverable)){
             // Cold restoration may precede the original viewport.
             while(!complete)more(db,signal)
             project(db,signal,view)
             collect()
         }
-        if(needed.isNotEmpty())throw IOException("Selected files changed. Refresh the folder and select them again.")
-        versions.map{found.getValue(it)}
+        Selection(versions.mapNotNull{found[it]},needed.size)
     }
 
     /** Seek by the selected original, not a stale numerical index. A weak
@@ -309,7 +313,7 @@ internal class NexusDeviceFolderSpool(
     }
 
     private companion object {
-        const val SELECT="SELECT d.id,d.name,d.mime,d.size,d.modified,d.image FROM shown s JOIN docs d ON s.src=d.n WHERE "
+        const val SELECT="SELECT d.id,d.name,d.mime,d.size,d.modified,d.image,d.version FROM shown s JOIN docs d ON s.src=d.n WHERE "
         val disposal=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+Dispatchers.IO)
         val openFiles=mutableSetOf<File>()
         @Synchronized fun freshFile(cache:File):File{

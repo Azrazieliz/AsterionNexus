@@ -25,9 +25,11 @@
         <package android:name="com.asterion.art"/>
         <package android:name="com.ailm.android"/>
         <package android:name="com.gamepilot"/>
-        <!-- Identify the system document provider before retaining a
-             user-picked local writing original. This grants no file access. -->
+        <!-- Verify system providers for owner-selected local originals
+             and direct uploads. Visibility alone grants no file access. -->
         <provider android:authorities="com.android.externalstorage.documents"/>
+        <provider android:authorities="com.android.providers.downloads.documents"/>
+        <provider android:authorities="com.android.providers.media.documents"/>
     </queries>
 
     <application

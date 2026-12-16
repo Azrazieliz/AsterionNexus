@@ -56,10 +56,10 @@ import kotlinx.coroutines.flow.collect
 /** Actual authorized device folders, not another import or content registry.
  * Existing indexed/pinned originals remain accessible at the root. */
 internal data class DeviceChild(val id:String,val name:String,val mime:String,val size:Long,val modified:Long,val uri:Uri,
-                                private val observedImageKey:String?=null){
+                                private val observedImageKey:String?=null,private val observedVersion:String?=null){
     val folder get()=mime==DocumentsContract.Document.MIME_TYPE_DIR
     val resolved=if(folder)mime else NexusFileOpen.resolveMime(mime,name)
-    val version=uri.toString()+":"+modified+":"+size
+    val version=observedVersion?:NexusDeviceChoice.key(uri.toString(),name,mime,size,modified)
     // A path-only or weak listing cannot reselect changed bytes after reload.
     // It may still be viewed for the lifetime of this one observation.
     val imageKey=if(folder||!resolved.startsWith("image/"))null
@@ -71,6 +71,8 @@ internal data class DeviceChild(val id:String,val name:String,val mime:String,va
     }
 }
 internal data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
+private data class DeviceActionIssue(val message:String,val action:String="",val next:(()->Unit)?=null)
+private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE}
 
 internal fun deviceChildren(context:Context,tree:Uri,id:String,offset:Int,signal:CancellationSignal?=null):DevicePage{
     val provider=context.contentResolver
@@ -514,9 +516,21 @@ internal fun NexusDeviceFolders(
             fun version(row:DeviceChild)=row.version
             val loadedVersions=remember(shown){NexusFolderSelectionPolicy.index(emptyList(),shown,::version)}
             val selectionLookup=remember(selected){selected.toHashSet()}
-            LaunchedEffect(loadedVersions,ready,selectionState.restoring){
-                if(ready&&span!=null&&span.before==0&&!span.hasMore)
-                    selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,true)
+            // A failed open or action must not poison pagination or make
+            // Retry refresh an unrelated folder read.
+            var issue by remember(spool,spec,requested,selected){mutableStateOf<DeviceActionIssue?>(null)}
+            fun recoverChoice(expected:List<String>,available:List<String>){
+                if(expected==selected&&available.size<expected.size){
+                    val missing=expected.size-available.size
+                    issue=DeviceActionIssue("$missing of "+expected.size+" can no longer be matched exactly. Review the remaining selection.",
+                        if(available.isEmpty())"Clear" else "Keep "+available.size){
+                        if(selected==expected)selected=available
+                    }
+                }
+            }
+            LaunchedEffect(loadedVersions,ready,selectionState.restoring,selected){
+                if(ready&&!selectionState.restoring&&span!=null&&span.before==0&&!span.hasMore)
+                    recoverChoice(selected,NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,true))
             }
             fun toggle(row:DeviceChild){handoff.cancel();requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
             gallerySelection?.let{chosen->
@@ -525,16 +539,18 @@ internal fun NexusDeviceFolders(
             val openingScope=rememberCoroutineScope()
             val currentSpec by rememberUpdatedState(spec)
             val currentSpool by rememberUpdatedState(spool)
-            var opening by remember(spool,spec){mutableStateOf(false)}
+            var reading by remember(spool,spec,requested,selected){mutableStateOf<DeviceSelectionRead?>(null)}
+            val opening=reading!=null
             var preparingQueue by remember(spool,spec){mutableStateOf<Any?>(null)}
             DisposableEffect(spool,spec){onDispose{handoff.cancel()}}
             fun stillHere()=currentSpec==spec&&currentSpool===spool&&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
             fun open(row:DeviceChild,position:Long=-1L){
                 handoff.cancel()
+                issue=null
                 if(selected.isNotEmpty()){toggle(row);return}
                 if(row.folder){
-                    if(row.id in history){problem="This folder links to an earlier parent";return}
+                    if(row.id in history){issue=DeviceActionIssue("This folder links to an earlier parent.");return}
                     if(searchVisible||query.isNotBlank())onClearQuery()
                     showPath(trail?.child(row.id,row.name))
                     return
@@ -552,47 +568,76 @@ internal fun NexusDeviceFolders(
                             NexusFileOpen.openDeviceSnapshot(activity,queue.chosen,queue.token,position)
                     }catch(e:CancellationException){throw e}
                     catch(_:Exception){if(handoff.accepts(ticket)&&stillHere())
-                        problem="The exact playlist could not be opened. Check storage and folder access, then retry."}
+                        issue=DeviceActionIssue("The playlist could not open. Check storage and folder access.","Retry"){
+                            if(selected.isEmpty()&&stillHere())open(row,position)
+                        }}
                     finally{if(preparingQueue===ticket)preparingQueue=null}
                 }
             }
             fun addAllLoaded(){
-                if(opening||highWater<=0)return
-                val expected=selected
-                val extent=highWater
-                opening=true
-                openingScope.launch{
-                    try{
-                        val keys=spool.addLoaded(spec,extent,expected)
-                        if(stillHere()&&selected==expected)selected=keys
-                    }catch(cancelled:CancellationException){throw cancelled}
-                    catch(_:Exception){problem="Could not select the entire loaded set. Narrow the filter or select a window."}
-                    finally{opening=false}
-                }
+                if(!opening&&highWater>0)reading=DeviceSelectionRead.ADD_LOADED
             }
             fun selectedAction(details:Boolean){
-                if(opening)return
+                if(!opening)reading=if(details)DeviceSelectionRead.DETAILS else DeviceSelectionRead.ORGANIZE
+            }
+            LaunchedEffect(spool,spec,selected,requested,reading){
+                val action=reading?:return@LaunchedEffect
                 val expected=selected
-                opening=true
-                openingScope.launch{
-                    try{
-                        val chosen=spool.selected(spec,expected)
-                        if(!stillHere()||selected!=expected)return@launch
-                        if(details){
+                issue=null
+                try{
+                    if(action==DeviceSelectionRead.ADD_LOADED){
+                        val keys=spool.addLoaded(spec,highWater,expected)
+                        if(stillHere()&&selected==expected)selected=keys
+                    }else{
+                        val result=spool.selected(spec,expected)
+                        if(!stillHere()||selected!=expected)return@LaunchedEffect
+                        val chosen=result.rows
+                        if(result.missing!=0){
+                            // A partial selection is never authorization for a
+                            // smaller operation. Offer an explicit review step.
+                            recoverChoice(expected,chosen.map{it.version})
+                        }else if(action==DeviceSelectionRead.DETAILS){
                             val item=chosen.single()
                             if(!item.folder)NexusFileDetails.show(activity,item.uri,item.mime,item.name)
-                            else problem="Use Organize to manage a selected folder."
+                            else issue=DeviceActionIssue("Use Organize to manage a selected folder.","Organize"){
+                                if(selected==expected)reading=DeviceSelectionRead.ORGANIZE
+                            }
                         }else NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
                             NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
                         },expectedEpoch=grants.getValue(tree),refresh={refresh++}){
                             if(selected==expected)selected=emptyList()
                         }
-                    }catch(cancelled:CancellationException){throw cancelled}
-                    catch(_:Exception){problem="Could not recover this exact selection. Recheck folder access and select the files again."}
-                    finally{opening=false}
-                }
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(e:Exception){
+                    if(stillHere()&&selected==expected){
+                        issue=when{
+                            e is SecurityException->DeviceActionIssue("Device access changed.","Check access"){reload()}
+                            e is NexusDeviceFolderSpool.SelectionTooLarge->
+                                DeviceActionIssue("This selection is too large to open at once. Choose fewer items or narrow the filter.")
+                            else->DeviceActionIssue(if(action==DeviceSelectionRead.ADD_LOADED)
+                                "Could not select the loaded files." else "This selection could not be opened.","Retry"){
+                                    if(selected==expected)reading=action
+                                }
+                        }
+                    }
+                }finally{if(reading==action)reading=null}
             }
             if(busy||opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if(opening)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text("Checking selection…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
+                TextButton(onClick={reading=null}){Text("Cancel")}
+            }
+            issue?.let{failure->
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(failure.message,Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                    failure.next?.let{retry->
+                        TextButton(onClick={issue=null;retry()}){Text(failure.action)}
+                    }
+                    TextButton(onClick={issue=null}){Text("Dismiss")}
+                }
+            }
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
