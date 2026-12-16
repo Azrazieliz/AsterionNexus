@@ -128,7 +128,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
     }
     private boolean rasterContinuous(){return rasterMode()&&layoutMode!=0;}
-    private boolean proseContinuous(){return mode==0&&layoutMode!=0;}
+    // Both the bounded index and the in-memory fallback produce the same
+    // reflowable, escaped text pages. Neither is a raster document.
+    private boolean proseMode(){return mode==0||mode==4;}
+    private boolean proseContinuous(){return proseMode()&&layoutMode!=0;}
     private boolean proseHorizontal(){return proseContinuous()&&layoutMode==2&&!fixedChapter;}
     private double fraction(){
         if(web==null||web.getVisibility()!=View.VISIBLE||rasterContinuous())return 0;
@@ -139,14 +142,28 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private static String safeHtml(String s){
         return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
     }
-    private String indexedPlainHtml(String page,int index)throws IOException{
-        NexusBookIndex.Anchor anchor=indexedMatch;
-        if(anchor==null||!anchor.crossesSection()||(index!=indexedChapter&&index!=indexedChapter+1))
-            return safeHtml(page);
-        int[] part=NexusPlainBoundary.sectionRange(anchor,page,index==indexedChapter+1);
-        if(part==null)throw new IOException("The indexed boundary no longer matches the displayed text");
-        return safeHtml(page.substring(0,part[0]))+"<mark style='background:#fde178;color:#191722'>"+
-            safeHtml(page.substring(part[0],part[1]))+"</mark>"+safeHtml(page.substring(part[1]));
+    private static final String HORIZONTAL_COLUMNS=
+        "html{width:100%!important;height:100%!important;overflow-x:auto!important;overflow-y:hidden!important}"+
+        "body{width:100vw!important;height:100vh!important;max-width:none!important;"+
+        "max-height:100vh!important;padding:1em!important;overflow:visible!important;"+
+        "column-count:auto!important;column-width:calc(100vw - 2em)!important;"+
+        "column-gap:2em!important;column-fill:auto!important}";
+    static String plainReadingHtml(String page,NexusBookIndex.Anchor anchor,boolean continuation,boolean horizontal)throws IOException{
+        // Avoid a DOM round trip that can drop leading whitespace or fold
+        // blank lines. Only Nexus may insert a cross-section highlight.
+        String text;
+        if(anchor==null||!anchor.crossesSection())text=safeHtml(page);
+        else{
+            int[] part=NexusPlainBoundary.sectionRange(anchor,page,continuation);
+            if(part==null)throw new IOException("The indexed boundary no longer matches the displayed text");
+            text=safeHtml(page.substring(0,part[0]))+"<mark style='background:#fde178;color:#191722'>"+
+                safeHtml(page.substring(part[0],part[1]))+"</mark>"+safeHtml(page.substring(part[1]));
+        }
+        return "<!doctype html><html><head><meta name='viewport' content='width=device-width, initial-scale=1'>"+
+            "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'\">"+
+            "<style>body{box-sizing:border-box;margin:0;padding:1em;background:#f4f2ed;color:#151721;"+
+            "font:18px/1.6 sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}"+
+            (horizontal?HORIZONTAL_COLUMNS:"")+"</style></head><body>"+text+"</body></html>";
     }
     private TextView text(String value,int sp){
         TextView t=new TextView(this);t.setText(value);t.setTextColor(FG);t.setTextSize(Math.max(12,sp));
@@ -493,7 +510,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private boolean rasterMode(){return mode==1||mode==2||mode==6;}
-    private boolean supportsContinuous(){return rasterMode()||mode==0;}
+    private boolean supportsContinuous(){return rasterMode()||proseMode();}
     private boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
     private void setReaderChrome(boolean visible){
         if(readerChrome==null)return;
@@ -655,9 +672,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 menu.getMenu().add("Continuous"+(layoutMode!=0?" (current)":""))
                     .setOnMenuItemClickListener(item->{switchLayout(continuousLayout);return true;});
             }
-            if(mode==0&&!fixedChapter){
-                menu.getMenu().add("Text size −").setOnMenuItemClickListener(item->{changeTextScale(-10);return true;});
-                menu.getMenu().add("Text size +").setOnMenuItemClickListener(item->{changeTextScale(10);return true;});
+            if(proseMode()&&!fixedChapter){
+                boolean loaded=current>=0&&current==requestedPage&&!renderFailed&&htmlGeneration==renderGeneration;
+                menu.getMenu().add("Text size −").setEnabled(loaded&&textScale>80)
+                    .setOnMenuItemClickListener(item->{changeTextScale(-10);return true;});
+                menu.getMenu().add("Text size +").setEnabled(loaded&&textScale<180)
+                    .setOnMenuItemClickListener(item->{changeTextScale(10);return true;});
             }
             if((mode==2||mode==5||mode==6)&&NexusArchiveOperation.extractable(this,source))
                 menu.getMenu().add("Extract").setOnMenuItemClickListener(item->{NexusArchiveOperation.show(this,source,
@@ -713,13 +733,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             (rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
         android.app.AlertDialog.Builder finding=new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))
             .setMessage(description).setNegativeButton("Close",null).setPositiveButton("Go to match",(d,w)->{
-                if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
+                if(rasterContinuous()){layoutMode=0;closeContinuous();}
                 if(current==indexedChapter&&!rasterMode()&&web.getVisibility()==View.VISIBLE)focusIndexedText();
                 else{matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();display(indexedChapter);}
             });
         if(anchor.crossesSection() && indexedChapter+1<count)finding.setNeutralButton("Continuation",(d,w)->{
-            if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
-            if(current==indexedChapter+1&&web.getVisibility()==View.VISIBLE)web.restore(false,0);
+            if(rasterContinuous()){layoutMode=0;closeContinuous();}
+            if(current==indexedChapter+1&&web.getVisibility()==View.VISIBLE)web.restore(proseHorizontal(),0);
             else{restoreChapter=-1;display(indexedChapter+1);}
         });
         finding.show();
@@ -730,7 +750,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(anchor.crossesSection()){
             // Mark only the exact suffix and prefix, not every shorter
             // same-named word elsewhere on either reading page.
-            web.restore(false,1);
+            web.restore(proseHorizontal(),1);
             return;
         }
         int generation=renderGeneration;
@@ -741,7 +761,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         web.findAllAsync(anchor.matched());
     }
     private void changeTextScale(int delta){
-        if(current<0||fixedChapter||mode!=0)return;
+        if(current<0||current!=requestedPage||htmlGeneration!=renderGeneration||renderFailed||fixedChapter||!proseMode())return;
         double previous=fraction();
         textScale=Math.max(80,Math.min(180,textScale+delta));
         getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":text-scale",textScale).apply();
@@ -947,14 +967,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     useBookmark&&initialBookmark.layout>=0?initialBookmark.layout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",1);
                 boolean selectedMatch=indexedMatch!=null&&!restoredSession&&initial==indexedChapter;
-                layoutMode=selectedMatch?0:NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
+                layoutMode=selectedMatch&&rasterMode()?0:NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 matchFocusPending=selectedMatch&&!rasterMode()&&!indexedMatch.matched().isBlank();
                 var preferences=getPreferences(Context.MODE_PRIVATE);
                 int savedScrollLayout=preferences.getInt(sourceKey+":scroll-layout",-1);
                 double savedRasterFraction=preferences.getFloat(sourceKey+":raster-fraction",-1f);
                 boolean samePosition=bound&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
                     preferences.getInt(sourceKey+":scroll-mode",mode)==mode&&
-                    (mode==0||layoutMode==savedScrollLayout||
+                    (proseMode()||layoutMode==savedScrollLayout||
                         (rasterContinuous()&&NexusReaderPagePolicy.canRestoreContinuousAnchor(savedScrollLayout,layoutMode,savedRasterFraction)));
                 if(restoredSession&&restoredBound&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
@@ -962,7 +982,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 else if(!selectedMatch&&(!reviewed||unavailableReview)&&!rasterContinuous()&&samePosition){
                     restoreChapter=initial;restoreFraction=preferences.getFloat(sourceKey+":scroll-fraction",0f);
                 }
-                updateLayoutControls();
+                // A search result or a specific saved bookmark may choose a
+                // temporary axis. Only an explicit layout choice changes it.
                 if(rasterContinuous()){
                     requestedPage=initial;position.setText("Opening page "+(initial+1)+" / "+count);
                     boolean exactInstance=restoredBound&&restoredPage==initial&&restoredRasterAnchor>=0&&
@@ -1218,7 +1239,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             renderGeneration++;
             if(renderTask!=null)renderTask.cancel(true);
             if(prefetchTask!=null)prefetchTask.cancel(true);
-            closeContinuous();layoutMode=chosen;updateLayoutControls();
+            closeContinuous();layoutMode=chosen;
         }
         if(rasterContinuous()){
             requestedPage=mark.chapter;renderFailed=false;
@@ -1460,14 +1481,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private void switchLayout(int chosen){
-        if(!ready||count<=0||!supportsContinuous()||chosen<0||chosen>2||chosen==layoutMode)return;
+        if(!ready||count<=0||!supportsContinuous()||chosen<0||chosen>2)return;
+        if(chosen==layoutMode){updateLayoutControls();return;}
         int target=Math.max(0,current>=0?current:requestedPage);
-        double textOffset=mode==0?fraction():0;
+        double textOffset=proseMode()?fraction():0;
         layoutMode=chosen;renderGeneration++;
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         updateLayoutControls();
-        if(mode==0){
+        if(proseMode()){
             closeContinuous();restoreChapter=target;restoreFraction=textOffset;display(target);return;
         }
         if(layoutMode==0){closeContinuous();display(target);return;}
@@ -1497,7 +1519,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(restoreChapter==requested&&restoreFraction>=0)restoreGeneration=generation;
         else{restoreChapter=-1;restoreFraction=-1;restoreGeneration=-1;}
         final int index=requested;
-        final boolean horizontalProse=mode==0&&layoutMode==2;
+        final boolean horizontalProse=proseMode()&&layoutMode==2;
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         final int viewport=Math.max(1,view.getWidth()>0?view.getWidth()-view.getPaddingLeft()-view.getPaddingRight():
@@ -1545,7 +1567,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         page=plainText.substring(NexusBookIndex.safePlainBoundary(plainText,start),
                             NexusBookIndex.safePlainBoundary(plainText,end));
                     }
-                    showHtml("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='white-space:pre-wrap;overflow-wrap:anywhere;padding:16px;font:18px/1.6 sans-serif'>"+indexedPlainHtml(page,index)+"</body></html>","https://fg-assets.invalid/",index,generation);
+                    boolean continuation=index==indexedChapter+1;
+                    NexusBookIndex.Anchor boundary=index==indexedChapter||continuation?indexedMatch:null;
+                    showHtml(plainReadingHtml(page,boundary,continuation,horizontalProse),
+                        "https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
                     JSONArray chunks=new JSONArray(RichDocxPreview.window(document,index*36,36));
                     StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#f4f2ed;color:#151721;font:17px/1.6 sans-serif;padding:18px}img{max-width:100%}table{max-width:100%;overflow:auto}</style>");
@@ -1610,12 +1635,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 "img,svg,video{max-width:100%!important;height:auto!important;object-fit:contain}"+
                 "pre,table{max-width:100%;overflow:auto}"+
                 "p,li,blockquote{max-width:100%;overflow-wrap:break-word}");
-            if(horizontal)html.head().appendElement("style").append(
-                "html{width:100%!important;height:100%!important;overflow-x:auto!important;overflow-y:hidden!important}"+
-                "body{width:100vw!important;height:100vh!important;max-width:none!important;"+
-                "max-height:100vh!important;padding:1em!important;overflow:visible!important;"+
-                "column-count:auto!important;column-width:calc(100vw - 2em)!important;"+
-                "column-gap:2em!important;column-fill:auto!important}"+
+            if(horizontal)html.head().appendElement("style").append(HORIZONTAL_COLUMNS+
                 "img,svg,video{max-width:100%!important;max-height:calc(100vh - 2em)!important;"+
                 "height:auto!important;object-fit:contain;break-inside:avoid}"+
                 "h1,h2,h3{break-after:avoid-column}");

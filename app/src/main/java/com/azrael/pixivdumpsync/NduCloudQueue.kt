@@ -129,6 +129,18 @@ class NduCloudQueue(context: Context) :
         return readableDatabase.rawQuery("SELECT 1 FROM confirmed_phone_uploads WHERE account_scope=? AND content_uri=? AND obligation_key=? AND folder_id=? AND policy_epoch=?",
             arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder.toString(),epoch.toString())).use{it.moveToFirst()}
     }
+    /** Wake hint only: approval may have been recorded before the private
+     * copy completed. An already queued (including paused or cancelled)
+     * obligation is not another intake to recover. */
+    internal fun awaitingPhoneIntake(scope:String,epoch:Long):Boolean{
+        if(scope.isBlank()||!acceptsPhoneApproval(epoch))return false
+        return readableDatabase.rawQuery("""SELECT 1 FROM confirmed_phone_uploads a
+            WHERE a.account_scope=? AND a.policy_epoch=? AND NOT EXISTS (
+                SELECT 1 FROM jobs j WHERE j.category='phone-upload' AND j.account_scope=a.account_scope
+                AND j.content_uri=a.content_uri AND j.obligation_key=a.obligation_key
+                AND j.destination_folder_id=a.folder_id
+            ) LIMIT 1""",arrayOf(scope,epoch.toString())).use{it.moveToFirst()}
+    }
     /** Stable page identity survives VACUUM. UI revisions cover all writes
      * including late evidence, while worker epochs change only when the
      * owner interrupts or redirects a running obligation. No observed state

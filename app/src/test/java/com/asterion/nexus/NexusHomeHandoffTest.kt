@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusHomeHandoffTest {
+    @Test fun cancellingWhileThePrivateQueueIsBeingSavedIgnoresItsLateResult()=runBlocking{
+        val guard=NexusHomeHandoff()
+        val waiting=CompletableDeferred<java.util.function.Consumer<Boolean>>()
+        var delivered=false
+        guard.prepare(this){
+            awaitPlaybackDispatch{waiting.complete(it)}
+            delivered=true
+        }
+        val callback=waiting.await()
+        guard.cancel()
+        callback.accept(true)
+        kotlinx.coroutines.yield()
+        assertFalse(delivered)
+        assertFalse(awaitPlaybackDispatch{it.accept(false)})
+        assertTrue(awaitPlaybackDispatch{it.accept(true)})
+    }
     @Test fun changingFolderStopsPreparationAndRetiresThePlayerCallback()=runBlocking{
         val guard=NexusHomeHandoff()
         val started=CompletableDeferred<Any>()

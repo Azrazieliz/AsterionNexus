@@ -170,6 +170,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
     private val homeHandoff=NexusHomeHandoff()
+    private data class RegisteredOpen(val ticket:Any,val item:NexusRegistry.Item,val position:Long,val failed:Boolean=false)
+    private var registeredOpen by mutableStateOf<RegisteredOpen?>(null)
     private fun restore(target:NexusNavigationFrame){
         pickedDocument.cancel()
         homeHandoff.cancel()
@@ -483,6 +485,29 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 )
                 }
                 NexusPickedDocumentProgress(owner,pickedDocument)
+                registeredOpen?.takeIf{homeHandoff.accepts(it.ticket)}?.let{attempt->
+                    var show by remember(attempt.ticket){mutableStateOf(false)}
+                    LaunchedEffect(attempt.ticket){
+                        kotlinx.coroutines.delay(450)
+                        show=true
+                    }
+                    fun dismissOpen(){homeHandoff.cancel();registeredOpen=null}
+                    if(show||attempt.failed)AlertDialog(
+                        onDismissRequest=::dismissOpen,
+                        title={Text(if(attempt.failed)"Could not open this original" else "Opening original")},
+                        text={Column{
+                            Text(attempt.item.displayName,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            if(attempt.failed)Text("Check file access and available storage, then retry or refresh the list.")
+                            else LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp))
+                        }},
+                        confirmButton={
+                            if(attempt.failed)TextButton(onClick={
+                                if(homeHandoff.accepts(attempt.ticket))openRegistered(attempt.item,attempt.position)
+                            }){Text("Retry")}
+                        },
+                        dismissButton={TextButton(onClick=::dismissOpen){Text(if(attempt.failed)"Close" else "Cancel")}}
+                    )
+                }
                 if(coldLaunch&&activeSection=="Home"&&!directDialog)NexusColdOpen{coldLaunch=false}
                 if(directDialog)NexusAcquireDialog(
                     initialAddress=linkDraft.address,
@@ -570,7 +595,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onPause(){
         com.azrael.pixivdumpsync.PublisherAccessReview.pause(this)
-        homeHandoff.cancel();retryFocus=null;coldLaunch=false
+        homeHandoff.cancel();registeredOpen=null;retryFocus=null;coldLaunch=false
         previewEnabled=false;super.onPause()
     }
 
@@ -625,11 +650,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         val origin=frame()
         val shown=records.toList()
         homeHandoff.prepare(lifecycleScope){ticket->
+            val attempt=RegisteredOpen(ticket,item,position)
+            registeredOpen=attempt
             try{
                 val app=applicationContext
                 val result=runInterruptible(Dispatchers.IO){
                     val current=NexusRegistry(app).findLocation(item.locationId,item.sha256)
-                    check(current!=null && current.accountKey==item.accountKey && current.sourceKind==item.sourceKind)
+                    check(current!=null&&NexusRegistry.sameDeviceChoice(item,current))
                     val resolved=NexusFileOpen.resolveMime(item.mime,item.displayName)
                     val family=resolved.substringBefore('/')
                     if(family!="video"&&family!="audio")return@runInterruptible null
@@ -650,14 +677,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@prepare
                 if(result==null)NexusFileOpen.open(this@NexusPremiumHomeActivity,
                     NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName)
-                else NexusFileOpen.openPlaybackQueue(this@NexusPremiumHomeActivity,result.first,result.second,position,null){
-                    homeHandoff.accepts(ticket)&&origin==frame()
-                }
+                else check(awaitPlaybackDispatch{finished->
+                    NexusFileOpen.openPlaybackQueue(this@NexusPremiumHomeActivity,result.first,result.second,position,null,
+                        {homeHandoff.accepts(ticket)&&origin==frame()},finished)
+                })
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(_:Exception){
-                if(homeHandoff.accepts(ticket)&&origin==frame())android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
-                    "This original could not be opened. Refresh the list and check access.",android.widget.Toast.LENGTH_LONG).show()
-            }
+                if(homeHandoff.accepts(ticket)&&origin==frame())registeredOpen=attempt.copy(failed=true)
+            }finally{if(registeredOpen===attempt)registeredOpen=null}
         }
     }
 

@@ -22,6 +22,7 @@ import java.io.InterruptedIOException
 internal object NexusPhoneUpload {
     const val CATEGORY="phone-upload"
     const val KIND="downloader/phone-upload"
+    internal const val INTAKE_PAGE=32
     class Refused(val reason:String):Exception(reason)
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
@@ -324,38 +325,49 @@ internal object NexusPhoneUpload {
         return Request(folder,originals.toList())
     }
 
-    /** Detect a crash between verified private admission and the outbox
-     * commit. Inspect one bounded page only; the worker, not app launch,
-     * owns the persistent cursor and full source/receipt verification. */
-    internal fun interruptedIntake(c:Context,queue:NduCloudQueue,scopes:Map<String,String>,epoch:Long):Boolean{
+    /** Restore the ordinary worker wake, not a transfer. For accounts with
+     * an unmatched current approval, an overflow row means inspection
+     * continues in the worker's durable sweep, even if the whole first
+     * page (and the overflow row itself) is stale. */
+    internal fun needsIntakeSweep(c:Context,queue:NduCloudQueue,scopes:Map<String,String>,epoch:Long):Boolean{
         if(!AppPower.enabled(c)||NduSettings.policyEpoch(c)!=epoch)return false
         val registry=NexusRegistry(c)
-        for(item in registry.pendingGalleryPublications(0L,Long.MAX_VALUE,32,true)){
-            val browser=scopes[item.accountKey]?:continue
-            if(item.sourceKind!=KIND||!registry.localPresent(item))continue
-            val valid=runCatching{
+        for((upload,browser) in scopes){
+            if(!queue.awaitingPhoneIntake(upload,epoch))continue
+            val page=registry.pendingPhoneIntakes(upload,browser,0L,Long.MAX_VALUE,INTAKE_PAGE+1)
+            if(page.size>INTAKE_PAGE)return true
+            if(page.any{item->registry.localPresent(item)&&runCatching{
                 val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
-                val folder=registry.phoneUploadFolder(route,browser)
+                val folder=approvedIntakeFolder(c,registry,queue,browser,upload,item,route,epoch)
+                    ?:return@runCatching false
                 val uri=NexusLibraryProvider.uriFor(c,item.sha256)
-                route.category==CATEGORY&&route.accountScope==item.accountKey&&
-                    route.originKey==NexusOriginalStore.sourceKey(source(browser,item.accountKey,route.destination,
-                        folder,item.displayName,item.length,item.sha256))&&
-                    queue.approvedIntake(item.accountKey,uri,item.displayName,route.destination,folder,epoch)&&
-                    queue.phonePublication(uri.toString(),item.accountKey,item.displayName,folder)==null
-            }.getOrDefault(false)
-            if(valid)return true
+                queue.phonePublication(uri.toString(),upload,item.displayName,folder)==null
+            }.getOrDefault(false)})return true
         }
         return false
+    }
+
+    /** A candidate must pass this exact consent check before any hashing
+     * or acknowledgment, even when automatic saving is on. */
+    internal fun approvedIntakeFolder(c:Context,registry:NexusRegistry,queue:NduCloudQueue,browser:String,upload:String,
+                                      item:NexusRegistry.Item,route:NexusRegistry.GalleryRoute,epoch:Long):Long?{
+        if(NduSettings.policyEpoch(c)!=epoch||(!NduSettings.allowsPass(c,0L)&&!NduSettings.allowsPass(c,epoch))||
+            item.sourceKind!=KIND||item.accountKey!=upload||
+            route.category!=CATEGORY||route.accountScope!=upload)return null
+        val id=registry.phoneUploadFolder(route,browser)
+        if(route.originKey!=NexusOriginalStore.sourceKey(source(browser,upload,route.destination,
+                id,item.displayName,item.length,item.sha256)))return null
+        val uri=NexusLibraryProvider.uriFor(c,item.sha256)
+        return id.takeIf{queue.approvedIntake(upload,uri,item.displayName,route.destination,id,epoch)}
     }
 
     /** Reused by process-death recovery. Do not rely on the current default
      * account, a folder name or another upload sharing the same SHA. */
     fun handoff(c:Context,registry:NexusRegistry,queue:NduCloudQueue,account:NduSettings.UploadAccount,
-                item:NexusRegistry.Item,route:NexusRegistry.GalleryRoute):NduCloudQueue.NexusPublication{
-        check(item.sourceKind==KIND&&route.category==CATEGORY&&item.accountKey==account.scope&&route.accountScope==account.scope)
-        val id=registry.phoneUploadFolder(route,account.browserScope)
-        check(route.originKey==NexusOriginalStore.sourceKey(source(account.browserScope,account.scope,
-            route.destination,id,item.displayName,item.length,item.sha256)))
+                item:NexusRegistry.Item,route:NexusRegistry.GalleryRoute,epoch:Long):NduCloudQueue.NexusPublication{
+        val id=checkNotNull(approvedIntakeFolder(c,registry,queue,account.browserScope,account.scope,item,route,epoch)){
+            "Phone upload approval changed"
+        }
         check(NduSettings.stillAuthorized(c,account))
         val uri=NexusLibraryProvider.uriFor(c,item.sha256)
         queue.enqueueScoped(CATEGORY,item.displayName,uri,account.scope,route.destination,id)
@@ -452,7 +464,7 @@ internal object NexusPhoneUpload {
                 // Finish admission even if the sheet closes between these writes.
                 runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
                 val route=checkNotNull(registry.galleryRouteForLocation(copied.locationId))
-                NduCloudQueue(c).use{queue->handoff(c,registry,queue,owner,copied,route)}
+                NduCloudQueue(c).use{queue->handoff(c,registry,queue,owner,copied,route,folder.policy)}
             }
         }finally{
             // The same persisted, network-constrained job also reconciles

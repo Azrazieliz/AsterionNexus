@@ -1,6 +1,9 @@
 package com.asterion.nexus
 
 import android.app.Instrumentation
+import android.content.Context
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduSettings
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -14,7 +17,7 @@ import java.util.concurrent.TimeUnit
 object NexusArtworkStorageSimulation {
     /** Called with the acquisition fixture's isolated database and files,
      * never the device owner's account or actual upload scheduler. */
-    internal fun phoneStageOwnership(context:android.content.Context){
+    internal fun phoneStageOwnership(context:Context){
         val registry=NexusRegistry(context)
         val browser=UUID.randomUUID().toString()
         val upload=UUID.randomUUID().toString()
@@ -28,22 +31,22 @@ object NexusArtworkStorageSimulation {
         check(!registry.phoneOwnedStage(sha,browser,upload))
         val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
         check(registry.phoneUploadFolder(route,browser)==19L)
-        val epoch=com.azrael.pixivdumpsync.NduSettings.policyEpoch(context)
+        val epoch=NduSettings.policyEpoch(context)
         val scopes=mapOf(upload to browser)
         val uri=NexusLibraryProvider.uriFor(context,sha)
-        com.azrael.pixivdumpsync.NduCloudQueue(context).use{queue->
-            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+        NduCloudQueue(context).use{queue->
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
             queue.approvePhoneUpload(upload,uri,"Note.txt","/Drafts",19L,epoch)
         }
-        com.azrael.pixivdumpsync.NduCloudQueue(context).use{queue->
-            check(NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
-            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch+1))
-            check(!NexusPhoneUpload.interruptedIntake(context,queue,mapOf(upload to upload),epoch))
+        NduCloudQueue(context).use{queue->
+            check(NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch+1))
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,mapOf(upload to upload),epoch))
             queue.enqueueScoped(NexusPhoneUpload.CATEGORY,"Note.txt",uri,upload,"/Drafts",19L)
-            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
             val row=checkNotNull(queue.phonePublication(uri.toString(),upload,"Note.txt",19L))
-            check(queue.command(row,com.azrael.pixivdumpsync.NduCloudQueue.PublicationAction.CANCEL))
-            check(!NexusPhoneUpload.interruptedIntake(context,queue,scopes,epoch))
+            check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
             check(queue.waitingScoped(upload,true,epoch).count==0)
         }
         registry.markGalleryRouteQueued(route,item.locationId)
@@ -54,6 +57,96 @@ object NexusArtworkStorageSimulation {
         registry.ingestForPublication(bytes.inputStream(),"Edition.txt","text/plain",
             "nexus-derivative","device",UUID.randomUUID().toString(),bytes.size.toLong(),sha)
         check(registry.isPublicationStaging(sha)&&!registry.phoneOwnedStage(sha,browser,upload))
+        latePhoneIntake(context)
+    }
+
+    /** Simulate a lost wake, a later approved original and reopening the
+     * worker DB between two overflow pages. No network or provider client. */
+    private fun latePhoneIntake(context:Context){
+        val browser=UUID.randomUUID().toString()
+        val upload=UUID.randomUUID().toString()
+        val host="www.terabox.com"
+        val lease=NduSettings.UploadAccount(browser,upload,"not used",host,"fixture only")
+        val prefs=context.getSharedPreferences("nocturne_ndus_cloud",0)
+        check(prefs.edit().putBoolean("enabled",false).remove("confirmed-phone-wake").commit())
+        check(context.getSharedPreferences("fg_terabox_secure",0).edit().putString("preview_scope",browser)
+            .putString("ndus","not used").putString("iv","not used").commit())
+        check(context.getSharedPreferences("nexus_upload_account_vault",0).edit()
+            .putString("$browser:scope",upload).putString("$browser:domain",host)
+            .putString("$browser:cipher",lease.cipherIdentity).commit())
+        check(NduSettings.stillAuthorized(context,lease))
+        val scopes=NduSettings.phoneWakeScopes(context)
+        check(scopes==mapOf(upload to browser))
+        val registry=NexusRegistry(context)
+        val source="Interrupted phone fixtures "+UUID.randomUUID()
+        val bytes=source.toByteArray()
+        val sha=NexusOriginalStore.sourceKey(source)
+        val uri=NexusLibraryProvider.uriFor(context,sha)
+        val path="/Selected"
+        val id=401L
+        val staleEpoch=NduSettings.policyEpoch(context)
+        val epoch=staleEpoch+1
+        val cap=NexusPhoneUpload.INTAKE_PAGE
+        val stale=cap*2+5
+        val kind=NduCloudQueue.RecoveryKind.GALLERY
+        fun stage(name:String):NexusRegistry.Item {
+            val key=NexusPhoneUpload.source(browser,upload,path,id,name,bytes.size.toLong(),sha)
+            registry.reservePhoneUpload(key,browser,upload,path,id)
+            return registry.ingestForPublication(bytes.inputStream(),name,"application/octet-stream",
+                NexusPhoneUpload.KIND,upload,key,bytes.size.toLong(),sha)
+        }
+        val last="Fresh approval.bin"
+        val staleIds=NduCloudQueue(context).use{queue->
+            val ids=(0 until stale).map{i->
+                val name="Revoked-$i.bin"
+                queue.approvePhoneUpload(upload,uri,name,path,id,staleEpoch)
+                stage(name).locationId
+            }
+            // Same account and bytes; only the last exact name was approved
+            // after revocation. None of the stale copies may be acknowledged.
+            check(prefs.edit().putLong("publication-epoch",epoch).remove("confirmed-phone-wake").commit())
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
+            val older=checkNotNull(queue.sweep(kind,"phone-intake"){registry.publicationCeiling(true)})
+            check(older.ceiling==ids.last()&&older.visited==0L)
+            queue.approvePhoneUpload(upload,uri,last,path,id,epoch)
+            stage(last)
+            check(registry.pendingPhoneIntakes(upload,browser,0L,Long.MAX_VALUE,cap+1).map{it.locationId}==ids.take(cap+1))
+            check(queue.waitingScoped(upload,true,epoch).count==0)
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,mapOf(upload to upload),epoch))
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,staleEpoch))
+            check(NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
+            ids
+        }
+        // The first pass has an older ceiling; the next must cover the
+        // newly committed tail. Both passes keep their cursor on reopen.
+        repeat(2){pass->
+            repeat(2){page->
+                NduCloudQueue(context).use{queue->
+                    check(NexusCloudPublication.recoverUnassigned(context,queue,kind,listOf(lease),epoch,stop={false}))
+                    val mark=checkNotNull(queue.sweep(kind,"phone-intake"){error("Lost durable intake cursor")})
+                    check(mark.visited==staleIds[(page+1)*cap-1])
+                    check(queue.waitingScoped(upload,true,epoch).count==0)
+                }
+            }
+            if(pass==0)NduCloudQueue(context).use{queue->
+                check(NexusCloudPublication.recoverUnassigned(context,queue,kind,listOf(lease),epoch,stop={false}))
+                check(queue.waitingScoped(upload,true,epoch).count==0)
+            }
+        }
+        NduCloudQueue(context).use{queue->
+            check(!NexusCloudPublication.recoverUnassigned(context,queue,kind,listOf(lease),epoch,stop={false}))
+            check(queue.nextBatchScoped(upload,10,true,epoch).single().name==last)
+            check(!NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
+            check(registry.pendingPhoneIntakes(upload,browser,0L,Long.MAX_VALUE,100).map{it.locationId}==staleIds)
+            check(prefs.edit().putBoolean("enabled",true).commit())
+            var pages=0
+            while(NexusCloudPublication.recoverUnassigned(context,queue,kind,listOf(lease),stop={false})){
+                check(++pages<10)
+            }
+            check(queue.nexusPublications().count{it.scope==upload}==1)
+            check(queue.nextBatchScoped(upload,10,true).single().name==last)
+            check(registry.pendingPhoneIntakes(upload,browser,0L,Long.MAX_VALUE,100).map{it.locationId}==staleIds)
+        }
     }
 
     fun run(instrumentation:Instrumentation,status:(String)->Unit){

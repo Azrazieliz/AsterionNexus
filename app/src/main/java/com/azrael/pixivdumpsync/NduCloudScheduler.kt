@@ -76,7 +76,7 @@ object NduCloudScheduler {
             // uploads even when ordinary automatic saving is also enabled.
             val at=scopes.keys.mapNotNull{queue.waitingScoped(it,true,policy).dueAt}.minOrNull()
             if(at!=null&&at<=System.currentTimeMillis())at
-            else if(com.asterion.nexus.NexusPhoneUpload.interruptedIntake(ctx,queue,scopes,policy))0L
+            else if(com.asterion.nexus.NexusPhoneUpload.needsIntakeSweep(ctx,queue,scopes,policy))0L
             else at
         }?:return
         if(!execution.current(ctx)||NduSettings.phoneWakeScopes(ctx)!=scopes)return

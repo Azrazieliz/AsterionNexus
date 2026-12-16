@@ -160,6 +160,13 @@ public final class NexusFileOpen {
     }
     static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
                                   NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent) {
+        openPlaybackQueue(activity,files,index,positionMs,continuation,stillCurrent,null);
+    }
+    /** The caller can keep progress/cancellation live until persistence and
+     * actual player dispatch, not just until this request is enqueued. */
+    static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
+                                  NexusCloudPlaybackCursor continuation,java.util.function.BooleanSupplier stillCurrent,
+                                  java.util.function.Consumer<Boolean> dispatched) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
         NexusQueueParcel.Window window=NexusQueueParcel.around(files,index);
         PlaybackItem chosen=files.get(index);
@@ -191,27 +198,30 @@ public final class NexusFileOpen {
         Object request=new Object();
         synchronized(opening){opening.put(activity,request);}
         NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,continuation,token->{
-            synchronized(opening){
-                if(opening.get(activity)!=request)return;
-                opening.remove(activity);
-            }
-            if(activity.isFinishing()||activity.isDestroyed()||!stillCurrent.getAsBoolean())return;
-            if(activity instanceof androidx.lifecycle.LifecycleOwner owner
-                    && !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
-            if(token!=null)intent.putExtra("playback_queue_token",token);
-            else if(window.detached()){
-                android.widget.Toast.makeText(activity,"Could not retain the selected media location. Check available storage and retry.",
+            boolean launched=false;
+            try{
+                synchronized(opening){
+                    if(opening.get(activity)!=request)return;
+                    opening.remove(activity);
+                }
+                if(activity.isFinishing()||activity.isDestroyed()||!stillCurrent.getAsBoolean())return;
+                if(activity instanceof androidx.lifecycle.LifecycleOwner owner
+                        && !owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))return;
+                if(token!=null)intent.putExtra("playback_queue_token",token);
+                else if(window.detached()){
+                    if(dispatched==null)android.widget.Toast.makeText(activity,"Could not retain the selected media location. Check available storage and retry.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }else if(snapshot.size()>Math.max(window.size(),1)||continuation!=null)android.widget.Toast.makeText(activity,
+                    "Only the nearby playlist could be opened. Reopen the folder for all items.",
                     android.widget.Toast.LENGTH_LONG).show();
-                return;
-            }else if(snapshot.size()>Math.max(window.size(),1)||continuation!=null)android.widget.Toast.makeText(activity,
-                "Only the nearby playlist could be opened. Reopen the folder for all items.",
-                android.widget.Toast.LENGTH_LONG).show();
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            try{activity.startActivity(intent);}
-            catch(RuntimeException unavailable){
-                android.widget.Toast.makeText(activity,"The player could not open this selection. Reopen the source and retry.",
-                    android.widget.Toast.LENGTH_LONG).show();
-            }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{activity.startActivity(intent);launched=true;}
+                catch(RuntimeException unavailable){
+                    if(dispatched==null)android.widget.Toast.makeText(activity,"The player could not open this selection. Reopen the source and retry.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                }
+            }finally{if(dispatched!=null)dispatched.accept(launched);}
         });
     }
 }

@@ -602,9 +602,11 @@ internal fun NexusCloudMediaPane(
     }
     val visibleVersions=rememberUpdatedState(loadedVersions)
     var preparingQueue by remember(directoryKey,query){mutableStateOf<Any?>(null)}
+    var failedQueue by remember(directoryKey,query,selectedKeys){mutableStateOf<Pair<CloudMedia,Long>?>(null)}
     DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
     fun open(item: CloudMedia,position:Long=-1L) {
         handoff.cancel()
+        failedQueue=null
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
@@ -633,10 +635,14 @@ internal fun NexusCloudMediaPane(
                         check(selectedIndex>=0)
                         entries to selectedIndex
                     }
-                    if(current())NexusFileOpen.openPlaybackQueue(activity,queue,index,position,cursor){current()}
+                    if(current()){
+                        val opened=awaitPlaybackDispatch{finished->
+                            NexusFileOpen.openPlaybackQueue(activity,queue,index,position,cursor,{current()},finished)
+                        }
+                        if(!opened&&current())failedQueue=item to position
+                    }
                 }catch(cancel:CancellationException){throw cancel}
-                catch(_:Exception){if(handoff.accepts(ticket))android.widget.Toast.makeText(context,
-                    "This playlist is unavailable. Check TeraBox access and refresh the folder.",android.widget.Toast.LENGTH_LONG).show()}
+                catch(_:Exception){if(current())failedQueue=item to position}
                 finally{if(preparingQueue===ticket)preparingQueue=null}
             }
         }else onOpen(item.uri,item.mime,item.name,-1)
@@ -669,6 +675,19 @@ internal fun NexusCloudMediaPane(
         val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+            failedQueue?.let{(item,position)->
+                val same=visibleVersions.value[item.version]==item
+                Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(if(same)"Playlist unavailable. Check storage and TeraBox access." else
+                        "The selected file changed. Refresh and choose it again.",
+                        Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                    if(same)TextButton(onClick={
+                        if(visibleVersions.value[item.version]==item&&selectedKeys.isEmpty())open(item,position)
+                    }){Text("Retry")}
+                    else TextButton(enabled=!busy,onClick={failedQueue=null;requestMore(refresh=true)}){Text("Refresh")}
+                    TextButton(onClick={failedQueue=null}){Text("Dismiss")}
+                }
+            }
             if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)

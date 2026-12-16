@@ -919,8 +919,12 @@ internal fun NexusLibraryHome(
                                                 val entries=queue?.items()?.toMutableList()
                                                 val index=queue?.index()?:0
                                                 entries?.set(index,original)
-                                                NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
-                                                    index,entry.position(),queue?.continuation()){canOpen(ticket)}
+                                                val opened=awaitPlaybackDispatch{finished->
+                                                    NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
+                                                        index,entry.position(),queue?.continuation(),{canOpen(ticket)},finished)
+                                                }
+                                                if(!opened&&canOpen(ticket))
+                                                    resumeFailure="Could not open this playlist. Check available storage and try again."
                                             }else NexusFileOpen.resumeReading(activity,entry)
                                         }catch(e:CancellationException){throw e}
                                         catch(_:Exception){if(canOpen(ticket))

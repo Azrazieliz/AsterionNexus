@@ -57,6 +57,19 @@ public final class NexusIndexedPhraseFixture {
             var ref=NexusPlainBoundary.resolve(db,"x",0,"𠮷本");
             check(ref!=null&&ref.crossesSection()&&ref.splitUnits()==2&&ref.byteLength()==7);
             check(ref.byteOffset()=="barley tea earlier. 🪶日".getBytes(StandardCharsets.UTF_8).length);
+            try{
+                String first=NexusReaderActivity.plainReadingHtml("barley tea earlier. 🪶日𠮷",ref,false,true);
+                String second=NexusReaderActivity.plainReadingHtml("本語 barley tea",ref,true,false);
+                check(first.contains("column-fill:auto")&&first.contains(">𠮷</mark>"));
+                check(!second.contains("column-fill:auto")&&second.contains(">本</mark>語"));
+                String inert=NexusReaderActivity.plainReadingHtml("  空白\n\n<script>&",null,false,true);
+                check(inert.contains("white-space:pre-wrap")&&inert.contains("  空白\n\n&lt;script&gt;&amp;")&&
+                    !inert.contains("<script>"));
+            }catch(java.io.IOException e){throw new AssertionError(e);}
+            try{
+                NexusReaderActivity.plainReadingHtml("wrong page",ref,false,true);
+                throw new AssertionError("Mismatched text shown as a search result");
+            }catch(java.io.IOException expected){}
             check(NexusPlainBoundary.resolve(db,"y",0,"𠮷本")==null);
             db.execSQL("UPDATE book_text SET body='barley tea earlier. barley ' WHERE docid=1");
             db.execSQL("UPDATE book_text SET body='tea has arrived' WHERE docid=2");
@@ -137,6 +150,14 @@ public final class NexusIndexedPhraseFixture {
             NexusRegistry.writeBookmark(db,sha,null,new NexusRegistry.Bookmark(3,0.0));
             check(NexusRegistry.readBookmark(db,sha,null).mode==-1);
             check(NexusRegistry.readBookmark(db,null,first).mode==1);
+            NexusRegistry.writeBookmark(db,null,next,new NexusRegistry.Bookmark(3,0.875,4,2,3));
+            var plain=NexusRegistry.readBookmark(db,null,next);
+            check(plain.available(4,4)&&plain.layout==2&&plain.fraction==0.875&&plain.anchor==3);
+            check(NexusReaderPagePolicy.restoreLayout(plain.layout,false)==1);
+            try{
+                new NexusRegistry.Bookmark(3,0.875,4,2,2);
+                throw new AssertionError("TXT bookmark cannot address an adjacent page");
+            }catch(IllegalArgumentException expected){}
         }
     }
     private static void plainResume()throws java.io.IOException{

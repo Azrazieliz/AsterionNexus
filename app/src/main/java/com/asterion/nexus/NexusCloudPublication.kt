@@ -165,7 +165,7 @@ object NexusCloudPublication {
         require(oneOff==0L||kind==NduCloudQueue.RecoveryKind.GALLERY)
         val gallery=kind==NduCloudQueue.RecoveryKind.GALLERY
         val registry=NexusRegistry(context)
-        val limit=if(gallery)32 else 128
+        val limit=if(gallery)NexusPhoneUpload.INTAKE_PAGE else 128
         if(stop()||!canStart())return true
         var sweep=queue.sweep(kind,if(oneOff==0L)"library-intake" else "phone-intake"){
             registry.publicationCeiling(gallery)
@@ -190,7 +190,14 @@ object NexusCloudPublication {
         }
         if(page.size>limit)return true
         queue.finish(sweep)
-        return false
+        // A killed process may leave a finite sweep whose ceiling predates
+        // the next reviewed phone intake. Never extend that sweep in place;
+        // request its usual continuation only for an authorized phone tail.
+        val epoch=NduSettings.policyEpoch(context)
+        return gallery&&!stop()&&accounts.any{account->
+            NduSettings.stillAuthorized(context,account)&&queue.awaitingPhoneIntake(account.scope,epoch)&&
+                registry.pendingPhoneIntakes(account.scope,account.browserScope,sweep.ceiling,Long.MAX_VALUE,1).isNotEmpty()
+        }
     }
 
     private fun recoverLocation(context:Context,registry:NexusRegistry,queue:NduCloudQueue,
@@ -205,12 +212,15 @@ object NexusCloudPublication {
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         val key=uri.toString()
         val category=category(item)
-        fun active()=!stop()&&NduSettings.stillAuthorized(context,account)
+        val phoneEpoch=if(category==NexusPhoneUpload.CATEGORY)
+            oneOff.takeIf{it>0L}?:NduSettings.policyEpoch(context) else null
+        fun active()=!stop()&&NduSettings.stillAuthorized(context,account)&&
+            (phoneEpoch==null||NduSettings.policyEpoch(context)==phoneEpoch)
         if(!active())return
-        if(oneOff>0L){
+        if(phoneEpoch!=null){
             val pin=checkNotNull(route)
-            if(!queue.approvedIntake(account.scope,uri,item.displayName,pin.destination,
-                    registry.phoneUploadFolder(pin,account.browserScope),oneOff))return
+            if(NexusPhoneUpload.approvedIntakeFolder(context,registry,queue,account.browserScope,
+                    account.scope,item,pin,phoneEpoch)==null)return
         }
         if(gallery&&!NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){
                 if(!active())throw java.io.InterruptedIOException("Gallery recovery paused")
@@ -231,13 +241,8 @@ object NexusCloudPublication {
                     it.publicationAllowed(key,scope)})return@withArtworkIntakeLock
             if(category=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{
                     it.publicationAllowed(key,scope,item.displayName)})return@withArtworkIntakeLock
-            if(category==NexusPhoneUpload.CATEGORY){
-                if(active()){
-                    val pin=checkNotNull(current)
-                    if(oneOff>0L&&!queue.approvedIntake(account.scope,uri,item.displayName,pin.destination,
-                            registry.phoneUploadFolder(pin,account.browserScope),oneOff))return@withArtworkIntakeLock
-                    NexusPhoneUpload.handoff(context,registry,queue,account,item,pin)
-                }
+            if(phoneEpoch!=null){
+                if(active())NexusPhoneUpload.handoff(context,registry,queue,account,item,checkNotNull(current),phoneEpoch)
                 return@withArtworkIntakeLock
             }
             // Existing paused/cancelled jobs, including another account's

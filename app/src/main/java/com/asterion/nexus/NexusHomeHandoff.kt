@@ -5,6 +5,15 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/** Java reports whether startActivity actually accepted the selected queue.
+ * A cancelled or superseded owner ignores even a late successful dispatch. */
+internal suspend fun awaitPlaybackDispatch(submit:(java.util.function.Consumer<Boolean>)->Unit):Boolean=
+    kotlinx.coroutines.suspendCancellableCoroutine{reply->
+        submit(java.util.function.Consumer{launched->
+            if(reply.isActive)reply.resumeWith(Result.success(launched))
+        })
+    }
+
 /**
  * Main-thread lifetime of a Library open request, including the second
  * asynchronous step where the existing player stores its queue. A resumed

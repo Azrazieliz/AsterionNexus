@@ -1128,6 +1128,14 @@ public final class NexusRegistry {
         return pendingGalleryPublications(afterId,ceiling,limit,false);
     }
     List<Item> pendingGalleryPublications(long afterId,long ceiling,int limit,boolean phoneOnly){
+        return pendingGalleryPublications(afterId,ceiling,limit,phoneOnly,null,null);
+    }
+    List<Item> pendingPhoneIntakes(String upload,String browser,long afterId,long ceiling,int limit){
+        if(upload==null||browser==null||!upload.matches("[0-9a-f-]{36}")||!browser.matches("[0-9a-f-]{36}"))
+            throw new IllegalArgumentException("Invalid phone intake scope");
+        return pendingGalleryPublications(afterId,ceiling,limit,true,upload,browser);
+    }
+    private List<Item> pendingGalleryPublications(long afterId,long ceiling,int limit,boolean phoneOnly,String upload,String browser){
         if(afterId<0||ceiling<afterId||limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
@@ -1135,8 +1143,12 @@ public final class NexusRegistry {
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
             "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader-direct') "+
             (phoneOnly?"AND l.source_kind='downloader/phone-upload' ":"")+
-            "AND q.location_id>? AND q.location_id<=? ORDER BY q.location_id LIMIT ?",
-            new String[]{Long.toString(afterId),Long.toString(ceiling),Integer.toString(limit)})){
+            "AND q.location_id>? AND q.location_id<=? "+
+            (upload==null?"":"AND l.account_key=? AND EXISTS (SELECT 1 FROM phone_upload_folders f "+
+                "WHERE f.origin_key=l.origin_key AND f.browser_scope=?) ")+
+            "ORDER BY q.location_id LIMIT ?",
+            upload==null?new String[]{Long.toString(afterId),Long.toString(ceiling),Integer.toString(limit)}:
+                new String[]{Long.toString(afterId),Long.toString(ceiling),upload,browser,Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
         return rows;
@@ -2226,8 +2238,8 @@ public final class NexusRegistry {
             if(chapter<0||!Double.isFinite(fraction)||fraction<0||fraction>1||
                 anchor<0||anchor>chapter||mode< -1||mode>6||mode==5||
                 (mode<0?layout!=-1:layout<0||layout>2)||
-                ((layout<=0||mode==0)&&anchor!=chapter)||
-                (layout>0&&mode!=0&&mode!=1&&mode!=2&&mode!=6))
+                ((layout<=0||mode==0||mode==4)&&anchor!=chapter)||
+                (layout>0&&mode!=0&&mode!=1&&mode!=2&&mode!=4&&mode!=6))
                 throw new IllegalArgumentException("Invalid bookmark viewport");
             this.chapter=chapter;this.fraction=fraction;
             this.mode=mode;this.layout=layout;this.anchor=anchor;
