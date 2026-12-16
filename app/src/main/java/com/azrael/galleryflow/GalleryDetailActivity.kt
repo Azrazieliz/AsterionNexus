@@ -156,21 +156,27 @@ class GalleryDetailActivity : ComponentActivity() {
                         if(videos!=null){
                             item{
                                 HorizontalDivider()
-                                if(videos.loading)Text("Checking saved videos…")
-                                else if(videos.found!=null)Text("Saved videos · "+videos.found.local.size,style=MaterialTheme.typography.titleSmall)
+                                Text("Saved videos · "+videos.rows.size+(if(videos.more)"+" else ""),
+                                    style=MaterialTheme.typography.titleSmall)
                             }
-                            items(videos.found?.local?.entries?.toList().orEmpty(),key={it.key}){entry->
-                                Row(verticalAlignment=Alignment.CenterVertically){
-                                    TextButton(modifier=Modifier.weight(1f),onClick={
-                                        NexusFileOpen.openSaved(this@GalleryDetailActivity,Uri.parse(entry.key),"video/*",entry.value)
-                                    }){Text(entry.value,maxLines=2,overflow=TextOverflow.Ellipsis)}
-                                    TextButton(onClick={external(Uri.parse(entry.key),"video/*")}){Text("Open with…")}
+                            items(videos.rows,key={it.key}){entry->
+                                Column(Modifier.fillMaxWidth()){
+                                    Row(verticalAlignment=Alignment.CenterVertically){
+                                        TextButton(modifier=Modifier.weight(1f),onClick={openSaved(entry,"video/*")}){
+                                            Text(entry.title,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                        }
+                                        if(entry.localChooser)TextButton(onClick={openSaved(entry,"video/*",true)}){Text("Open with…")}
+                                        else if(!entry.observed.openable)TextButton(onClick={openSaved(entry,"video/*")}){Text("Check access")}
+                                    }
+                                    if(!entry.observed.openable)Text(entry.observed.detail,style=MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            if(videos.failed)item{
+                            if(videos.loading)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
+                            else if(videos.failed)item{
                                 Text("Some saved videos could not be checked.",color=NexusVisual.error)
                                 TextButton(onClick=videos.retry){Text("Retry videos")}
                             }
+                            if(!videos.loading&&videos.more)item{TextButton(onClick=videos.load){Text("More saved videos")}}
                         }
                     }
                 },confirmButton={TextButton(onClick={summary=false}){Text("Done")}},
@@ -186,18 +192,37 @@ class GalleryDetailActivity : ComponentActivity() {
         }
     }
 
-    private data class VideoState(val found:GalleryArchive.Videos?,val loading:Boolean,val failed:Boolean,val retry:()->Unit)
+    private data class VideoState(val rows:List<GalleryArchive.Saved>,val loading:Boolean,val failed:Boolean,
+                                  val more:Boolean,val load:()->Unit,val retry:()->Unit)
 
     @Composable private fun rememberSavedVideos(source:SourceId,id:String):VideoState {
         var retry by remember{mutableIntStateOf(0)}
-        var videos by remember(retry){mutableStateOf<GalleryArchive.Videos?>(null)}
+        var after by remember(retry){mutableStateOf<GalleryArchive.After?>(null)}
+        var next by remember(retry){mutableStateOf<GalleryArchive.After?>(null)}
+        var loading by remember(retry){mutableStateOf(true)}
+        val videos=remember(retry){mutableStateListOf<GalleryArchive.Saved>()}
+        val keys=remember(retry){mutableSetOf<String>()}
         var failed by remember(retry){mutableStateOf(false)}
-        LaunchedEffect(source,id,retry){
-            try{videos=runInterruptible(Dispatchers.IO){GalleryArchive.relatedVideos(applicationContext,source,id)}}
+        LaunchedEffect(source,id,retry,after){
+            try{
+                val page=runInterruptible(Dispatchers.IO){GalleryArchive.relatedVideos(applicationContext,source,id,after)}
+                videos.addAll(page.rows.filter{keys.add(it.key)})
+                next=page.next
+                if(page.unavailable>0)failed=true
+            }
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){failed=true}
+            finally{loading=false}
         }
-        return VideoState(videos,videos==null&&!failed,failed||(videos?.unavailable?:0)>0){retry++}
+        return VideoState(videos,loading,failed,next!=null,{
+            if(!loading&&next!=null){loading=true;after=next;next=null}
+        }){retry++}
+    }
+
+    private fun openSaved(entry:GalleryArchive.Saved,mime:String,chooser:Boolean=false){
+        val app=applicationContext
+        val local:((Uri)->Unit)?=if(chooser)({uri->external(uri,mime)})else null
+        NexusSavedOriginalAccess.show(this,entry.title,mime,local){entry.current(app)}
     }
 
     private fun external(uri:Uri,mime:String){

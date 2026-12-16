@@ -640,9 +640,38 @@ internal object AcquisitionRecoverySimulation {
                 arrayOf(source,uri.toString()))
             val row=db.listVideos().single{it.url==source}
             check(db.savedEvidence(row)==com.asterion.videoflow.SavedVideoEvidence.ON_DEVICE)
+            // Same digest, two independent donors. The old gallery summary
+            // collapsed these by URI and opened whichever alias won.
+            val publisher=com.azrael.galleryflow.SourceId.COSPLAYTELE
+            val album="saved-video-album"
+            val origin=publisher.wireName+":"+album+":clip"
+            val copy=registry.ingestForPublication(data.inputStream(),"clip.mp4","video/mp4",
+                "downloader/kyora","device",origin,data.size.toLong(),null)
+            check(copy.sha256==item.sha256&&copy.locationId!=item.locationId)
+            com.azrael.galleryflow.GalleryDb(context).use{gallery->
+                gallery.writableDatabase.execSQL("INSERT INTO galleries(source,gallery_id,entity_id,canonical_url,title) "+
+                    "VALUES(?,?,'owner',?,'Video sample')",arrayOf(publisher.wireName,album,source))
+                gallery.writableDatabase.execSQL("INSERT INTO media(source,gallery_id,media_id,entity_id,media_index,url,"+
+                    "content_uri,filename,mime_type,bytes,sha256,state,updated_at) "+
+                    "VALUES(?,?,'clip','owner',1,?,?,'clip.mp4','video/mp4',?,?,'complete',100)",
+                    arrayOf(publisher.wireName,album,source,uri.toString(),data.size.toLong(),copy.sha256))
+            }
+            fun related()=com.azrael.galleryflow.GalleryArchive.relatedVideos(context,publisher,album,null)
+            val entries=related().rows
+            check(entries.size==2&&entries.all{it.localChooser})
+            val galleryClip=entries.single{it.title=="clip.mp4"}
+            val article=entries.single{it.key.startsWith("article:")}
+            check(galleryClip.current(context).local?.uri?.getQueryParameter("location")==copy.locationId.toString())
+            check(article.current(context).local?.uri?.getQueryParameter("location")==item.locationId.toString())
+            db.writableDatabase.execSQL("UPDATE videos SET lease=lease+1 WHERE id=?",arrayOf(row.id))
+            check(runCatching{article.current(context)}.exceptionOrNull() is com.asterion.nexus.NexusSavedOriginal.Changed)
+            check(galleryClip.current(context).openable)
+            db.writableDatabase.execSQL("UPDATE videos SET lease=? WHERE id=?",arrayOf(row.lease,row.id))
             // Fixture removes only its private synthetic bytes. A pending
             // or ambiguous old saving row is never eligible for reacquisition.
             check(original.delete())
+            check(runCatching{galleryClip.current(context)}.exceptionOrNull() is com.asterion.nexus.NexusSavedOriginal.Changed)
+            check(related().rows.none{it.localChooser||it.observed.openable})
             NduCloudQueue(context).use{queue->
                 queue.enqueueScoped("videos",item.displayName,uri,first,"/Videos")
                 check(db.savedEvidence(row)==com.asterion.videoflow.SavedVideoEvidence.PENDING)

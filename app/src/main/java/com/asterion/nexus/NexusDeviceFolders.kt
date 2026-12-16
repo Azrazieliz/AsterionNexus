@@ -185,6 +185,7 @@ internal fun NexusDeviceFolders(
     searchVisible:Boolean,onClearQuery:()->Unit,previewEnabled:Boolean=false,
     requestedFolder:List<String> = emptyList(),
     onFolderRequestConsumed:()->Unit={},
+    addFile:()->Unit,
     indexedContent:@Composable ()->Unit
 ){
     val activity=LocalContext.current as Activity
@@ -376,7 +377,6 @@ internal fun NexusDeviceFolders(
             }.show()
     }
     val requestChrome=LocalNexusRequestChrome.current
-    val atRoots=tree==null||history.isEmpty()
     @Composable fun BoxScope.DevicePath(){
         if(openingFolder||loadingRoots||devicePath.restoring)return
         if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
@@ -452,7 +452,21 @@ internal fun NexusDeviceFolders(
                 }
             }
         }else if(tree==null||history.isEmpty()){
-            if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(start=10.dp,end=72.dp,top=4.dp,bottom=4.dp),
+            // A one-off private copy and a retained read-only folder grant
+            // are different decisions. Both must be discoverable without
+            // revealing the transient icon menu or holding a file first.
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick=addFile,modifier=Modifier.weight(1f).heightIn(min=48.dp),
+                    contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
+                    Text("Add local file",textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }
+                TextButton(onClick=::connect,modifier=Modifier.weight(1f).heightIn(min=48.dp),
+                    contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
+                    Text("Connect folder",textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                }
+            }
+            if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 items(roots,key={it.toString()}){uri->
                     val label=rootLabels.getValue(uri)
@@ -839,7 +853,6 @@ internal fun NexusDeviceFolders(
             }
         }
     }
-    if(atRoots)DevicePath()
     }
 }
 

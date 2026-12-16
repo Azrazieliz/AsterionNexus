@@ -165,13 +165,15 @@ internal object NexusPhoneUpload {
         }
     }
 
-    private data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
-    private fun document(c:Context,uri:Uri):Document{
+    // Shared with an explicit private Library copy. A successful local
+    // observation conveys neither a grant to upload nor a saved permission.
+    internal data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
+    internal fun document(c:Context,uri:Uri,signal:android.os.CancellationSignal?=null):Document{
         if(!local(c,uri))throw Refused("Select a local file from Internal storage, Downloads or an SD card.")
         val resolver=c.contentResolver
         val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_FLAGS)
-        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null)?.use{
+        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null,signal)?.use{
             if(!it.moveToFirst())throw Refused("The selected document is no longer available on this phone.")
             val id=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
             val flags=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
@@ -200,7 +202,14 @@ internal object NexusPhoneUpload {
         val limit=minOf(available,NduBoundUpload.MAX_SOURCE_BYTES)
         if(expected!=null&&expected !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
             throw Refused("Choose a non-empty file within the TeraBox transfer limit.")
-        if(limit<=0L||expected!=null&&expected>limit)throw Refused("Not enough space above the phone reserve for this file.")
+        return measureDocument(input,expected,limit,stopped,progress)
+    }
+
+    /** Cloud size policy belongs to inspectBytes. A private copy has only
+     * its actual on-device storage allowance and the verified source extent. */
+    internal fun measureDocument(input:java.io.InputStream,expected:Long?,limit:Long,stopped:()->Boolean,
+                                progress:(Long,Long)->Unit):Pair<Long,String>{
+        if(limit<=0L||expected!=null&&expected !in 1..limit)throw Refused("Not enough space above the phone reserve for this file.")
         val ceiling=expected?:limit
         val sha=java.security.MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(128*1024)
@@ -208,7 +217,7 @@ internal object NexusPhoneUpload {
         var next=0L
         while(true){
             active(stopped)
-            val n=input.read(buffer,0,minOf(ceiling-count+1,buffer.size.toLong()).toInt())
+            val n=input.read(buffer,0,minOf(ceiling-count,buffer.size.toLong()-1L).toInt()+1)
             if(n<0)break
             if(n==0||n>ceiling-count)throw Refused("The selected file changed or exceeds the available transfer space.")
             sha.update(buffer,0,n);count+=n

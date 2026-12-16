@@ -68,7 +68,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private double restoredTextFraction=-1;
     private boolean boundaryGesture,boundaryStart,boundaryEnd;
     private float boundaryX,boundaryY;
-    private TextView heading,position,readerMenu,seekPage;
+    private TextView heading,position,readerMenu,seekPage,detailRetry;
     private LinearLayout readingSeekRow;
     private SeekBar readingSeek;
     private boolean seekDragging,seekCancelled;
@@ -424,6 +424,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         image=new NexusReaderImageView(this,delta->{pageBy(delta);return kotlin.Unit.INSTANCE;});
         image.setBackgroundColor(0xff15181d);
         image.setOnClickListener(v->toggleReaderChrome());
+        detailRetry=button("Sharper detail unavailable · Retry",image::retryPageDetail);
+        detailRetry.setVisibility(View.GONE);
+        root.addView(detailRetry,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
         view.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         view.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         image.setVisibility(View.GONE);
@@ -445,6 +448,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void previewRendererStopped(WebView stopped){
         if(stopped!=web)return;
         readerClosed=true;ready=false;renderFailed=true;renderGeneration++;web=null;
+        if(image!=null)image.clearPageDetail();
         if(initializationTask!=null)initializationTask.cancel(true);
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
@@ -1548,6 +1552,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void openContinuous(int offset,int anchor){openContinuous(offset,anchor,-1);}
     private void openContinuous(int offset,int anchor,double relative){
         closeContinuous();
+        image.clearPageDetail();
         image.setVisibility(View.GONE);
         web.stopLoading();web.setVisibility(View.GONE);
         final boolean horizontal=layoutMode==2;
@@ -1602,6 +1607,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             return;
         }
         final int generation=++renderGeneration;
+        // Keep the overview visible, but do not finish an old page's
+        // high-resolution request while the next selection is opening.
+        image.clearPageDetail();
         if(restoreChapter==requested&&restoreFraction>=0)restoreGeneration=generation;
         else{restoreChapter=-1;restoreFraction=-1;restoreGeneration=-1;}
         final int index=requested;
@@ -1685,7 +1693,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             renderError(index,generation,"Source disconnected");return;
         }
         web.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);
-        image.showPage(bitmap,index);markDisplayed(index);
+        image.showPage(bitmap,index,mode==2||mode==6?this::openComicDetail:null,detailRetry);
+        markDisplayed(index);
         // Preload the immediate next and previous pages only after the
         // selected one is visible. Backward navigation reuses real pixels.
         // Foreground page changes cancel this low-priority worker.
@@ -1766,11 +1775,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onResume();
         if(readerClosed)return;
         progressPaused=false;
+        if(image!=null)image.setReadingActive(true);
         if(textOpening!=null)textOpening.refresh(false);
         scheduleReadingPosition();
     }
     @Override protected void onPause(){
         progressPaused=true;
+        if(image!=null)image.setReadingActive(false);
         if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         if(!readerClosed){
@@ -1781,6 +1792,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onDestroy(){
         readerClosed=true;
+        if(image!=null)image.clearPageDetail();
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;

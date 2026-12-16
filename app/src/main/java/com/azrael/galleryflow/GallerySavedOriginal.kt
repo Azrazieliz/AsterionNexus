@@ -18,9 +18,9 @@ internal object GallerySavedOriginal {
 
     // Older versions could reclassify a completed but disconnected
     // receipt as retrying. It still has its original URI and byte receipt.
-    private const val STORED="content_uri IS NOT NULL AND bytes>0 AND state NOT IN ('cancelled','skipped')"
-    private const val FIELDS="source,media_id,gallery_id,content_uri,filename,mime_type,sha256,bytes,updated_at"
-    private fun Cursor.receipt()=Receipt(getString(0),getString(1),getString(2),getString(3),
+    internal const val STORED="content_uri IS NOT NULL AND bytes>0 AND state NOT IN ('cancelled','skipped')"
+    internal const val FIELDS="source,media_id,gallery_id,content_uri,filename,mime_type,sha256,bytes,updated_at"
+    internal fun Cursor.receipt()=Receipt(getString(0),getString(1),getString(2),getString(3),
         getString(4).orEmpty().ifBlank{"Saved artwork"},
         getString(5).orEmpty().ifBlank{"image/*"},getString(6),getLong(7),getLong(8))
 

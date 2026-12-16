@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.net.Uri
 import android.os.CancellationSignal
 import android.view.ViewGroup
 import androidx.activity.ComponentDialog
@@ -23,12 +24,13 @@ import kotlinx.coroutines.runInterruptible
 /** A completed receipt has a read/reconnect path, not a transfer retry.
  * Used from both Downloads and the paged Video history. */
 internal object NexusSavedOriginalAccess {
-    fun show(owner:Activity,title:String,mime:String,current:()->NexusSavedOriginal.Evidence){
+    fun show(owner:Activity,title:String,mime:String,openLocalWith:((Uri)->Unit)?=null,
+             current:()->NexusSavedOriginal.Evidence){
         if(owner.isFinishing||owner.isDestroyed)return
         val sheet=ComponentDialog(owner).apply{setOwnerActivity(owner)}
         sheet.setContentView(ComposeView(owner).apply{
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent{NexusSkin{Review(owner,sheet,title,mime,current)}}
+            setContent{NexusSkin{Review(owner,sheet,title,mime,openLocalWith,current)}}
         })
         sheet.show()
         val metrics=owner.resources.displayMetrics
@@ -37,7 +39,7 @@ internal object NexusSavedOriginalAccess {
     }
 
     @Composable private fun Review(owner:Activity,sheet:ComponentDialog,title:String,mime:String,
-                                    current:()->NexusSavedOriginal.Evidence){
+                                    openLocalWith:((Uri)->Unit)?,current:()->NexusSavedOriginal.Evidence){
         val app=owner.applicationContext
         var check by remember{mutableIntStateOf(1)}
         var busy by remember{mutableStateOf(true)}
@@ -50,6 +52,10 @@ internal object NexusSavedOriginalAccess {
         LaunchedEffect(check){
             try{
                 val evidence=runInterruptible(Dispatchers.IO){current()}
+                // An existing explicit local Open with… is not permission
+                // to send a cloud document URI or a file path to another app.
+                if(openLocalWith!=null&&(evidence.state!=NexusSavedOriginal.State.ON_DEVICE||
+                    evidence.local?.uri?.scheme!="content"))throw NexusSavedOriginal.Changed()
                 val slot=evidence.binding
                 account=if(slot==null)null else runInterruptible(Dispatchers.IO){
                     FgTeraboxClient.accounts(app).singleOrNull{it.scope==slot.browser}
@@ -59,7 +65,7 @@ internal object NexusSavedOriginalAccess {
                 if(evidence.openable){
                     val uri=runInterruptible(Dispatchers.IO){NexusSavedOriginal.checkedUri(app,evidence,signal,current)}
                     if(!owner.isFinishing&&!owner.isDestroyed&&sheet.isShowing&&!signal.isCanceled){
-                        NexusFileOpen.openSaved(owner,uri,mime,title)
+                        if(openLocalWith==null)NexusFileOpen.openSaved(owner,uri,mime,title) else openLocalWith(uri)
                         sheet.dismiss()
                     }
                 }

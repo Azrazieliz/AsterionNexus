@@ -10,13 +10,25 @@
 4. For each case record **ID + entry/caller + action + fixture/version + expected + observed + resulting local reference + capture IDs + pending issue** in the same implementation ledger. Group a shared capture only when each ID's observation is visible. Log unreachable manifest-only routes rather than treating them as ordinary entry points. Exercise retained internal routes only through legitimate callers or a separately authorized in-app regression harness, never by making them exported. Block on a crash, stale action target, false status, inaccessible essential task, serious rendering defect, broken Back or lost work. User judgement of the rendered result remains independent.
 5. Use opt-in, non-sensitive originals at realistic scale: mixed portrait/panorama/GIF; 300k+ indexed items; folder, collection and site histories extending beyond 200 entries; long names and Unicode; tracks, captions, chapter boundaries, damaged and unsupported files; selected duplicate candidates with unambiguous survivor; untrained and learned project revisions assigned to distinct projects. Record cold/warm timing and repeated-scroll frame, active decoder, heap/native memory, cancellation and thermal traces under the exact pair. Counts alone don't prove smoothness or permission safety.
 
+## Daily entry and file actions · neutral release cases
+
+These are **unrun** steps for the exact candidate above, not a request for the owner to test. Use a disposable offline test profile with no cloud account or personal files. Provide two local folders, A and B. Use ordinary UTF-8 files named `Leaf.txt` containing exactly `abc` in A and `abd` in B (no line ending), and an unrelated neutral image. Capture references and outcomes, not private file locations. Use a controlled test provider or separately approved fixture setup for a changed/revoked document; otherwise mark that variant blocked.
+
+| Case | Action and acceptance |
+|---|---|
+| DAILY-01 | Start on Home with no history, then with three eligible resume entries. Wait ten seconds, sweep and rotate. Search Library, Add a link, TeraBox, On this phone and the four named destinations must remain reachable without a reveal gesture. The default screen shows at most two Continue entries **or** one recent local file; no wall of shelves. Check More → Home shelves and Back. Repeat in narrow split, maximum font and with TalkBack. |
+| DAILY-02 | Home → On this phone. Wait again. Add local file and Connect folder must be separately visible. Cancel each picker, then choose A/Leaf.txt via Add local file. Review must show the name and size; File details shows SHA-256 `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`. Cancel leaves no registered copy, retained grant, upload, watcher or learning approval. Repeat, save once, and use Open copy. Verify the three selected bytes and that the source is unchanged. |
+| DAILY-03 | Save B/Leaf.txt with A still present, first while a filter excludes it. Use File actions on the confirmation rather than hunting for it in the filtered list. Verify B's exact registered location, byte identity and action target. Turn off Continue and enable recent files, return Home and activate the recent row's File actions with TalkBack. It must not also open the row or select A. Evict or disconnect a test copy before dispatch: no other location or network substitution, even if a separate copy has identical bytes. |
+| DAILY-04 | Change A from `abc` to `abd` after review, preserving size; separately revoke its picker grant or stop a large copy before finalization. No mismatched copy can be registered. Rotate at review; killing the process must never replay approval. A renamed or truncated Asterion wire must not silently become an ordinary registered document. Package inspection is not execution or learning. |
+| DAILY-05 | Connect a read-only A, select a document and scroll or leave the app idle. Verify selection and File actions remain accessible; organization must require an explicit grant on that same root. Cancel that grant and try B instead: neither may change A. On a separately authorized writable scratch root, exercise an ordinary copy, read the saved bytes back and check the original. Repeat after changing the selected revision, revoking access and navigating Back. Reject stale actions, lost selections without explanation and hidden retry controls. |
+
 ## Object probes
 
 Use each row at every applicable screen, including dialogs and delayed failures. Pair before/after images at identical scale. Measurement should show the authored visual hierarchy, not just palette coincidence.
 
 | Inventory ID | Interaction and rejection condition |
 |---|---|
-| UI-OBJECT-001 | Summon the four contextual destinations from blank space, Back at root, inward gesture and accessibility action. Reject any fixed application strip, reserved idle gap or duplicate landing. |
+| UI-OBJECT-001 | Home has four named destinations; see DAILY-01. In immersive contexts summon the contextual destinations from blank space, Back at root, inward gesture and accessibility action. Reject any reserved idle gap, obscuring application strip or duplicate landing. |
 | UI-OBJECT-002 | Press, disable, refocus and rapidly repeat a primary and secondary action. Check 48dp targets where practical, stable text, one dispatch, visible reason when unavailable. |
 | UI-OBJECT-003 | Scroll, rotate, use keyboard and seek. Chrome must not cover selected media indefinitely, intercept unrelated gestures or move the rendering surface. |
 | UI-OBJECT-004 | Open overflow while work changes. Check anchor, clipping, full labels, dismissal and revalidation of the exact selected record. |
@@ -63,7 +75,7 @@ These are acceptance targets, not claims about working features. Preserve routes
 
 | Context | Capture sequence and required observations |
 |---|---|
-| UI-SCREEN-001 Home | Cold launch offline and warm return. Edit visible shelves; open a real pick, active job and saved continuation. Reopen a later playlist item at the exact time and verify the next item. No greeting, redundant shortcuts, fake feed or permanent bars. |
+| UI-SCREEN-001 Home | Cold launch offline and warm return. Apply DAILY-01, then open More → Home shelves. Edit visible shelves; open a real pick, active job and saved continuation. Reopen a later playlist item at the exact time and verify the next item. No greeting, redundant shortcuts, fake feed or Home dock over viewers. |
 | UI-SCREEN-002 Library folders | Browse TeraBox and an authorized local tree. Reopen a mixed folder and nested selection after restart, then remove access. Verify read-only native picker, recovery and original context. |
 | UI-SCREEN-003 Gallery | Mix panorama, portrait, landscape, still and GIF images. Pinch while loading new ratios, rotate and restore the original anchor. Check justified edges, animation admission and no metadata overlay by default. |
 | UI-SCREEN-004 Image and details | Tap from search. Check opaque fit, original zoom, swipe, perpendicular details, verified suggestion, manual change, Back to the same tile and unavailable revision. |

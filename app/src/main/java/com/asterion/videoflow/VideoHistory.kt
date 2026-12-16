@@ -48,6 +48,17 @@ internal object VideoHistory {
         return current
     }
 
+    /** A Gallery article can reference one separately completed VideoFlow
+     * acquisition. Its address is used only as a database key, never fetched. */
+    fun completedArticle(db:VideoDb,url:String):Video?{
+        val normalized=WebDiscovery.normalize(url)?:return null
+        if(ProviderRetirement.isRetired(normalized))return null
+        return db.readableDatabase.rawQuery(SELECT+"url=? AND state='done' AND saved_uri IS NOT NULL LIMIT 2",
+            arrayOf(normalized)).use{cursor->
+            if(!cursor.moveToFirst())null else cursor.video().takeUnless{cursor.moveToNext()}
+        }
+    }
+
     fun page(db:VideoDb,group:Group,after:Anchor?,hidden:Set<String>):Page{
         val handle=db.readableDatabase
         val ceiling=after?.ceiling?:handle.compileStatement("SELECT coalesce(max(id),0) FROM videos")

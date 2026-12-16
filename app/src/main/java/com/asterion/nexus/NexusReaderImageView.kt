@@ -2,10 +2,14 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.View
 import android.widget.ImageView
 
 /** Keeps the fitted page stable while zooming and pans within the visible page. */
@@ -14,6 +18,12 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     private var zoom = 1f
     private var left = 0f
     private var top = 0f
+    private var drawWidth = 0f
+    private var drawHeight = 0f
+    private var detail: NexusPageDetailSession? = null
+    private val destination = RectF()
+    private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var reading = false
     private var scaledInGesture = false
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -58,10 +68,29 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
 
     fun isZoomed():Boolean=zoom>1.01f||scaleDetector.isInProgress
 
-    fun showPage(bitmap: Bitmap, index: Int) {
+    fun showPage(bitmap: Bitmap, index: Int, source: NexusContinuousReader.ComicDetail? = null, retry: View? = null) {
+        clearPageDetail()
         setImageBitmap(bitmap)
         zoom = 1f
         contentDescription = "Page ${index + 1}"
+        if (source != null && retry != null) {
+            detail = NexusPageDetailSession(index, bitmap.width, bitmap.height, source, retry) { invalidate() }
+        }
+        layoutPage()
+    }
+
+    fun clearPageDetail() {
+        detail?.stop()
+        detail = null
+    }
+
+    fun setReadingActive(active: Boolean) {
+        reading = active
+        if (active) layoutPage() else detail?.stop()
+    }
+
+    fun retryPageDetail() {
+        detail?.stop()
         layoutPage()
     }
 
@@ -75,15 +104,53 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
 
     private fun layoutPage() {
         val image = drawable ?: return
-        if (image.intrinsicWidth <= 0 || image.intrinsicHeight <= 0 || width <= 0 || height <= 0) return
+        if (image.intrinsicWidth <= 0 || image.intrinsicHeight <= 0 || width <= 0 || height <= 0) {
+            detail?.stop()
+            return
+        }
         val fit = minOf(width.toFloat() / image.intrinsicWidth, height.toFloat() / image.intrinsicHeight)
-        val drawWidth = image.intrinsicWidth * fit * zoom
-        val drawHeight = image.intrinsicHeight * fit * zoom
+        drawWidth = image.intrinsicWidth * fit * zoom
+        drawHeight = image.intrinsicHeight * fit * zoom
         left = if (drawWidth <= width) (width - drawWidth) / 2f else left.coerceIn(width - drawWidth, 0f)
         top = if (drawHeight <= height) (height - drawHeight) / 2f else top.coerceIn(height - drawHeight, 0f)
         pageMatrix.setScale(fit * zoom, fit * zoom)
         pageMatrix.postTranslate(left, top)
         imageMatrix = pageMatrix
+        if (reading && isAttachedToWindow) detail?.let {
+            it.move(NexusPageWindow.visible(left, top, drawWidth, drawHeight, width, height,
+                it.overviewWidth, it.overviewHeight))
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val pixels = detail?.tile
+        if (pixels == null) {
+            super.onDraw(canvas)
+            return
+        }
+        // A retained tile tracks the very same transform during a pan.
+        // Never setImageBitmap with the crop or re-fit a changing viewport.
+        val src = pixels.source
+        destination.set(left + drawWidth * src.left / pixels.sourceWidth,
+            top + drawHeight * src.top / pixels.sourceHeight,
+            left + drawWidth * src.right / pixels.sourceWidth,
+            top + drawHeight * src.bottom / pixels.sourceHeight)
+        val saved = canvas.save()
+        try {
+            canvas.clipOutRect(destination) // transparent art must not composite twice
+            super.onDraw(canvas)
+        } finally { canvas.restoreToCount(saved) }
+        canvas.drawBitmap(pixels.bitmap, null, destination, filter)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        layoutPage()
+    }
+
+    override fun onDetachedFromWindow() {
+        detail?.stop()
+        super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
