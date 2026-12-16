@@ -13,8 +13,7 @@ import androidx.compose.ui.unit.dp
 import com.azrael.pixivdumpsync.NduSettings
 import com.openlocal.office.core.FgTeraboxClient
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.ailm.android.runtime.NexusMetadataRead
 
 /** Reading the account directory is not account enrollment. Never map a
  * failed lookup to zero accounts, a default account, or an off switch.
@@ -83,10 +82,14 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         return Snapshot(entries,publication,automatic,available,before,previous)
     }
 
+    // A blocked account directory must not keep a screen waiting or
+    // occupy all IO workers. Only pure reads belong on the bounded pool.
+    suspend fun checked():Snapshot=NexusMetadataRead.read{read()}
+
     suspend fun refresh():Snapshot?{
         val ticket=Any()
         request=ticket
-        val result=try{withContext(Dispatchers.IO){read()}}
+        val result=try{checked()}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){
             if(request===ticket){failed=true;snapshot=null}
