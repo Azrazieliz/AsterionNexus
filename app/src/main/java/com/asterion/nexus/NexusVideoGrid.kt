@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.dp
  * Stable input order breaks the tie between equally centred columns. */
 internal object NexusVideoViewportPolicy{
     data class Candidate(val key:String,val top:Int,val height:Int)
+    fun measured(keys:List<String>,index:Int,key:Any?,top:Int,height:Int):Candidate?=
+        keys.getOrNull(index)?.takeIf{it==key}?.let{Candidate(it,top,height)}
     fun centered(start:Int,end:Int,items:List<Candidate>):String?{
         if(end<=start)return null
         val center=(start.toDouble()+end)/2
@@ -63,14 +65,18 @@ internal fun NexusInlinePreviewAllowed(enabled:Boolean):Boolean{
         onDispose{lifecycle.removeObserver(observer)}
     }
     val context=LocalContext.current
-    val accessibility=remember(context){context.getSystemService(AccessibilityManager::class.java)}
-    var exploring by remember(accessibility){mutableStateOf(accessibility?.isTouchExplorationEnabled==true)}
+    val accessibility=remember(context){runCatching{context.getSystemService(AccessibilityManager::class.java)}.getOrNull()}
+    var exploring by remember(accessibility){mutableStateOf(true)}
     DisposableEffect(accessibility){
         val listener=AccessibilityManager.TouchExplorationStateChangeListener{exploring=it}
-        accessibility?.addTouchExplorationStateChangeListener(listener)
-        onDispose{accessibility?.removeTouchExplorationStateChangeListener(listener)}
+        val observed=runCatching{accessibility?.addTouchExplorationStateChangeListener(listener)==true}.getOrDefault(false)
+        exploring=!observed||runCatching{accessibility?.isTouchExplorationEnabled!=false}.getOrDefault(true)
+        onDispose{if(observed)runCatching{accessibility?.removeTouchExplorationStateChangeListener(listener)}}
     }
-    return enabled&&resumed&&!exploring&&android.animation.ValueAnimator.areAnimatorsEnabled()
+    // Dialog windows can obscure a still-RESUMED Activity. Releasing the
+    // decoder here also stops automatic cloud reads while a choice is open.
+    return enabled&&resumed&&!exploring&&androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused&&
+        NexusInlineResources.permitted()
 }
 
 /** Video browsing is intentionally independent of artwork density and pinch layout. */
@@ -98,7 +104,7 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
         }.collect{edge->if(edge!=null)currentEdges?.invoke(edge.first,edge.second)}
     }
     val allowed=NexusInlinePreviewAllowed(autoplayEnabled)&&!restoring
-    var activeKey by remember{mutableStateOf<String?>(null)}
+    var activeKey by remember(allowed,keys){mutableStateOf<String?>(null)}
     LaunchedEffect(state,allowed,keys){
         activeKey=null
         if(allowed)snapshotFlow{
@@ -106,7 +112,10 @@ internal fun <T> NexusTwoColumnVideoGrid(entries:List<T>,modifier:Modifier=Modif
                 val info=state.layoutInfo
                 NexusVideoViewportPolicy.centered(info.viewportStartOffset,info.viewportEndOffset,
                     info.visibleItemsInfo.sortedBy{it.index}.mapNotNull{item->
-                        keys.getOrNull(item.index)?.let{NexusVideoViewportPolicy.Candidate(it,item.offset.y,item.size.height)}
+                        // A replacement list may be newer than the measured
+                        // layout. Never play the new item at a stale ordinal.
+                        NexusVideoViewportPolicy.measured(keys,item.index,item.key,
+                            item.offset.y,item.size.height)
                     })
             }
         }.collectLatest{candidate->
@@ -178,10 +187,10 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
     var timeline by remember(uri,durationKey){mutableLongStateOf(-1L)}
     val clock=NexusVideoHandoff.time(if(timeline>0)timeline else if(preview!=null)FgVideoTiming.read(durationKey) else -1L)
     val active=autoplay&&!selected&&uri!=null
-    var player by remember(uri,active){mutableStateOf<FgMediaPreview?>(null)}
-    var ready by remember(uri,active){mutableStateOf(false)}
-    var failed by remember(uri,active){mutableStateOf(false)}
-    var ratio by remember(uri,active){mutableFloatStateOf(16f/9f)}
+    var player by remember(uri,durationKey,active){mutableStateOf<FgMediaPreview?>(null)}
+    var ready by remember(uri,durationKey,active){mutableStateOf(false)}
+    var failed by remember(uri,durationKey,active){mutableStateOf(false)}
+    var ratio by remember(uri,durationKey,active){mutableFloatStateOf(16f/9f)}
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
         .combinedClickable(onClick={
             val position=NexusVideoHandoff.position(active,ready,failed,runCatching{player?.positionMs()}.getOrNull())

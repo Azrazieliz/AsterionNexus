@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusVideoViewportPolicyTest{
+    @Test fun staleOrdinalsCannotStartTheNewVideo(){
+        val keys=listOf("selected","other")
+        assertEquals("selected",NexusVideoViewportPolicy.measured(keys,0,"selected",0,60)?.key)
+        assertNull(NexusVideoViewportPolicy.measured(keys,0,"other",0,60))
+        assertNull(NexusVideoViewportPolicy.measured(keys,2,"video-grid-footer",0,60))
+    }
+
+    @Test fun powerReviewFollowsTheReplacedMarkerNotStagingOrLocks(){
+        assertTrue(NexusInlineResources.powerInvalidated("owner","owner"))
+        assertTrue(NexusInlineResources.powerInvalidated("owner",null))
+        assertFalse(NexusInlineResources.powerInvalidated("owner","owner.lock"))
+        assertFalse(NexusInlineResources.powerInvalidated("owner","owner.new"))
+    }
+
+    @Test fun automaticPreviewYieldsToPowerAccessibilityAndResourcePressure(){
+        val severe=android.os.PowerManager.THERMAL_STATUS_SEVERE
+        assertTrue(NexusInlineResources.available(true,true,false,severe-1,false))
+        assertFalse(NexusInlineResources.available(false,true,false,0,false))
+        assertFalse(NexusInlineResources.available(true,false,false,0,false))
+        assertFalse(NexusInlineResources.available(true,true,true,0,false))
+        assertFalse(NexusInlineResources.available(true,true,false,severe,false))
+        assertFalse(NexusInlineResources.available(true,true,false,0,true))
+        assertFalse(NexusInlineResources.available(true,true,false,-1,false))
+    }
+
     @Test fun doNotInventDurationOrWrapLongPrograms(){
         assertNull(NexusVideoHandoff.time(-1L))
         assertNull(NexusVideoHandoff.time(0L))
