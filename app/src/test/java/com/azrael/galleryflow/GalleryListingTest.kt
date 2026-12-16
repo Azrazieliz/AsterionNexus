@@ -65,4 +65,44 @@ class GalleryListingTest {
         assertEquals(GalleryListing.pageIdentity(root+"&page=2"),
             GalleryListing.pageIdentity("https://www.catalog.example.org/album/?page=2&tag=red"))
     }
+
+    @Test fun repeatedNativeRowsRequireAnExplicitEndAtADistinctExactCursor(){
+        val source=FourKhdAdapter(object:HttpClient(){
+            override fun document(url:String,referer:String?):Document=error("Unexpected request")
+        })
+        val selected=source.defaultEntities().single()
+        val start=source.listingRoots(selected).first()
+        val last=start+"?page=2"
+        val first=GalleryRef(selected.source,"34/100",selected.stableId,
+            "https://www.4khd.com/content/34/100.html","First")
+        val other=first.copy(stableId="34/101",canonicalUrl=first.canonicalUrl.replace("100.","101."))
+        val items=listOf(first,other)
+        val terminal="<a rel=next class=disabled>Next</a>"
+        var tail=items.reversed()
+        var controls=terminal
+        val observed=mutableListOf<String>()
+        val adapter=object:PagedGallerySource by source{
+            override fun readListing(entity:SourceEntity,address:String):GalleryListingPage{
+                observed+=address
+                return when(address){
+                    start->GalleryListing.page(html(address,"<a rel=next href='?page=2'>Next</a>"),address,items)
+                    last->GalleryListing.page(html(address,controls),address,tail)
+                    else->error("Continued beyond the selected terminal")
+                }
+            }
+        }
+        fun scan()=GalleryListing.stream(adapter,selected,start).toList()
+        assertEquals(items,scan())
+        assertEquals(listOf(start,last),observed)
+        for(marker in listOf("","<a rel=next href='?page=3'>Next</a>",
+            terminal+"<button data-next-page=3>More</button>")){
+            controls=marker
+            assertThrows(AdapterException::class.java){scan()}
+        }
+        controls=terminal
+        tail=listOf(other)
+        assertThrows(AdapterException::class.java){scan()}
+        tail=listOf(first.copy(canonicalUrl=other.canonicalUrl),other)
+        assertThrows(AdapterException::class.java){scan()}
+    }
 }

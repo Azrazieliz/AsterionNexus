@@ -87,11 +87,11 @@ internal class GalleryHistory(
     fun stage(branch:Branch,page:GalleryListingPage):Boolean=write{
         val address=checkNotNull(branch.address)
         require(page.rows.isNotEmpty()&&branch.root in roots)
-        val digest=identity(page.rows.map{it.stableId}.sorted())
+        val digest=page.membership()
         val repeat=db.rawQuery("SELECT 1 FROM native_gallery_visits "+
             "WHERE scope=? AND root=? AND content=?",arrayOf(scope,branch.root,digest))
             .use{it.moveToFirst()}
-        val blocked=page.blocked||repeat||seen(branch,address)||
+        val blocked=page.blocked||(repeat&&!page.verifiedEnd)||seen(branch,address)||
             page.next?.let{seen(branch,it)||visit(branch,it)==visit(branch,address)}==true
         for((n,row) in page.rows.withIndex()){
             if(n%64==0)check(current()){"Gallery staging was cancelled"}
@@ -105,7 +105,10 @@ internal class GalleryHistory(
                 "A saved gallery identity now points to a different publisher page"
             }
         }
-        if(!blocked){
+        // A fresh cursor can return the exact prior page with an explicit
+        // disabled Next. Close only this branch after the same URL checks
+        // above; do not duplicate a visit or alter any retry obligation.
+        if(!blocked&&!repeat){
             db.insertOrThrow("native_gallery_visits",null,ContentValues().apply{
                 put("scope",scope);put("root",branch.root)
                 put("address",visit(branch,address));put("content",digest)

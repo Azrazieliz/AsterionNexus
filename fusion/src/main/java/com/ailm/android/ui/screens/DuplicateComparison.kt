@@ -26,7 +26,8 @@ internal fun DuplicateComparison(
 
 @Composable
 internal fun DuplicateComparisonSheet(
-    reviewId:Long,busy:Boolean,onOpen:(Int)->Unit,onClosed:(Boolean)->Unit,
+    reviewId:Long,busy:Boolean,onOpen:(Int)->Unit,
+    openPinned:(suspend (Int,String,StandaloneRuntime.NexusRatingSource)->Unit)?=null,onClosed:(Boolean)->Unit,
 ){
     val scope=rememberCoroutineScope()
     var plan by remember(reviewId){mutableStateOf<FusionDuplicateConsolidation.PairReview?>(null)}
@@ -70,7 +71,8 @@ internal fun DuplicateComparisonSheet(
                                         scope.launch{
                                             try{
                                                 check(withContext(Dispatchers.IO){StandaloneRuntime.compareDuplicate(reviewId)}==pair)
-                                                onOpen(item.id)
+                                                if(openPinned==null)onOpen(item.id)
+                                                else openPinned(item.id,item.name,item.source)
                                             }catch(e:CancellationException){throw e}
                                             catch(_:Exception){failure=true}
                                             finally{opening=false}

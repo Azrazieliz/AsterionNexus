@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.ailm.android.runtime.FusionDuplicateGroups.Copy
 import com.ailm.android.runtime.FusionDuplicateGroups.Group
 import com.ailm.android.runtime.FusionDuplicateGroups.Page
+import com.ailm.android.runtime.FusionDuplicateGroups.Selection
 import com.ailm.android.runtime.StandaloneRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,13 +28,58 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
     var showing by remember{mutableStateOf(false)}
     TextButton(onClick={showing=true},enabled=!busy){Text("Exact matches")}
     if(!showing)return
+    ExactDuplicateBrowser(busy,onOpen,null,null){changed->
+        showing=false
+        if(changed)onChanged()
+    }
+}
+
+/** A File Details entry starts inside the same Review picker with the
+ * reference pinned. No filename query or ordinal can select its survivor. */
+@Composable
+fun NexusSelectedExactCopies(id:Int,source:StandaloneRuntime.NexusRatingSource,
+    openPinned:suspend (Int,String,StandaloneRuntime.NexusRatingSource)->Unit,onClose:()->Unit){
+    var generation by remember(id,source){mutableIntStateOf(0)}
+    val signal=remember(id,source,generation){CancellationSignal()}
+    var selected by remember(signal){mutableStateOf<Selection?>(null)}
+    var failed by remember(signal){mutableStateOf(false)}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
+    LaunchedEffect(signal){
+        if(source.sha256==null)return@LaunchedEffect
+        try{
+            selected=withContext(Dispatchers.IO){StandaloneRuntime.duplicateGroups().selection(id,source,signal)}
+        }catch(e:CancellationException){throw e}
+        catch(_:Exception){failed=true}
+    }
+    val choice=selected
+    if(choice?.group!=null){
+        key(choice){ExactDuplicateBrowser(false,{},choice,openPinned){onClose()}}
+        return
+    }
+    AlertDialog(
+        title={Text("Exact copies")},
+        onDismissRequest=onClose,
+        text={
+            when{
+                source.sha256==null->Text("No saved fingerprint yet. Analyse the artwork first, then reopen its details.")
+                failed->Text("This original, its fingerprint or its access changed. Reopen the selected artwork.")
+                choice==null->LinearProgressIndicator(Modifier.fillMaxWidth())
+                else->Text("No other available artwork has this saved fingerprint. Unanalysed files are not compared.")
+            }
+        },
+        confirmButton={TextButton(onClick=onClose){Text("Close")}},
+        dismissButton={if(failed||choice!=null)TextButton(onClick={generation++}){Text("Refresh")}},
+    )
+}
+
+@Composable
+private fun ExactDuplicateBrowser(busy:Boolean,onOpen:(Int)->Unit,initial:Selection?,
+    openPinned:(suspend (Int,String,StandaloneRuntime.NexusRatingSource)->Unit)?,onClose:(Boolean)->Unit){
+    val pinned=initial?.reference
     var notice by remember{mutableStateOf<Long?>(null)}
     val currentNotice=notice
     if(currentNotice!=null){
-        DuplicateComparisonSheet(currentNotice,busy,onOpen){
-            showing=false
-            onChanged()
-        }
+        DuplicateComparisonSheet(currentNotice,busy,onOpen,openPinned){onClose(true)}
         return
     }
 
@@ -41,11 +87,11 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
     val scope=rememberCoroutineScope()
     var typed by remember{mutableStateOf("")}
     var query by remember{mutableStateOf("")}
-    var group by remember{mutableStateOf<Group?>(null)}
+    var group by remember{mutableStateOf(initial?.group)}
     var groupEdge by remember{mutableStateOf<Pair<String,Boolean>?>(null)}
     val current=group
     var memberEdge by remember(current){mutableStateOf<Pair<Int,Boolean>?>(null)}
-    var chosen by remember(current){mutableStateOf<List<Copy>>(emptyList())}
+    var chosen by remember(current){mutableStateOf(listOfNotNull(pinned))}
     var reload by remember{mutableIntStateOf(0)}
     var submitting by remember{mutableStateOf(false)}
     val signal=remember(query,current,groupEdge,memberEdge,reload){CancellationSignal()}
@@ -65,24 +111,30 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
                 val edge=memberEdge
                 val captured=chosen
                 members=withContext(Dispatchers.IO){
-                    val page=StandaloneRuntime.duplicateGroups().members(current,edge?.first,edge?.second==true,signal)
+                    val page=StandaloneRuntime.duplicateGroups().members(current,edge?.first,edge?.second==true,signal,pinned)
                     check(captured.all{it.source==StandaloneRuntime.nexusRatingSource(it.id)})
                     page
                 }
             }
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){chosen=emptyList(); problem="The artwork or its access changed. Refresh the groups."}
+        catch(_:Exception){
+            chosen=listOfNotNull(pinned)
+            problem=if(pinned!=null)"Artwork or access changed. Reopen this file." else "Artwork or access changed. Refresh the groups."
+        }
     }
     val loading=groups==null && members==null && problem.isEmpty()
     val ready=!busy && !submitting && !loading
     fun leave(){
         if(submitting)return
-        if(current==null)showing=false else group=null
+        if(current==null||pinned!=null)onClose(false) else group=null
     }
-    fun refresh(){group=null;groupEdge=null;query=typed.trim();reload++}
+    fun refresh(){
+        group=initial?.group;groupEdge=null;query=typed.trim()
+        chosen=listOfNotNull(pinned);memberEdge=null;reload++
+    }
     fun compare(){
         val selected=chosen
-        if(!ready || selected.size!=2)return
+        if(!ready || selected.size!=2 || (pinned!=null&&selected.first()!=pinned))return
         submitting=true
         problem=""
         scope.launch{
@@ -95,19 +147,19 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
                 if(result.pending)notice=result.id
                 else problem="This pair already has a decision. Previous combinations are in Duplicate decisions."
             }catch(e:CancellationException){throw e}
-            catch(_:Exception){chosen=emptyList();problem="Could not confirm both originals. Refresh and choose again."}
+            catch(_:Exception){chosen=listOfNotNull(pinned);problem="Could not confirm both originals. Refresh and choose again."}
             finally{submitting=false}
         }
     }
 
     AlertDialog(
-        title={Text(if(current==null)"Exact artwork matches" else "Choose two originals")},
+        title={Text(if(pinned!=null)"Choose another copy" else if(current==null)"Exact artwork matches" else "Choose two originals")},
         onDismissRequest={leave()},
         text={
             Column(Modifier.verticalScroll(scroll),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 if(problem.isNotEmpty()){
                     Text(problem,style=MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick={refresh()},enabled=!submitting){Text("Refresh groups")}
+                    TextButton(onClick={refresh()},enabled=!submitting){Text(if(pinned==null)"Refresh groups" else "Refresh")}
                 }
                 if(current==null){
                     OutlinedTextField(typed,{typed=it.take(160)},singleLine=true,
@@ -133,13 +185,17 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
                 }else{
                     Text("Opens a comparison in Review. Combining metadata and releasing storage need separate confirmations.",
                         style=MaterialTheme.typography.bodySmall)
-                    if(!loading)for(item in chosen){
+                    if(pinned!=null&&members!=null)Text("Selected #${pinned.id} · ${pinned.name}",style=MaterialTheme.typography.titleSmall)
+                    if(!loading)for(item in chosen.filter{it!=pinned}){
                         TextButton(enabled=ready,onClick={chosen=chosen-item}){
                             Text("Remove #${item.id} from selection · ${item.name}",maxLines=2,overflow=TextOverflow.Ellipsis)
                         }
                     }
                     members?.let{page->
-                        if(page.rows.isEmpty())Text("No more available copies here. Return to the groups to refresh.")
+                        if(page.rows.isEmpty()){
+                            Text("No more available copies on this page.")
+                            TextButton(onClick={refresh()},enabled=!submitting){Text("Refresh")}
+                        }
                         for(item in page.rows){
                             HorizontalDivider()
                             val checked=item in chosen
@@ -167,6 +223,8 @@ internal fun ExactDuplicatePicker(busy:Boolean,onOpen:(Int)->Unit,onChanged:()->
             if(current!=null)Button(enabled=ready && chosen.size==2,onClick={compare()}){Text("Compare in Review")}
             else TextButton(onClick={leave()}){Text("Close")}
         },
-        dismissButton={if(current!=null)TextButton(enabled=!submitting,onClick={leave()}){Text("Back to groups")}},
+        dismissButton={if(current!=null)TextButton(enabled=!submitting,onClick={leave()}){
+            Text(if(pinned==null)"Back to groups" else "Close")
+        }},
     )
 }

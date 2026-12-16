@@ -10,8 +10,12 @@ import java.util.Locale
 data class GalleryListingPage(
     val rows:List<GalleryRef>,
     val next:String?=null,
-    val blocked:Boolean=false
-)
+    val blocked:Boolean=false,
+    val explicitEnd:Boolean=false
+) {
+    internal val verifiedEnd:Boolean get()=explicitEnd&&!blocked&&next==null
+    internal fun membership():String=GalleryHistory.identity(rows.map{it.stableId}.sorted())
+}
 
 /** Native gallery and generic album providers retain their own selectors
  * and original readers. Live and History use the same listing parser. */
@@ -56,7 +60,8 @@ internal object GalleryListing {
     fun stream(adapter:PagedGallerySource,entity:SourceEntity,root:String,
                authorized:()->Boolean={true}):Sequence<GalleryRef> = sequence{
         val pages=hashSetOf<String>()
-        val seen=hashSetOf<String>()
+        val sets=hashSetOf<String>()
+        val seen=hashMapOf<String,String>()
         var address:String?=root
         while(address!=null){
             if(!SyncControl.checkpoint())throw SyncCancelledException()
@@ -64,12 +69,19 @@ internal object GalleryListing {
             val current=requireNotNull(address)
             if(!pages.add(pageIdentity(current)))throw AdapterException("The gallery publisher repeated a page")
             val page=read(adapter,entity,root,current)
+            val repeated=!sets.add(page.membership())
             var discovered=false
-            for(row in page.rows)if(seen.add(row.stableId)){
-                discovered=true
-                yield(row)
+            for(row in page.rows){
+                val addressKey=GalleryHistory.identity(listOf(row.canonicalUrl))
+                val previous=seen[row.stableId]
+                if(previous==null){
+                    seen[row.stableId]=addressKey
+                    discovered=true
+                    yield(row)
+                }else if(previous!=addressKey)
+                    throw AdapterException("The gallery identity changed during this scan")
             }
-            if(!discovered||page.blocked)
+            if(page.blocked||!discovered&&!(repeated&&page.verifiedEnd))
                 throw AdapterException("Gallery continuation unavailable; retry this page")
             address=page.next
         }
@@ -94,10 +106,11 @@ internal object GalleryListing {
             if(previous==null)originals[row.stableId]=row.copy(title=row.title.take(512))
         }
         val next=page.next
-        val blocked=page.blocked||next!=null&&(!retainable(next)||!sameHost(root,next)||
+        val blocked=page.blocked||next!=null&&(page.explicitEnd||!retainable(next)||!sameHost(root,next)||
             !AdaptiveProviderEngine.paginationSibling(address,next)||
             !AdaptiveProviderEngine.paginationSibling(root,next))
-        return GalleryListingPage(originals.values.toList(),if(blocked)null else next,blocked)
+        return GalleryListingPage(originals.values.toList(),if(blocked)null else next,blocked,
+            page.verifiedEnd&&!blocked)
     }
 
     /** Do not turn redirect-to-home or a login page into a terminal listing. */
@@ -116,6 +129,6 @@ internal object GalleryListing {
             // visible page. The page itself remains the retry checkpoint.
             return GalleryListingPage(rows,blocked=true)
         }
-        return GalleryListingPage(rows,cursor.address,cursor.blocked)
+        return GalleryListingPage(rows,cursor.address,cursor.blocked,cursor.explicitEnd)
     }
 }

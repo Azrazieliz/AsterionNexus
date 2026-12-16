@@ -75,6 +75,7 @@ internal object AcquisitionRecoverySimulation {
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             galleryReceipts(context)
             listingMigration(context)
+            nativeGalleryTerminal(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
@@ -94,6 +95,43 @@ internal object AcquisitionRecoverySimulation {
                 }
             }
         }finally{older.dispose()}
+    }
+
+    private fun nativeGalleryTerminal(context:IsolatedContext){
+        val isolated=IsolatedContext(context)
+        try{
+            val adapter=com.azrael.galleryflow.FourKhdAdapter(object:com.azrael.galleryflow.HttpClient(){
+                override fun document(url:String,referer:String?):org.jsoup.nodes.Document=error("Offline only")
+            })
+            val selected=adapter.defaultEntities().single()
+            val first=adapter.listingRoots(selected).first()
+            val next=first+"?page=2"
+            val row=com.azrael.galleryflow.GalleryRef(selected.source,"34/100",selected.stableId,
+                "https://www.4khd.com/content/34/100.html","Fixture")
+            fun observed(url:String,body:String)=com.azrael.galleryflow.GalleryListing.page(
+                org.jsoup.Jsoup.parse(body,url),url,listOf(row))
+            com.azrael.galleryflow.GalleryDb(isolated).use{db->
+                db.addEntity(selected,false)
+                val entity=db.listEntities().single{it.source==selected.source&&it.entityId==selected.stableId}
+                val ledger=com.azrael.galleryflow.GalleryHistory(db,entity,adapter){true}
+                fun branch()=ledger.branches().first()
+                val sibling=ledger.branches().last()
+                check(ledger.stage(branch(),observed(first,"<a rel=next href='?page=2'>Next</a>")))
+                ledger.acknowledge(ledger.pending(1).single(),false,"Retry still owed")
+                check(!ledger.stage(branch(),observed(next,"<main>Unknown end</main>")))
+                check(branch().blocked&&branch().address==next)
+                val terminal=observed(next,"<a class=disabled rel=next>Next</a>")
+                val held=branch()
+                val changed=row.copy(canonicalUrl=row.canonicalUrl.replace("100.","101."))
+                check(runCatching{ledger.stage(held,terminal.copy(rows=listOf(changed)))}.isFailure)
+                check(branch()==held&&ledger.stage(held,terminal))
+                check(branch().address==null&&!branch().blocked&&ledger.branches().last()==sibling)
+                check(ledger.pending(1).isEmpty()&&db.ownsRetry(row))
+                db.readableDatabase.rawQuery("SELECT count(*) FROM native_gallery_visits",null).use{
+                    check(it.moveToFirst()&&it.getInt(0)==1)
+                }
+            }
+        }finally{isolated.dispose()}
     }
 
     private fun galleryReceipts(context:IsolatedContext){
