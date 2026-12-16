@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.system.Os
 import android.system.OsConstants
-import android.system.StructStat
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -18,19 +17,7 @@ internal class NexusComicReviewFiles:Closeable {
         constructor(item:NexusRegistry.Item):this(item.locationId,item.sha256,item.length,
             item.sourceKind,item.accountKey,item.mime)
     }
-    internal data class Stamp(val device:Long,val inode:Long,val bytes:Long,val mode:Int,
-        val links:Long,val modified:Long,val modifiedNs:Long,val changed:Long,val changedNs:Long){
-        constructor(s:StructStat):this(s.st_dev,s.st_ino,s.st_size,s.st_mode,s.st_nlink.toLong(),
-            s.st_mtime,s.st_mtim.tv_nsec,s.st_ctime,s.st_ctim.tv_nsec)
-        // A provider with only whole-second timestamps is not suitable for
-        // this shortcut. Recently written files get a fresh read as well.
-        fun reusable(nowSeconds:Long)=links==1L && modifiedNs in 1L..999999999L &&
-            changedNs in 1L..999999999L && changed>0L && changed<nowSeconds-1L
-        fun current(input:FileInputStream,file:File)=runCatching{
-            input.fd.valid() && this==Stamp(Os.fstat(input.fd)) && this==Stamp(Os.lstat(file.path))
-        }.getOrDefault(false)
-    }
-    private class Held(val input:FileInputStream,val stamp:Stamp):Closeable{
+    private class Held(val input:FileInputStream,val stamp:NexusPrivateFileStamp):Closeable{
         fun current(file:File)=stamp.current(input,file)
         override fun close(){runCatching{input.close()}}
     }
@@ -68,7 +55,7 @@ internal class NexusComicReviewFiles:Closeable {
         val stream=FileInputStream(file)
         var saved=false
         try{
-            val before=runCatching{Stamp(Os.fstat(stream.fd))}.getOrNull()
+            val before=runCatching{NexusPrivateFileStamp(Os.fstat(stream.fd))}.getOrNull()
             check(before==null||OsConstants.S_ISREG(before.mode)&&before.bytes==item.length)
             check(NexusTranslationCheckpoint.sha(stream){closed||stop()}==item.sha256 &&
                 stream.channel.position()==item.length){"Local review file failed verification."}

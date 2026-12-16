@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgFilenameSearch
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.ReaderCovers
@@ -368,16 +369,22 @@ internal fun NexusCloudMediaPane(
     BackHandler(enabled=back!=NexusNavigationFrame.FolderBack.DEFER) {
         if(back==NexusNavigationFrame.FolderBack.CLOSE_SEARCH)onClearQuery() else up()
     }
+    val matcher=remember(query){FgFilenameSearch.Prepared(query)}
     if (browse.available && selected.isNotEmpty() && searchAllFolders && query.trim().length >= 2) {
         BackHandler { searchAllFolders = false; onClearQuery() }
         val searchableAccounts=selected
         // Already browsed account-scoped metadata must not disappear just
         // because the recursive index has not reached that folder.
-        val knownMatches=(directory.folders+directory.files).mapNotNull{item->
-            val owner=searchableAccounts.firstOrNull{it.scope==item.scope}?:return@mapNotNull null
-            if(com.openlocal.office.core.FgFilenameSearch.rank(item.name,query)<0)return@mapNotNull null
-            FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
-                item.objectId,item.parent,item.listingPage,item.checksum)
+        val knownMatches by remember(directory,searchableAccounts,matcher){
+            val byScope=searchableAccounts.associateBy{it.scope}
+            derivedStateOf{
+                (directory.folders.asSequence()+directory.files.asSequence()).mapNotNull{item->
+                    val owner=byScope[item.scope]?:return@mapNotNull null
+                    if(matcher.rank(item.name)<0)return@mapNotNull null
+                    FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
+                        item.objectId,item.parent,item.listingPage,item.checksum)
+                }.toList()
+            }
         }
         NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
@@ -534,12 +541,12 @@ internal fun NexusCloudMediaPane(
     // and completed thumbnail decodes must not re-sort the whole window.
     val folders by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
         derivedStateOf{ordered(directory.folders.filter{
-            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,true)
+            matcher.rank(it.name)>=0&&metadataFilter.accepts(it.name,it.size,true)
         })}
     }
     val rows by remember(directory,query,metadataFilter,viewOrder,indexedOrder,orderReady){
         derivedStateOf{ordered(directory.files.filter{
-            (query.isBlank()||it.name.contains(query,true))&&metadataFilter.accepts(it.name,it.size,false)
+            matcher.rank(it.name)>=0&&metadataFilter.accepts(it.name,it.size,false)
         })}
     }
     // Query changes affect visibility, never the physical folder's type.

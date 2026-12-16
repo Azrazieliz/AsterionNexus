@@ -3,7 +3,7 @@ import org.junit.Assert.*
 import org.junit.Test
 class NexusComicReviewPolicyTest{
     @Test fun noDescriptorReuseForCoarseRecentOrMultiplyLinkedFiles(){
-        val stamp=NexusComicReviewFiles.Stamp(1,2,100,33152,1,7,82,8,212)
+        val stamp=NexusPrivateFileStamp(1,2,100,33152,1,7,82,8,212)
         assertTrue(stamp.reusable(12))
         assertFalse(stamp.reusable(9))
         assertFalse(stamp.copy(links=2).reusable(12))

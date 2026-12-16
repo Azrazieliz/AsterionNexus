@@ -172,12 +172,26 @@ internal object NexusTranslationLocationFixture {
             check(!allowed())
             db.execSQL("UPDATE jobs SET stage='INDEXED'")
             check(allowed())
+            db.setCustomScalarFunction("nexus_fold_name"){com.openlocal.office.core.FgFilenameSearch.fold(it)}
+            fun history(cursor:Long=0L,query:String="")=NexusSavedEpisodes.page(db,query,cursor,1)
+                .map{it.item.locationId}
+            check(history()==listOf(41L))
+            db.execSQL("INSERT INTO originals VALUES(?,512,'video/mp4')",arrayOf("e".repeat(64)))
+            db.execSQL("INSERT INTO locations VALUES(43,?,'Ｆilm.mp4','nexus-video-edit','device','other')",
+                arrayOf("e".repeat(64)))
+            db.execSQL("INSERT INTO jobs VALUES('other','INDEXED',512,'')")
+            db.execSQL("INSERT INTO content_relations VALUES(?,?,'derived_from',?)",
+                arrayOf("e".repeat(64),"b".repeat(64),NexusOriginalStore.sourceKey("timeline-export")))
+            check(history()==listOf(41L)) // Single-clip outputs aren't episode assemblies.
+            db.execSQL("UPDATE content_relations SET kind='assembled_from'")
+            check(history(query="series")==listOf(41L) && history(query="film")==listOf(43L))
+            check(history()==listOf(43L) && history(43L)==listOf(41L) && history(-41L)==listOf(43L))
             db.execSQL("UPDATE jobs SET received=511")
-            check(!allowed())
+            check(!allowed() && history().isEmpty())
             db.execSQL("UPDATE jobs SET received=512")
             db.execSQL("INSERT INTO locations VALUES(42,?,'Series.mp4','nexus-assembly','device','project')",
                 arrayOf("c".repeat(64)))
-            check(!allowed())
+            check(!allowed() && history(query="series").isEmpty())
             db.execSQL("DELETE FROM locations WHERE id=41")
             check(!allowed())
         }

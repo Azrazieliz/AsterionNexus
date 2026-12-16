@@ -47,7 +47,7 @@ object NexusComicArchiveReportFixture {
             first.writeBytes(byteArrayOf(1,2,3))
             replacement.writeBytes(byteArrayOf(1,2,3))
             val input=first.inputStream()
-            val before=NexusComicReviewFiles.Stamp(android.system.Os.fstat(input.fd))
+            val before=NexusPrivateFileStamp(android.system.Os.fstat(input.fd))
             input.use{
                 check(before.current(input,first))
                 check(!before.current(input,replacement))

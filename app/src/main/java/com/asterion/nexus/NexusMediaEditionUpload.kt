@@ -9,27 +9,33 @@ import com.azrael.pixivdumpsync.NduSettings
  * not an upload grant. The publisher must also hash the selected local
  * original under its intake lock and rejoin this decision before enqueue. */
 internal object NexusMediaEditionUpload {
-    internal fun indexedVideo(db:SQLiteDatabase,item:NexusRegistry.Item):Boolean{
-        val operation=when(item.sourceKind){
-            "nexus-assembly"->"exact-packet-assembly"
-            "nexus-video-edit"->"timeline-export"
-            else->return false
-        }
-        if(item.mime!="video/mp4" || !item.displayName.endsWith(".mp4",true))return false
+    internal fun videoSelection(arguments:MutableList<String>,assembliesOnly:Boolean):String {
+        arguments+=NexusOriginalStore.sourceKey("exact-packet-assembly")
+        arguments+=NexusOriginalStore.sourceKey("timeline-export")
+        val single=if(assembliesOnly)"" else " OR (l.source_kind='nexus-video-edit' AND c.kind='derived_from')"
         // Both renderers write INDEXED only after byte verification and
-        // derivative linkage. Reject an ambiguous re-render of a project.
-        return db.rawQuery("""SELECT 1 FROM locations l JOIN originals o ON o.sha256=l.sha256
+        // derivative linkage. Keep these tests ahead of history pagination;
+        // reject an ambiguous re-render of a project on both paths.
+        return """FROM locations l JOIN originals o ON o.sha256=l.sha256
             JOIN jobs j ON j.job_key=l.origin_key
-            WHERE l.id=? AND l.sha256=? AND l.source_kind=? AND l.account_key='device'
-            AND l.display_name=? AND o.mime='video/mp4' AND o.byte_length=?
+            WHERE l.account_key='device' AND l.source_kind IN ('nexus-assembly','nexus-video-edit')
+            AND o.mime='video/mp4' AND o.byte_length>0 AND lower(substr(l.display_name,-4))='.mp4'
             AND j.stage='INDEXED' AND j.received=o.byte_length AND COALESCE(j.error_code,'')=''
             AND NOT EXISTS(SELECT 1 FROM locations other WHERE other.origin_key=l.origin_key
                 AND other.source_kind=l.source_kind AND other.id<>l.id)
             AND EXISTS(SELECT 1 FROM content_relations c WHERE c.output_sha=l.sha256
-                AND c.source_sha<>l.sha256 AND c.operation=? AND (c.kind='assembled_from'
-                    OR (l.source_kind='nexus-video-edit' AND c.kind='derived_from')))""",
-            arrayOf(item.locationId.toString(),item.sha256,item.sourceKind,item.displayName,
-                item.length.toString(),NexusOriginalStore.sourceKey(operation))).use{it.moveToFirst()}
+                AND c.source_sha<>l.sha256
+                AND c.operation=CASE l.source_kind WHEN 'nexus-assembly' THEN ? ELSE ? END
+                AND (c.kind='assembled_from'$single))"""
+    }
+
+    internal fun indexedVideo(db:SQLiteDatabase,item:NexusRegistry.Item):Boolean{
+        if(item.mime!="video/mp4" || !item.displayName.endsWith(".mp4",true))return false
+        val args=ArrayList<String>()
+        val selection=videoSelection(args,false)
+        args.addAll(listOf(item.locationId.toString(),item.sha256,item.sourceKind,item.displayName,item.length.toString()))
+        return db.rawQuery("""SELECT 1 $selection AND l.id=? AND l.sha256=? AND l.source_kind=?
+            AND l.display_name=? AND o.byte_length=?""",args.toTypedArray()).use{it.moveToFirst()}
     }
 
     private fun acceptedBook(context:Context,registry:NexusRegistry,item:NexusRegistry.Item){

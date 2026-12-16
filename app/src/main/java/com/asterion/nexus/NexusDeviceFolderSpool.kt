@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import com.openlocal.office.core.FgDirectoryOrder
+import com.openlocal.office.core.FgFilenameSearch
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -152,10 +153,11 @@ internal class NexusDeviceFolderSpool(
         if(!restart&&projected==seen)return
         val where=arrayListOf("n>?")
         val args=arrayListOf<Any>(if(restart)0 else projected)
-        for(word in listOf(view.query.trim(),view.filter.name))if(word.isNotEmpty()){
-            where+="instr(folded,?)>0"
-            args+=NexusDeviceSpan.fold(word)
-        }
+        val bindings=arrayListOf<String>()
+        if(view.query.isNotBlank())where+=FgFilenameSearch.Field.DEVICE_FOLDER.match(view.query,bindings)
+        // The separate metadata name is an explicit literal, not a token query.
+        if(view.filter.name.isNotEmpty())where+=FgFilenameSearch.Field.DEVICE_FOLDER.literal(view.filter.name,bindings)
+        args.addAll(bindings)
         view.filter.minimum?.let{where+="(folder=1 OR size>=?)";args+=it}
         view.filter.maximum?.let{where+="(folder=1 OR (size>=0 AND size<=?))";args+=it}
         val order=if(view.sorted)FgDirectoryOrder.orderBy(view.order) else "n"

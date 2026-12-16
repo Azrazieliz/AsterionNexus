@@ -2,6 +2,15 @@ package com.asterion.nexus
 import org.junit.Assert.*
 import org.junit.Test
 class NexusFolderVisitsTest{
+    @Test fun playbackKeepsTheVisibleFolderPredicateAcrossRestartsAndLegacyQueues(){
+        val now=NexusCloudPlaybackCursor("one","/Art","épisode 07","video",2,0,"","a".repeat(64))
+        val file="Ｅ\u0301pisode_０７.mp4"
+        assertTrue(NexusCloudPlaybackCursor.decode(now.encode()).matchesName(file))
+        val old=org.json.JSONObject(now.encode()).apply{remove("foldedQuery")}
+        val legacy=NexusCloudPlaybackCursor.decode(old.toString())
+        assertFalse(legacy.matchesName(file))
+        assertTrue(legacy.matchesName("Épisode 07.mp4"))
+    }
     @Test fun searchedFolderAndPlaybackKeepObservedIdentityWhileHomeRemainsPathOnly(){
         val location=NexusFolderTarget("one","/Art/Series")
         val identity=9_007_199_254_740_993L

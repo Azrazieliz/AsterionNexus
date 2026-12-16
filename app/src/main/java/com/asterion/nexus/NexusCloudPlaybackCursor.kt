@@ -17,8 +17,10 @@ data class NexusCloudPlaybackCursor(
     val scope:String,val folder:String,val query:String,val kind:String,
     val page:Int,val generation:Int,val after:String,val boundary:String,
     val directoryOrder:String="",val filterName:String="",val minimum:Long?=null,val maximum:Long?=null,
-    val checksumBoundary:Boolean=true,val folderId:Long?=null
+    val checksumBoundary:Boolean=true,val folderId:Long?=null,val foldedQuery:Boolean=true
 ){
+    private val filter=NexusFolderMetadataFilter(filterName,minimum,maximum)
+    private val matcher=com.openlocal.office.core.FgFilenameSearch.Prepared(query)
     init{
         require(scope.isNotBlank()&&folder.startsWith("/")&&folder.length<=4096&&
             folder.none{it=='\\'||it.isISOControl()}&&folder.split('/').none{it=="."||it==".."})
@@ -34,14 +36,14 @@ data class NexusCloudPlaybackCursor(
             }
         }
         else require(directoryOrder.isEmpty()&&after.isEmpty()&&boundary.matches(Regex("[a-f0-9]{64}")))
-        NexusFolderMetadataFilter(filterName,minimum,maximum)
     }
     data class Page(val items:List<NexusFileOpen.PlaybackItem>,val next:NexusCloudPlaybackCursor?)
     fun encode():String=JSONObject().put("scope",scope).put("folder",folder).put("query",query)
         .put("kind",kind).put("page",page).put("generation",generation).put("after",after)
         .put("boundary",boundary).put("directoryOrder",directoryOrder).put("filterName",filterName)
         .put("minimum",minimum?:JSONObject.NULL).put("maximum",maximum?:JSONObject.NULL)
-        .put("checksumBoundary",checksumBoundary).put("folderId",folderId?.toString()).toString()
+        .put("checksumBoundary",checksumBoundary).put("folderId",folderId?.toString())
+        .put("foldedQuery",foldedQuery).toString()
     private fun nextPage(more:Boolean,after:String,boundary:String):NexusCloudPlaybackCursor?{
         if(!more)return null
         if(page==100000)throw IOException("Folder enumeration exceeded the provider page range")
@@ -101,10 +103,12 @@ data class NexusCloudPlaybackCursor(
         return result
     }
     private fun matching(path:String,name:String,size:Long,modified:Long,objectId:String,checksum:String?):NexusFileOpen.PlaybackItem?{
-        if(!FgTeraboxClient.mime(name).startsWith("$kind/")||!name.contains(query,ignoreCase=true)||
-            !NexusFolderMetadataFilter(filterName,minimum,maximum).accepts(name,size,false))return null
+        if(!FgTeraboxClient.mime(name).startsWith("$kind/")||!matchesName(name)||
+            !filter.accepts(name,size,false))return null
         return playbackItem(scope,path,name,size,modified,objectId,checksum)
     }
+    // Preserve the exact predicate originally used for an older queue.
+    internal fun matchesName(name:String)=if(foldedQuery)matcher.rank(name)>=0 else name.contains(query,ignoreCase=true)
     companion object{
         @JvmStatic fun pathKey(uri:android.net.Uri):String{
             if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return uri.toString()
@@ -119,7 +123,8 @@ data class NexusCloudPlaybackCursor(
                 if(row.has("minimum")&&!row.isNull("minimum"))row.getLong("minimum")else null,
                 if(row.has("maximum")&&!row.isNull("maximum"))row.getLong("maximum")else null,
                 row.optBoolean("checksumBoundary",false),
-                if(row.has("folderId"))FgCloudRevision.number(row,"folderId",-1L) else null)
+                if(row.has("folderId"))FgCloudRevision.number(row,"folderId",-1L) else null,
+                row.optBoolean("foldedQuery",false))
         }
         @JvmStatic @JvmOverloads fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,
             objectId:String,checksum:String?=null):NexusFileOpen.PlaybackItem{
