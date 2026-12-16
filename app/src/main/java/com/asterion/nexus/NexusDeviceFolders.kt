@@ -700,6 +700,25 @@ internal fun NexusDeviceFolders(
                     }
                 }
             }
+            if(selected.isNotEmpty()){
+                val visible=remember(loadedVersions,selectionLookup){loadedVersions.keys.count{it in selectionLookup}}
+                val file=selected.size==1&&loadedVersions[selected.first()]?.folder!=true
+                NexusSelectionBar(selectionState.menuKey,
+                    if(visible==selected.size)"${selected.size} selected" else "${selected.size} selected · $visible in view",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),
+                    primary=NexusSelectionAction(if(file)"File actions" else "Organize",!opening){
+                        selectedAction(file)
+                    },options=buildList{
+                        if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
+                        add(NexusSelectionAction("Select all in view",shown.isNotEmpty()&&!opening){
+                            selected=(selected+shown.map(::version)).distinct()
+                        })
+                        if(highWater>shown.size)add(NexusSelectionAction("Select $highWater loaded",!opening){addAllLoaded()})
+                        if(canReturn)add(NexusSelectionAction("Earlier files",!opening){earlier()})
+                        if(canPage)add(NexusSelectionAction("More files",!opening){requestPage()})
+                        if(problem.isNotBlank())add(NexusSelectionAction("Refresh folder",!opening){refresh++})
+                    },onClear={reading=null;selected=emptyList()})
+            }
             Box(Modifier.weight(1f).fillMaxWidth()){
             key(treeText,id){
             val complete=ready&&span?.hasMore==false
@@ -802,25 +821,7 @@ internal fun NexusDeviceFolders(
                 }
             }
 
-            if(selected.isNotEmpty()&&chromeVisible)NexusFloatingPill(
-                Modifier.align(Alignment.TopStart).padding(start=8.dp,top=8.dp,end=64.dp)){
-                Row(Modifier.horizontalScroll(rememberScrollState())){
-                    NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                    NexusFloatingAction("Review","${selected.size} selected; add every item in this window"){
-                        selected=(selected+shown.map(::version)).distinct()
-                    }
-                    val visible=remember(loadedVersions,selectionLookup){loadedVersions.keys.count{it in selectionLookup}}
-                    Text(if(visible==selected.size)"${selected.size} selected" else "${selected.size} selected · $visible in view",
-                        color=NexusVisual.text,fontSize=12.sp)
-                    if(highWater>shown.size)TextButton(onClick={addAllLoaded()}){Text("Select $highWater loaded")}
-                    if(canReturn)TextButton(onClick={earlier()}){Text("Earlier")}
-                    if(canPage)TextButton(onClick={requestPage()}){Text("More")}
-                    NexusFloatingAction("Folder","Organize selected originals"){selectedAction(false)}
-                    if(selected.size==1&&loadedVersions[selected.first()]?.folder!=true)
-                        NexusFloatingAction("More","File actions"){selectedAction(true)}
-                }
-            }
-            DevicePath()
+            if(selected.isEmpty())DevicePath()
 
             }
             }

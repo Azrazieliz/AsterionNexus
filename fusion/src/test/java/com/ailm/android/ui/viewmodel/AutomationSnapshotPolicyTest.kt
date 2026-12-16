@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AutomationSnapshotPolicyTest {
+    @Test fun freshReadinessDropsStaleSetupFlagsButKeepsProgress() {
+        val previous = mapOf<String,Any>("automation_generation" to 7L, "automation_processed" to 9,
+            "automation_readiness_ready" to false, "automation_readiness_deferred_model_installation" to true)
+        val incoming = mapOf<String,Any>("automation_generation" to 7L, "automation_readiness_ready" to true)
+        val merged = AutomationSnapshotPolicy.merge(previous, incoming)
+        assertEquals(null, merged["automation_readiness_deferred_model_installation"])
+        assertEquals(true, merged["automation_readiness_ready"])
+        assertEquals(9, merged["automation_processed"])
+    }
     @Test fun delayedModelScanCannotUndoStopOrProcessedCounters() {
         val stopped = mapOf<String, Any>("automation_updated_at_ms" to 200L,
             "automation_status" to "stopped", "automation_processed" to 12)

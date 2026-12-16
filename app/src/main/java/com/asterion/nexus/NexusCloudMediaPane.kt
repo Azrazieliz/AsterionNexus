@@ -584,16 +584,8 @@ internal fun NexusCloudMediaPane(
             selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
-    LaunchedEffect(loadedVersions,allPagesLoaded,selectionState.restoring){
-        val before=selectedKeys
-        val retained=NexusFolderSelectionPolicy.retain(before,loadedVersions.keys,allPagesLoaded)
-        if(retained.size!=before.size){
-            selectedKeys=retained
-            android.widget.Toast.makeText(context,
-                "Selection updated: "+(before.size-retained.size)+" changed or unavailable. "+retained.size+" still selected.",
-                android.widget.Toast.LENGTH_LONG).show()
-        }
-    }
+    // A changed listing is not approval to act on a smaller subset.
+    // Keep the unresolved selection until the owner reviews or clears it.
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
         handoff.cancel()
@@ -672,9 +664,48 @@ internal fun NexusCloudMediaPane(
         if (!busy && hasMore && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
     }
 
-        val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
+        val folderTools=selectedKeys.isEmpty()&&accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+            if(selectedKeys.isNotEmpty()){
+                val exact=selectedItems.size==selectedKeys.size
+                val organize=NexusSelectionAction("Organize",exact&&browse.available&&
+                    selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true}){
+                    val targets=selectedItems.map{
+                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
+                    }
+                    NexusCloudTreeActions.show(activity,targets){requestMore(refresh=true)}
+                }
+                val primary=when{
+                    !browse.available->NexusSelectionAction("Check account",run=onManageSources)
+                    exact&&selectedFiles.size==1&&selectedKeys.size==1->
+                        NexusSelectionAction("File actions"){details(selectedFiles.single())}
+                    !exact&&(failed||hasMore)->NexusSelectionAction(if(failed)"Retry" else "Load selection",!busy){
+                        requestMore(refresh=failed)
+                    }
+                    else->organize
+                }
+                NexusSelectionBar(selectionState.menuKey,when{
+                    exact->"${selectedKeys.size} selected"
+                    allPagesLoaded->"${selectedKeys.size-selectedItems.size} missing"
+                    else->"${selectedItems.size} of ${selectedKeys.size} loaded"
+                },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
+                    options=buildList{
+                        if(exact&&selectedFiles.size==1&&selectedKeys.size==1)add(organize)
+                        if(!exact&&allPagesLoaded&&selectedItems.isNotEmpty())add(NexusSelectionAction(
+                            "Keep ${selectedItems.size} available"){selectedKeys=selectedItems.map{it.version}})
+                        add(NexusSelectionAction(if(exact)"Select all loaded items" else "Replace with loaded items",
+                            loadedVersions.isNotEmpty()&&browse.available){
+                            selectedKeys=(folders+rows).map{it.version}.distinct()
+                        })
+                        if(exact&&selectedItems.any{it.objectId.toLongOrNull()?.let{v->v>0}!=true})
+                            add(NexusSelectionAction("Refresh to check TeraBox file IDs",!busy&&browse.available){requestMore(refresh=true)})
+                        if(exact&&selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&
+                            selectedFiles.all{it.mime.startsWith("video/")})add(NexusSelectionAction("Assemble episodes",browse.available){
+                            NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
+                        })
+                    },onClear={selectedKeys=emptyList()})
+            }
             failedQueue?.let{(item,position)->
                 val same=visibleVersions.value[item.version]==item
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -948,41 +979,6 @@ internal fun NexusCloudMediaPane(
         }
         if(folderTools){
             NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
-                if(selectedKeys.isNotEmpty()){
-                    NexusFloatingAction("Close","Clear selection"){selectedKeys=emptyList()}
-                    Box{
-                        var selectionMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
-                        DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
-                            DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedItems.size+" loaded")},enabled=false,onClick={})
-                            val missing=selectedItems.size!=selectedKeys.size
-                            if(missing&&(failed||hasMore))DropdownMenuItem(
-                                text={Text(if(failed)"Retry incomplete folder" else "Load more selected items")},
-                                enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=failed)})
-                            DropdownMenuItem(text={Text(if(missing)"Replace with loaded items" else "Select all loaded items")},
-                                enabled=loadedVersions.isNotEmpty(),onClick={selectionMenu=false;selectedKeys=buildList{
-                                folders.forEach{add(it.version)};rows.forEach{add(it.version)}
-                            }.distinct()})
-                            if(!missing&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
-                                DropdownMenuItem(text={Text("Organize selected items")},onClick={
-                                    selectionMenu=false
-                                    // The refresh callback also runs on a cancelled,
-                                    // failed or partial operation. Only a complete
-                                    // fresh listing can retire unavailable versions.
-                                    NexusCloudTreeActions.show(activity,selectedItems.map{
-                                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
-                                    }){requestMore(refresh=true)}
-                                })
-                            else if(!missing)DropdownMenuItem(text={Text("Refresh to check missing TeraBox file IDs")},
-                                enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=true)})
-                            if(selectedKeys.size==1&&selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
-                            if(selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
-                                DropdownMenuItem(text={Text("Assemble")},onClick={
-                                    selectionMenu=false;NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
-                                })
-                        }
-                    }
-                }else{
                     Box{
                         var folderMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
@@ -1061,7 +1057,6 @@ internal fun NexusCloudMediaPane(
                             })
                         }
                     }
-                }
                 if(failed)NexusFloatingAction("Refresh","Retry folder"){requestMore(refresh=true)}
             }
         }

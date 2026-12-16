@@ -1193,6 +1193,49 @@ class AppViewModel : ViewModel() {
     }
 
     private val automationStartActive=java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Inspect only live work; a long library run can have thousands of
+     * completed predecessors. Never infer absence from a timeout. */
+    internal fun automationWorkActive(context: Context): Boolean? = runCatching {
+        WorkManager.getInstance(context.applicationContext).getWorkInfos(
+            androidx.work.WorkQuery.Builder.fromUniqueWorkNames(listOf(LibraryAutomationWorker.UNIQUE_WORK_NAME))
+                .addStates(listOf(androidx.work.WorkInfo.State.ENQUEUED, androidx.work.WorkInfo.State.RUNNING,
+                    androidx.work.WorkInfo.State.BLOCKED)).build()
+        ).get(1500, java.util.concurrent.TimeUnit.MILLISECONDS).isNotEmpty()
+    }.getOrNull()
+
+    /** The owner explicitly chose Resume on a retained but unscheduled run.
+     * Re-register the same generation, not a new scan. The admission mutex
+     * excludes a competing Start / watchdog; Pause and Stop still fence work
+     * at the registration boundary even during the scheduler query. */
+    internal fun restoreAutomationWorker(context: Context, expected: Long) {
+        val app = context.applicationContext
+        if (!automationStartActive.compareAndSet(false, true)) return
+        runIoAction {
+            try {
+                StandaloneRuntime.withAutomationAdmission {
+                    val active = automationWorkActive(app)
+                    check(active != null) { "Android’s queue is unavailable. Try Resume again." }
+                    val saved = StandaloneRuntime.automationCheckpoint()
+                    if (!AutomationStartPolicy.canRestoreWorker(expected, StandaloneRuntime.automationStatus(),
+                            saved, StandaloneRuntime.automationPauseRequested(), active)) return@withAutomationAdmission
+                    val work = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+                        .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to (saved["force_all"] == true),
+                            LibraryAutomationWorker.GENERATION_KEY to expected)).build()
+                    if (!StandaloneRuntime.registerAutomationWork(expected) {
+                        LibraryAutomationWorker.ensureRecoveryScheduled(app)
+                        WorkManager.getInstance(app).enqueueUniqueWork(
+                            LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, work
+                        ).result.get()
+                    }) return@withAutomationAdmission
+                    _uiState.update { it.copy(errorMessage = null) }
+                }
+            } finally {
+                automationStartActive.set(false)
+                refreshAutomationHeartbeat()
+            }
+        }
+    }
+
     fun startLibraryAutomation(
         context: Context,
         forceAll: Boolean = false,

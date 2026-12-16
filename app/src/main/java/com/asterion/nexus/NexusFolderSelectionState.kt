@@ -124,6 +124,7 @@ internal data class NexusSelectionRecord(
 
 internal class NexusFolderSelectionState(private val state:MutableState<NexusSelectionRecord>){
     val restoring get()=state.value.pending>0
+    val menuKey get()=state.value.revision
     operator fun getValue(owner:Any?,property:KProperty<*>)=state.value.keys
     operator fun setValue(owner:Any?,property:KProperty<*>,keys:List<String>){
         val old=state.value

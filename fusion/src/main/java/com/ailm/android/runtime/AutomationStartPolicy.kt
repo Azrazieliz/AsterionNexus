@@ -4,6 +4,19 @@ package com.ailm.android.runtime
 internal object AutomationStartPolicy {
     enum class Decision { RUN, WAIT_FOR_KNOWLEDGE, WAIT_FOR_MODEL, BLOCKED }
 
+    /** A persisted Start is not evidence that Android still has its worker.
+     * Absence must be observed positively; slow/failed scheduler reads never
+     * authorize a second run. Keep both the owner scope and cursor intact. */
+    fun canRestoreWorker(expected: Long, status: Map<String, Any>, checkpoint: Map<String, Any>,
+                         ownerPaused: Boolean, active: Boolean?): Boolean =
+        active == false && !ownerPaused && expected >= 0L &&
+            status["automation_generation"] == expected &&
+            status["automation_status"] in setOf("queued", "running") &&
+            checkpoint["checkpoint_present"] == true &&
+            (checkpoint["cursor_id"] as? Number)?.toInt()?.let { it >= 0 } == true &&
+            checkpoint["force_all"] is Boolean && checkpoint["failed_only"] is Boolean &&
+            !(checkpoint["force_all"] == true && checkpoint["failed_only"] == true)
+
     data class ResumePlan(val resume: Boolean, val forceAll: Boolean, val failedOnly: Boolean, val retryPending: Boolean)
 
     /** A durable run can be paused before its first item. Cursor zero does

@@ -1414,32 +1414,36 @@ private fun NexusHome(
                         Text(status,Modifier.weight(1f),fontSize=12.sp,color=MutedColor)
                         TextButton(onClick=onLibraryRefresh){Text("Retry")}
                     }
-                    if(selected.isNotEmpty()&&chromeVisible&&!showSearch)Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
-                        verticalAlignment=Alignment.CenterVertically){
+                    if(selected.isNotEmpty()){
                         val chosen=remember(selected,loadedVersions){selected.mapNotNull{loadedVersions[it]}}
-                        Text(when{
-                            chosen.size==selected.size->"${selected.size} selected"
-                            indexComplete->"${selected.size-chosen.size} changed or missing"
-                            else->"${chosen.size} of ${selected.size} loaded"
-                        },fontSize=12.sp)
-                        if(chosen.size!=selected.size&&hasMore&&!loading&&!indexFailure)TextButton(onClick=onMore){Text("Load more")}
-                        if(chosen.size!=selected.size&&chosen.isNotEmpty()&&indexComplete)TextButton(onClick={
-                            selected=chosen.map(::registeredVersion)
-                        }){Text("Keep "+chosen.size)}
-                        NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                        NexusFloatingAction("Review","Select all loaded files"){selected=(selected+loadedVersions.keys).distinct()}
-                        if(chosen.size==selected.size&&!loading&&!indexFailure)TextButton(onClick={
+                        val exact=chosen.size==selected.size
+                        val addToCollection=NexusSelectionAction("Add to collection",exact&&!loading&&!indexFailure){
                             val expected=selected
                             homeHandoff.cancel()
                             NexusCollectionActions.addRegistered(activity,chosen){if(selected==expected)selected=emptyList()}
-                        }){Text("Add to collection")}
-                        if(chosen.size==1&&chosen.size==selected.size)NexusFloatingAction("More","File actions"){details(chosen.single())}
-                        if(chosen.size>1&&chosen.size==selected.size&&chosen.all{it.mime.startsWith("video/")}){
-                            TextButton(onClick={
-                                if(chosen.size==selected.size)NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)
-                            }){Text("Assemble")}
                         }
+                        val primary=when{
+                            chosen.size==1&&exact->NexusSelectionAction("File actions"){details(chosen.single())}
+                            !exact&&indexFailure->NexusSelectionAction("Retry",!loading,onLibraryRefresh)
+                            !exact&&hasMore->NexusSelectionAction("Load selection",!loading,onMore)
+                            else->addToCollection
+                        }
+                        NexusSelectionBar(selectionState.menuKey,when{
+                            exact->"${selected.size} selected"
+                            indexComplete->"${selected.size-chosen.size} changed or missing"
+                            else->"${chosen.size} of ${selected.size} loaded"
+                        },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
+                            options=buildList{
+                                if(exact&&chosen.size==1)add(addToCollection)
+                                if(!exact&&chosen.isNotEmpty()&&indexComplete)add(NexusSelectionAction("Keep ${chosen.size} available"){
+                                    selected=chosen.map(::registeredVersion)
+                                })
+                                add(NexusSelectionAction("Select all loaded files",loadedVersions.isNotEmpty()){
+                                    selected=(selected+loadedVersions.keys).distinct()
+                                })
+                                if(exact&&chosen.size>1&&chosen.all{it.mime.startsWith("video/")})
+                                    add(NexusSelectionAction("Assemble episodes"){NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)})
+                            },onClear={selected=emptyList()})
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){

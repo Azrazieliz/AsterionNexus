@@ -14,7 +14,14 @@ internal object AutomationSnapshotPolicy {
                 incomingGeneration > currentGeneration
             else -> incomingTime >= currentTime
         }
-        if (newer) return current + incoming
+        if (newer) {
+            // Readiness maps describe one observation, not incremental
+            // updates. The ready and blocked variants intentionally omit
+            // transient "deferred" flags from the preceding installation.
+            val retained = if ("automation_readiness_ready" in incoming)
+                current.filterKeys { !it.startsWith("automation_readiness_") } else current
+            return retained + incoming
+        }
         return current + incoming.filterKeys { !it.startsWith("automation_") }
     }
 }

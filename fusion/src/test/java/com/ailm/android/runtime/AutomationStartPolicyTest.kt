@@ -8,6 +8,23 @@ class AutomationStartPolicyTest {
         mapOf<String, Any>("checkpoint_present" to true, "cursor_id" to cursor,
             "force_all" to forceAll, "failed_only" to failedOnly)
 
+    @Test fun missingWorkHasToBeConfirmedForTheExactPendingGeneration() {
+        fun allowed(status: String = "queued", generation: Long = 7L, paused: Boolean = false,
+                    active: Boolean? = false, checkpoint: Map<String, Any> = saved(failedOnly = true)) =
+            AutomationStartPolicy.canRestoreWorker(7L, mapOf("automation_generation" to generation,
+                "automation_status" to status), checkpoint, paused, active)
+        assertEquals(true, allowed())
+        assertEquals(true, allowed("running", checkpoint = saved(19, forceAll = true)))
+        assertEquals(false, allowed(active = true))
+        assertEquals(false, allowed(active = null))
+        assertEquals(false, allowed(generation = 8L))
+        assertEquals(false, allowed(paused = true))
+        assertEquals(false, allowed(checkpoint = saved() - "checkpoint_present"))
+        assertEquals(false, allowed(checkpoint = saved(forceAll = true, failedOnly = true)))
+        for (status in listOf("stopped", "pausing", "paused", "failed", "completed", "idle"))
+            assertEquals(false, allowed(status))
+    }
+
     @Test fun explicitResumeBeforeFirstItemPreservesForceAll() {
         for (status in listOf("paused", "queued", "stopped")) {
             val plan = AutomationStartPolicy.resumePlan(status, saved(forceAll = true), false, true, false, false)

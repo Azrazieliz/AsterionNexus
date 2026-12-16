@@ -148,10 +148,27 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val status=info["automation_status"]?.toString()
     val running=status in setOf("queued","running","pausing")
     val paused=status in setOf("paused","stopped","interrupted")
+    val generation=info["automation_generation"] as? Long
+    var restoreWorker by remember(status,generation){mutableStateOf(false)}
+    val latestInfo by rememberUpdatedState(info)
+    LaunchedEffect(vm,status,generation){
+        if(generation==null || status !in setOf("queued","running"))return@LaunchedEffect
+        while(true){
+            val observed=latestInfo
+            restoreWorker=withContext(Dispatchers.IO){
+                val active=vm.automationWorkActive(context)
+                active==false && runCatching {
+                    AutomationStartPolicy.canRestoreWorker(generation,observed,
+                        StandaloneRuntime.automationCheckpoint(),StandaloneRuntime.automationPauseRequested(),active)
+                }.getOrDefault(false)
+            }
+            delay(3500L)
+        }
+    }
     val ready=info["automation_readiness_ready"]==true
     val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
     val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
-    val waitingForSetup=waitingForKnowledge||waitingForModel
+    val waitingForSetup=!ready&&(waitingForKnowledge||waitingForModel)
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -186,7 +203,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
            Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
-                    Text(AutomationStartPolicy.terminalTitle(info) ?: when(status){
+                    Text(if(restoreWorker)"Artwork run interrupted" else AutomationStartPolicy.terminalTitle(info) ?: when(status){
                         null->"Artwork automation"
                         "running"->"Organising artwork"
                         "queued"->"Processing queued"
@@ -202,11 +219,12 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box{
-                    TextButton(onClick={menu=true}){Text("Processing options")}
+                    TextButton(onClick={menu=true}){Text("Options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
                         if(!running&&ready&&count("failed")>0)
                             DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;start(true)})
+                        DropdownMenuItem(text={Text("Artwork folders")},onClick={menu=false;onRoute("Core:FolderBrowser")})
                         DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
                         DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
                     }
@@ -221,22 +239,27 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     AutomationMetric("Failed",failed)
                     AutomationMetric("Deferred",deferred)
                 }
-            }else if(running||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+            }else if((running&&!restoreWorker)||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+            if(restoreWorker)Text("Android no longer has this job. Resume keeps your selection and saved progress.",
+                style=MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
-                if(running)Button(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                if(restoreWorker&&generation!=null)Button(onClick={vm.restoreAutomationWorker(context,generation)}){Text("Resume")}
+                else if(running)Button(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
                 else Button(onClick={
                     if(paused)vm.resumeLibraryAutomation(context) else start()
-                }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
+                }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue artwork" else "Organise artwork")}
                 TextButton(onClick={onRoute("Review")}){
-                    Text(if(reviews==null||reviews==0)"Open Review" else "Review · $reviews pending")
+                    Text(if(reviews==null||reviews==0)"Review" else "Review · $reviews")
                 }
-                if(reviews==0&&!ready&&!waitingForSetup&&status!=null)
-                    TextButton(onClick={onRoute("Core:PluginManager")}){Text("Models")}
             }
+            if(!running&&!ready&&!waitingForSetup&&status!=null)
+                TextButton(onClick={onRoute("Core:PluginManager")}){Text("Check visual model")}
+            else if(!running&&total==0&&status!=null)
+                TextButton(onClick={onRoute("Core:FolderBrowser")}){Text("Choose or scan artwork folders")}
            }
           }
         }
-        if(current>0&&running)item{
+        if(current>0&&running&&!restoreWorker)item{
             val row by produceState<Map<String,Any>?>(null,current){
                 value=withContext(Dispatchers.IO){runCatching{StandaloneRuntime.searchByImageId(current)}.getOrNull()}
             }
@@ -256,7 +279,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             }
         }
         val message=info["automation_message"]?.toString().orEmpty()
-        val latest=message.takeIf{it.isNotBlank()}?:state.lastActionMessage.orEmpty()
+        val latest=if(restoreWorker)"" else message
         if(latest.isNotBlank())item{
             Text(latest,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
