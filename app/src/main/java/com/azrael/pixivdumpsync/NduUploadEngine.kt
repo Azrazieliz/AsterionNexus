@@ -219,7 +219,8 @@ object NduUploadEngine {
                         edition?.current()==false||!sourceAllowed()
                     try{
                         if(!queue.isRunnable(job,oneOff))continue
-                        edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account)
+                        val retained=queue.retainedPublication(job)
+                        edition=com.asterion.nexus.NexusCloudPublication.editionLease(context,job,account,retained)
                         if(edition?.current(true)==false)continue
                         if(oneOff>0L)check(job.category=="phone-upload")
                         if(job.category=="phone-upload"){
@@ -241,7 +242,6 @@ object NduUploadEngine {
                             clients[account.scope]=it
                         }
                         if(stopped())continue
-                        val retained=queue.retainedPublication(job)
                         val path=retained?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"

@@ -4,6 +4,29 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class NexusImageRegionTest {
+    @Test fun continuousCropBoundsTheVisibleBandWithoutChangingOriginalScale(){
+        val slice=NexusImageRegion.slice(false,false,-2405,6000,0,2101)
+        val result=NexusImageRegion.request(2160,12000,1080f,6000f,0f,0f,1080f,6000f,slice)!!
+        assertEquals(NexusImageRegion.Request(1080,6000,0,2304,1080,4608),result)
+        val zoom=NexusImageRegion.request(2160,12000,1080f,6000f,-540f,-3000f,2160f,12000f,slice)!!
+        assertEquals(NexusImageRegion.Request(2160,12000,512,5376,1664,7552),zoom)
+    }
+    @Test fun landscapeRtlMirrorsTheVisibleItemNotItsSourcePixels(){
+        val clip=NexusImageRegion.slice(true,true,-250,8000,0,2000)
+        assertEquals(NexusImageRegion.Slice(true,8000,5750,7750),clip)
+        assertEquals(NexusImageRegion.Request(8000,1000,5632,0,7808,1000),
+            NexusImageRegion.request(8000,1000,8000f,1000f,0f,0f,8000f,1000f,clip))
+        assertEquals(NexusImageRegion.Slice(false,8000,250,2250),NexusImageRegion.slice(false,true,-250,8000,0,2000))
+    }
+    @Test fun staleListSizeHiddenOrLetterboxOnlyDoesNotDecodeOriginalDetail(){
+        val clip=NexusImageRegion.slice(false,false,0,6000,0,2101)
+        assertNull(NexusImageRegion.request(3000,3000,1080f,5999f,0f,0f,1080f,1080f,clip))
+        assertNull(NexusImageRegion.request(3000,3000,1080f,6000f,0f,2101f,1080f,1080f,clip))
+        val gone=NexusImageRegion.slice(true,false,Int.MIN_VALUE,Int.MAX_VALUE,0,2101)
+        assertEquals(NexusImageRegion.hidden,gone)
+        assertNull(NexusImageRegion.request(3000,3000,1080f,6000f,0f,0f,1080f,1080f,gone))
+    }
+
     @Test fun highDensityNativeViewportUsesMultipleExactBoundedCrops(){
         val r=NexusImageRegion.request(9000,12000,1440f,3120f,-2510f,-4112f,9000f,12000f)!!
         val budget=NexusDecodeBudget.regionFor(512L shl 20,128L shl 20)

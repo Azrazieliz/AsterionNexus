@@ -95,8 +95,35 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     var names by mutableStateOf<List<String>>(emptyList())
     var lesson by mutableStateOf<Recipe?>(null)
     var saved by mutableStateOf<Approved?>(null)
+    var recording by mutableStateOf(false)
+        private set
     var status by mutableStateOf("")
     var allowance by mutableStateOf((NexusCreatorSpans.LEGACY_BYTES shr 20).toString())
+
+    /**
+     * withContext can discard a successful IO return when the old screen
+     * is cancelled. Remember only a completed, read-back vault write. The
+     * finally runs on the caller's UI dispatcher before cancellation escapes;
+     * a rotated screen shares the draft, never the request to start training.
+     */
+    suspend fun record(expected: Recipe, approval: Approved, persist: () -> Unit) {
+        check(!recording && page == VisualLessonStep.REVIEW && saved == null &&
+            lesson === expected && approval.recipe == expected)
+        recording = true
+        var committed = false
+        try {
+            withContext(Dispatchers.IO) {
+                persist()
+                committed = true
+            }
+        } finally {
+            if (committed && page == VisualLessonStep.REVIEW && lesson === expected && saved == null) {
+                saved = approval
+                status = "Approval saved. Resume the approved lesson when ready."
+            }
+            recording = false
+        }
+    }
 
     fun clear() {
         page = null; choosing = null; source = null; crop = null; pixels = null
@@ -157,9 +184,10 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     val digital = mode == NexusVisualIntake.Profile.RADIOMETRIC
     var reload by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
-    val idle = active == null && draft.choosing == null && !checking
+    val idle = active == null && !draft.recording && draft.choosing == null && !checking
     val current = draft.page
 
+    LaunchedEffect(draft, draft.saved) { draft.saved?.let { protect(it.uri) } }
     LaunchedEffect(mode, reload, before, current == null, NexusPhoneBudget.version(mode.code)) {
         if (current != null) {
             checking = false
@@ -201,7 +229,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
 
     fun foreground() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !host.isFinishing && !host.isDestroyed
     fun work(label: String, action: suspend (CancellationSignal) -> Unit) {
-        if (active != null || draft.choosing != null) return
+        if (active != null || draft.recording || draft.choosing != null) return
         val signal = CancellationSignal()
         active = signal
         draft.status = label
@@ -260,6 +288,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 val pinned = NexusVisualLessonVault.load(app, saved.locator())
                 val image = pinned.uri
                 val recipe = pinned.recipe
+                pinned.requireCurrentWindow(System.currentTimeMillis())
                 if (selected != null) {
                     if (selected != image || !NexusCreatorWriting.local(app, image))
                         throw Problem("Choose the original at its saved location, not another copy.")
@@ -276,7 +305,6 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 draft.repair = signed
                 draft.status = "Access expired. Reselect the exact learning picture to restore access. You won’t need the reserved files."
             } else {
-                protect(signed.uri)
                 draft.saved = signed
                 draft.lesson = signed.recipe
                 draft.pixels = restored
@@ -358,11 +386,15 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             if (!foreground() || active !== signal || draft.lesson !== lesson)
                 throw Problem("Approval was interrupted. Review the lesson again.")
             if (prior == null) {
-                withContext(Dispatchers.IO) { NexusVisualLessonPermit.retain(app, approval, signal) }
-                signal.throwIfCanceled()
-                draft.saved = approval
-                protect(approval.uri)
+                draft.status = "Saving your phone approval…"
+                draft.record(lesson, approval) { NexusVisualLessonPermit.retain(app, approval, signal) }
             }
+            // Saving the pointer is not consent to continue after Stop,
+            // a rotation, or replacement of this exact foreground review.
+            signal.throwIfCanceled()
+            if (!foreground() || active !== signal || draft.lesson !== lesson ||
+                draft.saved !== approval || draft.page != VisualLessonStep.REVIEW)
+                throw Problem("Approval saved. Resume the approved lesson when ready.")
             draft.status = "Reopening your approved edit…"
             val result = withContext(Dispatchers.IO) {
                 val source = NexusVisualForeground.personal(app, approval, signal)
@@ -392,7 +424,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     fun leave() {
         val signal = active
         if (signal != null) { signal.cancel(); return }
-        if (draft.choosing != null) return
+        if (draft.choosing != null || draft.recording) return
         val done = draft.page == VisualLessonStep.SAVED
         acknowledged = false
         before = null
@@ -444,12 +476,12 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val heading = if (digital && current == VisualLessonStep.EDIT) "Design your light panel" else current.heading
                     Text(heading, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = ::leave) {
+                    TextButton(enabled = active != null || !draft.recording, onClick = ::leave) {
                         Text(if (active != null) "Stop" else if (current == VisualLessonStep.SAVED) "Done" else "Close")
                     }
                 }
                 if (draft.status.isNotBlank()) Text(draft.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (active != null || draft.recording) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (current) {
                         VisualLessonStep.PICK -> if (draft.repair != null) {
@@ -616,15 +648,20 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
         " storage limit. Learning approval expires " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(lesson.expires)) + ". That’s not a training time estimate.", style = MaterialTheme.typography.bodyMedium)
     Text(lesson.purpose, style = MaterialTheme.typography.bodySmall)
-    if (saved == null) {
+    val current = lesson.current(System.currentTimeMillis())
+    if (!current) Text(if (saved == null) "Edit and review this lesson again to set a new approval window."
+        else "This approval is no longer current. Close it and review a new lesson.")
+    if (saved == null && current) {
         Row(Modifier.fillMaxWidth().toggleable(acknowledged, enabled = idle, role = Role.Checkbox, onValueChange = accept),
             verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = acknowledged, onCheckedChange = null, enabled = idle)
             Text(lesson.declaration, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
         Button(enabled = idle && acknowledged, onClick = start) { Text("Approve and learn") }
+    }
+    if (saved == null) {
         TextButton(enabled = idle, onClick = {
             accept(false); draft.lesson = null; draft.page = VisualLessonStep.EDIT; draft.status = ""
         }) { Text("Edit lesson") }
-    } else Button(enabled = idle, onClick = start) { Text("Resume approved lesson") }
+    } else if (current) Button(enabled = idle, onClick = start) { Text("Resume approved lesson") }
 }

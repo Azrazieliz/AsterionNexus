@@ -282,6 +282,13 @@ internal object NexusVisualLesson {
             NexusCreatorSpans.range(maximum)
         }
 
+        // A draft survives a rotation and can outlive the displayed consent
+        // window. Never renew a timestamp implicitly or sign a stale review.
+        fun current(now: Long) = now in start until expires
+        fun requireReview(now: Long) {
+            if (!current(now)) throw Problem("This review is no longer current. Choose Edit lesson, then review it again.")
+        }
+
         fun wire(): JSONObject = JSONObject().put("schema", SCHEMA).put("profile", profile.code)
             .put("reference", reference).put("original", original).put("crop", crop.wire())
             .apply { if (light != null) put("light", light.wire()) else put("line", checkNotNull(line).wire()) }

@@ -296,7 +296,8 @@ internal object NexusPhoneUpload {
     }
     fun edition(c:Context,uri:Uri):Original{
         val selected=NexusMediaEditionUpload.resolve(c,uri)
-        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId,true)
+        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId,true,
+            registered=selected)
     }
     private fun requireEditionRoute(registry:NexusRegistry,item:Original){
         if(!item.edition&&registry.publicationEdition(item.sha)!=0L)
@@ -309,6 +310,10 @@ internal object NexusPhoneUpload {
     private fun selectedLocal(c:Context,item:Original,folder:Folder):NexusRegistry.Item{
         val selected=if(item.edition){
             val saved=NexusMediaEditionUpload.resolve(c,item.uri)
+            if(!NexusRegistry.sameDeviceChoice(checkNotNull(item.registered),saved))
+                throw Refused("The selected edition changed. Reopen the finished result.")
+            if(saved.sourceKind in setOf("nexus-assembly","nexus-video-edit")&&NexusRegistry(c).publicationEdition(item.sha)!=0L)
+                throw Refused("This file is also a restricted edition. Review it in Translation first.")
             try{NexusMediaEditionUpload.requireDestination(c,saved,folder.browser)}
             catch(_:Exception){throw Refused("Choose the original TeraBox account for this edition.")}
             saved
@@ -323,15 +328,11 @@ internal object NexusPhoneUpload {
         return selected
     }
 
-    private fun editionBinding(item:NexusRegistry.Item)=item.locationId.takeIf{
-        item.sourceKind in setOf("nexus-translation","nexus-comic-release")
-    }
-
     /** The lookup also pins account, original URI, name and folder object.
      * Equal bytes are not authority to borrow another edition's history. */
     internal fun requirePhoneSubject(row:NduCloudQueue.NexusPublication,path:String,edition:Long?):NduCloudQueue.NexusPublication{
         if(row.editionLocation!=edition)
-            throw Refused("This TeraBox filename belongs to a different edition’s request. Choose a different remote filename.")
+            throw Refused("This TeraBox request belongs to a different original or edition. Choose a different remote filename.")
         if(row.destination!=path)
             throw Refused("This transfer belongs to an earlier folder path. Review it in Upload history or choose another filename.")
         return row
@@ -397,6 +398,23 @@ internal object NexusPhoneUpload {
         return id.takeIf{queue.approvedIntake(upload,uri,item.displayName,route.destination,id,epoch)}
     }
 
+    /** Older in-place approvals had no source location. A null location
+     * authorizes a new send only if there really was a matching private
+     * intake. Keep the original route through a verified folder rename:
+     * the reviewed obligation is immutable and the folder object is pinned. */
+    internal fun pickerSource(registry:NexusRegistry,job:NduCloudQueue.Job,browser:String,sha:String):Boolean{
+        val folder=job.destinationFolderId?:return false
+        if(job.editionLocation!=null||job.category!=CATEGORY||folder<=0L)return false
+        val size=registry.find(sha)?.length?:return false
+        val key=registry.firstGalleryOwner(sha,CATEGORY,job.accountScope,job.name){route->
+            if(NduCloudQueue.publicationObligation(job.name,route.destination,folder)!=job.obligationKey)null
+            else source(browser,job.accountScope,route.destination,folder,job.name,size,sha)
+                .takeIf{NexusOriginalStore.sourceKey(it)==route.originKey}
+        }?:return false
+        val route=registry.galleryRoute(key)?:return false
+        return registry.phoneUploadFolder(route,browser)==folder
+    }
+
     /** Reused by process-death recovery. Do not rely on the current default
      * account, a folder name or another upload sharing the same SHA. */
     fun handoff(c:Context,registry:NexusRegistry,queue:NduCloudQueue,account:NduSettings.UploadAccount,
@@ -434,7 +452,9 @@ internal object NexusPhoneUpload {
                 // Reopen the selected local edition and live acceptance,
                 // even when an existing terminal row may avoid a new copy.
                 val selected=if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder) else null
-                val editionLocation=selected?.let(::editionBinding)
+                // Keep every in-place selection distinct, including two
+                // same-byte Library copies or a saved MP4 and a picker file.
+                val editionLocation=selected?.locationId
                 checkGrant()
                 val uri=NexusLibraryProvider.uriFor(c,item.sha)
                 // A fresh picker selection must never silently restart an
@@ -443,10 +463,17 @@ internal object NexusPhoneUpload {
                 val old=NduCloudQueue(c).use{it.phonePublication(uri.toString(),owner.scope,item.name,folder.id)}
                 if(old!=null){
                     requirePhoneSubject(old,folder.path,editionLocation)
-                    if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid)
+                    if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid||
+                        old.error==NduCloudQueue.EDITION_HOLD)
                         return@withArtworkIntakeLock old
                     if(old.oneOffEpoch!=folder.policy)
                         throw Refused("This transfer needs a new approval. Choose Upload once in Upload history.")
+                    if(selected!=null){
+                        // This request already owns the exact retained source.
+                        // Don't re-grant it, copy it or hash it a second time
+                        // on the foreground path. The worker verifies bytes.
+                        return@withArtworkIntakeLock old
+                    }
                 }
                 if(selected!=null){
                     // Local bytes already exist. Never duplicate a large original
@@ -455,20 +482,15 @@ internal object NexusPhoneUpload {
                         active(stopped);progress(read)
                     })
                     checkGrant()
-                    check(editionBinding(selectedLocal(c,item,folder))==editionLocation)
+                    check(NexusRegistry.sameDeviceChoice(selected,selectedLocal(c,item,folder)))
+                    requireEditionRoute(registry,item)
                     checkGrant()
                     return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
                         admissionAttempted=true
-                        queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)
-                        checkGrant()
-                        runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
-                        try{queue.enqueueScoped(CATEGORY,item.name,uri,owner.scope,folder.path,folder.id,editionLocation)}
-                        catch(e:IllegalStateException){
-                            if(old!=null)throw Refused("An earlier edition uses this upload name. Choose a new remote name.")
-                            throw e
+                        queue.enqueueRegisteredPhone(owner,uri,item.name,folder.path,folder.id,folder.policy,
+                            selected.locationId,power,stopped).also{
+                            runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
                         }
-                        requirePhoneSubject(checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id)),
-                            folder.path,editionLocation)
                     }
                 }
                 if(item.bytes>NexusPhoneBudget.spendable(c.filesDir))throw Refused("Free more space for the private upload copy.")

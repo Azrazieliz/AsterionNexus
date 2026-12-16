@@ -184,12 +184,24 @@ internal object NexusVisualLessonVault {
     private fun study(input: NexusVisualRights.Open, recipe: Recipe) =
         input.selection.originals.map { it.provenance.sha256 }.toSet() + recipe.original
 
-    fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal) {
+    fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal,
+              newApproval: Boolean = false) {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
         creator(c, enrolled, held, signal)
         existing(c, enrolled, held, signal, recipe)
-        locked(c) { dir -> disjoint(dir, enrolled, held, signal, input, recipe.frozen) }
+        locked(c) { dir ->
+            disjoint(dir, enrolled, held, signal, input, recipe.frozen)
+            // Handles a process interruption or a storage error *after*
+            // the atomic rename. Never re-prompt for an existing job.
+            if (newApproval) NexusPhoneReview.load(file(dir, input.pin.job))?.let { row ->
+                require(row.getString("schema") == SCHEMA && row.getString("job") == input.pin.job &&
+                    row.getString("binding") == input.pin.binding && row.getString("profile") == recipe.profile.code)
+                if (row.has("active"))
+                    throw Problem("This approval was already saved. Close the review and open the paused lesson to resume.")
+                throw Problem("This lesson is already closed. Check Results before creating a new review.")
+            }
+        }
     }
 
     fun keep(c: Context, approval: Approved, input: NexusVisualRights.Open, signal: CancellationSignal) {
@@ -210,6 +222,7 @@ internal object NexusVisualLessonVault {
                     .put("trusted", approval.trusted)
                     .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
                     .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
+                approval.requireCurrentWindow(System.currentTimeMillis())
                 write(dir, row)
             }
         }

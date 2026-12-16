@@ -14,6 +14,19 @@ import kotlin.math.roundToInt
  * only the visible rectangle (plus a small pan margin), not the full raster.
  */
 internal object NexusImageRegion {
+    /** A continuous item is often several screens long. Keep its full
+     * coordinate system for gestures and drawing but decode just the
+     * visible span. Empty means no visible original; null is a full page. */
+    data class Slice(val horizontal:Boolean,val extent:Int,val start:Int,val end:Int)
+    val hidden=Slice(false,0,0,0)
+    fun slice(horizontal:Boolean,rtl:Boolean,offset:Int,size:Int,start:Int,end:Int):Slice{
+        if(size<=0||start>=end)return hidden
+        val lo=(start.toLong()-offset).coerceIn(0L,size.toLong()).toInt()
+        val hi=(end.toLong()-offset).coerceIn(0L,size.toLong()).toInt()
+        if(lo>=hi)return hidden
+        return if(horizontal&&rtl)Slice(true,size,size-hi,size-lo) else Slice(horizontal,size,lo,hi)
+    }
+
     data class Request(val targetWidth:Int,val targetHeight:Int,val left:Int,val top:Int,val right:Int,val bottom:Int){
         val pixels get()=(right.toLong()-left)*(bottom.toLong()-top)
         val valid get()=targetWidth>0&&targetHeight>0&&left>=0&&top>=0&&right<=targetWidth&&bottom<=targetHeight&&right>left&&bottom>top
@@ -85,9 +98,20 @@ internal object NexusImageRegion {
             throw error
         }
     }
-    fun request(originalW:Int,originalH:Int,viewW:Float,viewH:Float,left:Float,top:Float,imageW:Float,imageH:Float):Request?{
+    fun request(originalW:Int,originalH:Int,viewW:Float,viewH:Float,left:Float,top:Float,imageW:Float,imageH:Float,
+                visible:Slice?=null):Request?{
         if(originalW<=0||originalH<=0||viewW<=0||viewH<=0||imageW<=0||imageH<=0||
             !listOf(viewW,viewH,left,top,imageW,imageH).all{it.isFinite()})return null
+        if(visible!=null&&(visible.start<0||visible.end<=visible.start||visible.end>visible.extent||
+                visible.extent.toFloat()!=(if(visible.horizontal)viewW else viewH)))return null
+        val x=visible?.takeIf{it.horizontal}
+        val y=visible?.takeUnless{it.horizontal}
+        val minX=(x?.start?:0).toDouble()-left
+        val minY=(y?.start?:0).toDouble()-top
+        val maxX=(x?.end?.toDouble()?:viewW.toDouble())-left
+        val maxY=(y?.end?.toDouble()?:viewH.toDouble())-top
+        // A margin must not turn a letterbox-only viewport into a read.
+        if(maxX<=0||maxY<=0||minX>=imageW||minY>=imageH)return null
         val ratio=min(1.0,min(imageW.toDouble()/originalW,imageH.toDouble()/originalH))
         val tw=(originalW*ratio).roundToInt().coerceAtLeast(1)
         val th=(originalH*ratio).roundToInt().coerceAtLeast(1)
@@ -96,10 +120,10 @@ internal object NexusImageRegion {
         val q=128
         fun lower(x:Double,n:Int)=(floor(x/q)*q).toInt().coerceIn(0,n)
         fun upper(x:Double,n:Int)=(ceil(x/q)*q).toInt().coerceIn(0,n)
-        val x0=lower((-left/imageW*tw).toDouble(),tw)
-        val y0=lower((-top/imageH*th).toDouble(),th)
-        val x1=upper(((viewW-left)/imageW*tw).toDouble(),tw)
-        val y1=upper(((viewH-top)/imageH*th).toDouble(),th)
+        val x0=lower(minX*tw/imageW,tw)
+        val y0=lower(minY*th/imageH,th)
+        val x1=upper(maxX*tw/imageW,tw)
+        val y1=upper(maxY*th/imageH,th)
         if(x1<=x0||y1<=y0)return null
         return Request(tw,th,x0,y0,x1,y1)
     }

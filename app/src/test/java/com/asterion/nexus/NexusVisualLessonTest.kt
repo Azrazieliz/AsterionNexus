@@ -1,5 +1,8 @@
 package com.asterion.nexus
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.json.JSONArray
 import org.junit.Assert.*
@@ -100,6 +103,43 @@ class NexusVisualLessonTest {
         assertEquals(shape.coverage, NexusVisualIntake.document(output.selection.originals[2].data).getString("coverage"))
         reject { recipe.copy(line = trace.copy(guide = trace.to)).inspect(pixels, owner) }
         reject { recipe.copy(line = trace.copy(guide = pixels.size)).inspect(pixels, owner) }
+    }
+
+    @Test fun aStaleReviewCannotAskForAnApprovalOrExtendItsWindow() {
+        val copy = NexusVisualLesson.Recipe.read(recipe.wire())
+        reject { copy.requireReview(recipe.start - 1) }
+        copy.requireReview(recipe.start)
+        copy.requireReview(recipe.expires - 1)
+        reject { copy.requireReview(recipe.expires) }
+        assertEquals(recipe.expires, copy.expires)
+    }
+
+    @Test fun cancellationOnReturnFromACommittedSaveRetainsOnlyTheReviewedPointer() = runBlocking {
+        val draft = NexusPersonalVisualDraft().apply { lesson = recipe; page = VisualLessonStep.REVIEW }
+        // This is a UI state fixture, not a proof accepted by the vault.
+        val pointer = NexusVisualLessonPermit.Approved(recipe.copy(), "job", "binding", "owner", "roster", "proof")
+        var launched = false
+        lateinit var screen: kotlinx.coroutines.Job
+        screen = launch(start = CoroutineStart.LAZY) {
+            draft.record(recipe, pointer) { screen.cancel() }
+            launched = true
+        }
+        screen.start()
+        screen.join()
+        assertTrue(screen.isCancelled)
+        assertFalse(launched)
+        assertFalse(draft.recording)
+        assertSame(pointer, draft.saved)
+        assertEquals(VisualLessonStep.REVIEW, draft.page)
+        draft.clear()
+        draft.lesson = recipe
+        draft.page = VisualLessonStep.REVIEW
+        try {
+            draft.record(recipe, pointer) { throw java.io.IOException() }
+            fail("a failed write must not become resumable")
+        } catch (_: java.io.IOException) { }
+        assertNull(draft.saved)
+        assertFalse(draft.recording)
     }
 
     @Test fun phoneApprovalIsForOneExactLessonAndCannotEnterNativeSamples() {

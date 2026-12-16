@@ -54,7 +54,7 @@ internal object NexusVisualLessonPermit {
             ?: throw Problem("The original phone approval key is unavailable. This lesson cannot be resumed.")
     }
 
-    private class Operation(val inspected: NexusVisualRights.Open, val signer: Signature)
+    private class Operation(val recipe: Recipe, val inspected: NexusVisualRights.Open, val signer: Signature)
 
     private suspend fun confirm(host: Activity, checked: Operation, signal: CancellationSignal): ByteArray {
         val auth = CancellationSignal()
@@ -73,6 +73,7 @@ internal object NexusVisualLessonPermit {
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or
                         BiometricManager.Authenticators.DEVICE_CREDENTIAL)
                     .setConfirmationRequired(true).build()
+                checked.recipe.requireReview(System.currentTimeMillis())
                 prompt.authenticate(BiometricPrompt.CryptoObject(checked.signer), auth, host.mainExecutor,
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -83,6 +84,7 @@ internal object NexusVisualLessonPermit {
                             if (!result.isActive) return
                             try {
                                 signal.throwIfCanceled()
+                                checked.recipe.requireReview(System.currentTimeMillis())
                                 val signer = checkNotNull(response.cryptoObject?.signature)
                                 require(signer === checked.signer)
                                 signer.update(p.utf8(checked.inspected.pin.scope))
@@ -118,13 +120,17 @@ internal object NexusVisualLessonPermit {
             }
         }
 
+        fun requireCurrentWindow(now: Long) {
+            if (!recipe.current(now))
+                throw Problem("This phone approval is no longer current. Close it and review a new lesson.")
+        }
+
         /** Rebuild from the currently readable selected original, not from
          * a retained thumbnail or caller-supplied teaching documents. */
         fun reopen(c: Context, signal: CancellationSignal,
                    showVerified: ((IntArray) -> Unit)? = null): Pair<NexusVisualRights.Open, ByteArray> {
             signal.throwIfCanceled()
-            if (System.currentTimeMillis() !in recipe.start until recipe.expires)
-                throw Problem("The phone approval has expired. Review a new lesson to continue learning.")
+            requireCurrentWindow(System.currentTimeMillis())
             val owner = key(false)
             require(NexusVisualRights.hash(owner) == trusted && uri.toString() == recipe.reference)
             val pixels = NexusVisualLessonSource.detail(c, uri, recipe.original, recipe.crop, signal, retained = true)
@@ -166,6 +172,7 @@ internal object NexusVisualLessonPermit {
                         beforePrompt: () -> Unit): Approved {
         val c = host.applicationContext
         val recipe = Recipe.read(proposed.wire())
+        recipe.requireReview(System.currentTimeMillis())
         val selected = Uri.parse(recipe.reference)
         val reviewed = displayed.copyOf()
         val checked = withContext(Dispatchers.IO) {
@@ -176,16 +183,19 @@ internal object NexusVisualLessonPermit {
             require(NexusCreatorTraining.fullAvailable(recipe.profile.code))
             val pixels = NexusVisualLessonSource.detail(c, selected, recipe.original, recipe.crop, signal, retained = false)
             require(pixels.contentEquals(reviewed))
+            recipe.requireReview(System.currentTimeMillis())
             val owner = key(true)
             val input = recipe.inspect(pixels, owner)
             NexusCreatorSpans.review(c, recipe.profile.code, input.pin.job, recipe.maximum, signal)
-            NexusVisualLessonVault.admit(c, input, recipe, signal)
+            NexusVisualLessonVault.admit(c, input, recipe, signal, newApproval = true)
+            recipe.requireReview(System.currentTimeMillis())
             val signer = Signature.getInstance("SHA256withECDSA").apply {
                 initSign(store().getKey(ALIAS, null) as PrivateKey)
             }
-            Operation(input, signer)
+            Operation(recipe, input, signer)
         }
         signal.throwIfCanceled()
+        recipe.requireReview(System.currentTimeMillis())
         beforePrompt()
         val signature = confirm(host, checked, signal)
         signal.throwIfCanceled()
@@ -202,6 +212,7 @@ internal object NexusVisualLessonPermit {
     /** Only the foreground approval action may take the read grant. */
     fun retain(c: Context, approval: Approved, signal: CancellationSignal) {
         signal.throwIfCanceled()
+        approval.requireCurrentWindow(System.currentTimeMillis())
         require(NexusCreatorWriting.local(c, approval.uri))
         NexusRetainedRead.retain(c, approval.uri)
         val input = approval.reopen(c, signal).first

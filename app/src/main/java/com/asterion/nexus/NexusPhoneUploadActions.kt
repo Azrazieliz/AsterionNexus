@@ -351,7 +351,7 @@ internal object NexusPhoneUploadActions {
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
         row.state=="CANCELLED"->"Previously cancelled · not restarted. Choose a new remote name or folder to send a separate copy."
         row.state=="PAUSED"->"Paused · resume in Upload history"
-        row.error==NduCloudQueue.EDITION_HOLD->"Held · check this edition in Translation before retrying"
+        row.error==NduCloudQueue.EDITION_HOLD->"Held · reopen the selected original or approved edition before retrying"
         row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
         row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"
         row.state=="PENDING"->"In upload queue"

@@ -71,6 +71,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -267,6 +269,7 @@ internal fun NexusGalleryDialog(
                 // Never reuse a raw pixel offset from the old orientation. The
                 // exact selected original remains the anchor across axis changes.
                 val list=remember(horizontal){androidx.compose.foundation.lazy.LazyListState(at.coerceIn(items.indices),0)}
+                val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
@@ -311,7 +314,18 @@ internal fun NexusGalleryDialog(
                     val frame=remember(cross,ratio,horizontal){NexusGalleryRows.viewerFrame(cross,ratio,horizontal)}
                     val dimensions=Modifier.nexusStripFrame(frame).activeTarget(item)
                     if(original!=null&&(loadedKey==item.key||zoomed==item.key)){
+                        // A detail crop belongs to the selected revision, not
+                        // whatever now occupies an old numerical list slot.
+                        val visible by remember(list,item.key,horizontal,rtl){derivedStateOf{
+                            if(list.isScrollInProgress)return@derivedStateOf NexusImageRegion.hidden
+                            val info=list.layoutInfo
+                            val entry=info.visibleItemsInfo.firstOrNull{it.key==item.key}
+                                ?:return@derivedStateOf NexusImageRegion.hidden
+                            NexusImageRegion.slice(horizontal,rtl,entry.offset,entry.size,
+                                info.viewportStartOffset,info.viewportEndOffset)
+                        }}
                         NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
+                            visibleSlice=if(item.key==target.key)visible else NexusImageRegion.hidden,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
@@ -581,18 +595,20 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean=true){
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null,feedbackVisible:Boolean=true,
+                              visibleSlice:NexusImageRegion.Slice?=null){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
         NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap,
-            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri))
+            feedbackVisible&&!NexusFileDetails.sheetOpen(item.uri),visibleSlice)
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
-    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,feedbackVisible:Boolean){
+    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?,
+    feedbackVisible:Boolean,visibleSlice:NexusImageRegion.Slice?){
     val context=LocalContext.current.applicationContext
     var reload by remember(item.key){mutableIntStateOf(0)}
     // Keep the first authorized revision across Retry and viewport changes.
@@ -657,6 +673,8 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val latestTap by rememberUpdatedState(onTap)
         val latestPageTap by rememberUpdatedState(onPageTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
+        val readingZoom by rememberUpdatedState(
+            NexusReaderPagePolicy.readingZoom(fittedW,fittedH,viewport.width,viewport.height))
         val gestures=Modifier.fillMaxSize()
             .pointerInput(item.key){
                 awaitEachGesture{
@@ -688,7 +706,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             },
                 onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
                 onDoubleTap={anchor->
-                applyTransform(if(scale>1.1f)1f/scale else 2f,Offset.Zero,anchor)
+                applyTransform(if(scale>1.01f)1f/scale else readingZoom/scale,Offset.Zero,anchor)
             })}
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
         when{
@@ -707,7 +725,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 // and call it a full-resolution view.
                 val request=if((bitmap.width<decoded.width||bitmap.height<decoded.height)&&
                     fit*scale>min(bitmap.width.toFloat()/decoded.width,bitmap.height.toFloat()/decoded.height))
-                    NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
+                    NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight,visibleSlice)
                     else null
                 var detail by remember(decoded){mutableStateOf<NexusImageRegion.Window?>(null)}
                 var retry by remember(decoded,request){mutableIntStateOf(0)}

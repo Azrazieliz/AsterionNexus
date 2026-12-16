@@ -281,13 +281,18 @@ object NduSettings {
         // An ambiguous legacy mapping is held, never assigned by ordering.
         return accounts.groupBy{it.scope}.values.filter{it.size==1}.map{it.single()}
     }
-    @Synchronized internal fun stillAuthorized(ctx:Context,account:UploadAccount):Boolean{
+    @Synchronized internal fun stillAuthorized(ctx:Context,account:UploadAccount):Boolean=uploadBindingCurrent(ctx,account)
+    /** Local revocation check without the settings monitor or a restore.
+     * A final SQLite writer must not acquire that monitor: session
+     * renewal takes it before waiting for this same outbox. */
+    internal fun uploadBindingCurrent(ctx:Context,account:UploadAccount):Boolean{
         val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
-        return !vault.contains(account.browserScope+":renewal")&&
-            vault.getString(account.browserScope+":scope",null)==account.scope&&
-            vault.getString(account.browserScope+":domain",null)==account.host&&
-            vault.getString(account.browserScope+":cipher",null)==account.cipherIdentity&&
-            com.openlocal.office.core.FgTeraboxClient.scopeActive(ctx,account.browserScope)
+        val browser=account.browserScope
+        val marker="$browser:renewal"
+        val cipher="$browser:cipher"
+        fun matches()=!vault.contains(marker)&&vault.getString(cipher,null)==account.cipherIdentity&&
+            vault.getString("$browser:scope",null)==account.scope&&vault.getString("$browser:domain",null)==account.host
+        return matches()&&com.openlocal.office.core.FgTeraboxClient.scopeActive(ctx,browser)&&matches()
     }
     internal fun hasAccount(ctx:Context,browserScope:String):Boolean=
         ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains(browserScope+":cipher")

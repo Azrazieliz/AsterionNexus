@@ -738,6 +738,13 @@ object NexusCloudPublication {
                               unique:Long,sourceName:String,remoteName:String):Boolean{
         if(location<=0L||bound!=null&&bound!=location)return false
         return when(kind){
+            // A restricted translation alias must keep its veto even
+            // when the same bytes have an explicit non-book location.
+            "document","torrent-local","device-direct"->
+                category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L
+            "nexus-assembly","nexus-video-edit"->
+                category==NexusPhoneUpload.CATEGORY&&bound==location&&unique==0L&&
+                    mime=="video/mp4"&&sourceName.endsWith(".mp4",true)&&remoteName.endsWith(".mp4",true)
             "nexus-comic-release"->category==NexusPhoneUpload.CATEGORY&&bound==location&&
                 mime=="application/vnd.comicbook+zip"&&remoteName.endsWith(".cbz",true)
             "nexus-translation"->isProse(mime)&&when(category){
@@ -767,7 +774,8 @@ object NexusCloudPublication {
         }
     }
 
-    internal fun editionLease(context:Context,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):EditionLease?{
+    internal fun editionLease(context:Context,job:NduCloudQueue.Job,account:NduSettings.UploadAccount,
+                              retained:NduCloudQueue.RetainedPublication?=null):EditionLease?{
         val uri=Uri.parse(job.uri)
         if(uri.authority!=context.packageName+".library"){
             require(job.editionLocation==null)
@@ -776,13 +784,29 @@ object NexusCloudPublication {
         val registry=NexusRegistry(context)
         val sha=checkNotNull(uri.lastPathSegment)
         val id=job.editionLocation?:registry.publicationEdition(sha)
-        if(id==0L&&job.editionLocation==null)return null
+        if(id==0L&&job.editionLocation==null){
+            // Preserve read-only recovery of historical receipts. A new
+            // phone send, unlike a readback, must rejoin its original
+            // picker approval; never infer a Library or MP4 location by SHA.
+            if(job.category!=NexusPhoneUpload.CATEGORY||retained!=null)return null
+            return EditionLease(job){
+                uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
+                    registry.publicationEdition(sha)==0L&&
+                    NexusPhoneUpload.pickerSource(registry,job,account.browserScope,sha)
+            }
+        }
         return EditionLease(job){
             val selected=registry.findLocation(id,sha)
             selected!=null&&uri==NexusLibraryProvider.uriFor(context,sha)&&job.accountScope==account.scope&&
                 editionRoute(selected.sourceKind,selected.mime,job.category,selected.locationId,job.editionLocation,
-                    if(job.editionLocation==null)registry.publicationEdition(sha) else id,selected.displayName,job.name)&&
-                acceptedFor(context,selected,account.browserScope)
+                    registry.publicationEdition(sha),selected.displayName,job.name)&&
+                when(selected.sourceKind){
+                    // Don't resolve another location with these bytes. A
+                    // missing local original or invalidated direct index
+                    // receipt puts this one request on hold.
+                    "document","torrent-local","device-direct"->registry.phoneUploadSource(selected)
+                    else->acceptedFor(context,selected,account.browserScope)
+                }
         }
     }
 

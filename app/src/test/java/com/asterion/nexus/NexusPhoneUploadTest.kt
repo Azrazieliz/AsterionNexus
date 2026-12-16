@@ -91,6 +91,25 @@ class NexusPhoneUploadTest {
         assertTrue(allowed("nexus-translation",book,"phone-upload",7,name="Edited.epub"))
     }
 
+    @Test fun exactLibraryAndMovieLocationsCannotBeInferredOrOverrideARestrictedAlias(){
+        fun allowed(kind:String,request:Long?=19L,restricted:Long=0L,category:String="phone-upload",
+                    mime:String="video/mp4",name:String="Reviewed.MP4")=
+            NexusCloudPublication.editionRoute(kind,mime,category,19L,request,restricted,"Saved.mp4",name)
+        for(kind in listOf("document","torrent-local","device-direct","nexus-assembly","nexus-video-edit")){
+            assertTrue(allowed(kind))
+            assertFalse(allowed(kind,request=null))
+            assertFalse(allowed(kind,request=20L))
+            assertFalse(allowed(kind,category="books"))
+            assertFalse(allowed(kind,category="videos"))
+            assertFalse(allowed(kind,restricted=42L))
+            assertFalse(allowed(kind,restricted=-1L))
+        }
+        assertFalse(allowed("nexus-assembly",mime="text/plain"))
+        assertFalse(allowed("nexus-video-edit",name="Other.txt"))
+        assertFalse(allowed("cloud-verified"))
+        assertFalse(allowed("downloader/phone-upload"))
+    }
+
     private val browser="11111111-1111-1111-1111-111111111111"
     private val upload="22222222-2222-2222-2222-222222222222"
     private val sha="a".repeat(64)
