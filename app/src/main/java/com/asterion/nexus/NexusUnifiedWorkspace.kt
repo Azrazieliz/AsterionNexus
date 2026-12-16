@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import com.azrael.pixivdumpsync.NduSettings
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -2693,24 +2692,29 @@ private fun NexusUnifiedCloud(
     onReturn:()->Unit={}
 ){
     val ctx=LocalContext.current
+    val access=rememberNexusCloudAccess(controls=true,back=if(connectOnOpen)onReturn else null)?:return
+    val saved=access.snapshot?:return
     val scope=rememberCoroutineScope()
     val registry=remember(ctx){NexusSourceRegistry(ctx)}
-    var accounts by remember{mutableStateOf(FgTeraboxClient.accounts(ctx))}
+    val accounts=saved.accounts
     // With one connected account, browse its actual isolated scope directly.
     // Multiple-account filtering remains available if ever configured.
     var accountScope by remember{mutableStateOf(accounts.singleOrNull()?.scope.orEmpty())}
     var accountLabel by remember{mutableStateOf(if(connectOnOpen)"Primary" else "")}
-    var publicationScope by remember{mutableStateOf(NexusCloudPublication.publicationScope(ctx))}
-    var addingAccount by remember{mutableStateOf(connectOnOpen&&accounts.isEmpty())}
-    var openingReconnect by remember{mutableStateOf(connectOnOpen&&accounts.size==1)}
+    val publicationScope=saved.publicationScope
+    // A settings retry is a read, not another request to enroll or connect.
+    var addingAccount by remember{mutableStateOf(saved.firstConnection(connectOnOpen,access.retries))}
+    var openingReconnect by remember{mutableStateOf(connectOnOpen&&access.retries==0&&accounts.size==1)}
     var connecting by remember{mutableStateOf(false)}
-    fun setupNeeded()=accounts.isNotEmpty()&&publicationScope.isBlank()&&
-        (NduSettings.enabled(ctx)||accounts.none{NexusCloudPublication.hasUploadAccount(ctx,it.scope)})
-    var publicationProblem by remember{mutableStateOf(setupNeeded())}
+    var publicationProblem by remember{mutableStateOf(saved.attention)}
     var confirmStop by remember{mutableStateOf<Pair<String,Long>?>(null)}
-    fun readSavingMode(){
-        publicationScope=NexusCloudPublication.publicationScope(ctx)
-        publicationProblem=setupNeeded()
+    suspend fun readSavingMode()=access.refresh()?.also{publicationProblem=it.attention}
+    fun reread(after:(NexusCloudAccess.Snapshot)->Unit){
+        if(connecting)return
+        connecting=true
+        scope.launch{
+            try{readSavingMode()?.let(after)}finally{connecting=false}
+        }
     }
     var showSources by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
@@ -2896,24 +2900,27 @@ private fun NexusUnifiedCloud(
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text(if(selectedTree==null)"TeraBox" else "Device folders",color=C_TEXT,
                 fontSize=16.sp,modifier=Modifier.weight(1f))
-            TextButton(enabled=!connecting,onClick={readSavingMode();showSources=!showSources}){Text("Sources")}
+            TextButton(enabled=!connecting,onClick={reread{showSources=true}}){Text("Sources")}
         }
         if(openingReconnect)accounts.singleOrNull()?.let{current->
             BrowseReconnect(current,{openingReconnect=false;onReturn()}){
                 openingReconnect=false
-                readSavingMode()
-                if(publicationProblem)showSources=true else onReturn()
+                reread{fresh->
+                    if(fresh.attention||fresh.accounts.none{it.scope==current.scope})showSources=true else onReturn()
+                }
             }
         }
         if(selectedTree==null&&!addingAccount&&accounts.isNotEmpty()){
             val eligible=accounts.filter{accountScope.isEmpty()||it.scope==accountScope}
             BrowseReconnectAction(eligible,enabled=!connecting){previous,verified->
-                readSavingMode()
-                if(previous==verified.scope&&accountScope==previous)refresh(true)
-                else{
-                    accounts=FgTeraboxClient.accounts(ctx)
-                    accountScope=verified.scope
-                    folder="/";page=1;rows=emptyList();selected=null;hasNextCloudPage=false
+                reread{fresh->
+                    if(fresh.accounts.none{it.scope==verified.scope})status="Account changed. Check Sources."
+                    else if(previous==verified.scope&&accountScope==previous)refresh(true)
+                    else{
+                        cloudHistory.clear()
+                        accountScope=verified.scope
+                        folder="/";page=1;rows=emptyList();selected=null;hasNextCloudPage=false
+                    }
                 }
             }
         }
@@ -2926,10 +2933,14 @@ private fun NexusUnifiedCloud(
                     scope.launch{
                         try{
                             withContext(Dispatchers.IO){NexusCloudPublication.stopAutomatic(ctx,browser,policy)}
-                            status="Automatic saving off. You can still upload files individually."
+                            val fresh=readSavingMode()?:return@launch
+                            status=if(!fresh.automatic)"Automatic saving off. You can still upload files individually."
+                                else "Automatic saving changed again. Check Sources."
                         }catch(stop:CancellationException){throw stop}
-                        catch(_:Exception){status="Couldn’t confirm the change. Check Sources before trying again."}
-                        finally{readSavingMode();connecting=false}
+                        catch(_:Exception){
+                            readSavingMode()
+                            status="Couldn’t confirm the change. Check Sources before trying again."
+                        }finally{connecting=false}
                     }
                 }){Text("Turn off")}},
                 dismissButton={TextButton(onClick={confirmStop=null}){Text("Keep on")}})
@@ -2944,25 +2955,30 @@ private fun NexusUnifiedCloud(
                         Text("Automatic saving",fontWeight=FontWeight.Medium)
                         Text("Choosing an account turns on automatic saving and resumes eligible requests. Existing destinations stay unchanged.")
                         accounts.forEach{account->
-                            val active=publicationScope==account.scope
+                            val active=saved.activeFor(account.scope)
                             UnifiedButton(if(active)account.label+" · Active" else "Use "+account.label+" for downloads",
-                                !active&&!connecting&&NexusCloudPublication.hasUploadAccount(ctx,account.scope)){
+                                !active&&!connecting&&account.scope in saved.available){
                                 connecting=true
                                 val activeAtSelection=publicationScope
                                 scope.launch{
-                                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)}}
-                                        .onSuccess{publicationScope=account.scope;status="Download destination updated";publicationProblem=false;showSources=false}
-                                        .onFailure{
-                                            readSavingMode()
-                                            status="Couldn’t confirm automatic saving. Check account access and try again."
-                                            showSources=false
-                                        }
-                                    connecting=false
+                                    try{
+                                        val selectedAccount=try{
+                                            withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)}
+                                            true
+                                        }catch(stop:CancellationException){throw stop}
+                                        catch(_:Exception){false}
+                                        val fresh=readSavingMode()?:return@launch
+                                        val ready=selectedAccount&&fresh.activeFor(account.scope)
+                                        status=if(ready)"Download destination updated"
+                                            else "Couldn’t confirm automatic saving. Check account access and try again."
+                                        publicationProblem=!ready
+                                        showSources=false
+                                    }finally{connecting=false}
                                 }
                             }
                         }
-                        if(NduSettings.enabled(ctx))UnifiedButton("Turn off automatic saving",!connecting){
-                            confirmStop=publicationScope to NduSettings.policyEpoch(ctx)
+                        if(saved.automatic)UnifiedButton("Turn off automatic saving",!connecting){
+                            confirmStop=publicationScope to saved.epoch
                             showSources=false
                         }
                         else Text("Automatic saving off. You can still upload from your phone.")
@@ -2997,7 +3013,9 @@ private fun NexusUnifiedCloud(
                     val account=withContext(Dispatchers.IO){
                         NexusCloudPublication.addAccount(ctx,label,token,firstOnly=first)
                     }
-                    accounts=FgTeraboxClient.accounts(ctx);accountScope=account.scope;folder="/";page=1
+                    val linked=readSavingMode()?:return@launch
+                    check(linked.accounts.any{it.scope==account.scope})
+                    cloudHistory.clear();accountScope=account.scope;folder="/";page=1
                     rows=emptyList();selected=null;addingAccount=false;accountLabel=""
                     status=""
                     if(automatic){
@@ -3008,17 +3026,16 @@ private fun NexusUnifiedCloud(
                             true
                         }catch(stop:CancellationException){throw stop}
                         catch(_:Exception){false}
-                        publicationScope=NexusCloudPublication.publicationScope(ctx)
-                        publicationProblem=!ready
-                        if(ready&&connectOnOpen)onReturn()
+                        val fresh=readSavingMode()?:return@launch
+                        publicationProblem=!ready||!fresh.activeFor(account.scope)
+                        if(!publicationProblem&&connectOnOpen)onReturn()
                     }else{
-                        readSavingMode()
                         if(connectOnOpen)onReturn()
                     }
                 }catch(stop:CancellationException){throw stop}
                 catch(_:Exception){
-                    accounts=FgTeraboxClient.accounts(ctx)
-                    if(first&&accounts.isNotEmpty()){addingAccount=false;showSources=true}
+                    val fresh=readSavingMode()?:return@launch
+                    if(first&&fresh.accounts.isNotEmpty()){addingAccount=false;showSources=true}
                     status="Could not confirm TeraBox access. Check the saved accounts before retrying."
                 }finally{connecting=false}
             }
@@ -3051,9 +3068,9 @@ private fun NexusUnifiedCloud(
         }
         if(publicationProblem&&!addingAccount)Row(verticalAlignment=Alignment.CenterVertically){
             Text("Upload setup needs attention. Browsing remains available.",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
-            TextButton(onClick={showSources=true}){Text("Retry")}
+            TextButton(enabled=!connecting,onClick={reread{showSources=true}}){Text("Retry")}
         }
-        else if(!addingAccount&&selectedTree==null&&accounts.isNotEmpty()&&!NduSettings.enabled(ctx)){
+        else if(!addingAccount&&selectedTree==null&&accounts.isNotEmpty()&&!saved.automatic){
             Text("Manual uploads only · automatic saving off",color=C_MUTED,fontSize=12.sp)
         }
         if(status.isNotBlank()&&!addingAccount)Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=8.dp))

@@ -232,7 +232,7 @@ internal fun NexusCloudMediaPane(
     val context = LocalContext.current
     val activity = context as Activity
     val uploadFromPhone=rememberPhoneUploadPicker(activity)
-    val accounts = remember(context, previewEnabled) { FgTeraboxClient.accounts(context) }
+    val accounts=rememberNexusCloudAccess(controls=false,active=previewEnabled)?.snapshot?.accounts?:return
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
     val ownerKey = "scope:$accountScope"
