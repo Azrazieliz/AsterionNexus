@@ -177,7 +177,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             item{
                 Column{
                     TextButton(enabled=!busy && !editing,onClick={timelines=true}){Text("Saved timelines · resume editing")}
-                    TextButton(enabled=!busy && !editing,onClick={saved=true}){Text("Saved MP4s · review joins and upload")}
+                    TextButton(enabled=!busy && !editing,onClick={saved=true}){Text("Saved MP4s · review edits and upload")}
                 }
             }
             if (job != null && job.state.isFinished && !starting) item {

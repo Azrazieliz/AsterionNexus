@@ -20,11 +20,20 @@ import java.io.InterruptedIOException
  * from file lengths. Null OUT means the actual end of the selected stream.
  * Null audio means the MP4's sole main track, -1 means an intentional mute. */
 internal data class NexusJoinClip private constructor(
-    val item:NexusRegistry.Item,val cueUs:Long?,val leftUs:Long,val rightUs:Long?,val track:Int?,val rendered:Boolean
+    val item:NexusRegistry.Item,val cueUs:Long?,val leftUs:Long,val rightUs:Long?,val track:Int?,val rendered:Boolean,
+    private val selection:Boolean=false
 ){
-    data class Window(val cue:Int,val marks:NexusCutLayout.Marks)
+    data class Window(val cue:Int?,val marks:NexusCutLayout.Marks)
     fun window(duration:Long):Window{
         require(duration in 1L..Int.MAX_VALUE.toLong() && leftUs>=0)
+        if(selection){
+            // The one-clip editor stores whole milliseconds. Reject a
+            // shortened original rather than clamp its reviewed trim.
+            require(leftUs%1000L==0L && (rightUs==null || rightUs%1000L==0L))
+            val span=NexusCutLayout.Span(leftUs/1000L,rightUs?.div(1000L)?:duration,duration)
+            // A null cue enables Scene / Start / End in the read-only player.
+            return Window(null,requireNotNull(NexusCutLayout.preview(span)))
+        }
         val cue=cueUs?.let{require(it>=0L);it/1000L}?:duration
         val right=rightUs?.let{require(it>0L);minOf(duration,1L+(it-1L)/1000L)}?:duration
         val bounds=NexusCutLayout.around(cue,duration,leftUs/1000L,right)
@@ -36,6 +45,16 @@ internal data class NexusJoinClip private constructor(
         return selected
     }
     companion object {
+        fun single(review:NexusEpisodeJoinReview.Review,rendered:Boolean):NexusJoinClip{
+            val clip=review.clips.single()
+            require(review.encoded && clip.start==0L)
+            if(rendered)return NexusJoinClip(review.output,null,0L,null,
+                if(review.muted)-1 else null,true,selection=true)
+            val original=requireNotNull(review.originals[clip.sha])
+            require(original.sha256==clip.sha)
+            return NexusJoinClip(original,null,clip.from,requireNotNull(clip.until),clip.track,
+                false,selection=true)
+        }
         fun outgoing(item:NexusRegistry.Item,clip:NexusEpisodeJoinReview.Interval):NexusJoinClip{
             require(item.sha256==clip.sha)
             return NexusJoinClip(item,clip.until,clip.from,null,clip.track,false)

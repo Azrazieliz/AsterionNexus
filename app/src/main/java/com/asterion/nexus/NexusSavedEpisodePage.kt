@@ -62,7 +62,7 @@ import kotlinx.coroutines.runInterruptible
             else if(result==null)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
             else if(page.isEmpty())item{
                 Text(if(anchor!=0L)"This page has changed. Refresh for the newest videos."
-                    else if(query.isBlank())"No completed episode assemblies yet." else "No saved assembly matches this title.")
+                    else if(query.isBlank())"No finished edits or episode assemblies yet." else "No saved MP4 matches this title.")
             }
             items(page,key={it.item.locationId}){entry->
                 val item=entry.item
@@ -72,7 +72,7 @@ import kotlinx.coroutines.runInterruptible
                         Text((if(entry.encoded)"Timeline" else "Lossless assembly")+" · "+
                             Formatter.formatShortFileSize(app,item.length)+" · Copy #"+item.locationId,
                             style=MaterialTheme.typography.bodySmall)
-                        TextButton(onClick={selected=entry}){Text("Verify MP4 and review joins")}
+                        TextButton(onClick={selected=entry}){Text("Verify and review MP4")}
                     }
                 }
             }
@@ -135,7 +135,10 @@ import kotlinx.coroutines.runInterruptible
                     }
                 }
                 val uri=NexusLibraryProvider.uriForItem(activity,item)
-                Text("Verified MP4 · "+ready.review.originals.size+" episodes")
+                val clips=ready.review.clips.size
+                val originals=ready.review.originals.size
+                Text("Verified MP4 · "+(if(clips==1)"1 clip" else "$clips clips")+
+                    (if(originals==1)" · 1 original" else " · $originals originals"))
                 Button(enabled=!opening,onClick={checkedAction(item){
                     NexusFileOpen.open(activity,uri,item.mime,item.displayName)
                 }}){Text("Open verified MP4")}

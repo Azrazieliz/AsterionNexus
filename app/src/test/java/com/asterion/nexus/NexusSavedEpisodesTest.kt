@@ -47,6 +47,60 @@ class NexusSavedEpisodesTest {
         fails{inspect()}
     }
 
+    private fun savedEdit(order:List<Int>):Triple<JSONObject,String,NexusSavedEpisodes.Saved>{
+        val clips=JSONArray(order.mapIndexed{i,source->
+            val start=if(i==0)7000L else 1000L
+            JSONObject().put("sha256",ids[source]).put("start_ms",start).put("end_ms",start+1000L)
+                .put("audio_track",if(i==0)2 else -1)
+        })
+        val row=JSONObject().put("version",2).put("title","Series").put("clips",clips)
+            .put("width",720).put("height",480).put("bitrate",1800000).put("hevc",false)
+            .put("mute",false).put("omit_other_tracks",true).put("duration_ms",1000L*order.size)
+            .put("source_locations",JSONArray(order.distinct().sortedBy{ids[it]}.map{pins[it]}))
+        val id=NexusOriginalStore.sourceKey(row.toString())
+        indexed(row,true).put("validation","track, duration and representative decode")
+        if(order.size>1)row.put("join_validation",NexusEpisodeJoinReadback.METHOD)
+            .put("reopened_intervals",JSONArray(order.indices.map{i->
+                val start=i*1_000_000L
+                JSONObject().put("output_from_us",start).put("output_until_us",start+1_000_000L)
+                    .put("first_frame_us",start).put("last_frame_us",start+950_000L)
+            }))
+        val saved=NexusSavedEpisodes.Saved(output(true),NexusOriginalStore.sourceKey("video-edl-v2:"+id))
+        return Triple(row,id,saved)
+    }
+
+    @Test fun singleTrimHasNoJoinAndCannotBorrowAnUnboundReceipt(){
+        val (row,id,saved)=savedEdit(listOf(0))
+        fun inspect()=NexusSavedEpisodes.details(row,id,saved)
+        val cut=inspect().spans.single()
+        assertEquals(7_000_000L,cut.from)
+        assertEquals(1_000_000L,cut.end)
+        assertTrue(cut.firstFrame==null && cut.lastFrame==null)
+        fails{NexusEpisodeJoinReview.intervals(row,true)}
+        fails{NexusSavedEpisodes.details(row,id,saved.copy(origin=ids.last()))}
+        row.put("reopened_intervals",JSONArray())
+        fails{inspect()}
+        row.remove("reopened_intervals")
+        row.getJSONArray("clips").getJSONObject(0).put("start_ms",6000L).put("end_ms",7000L)
+        fails{inspect()}
+    }
+
+    @Test fun repeatedClipsUseTheExactEditListWithoutRelaxingAutomaticOrder(){
+        for(order in listOf(listOf(0,0),listOf(0,1,0,0))){
+            val (row,id,saved)=savedEdit(order)
+            fun inspect()=NexusSavedEpisodes.details(row,id,saved)
+            val result=inspect()
+            assertEquals(order.map{ids[it]},result.spans.map{it.sha})
+            assertEquals(order.distinct().size,result.pins.size)
+            assertEquals(listOf(2,-1),result.spans.take(2).map{it.track})
+            fails{NexusEpisodeJoinReview.intervals(row,true)}
+            row.getJSONArray("reopened_intervals").getJSONObject(1).put("output_from_us",1_000_001L)
+            fails{inspect()}
+            row.remove("reopened_intervals")
+            fails{inspect()}
+        }
+    }
+
     @Test fun timelineReceiptMustBelongToExactlyThisEditAndAudioTrack(){
         val clips=JSONArray(ids.mapIndexed{i,sha->
             JSONObject().put("sha256",sha).put("start_ms",0L).put("end_ms",1000L)

@@ -22,7 +22,8 @@ internal object NexusSavedEpisodes {
     fun page(db:SQLiteDatabase,query:String,anchor:Long,limit:Int):List<Saved>{
         require(query.length<=256 && '\u0000' !in query && anchor!=Long.MIN_VALUE && limit in 1..51)
         val args=ArrayList<String>()
-        val selection=NexusMediaEditionUpload.videoSelection(args,true)
+        // The editor can finish with one original even if it started with many.
+        val selection=NexusMediaEditionUpload.videoSelection(args,false)
         val search=FgFilenameSearch.Field.REGISTERED.match(query,args)
         val cursor=if(anchor==0L)"" else {
             args.add(kotlin.math.abs(anchor).toString())
@@ -81,9 +82,10 @@ internal object NexusSavedEpisodes {
         require(row.getString("state")=="INDEXED" && NexusAssemblyRequest.HEX.matches(id))
         val proof=NexusMediaOutputProof.read(row)
         require(proof.sha256()==output.sha256 && proof.bytes()==output.length && output.locationId>0)
-        val spans=NexusEpisodeJoinReview.intervals(row,saved.encoded)
+        val spans=if(saved.encoded)NexusEpisodeJoinReview.savedEdit(row,id,saved.origin)
+            else NexusEpisodeJoinReview.intervals(row,false)
         val ids=spans.map{it.sha}.distinct()
-        require(ids.size in 2..100 && output.sha256 !in ids)
+        require(ids.size in 1..100 && (saved.encoded || ids.size>=2) && output.sha256 !in ids)
         val locations=row.getJSONArray("source_locations")
         require(locations.length()==ids.size)
         val pins=LinkedHashMap<String,Pair<Long,String>>()
@@ -97,10 +99,7 @@ internal object NexusSavedEpisodes {
         val order=ids.map{pins.getValue(it).first}
         require(order.distinct().size==ids.size)
         NexusEpisodeJoinReview.requireLocations(row,ids,order,saved.encoded)
-        if(saved.encoded){
-            require(row.getString("validation")=="track, duration and representative decode" &&
-                editId(row)==id && NexusOriginalStore.sourceKey("video-edl-v2:"+id)==saved.origin)
-        }else{
+        if(!saved.encoded){
             require(row.getString("validation")=="exact-packet-equality/1" &&
                 row.getString("policy")=="exact_repeated_edges_only" && row.getString("project_id")==id &&
                 id==saved.origin && NexusOriginalStore.sourceKey(
@@ -120,15 +119,17 @@ internal object NexusSavedEpisodes {
         return item
     }
 
-    private fun current(db:SQLiteDatabase,saved:Saved,ids:Set<String>){
+    internal fun current(db:SQLiteDatabase,saved:Saved,ids:Set<String>){
         val item=saved.item
         check(NexusMediaEditionUpload.indexedVideo(db,item))
         check(db.rawQuery("SELECT 1 FROM locations WHERE id=? AND sha256=? AND origin_key=?",
             arrayOf(item.locationId.toString(),item.sha256,saved.origin)).use{it.moveToFirst()})
         val kind=if(saved.encoded)"timeline-export" else "exact-packet-assembly"
-        val args=listOf(item.sha256,NexusOriginalStore.sourceKey(kind))+ids
+        // The exporter links by distinct source, not by clip count.
+        val relation=if(saved.encoded && ids.size==1)"derived_from" else "assembled_from"
+        val args=listOf(item.sha256,NexusOriginalStore.sourceKey(kind),relation)+ids
         val count=db.rawQuery("""SELECT count(DISTINCT source_sha) FROM content_relations
-            WHERE output_sha=? AND operation=? AND kind='assembled_from'
+            WHERE output_sha=? AND operation=? AND kind=?
             AND source_sha IN (${ids.joinToString(","){"?"}})""",args.toTypedArray()).use{
             check(it.moveToFirst());it.getInt(0)
         }

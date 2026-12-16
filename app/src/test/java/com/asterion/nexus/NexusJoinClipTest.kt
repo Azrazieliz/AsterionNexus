@@ -29,6 +29,21 @@ class NexusJoinClipTest {
         assertTrue(runCatching{result.selectedAudio(listOf(a,b))}.isFailure)
     }
 
+    @Test fun singleClipComparesSourceTrimWithFullReopenedOutputWithoutAJoin(){
+        val review=NexusEpisodeJoinReview.Review(item(3),listOf(left),mapOf(first.sha256 to first),true)
+        val source=NexusJoinClip.single(review,rendered=false)
+        val result=NexusJoinClip.single(review,rendered=true)
+        assertNull(source.window(37000L).cue)
+        assertEquals(NexusCutLayout.Marks(3000,18000),source.window(37000L).marks)
+        assertEquals(NexusCutLayout.Marks(0,15013),result.window(15013L).marks)
+        assertEquals(3,source.selectedAudio(listOf(a,b)))
+        assertEquals(7,result.selectedAudio(listOf(b)))
+        assertTrue(runCatching{source.window(17999L)}.isFailure)
+        val unavailable=review.copy(originals=mapOf(first.sha256 to null))
+        assertTrue(runCatching{NexusJoinClip.single(unavailable,false)}.isFailure)
+        assertEquals(result,NexusJoinClip.single(unavailable,true))
+    }
+
     @Test fun openTailEndsAtActualDurationNoInventedCuesOrWraparound(){
         val last=NexusJoinClip.outgoing(first,left.copy(until=null))
         assertEquals(NexusCutLayout.Marks(16200,20200),last.window(20200).marks)

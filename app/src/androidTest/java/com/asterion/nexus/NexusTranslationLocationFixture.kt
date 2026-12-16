@@ -218,8 +218,20 @@ internal object NexusTranslationLocationFixture {
             db.execSQL("INSERT INTO jobs VALUES('other','INDEXED',512,'')")
             db.execSQL("INSERT INTO content_relations VALUES(?,?,'derived_from',?)",
                 arrayOf("e".repeat(64),"b".repeat(64),NexusOriginalStore.sourceKey("timeline-export")))
-            check(history()==listOf(41L)) // Single-clip outputs aren't episode assemblies.
-            db.execSQL("UPDATE content_relations SET kind='assembled_from'")
+            check(history()==listOf(43L) && history(43L)==listOf(41L) && history(-41L)==listOf(43L))
+            val edit=NexusSavedEpisodes.page(db,"film",0L,1).single()
+            val one=setOf("b".repeat(64))
+            val both=one+"f".repeat(64)
+            NexusSavedEpisodes.current(db,edit,one)
+            check(runCatching{NexusSavedEpisodes.current(db,edit,both)}.isFailure)
+            check(runCatching{NexusSavedEpisodes.current(db,edit,setOf("f".repeat(64)))}.isFailure)
+            db.execSQL("UPDATE content_relations SET kind='assembled_from' WHERE output_sha=?",
+                arrayOf(edit.item.sha256))
+            check(runCatching{NexusSavedEpisodes.current(db,edit,one)}.isFailure)
+            check(runCatching{NexusSavedEpisodes.current(db,edit,both)}.isFailure)
+            db.execSQL("INSERT INTO content_relations VALUES(?,?,'assembled_from',?)",
+                arrayOf(edit.item.sha256,"f".repeat(64),NexusOriginalStore.sourceKey("timeline-export")))
+            NexusSavedEpisodes.current(db,edit,both)
             check(history(query="series")==listOf(41L) && history(query="film")==listOf(43L))
             check(history()==listOf(43L) && history(43L)==listOf(41L) && history(-41L)==listOf(43L))
             db.execSQL("UPDATE jobs SET received=511")
