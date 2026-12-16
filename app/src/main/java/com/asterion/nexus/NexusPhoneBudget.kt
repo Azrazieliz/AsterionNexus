@@ -141,8 +141,10 @@ internal object NexusPhoneBudget {
         }
         val weight=Math.multiplyExact(count,4L)
         val slots=Math.multiplyExact(count,16L)
-        val overlap=Math.multiplyExact(count,40L)
-        return "Dense estimate · weights $weight B · Adam moments $slots B · two generations $overlap B before deduplication and sparse zero pages. Evidence and scratch share the job cap."
+        val overlap=Math.multiplyExact(Math.addExact(weight,slots),2L)
+        val roundedMiB = overlap / MIB + (if (overlap % MIB >= MIB / 2) 1L else 0L)
+        val size = if (overlap < MIB) "under 1 MiB" else "about $roundedMiB MiB"
+        return "Preparing on this phone · two full saves would take $size before reusing unchanged data. Working space is separate."
     }
 }
 

@@ -892,7 +892,7 @@ internal object NexusCreatorTraining {
         else if(window!=null){approve();retainAuthorization(requestSha)}
         val until=if(backgroundRequest==null)NexusGenesisWriting.STEPS else minOf(NexusGenesisWriting.STEPS,step+NexusGenesisWriting.SLICE)
         while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
-            progress("Private Writing curriculum · step " + step + "/" + NexusGenesisWriting.STEPS)
+            progress("Learning on this phone · steps ${step + 1}–${step + NexusGenesisWriting.SLICE} of ${NexusGenesisWriting.STEPS}")
             approve()
             val next = step + NexusGenesisWriting.SLICE
             val pending = journal.staged(next)
@@ -1225,8 +1225,8 @@ internal object NexusCreatorTraining {
             val until=if(backgroundCampaign==null)route.steps else minOf(route.steps,step+route.slice)
             while (step < until && (if(window==null)android.os.SystemClock.elapsedRealtime()<deadline else System.currentTimeMillis() in window)) {
                 val next = step + route.slice
-                progress(route.profile + " · step " + next + "/" + route.steps + " · " +
-                    route.roles[(next - 1) % route.roles.size].replace('-', ' '))
+                progress(if (route.slice == 1) "Learning on this phone · step $next of ${route.steps}"
+                    else "Learning on this phone · steps ${step + 1}–$next of ${route.steps}")
                 authorize()
                 val pending = journal.staged(next)
                 val bytes = pending?.raw ?: run { NexusPhoneBudget.beforeSlice(c,signal,id,maximum); advanceStored(journal,head.approved,previous,parent) }
