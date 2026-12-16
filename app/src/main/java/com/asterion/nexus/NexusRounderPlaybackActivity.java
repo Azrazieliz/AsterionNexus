@@ -225,7 +225,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     player=new FgMediaPlayer(this,opened.playbackUri(),item.name(),!item.mime().startsWith("audio/"),
                         this::finish,hasQueueNavigation()?this::navigate:null,
                         ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
-                        hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying);
+                        hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying,opened.deviceTracks());
                     player.includeSourceLookup(startedAt);
                     if(item.mime().startsWith("audio/")){
                         final var binding=opened.binding();

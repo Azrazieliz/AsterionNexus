@@ -104,6 +104,12 @@ public final class FgMediaPlayer implements AutoCloseable {
     public FgMediaPlayer(Activity activity,Uri original,String filename,
                          boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
                          MediaNavigator completionNavigator,boolean initiallyPlaying){
+        this(activity,original,filename,video,onExit,mediaNavigator,onDetails,initialPosition,
+            completionNavigator,initiallyPlaying,null);
+    }
+    public FgMediaPlayer(Activity activity,Uri original,String filename,
+                         boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
+                         MediaNavigator completionNavigator,boolean initiallyPlaying,String deviceTracks){
         this.activity=activity;this.original=original;this.filename=filename;
         this.completionNavigator=completionNavigator;
         playbackMode=Math.max(0,Math.min(2,activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).getInt("mode",0)));
@@ -376,7 +382,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             tracks.setBackgroundColor(0x00000000);
             tracks.setContentDescription("Select audio and subtitle tracks");
             timeline.addView(tracks,new LinearLayout.LayoutParams((int)(56*dp),(int)(48*dp)));
-            playbackTracks=new FgPlaybackTracks(activity,player,original);
+            playbackTracks=new FgPlaybackTracks(activity,player,original,deviceTracks);
             tracks.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 playbackTracks.open();
@@ -594,7 +600,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             lp.topMargin=(int)(65*activity.getResources().getDisplayMetrics().density);
             status.setLayoutParams(lp);
         }else{
-            playbackTracks=new FgPlaybackTracks(activity,player,original);
+            playbackTracks=new FgPlaybackTracks(activity,player,original,deviceTracks);
             audioPage=new FgAudioPortrait(activity,root,player,display,filename,status,audioToggle,
                 mediaNavigator,()->playbackMode==1?"Repeat":completionNavigator==null?"Stop":playbackModeName(),()->{
                     playbackMode=completionNavigator==null?(playbackMode==1?0:1):(playbackMode+1)%3;

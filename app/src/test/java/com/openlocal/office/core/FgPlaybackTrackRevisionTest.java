@@ -4,6 +4,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class FgPlaybackTrackRevisionTest {
+    @Test public void deviceKeysNeverContainTheDocumentAndAreScopedToOneGrantProof() {
+        String uri="content://provider/tree/series/document/season-one";
+        String proof="3".repeat(64);
+        String key=FgPlaybackTracks.deviceSourceKey(uri,proof);
+        assertNotNull(key);
+        assertFalse(key.contains("season-one"));
+        assertEquals(key,FgPlaybackTracks.deviceSourceKey(uri,proof));
+        assertNotEquals(key,FgPlaybackTracks.deviceSourceKey(uri,"5".repeat(64)));
+        assertNotEquals(key,FgPlaybackTracks.deviceSourceKey(uri+"-2",proof));
+        assertNull(FgPlaybackTracks.deviceSourceKey(uri,null));
+        assertNull(FgPlaybackTracks.deviceSourceKey(uri,"unbound"));
+        assertNull(FgPlaybackTracks.deviceSourceKey("https://example.invalid/media",proof));
+    }
+
     @Test public void choicesSurviveExactReopenButNeverSelectForADifferentCloudOriginal() {
         String scope = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
         String other = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
