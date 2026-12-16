@@ -76,8 +76,8 @@ private data class CloudMedia(
     val folder: Boolean,
     val objectId: String
 ) {
-    val key get() = "$scope:$path"
-    val version get() = "$key:$objectId:$size:$modified"
+    val key = "$scope:$path"
+    val version = "$key:$objectId:$size:$modified"
     val mime get() = FgTeraboxClient.mime(name)
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)
     fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId)
@@ -520,7 +520,9 @@ internal fun NexusCloudMediaPane(
     // Query changes affect visibility, never the physical folder's type.
     // Wait for a real page before adopting its presentation; an initially
     // mixed folder cannot turn into a homogeneous deck on a later subset.
-    val observedLayout=NexusFolderPolicy.physicalLayout(path,directory.files.map{it.path to it.mime},directory.folders.size)
+    val observedLayout by remember(path,directory){derivedStateOf{
+        NexusFolderPolicy.physicalLayout(path,directory.files.map{it.path to it.mime},directory.folders.size)
+    }}
     val observedFiles=directory.files.size
     val physicalLayout=NexusFolderPolicy.stableLayout(retainedLayout,observedLayout,observedFiles>0)
     SideEffect{
@@ -529,7 +531,9 @@ internal fun NexusCloudMediaPane(
     val bookEligible=viewFilter=="Books"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
     val videoShelf=viewFilter=="Videos"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
     val bookLayout=(coverView?:true)&&bookEligible
-    val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
+    val bookShelf=remember(bookLayout,path,folders,rows){
+        if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
+    }
     val compact=viewFilter in setOf("Audio","Documents","Other")||
         viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
@@ -584,16 +588,23 @@ internal fun NexusCloudMediaPane(
             selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
-    LaunchedEffect(loadedVersions,allPagesLoaded,selectionState.restoring){
-        val before=selectedKeys
-        val retained=NexusFolderSelectionPolicy.retain(before,loadedVersions.keys,allPagesLoaded)
-        if(retained.size!=before.size){
-            selectedKeys=retained
-            android.widget.Toast.makeText(context,
-                "Selection updated: "+(before.size-retained.size)+" changed or unavailable. "+retained.size+" still selected.",
-                android.widget.Toast.LENGTH_LONG).show()
+    // Refreshing or restoring must not silently turn an ordered episode
+    // list into a subset. Page only on request, and only through this
+    // directory's existing cursor. No arbitrary path scan or new account.
+    val missing=selectedKeys.size-selectedItems.size
+    val changed=missing>0&&allPagesLoaded&&!selectionState.restoring
+    var finding by remember(directory,query,selectedKeys){mutableStateOf(false)}
+    var findingJob by remember(directory,query,selectedKeys){mutableStateOf<Job?>(null)}
+    DisposableEffect(directory,query,selectedKeys){onDispose{findingJob?.cancel()}}
+    LaunchedEffect(finding,busy,failed,hasMore,missing,directory.next.toMap()){
+        if(!finding||busy)return@LaunchedEffect
+        if(missing==0||failed||!hasMore)finding=false
+        else{
+            requestMore()
+            findingJob=paging
         }
     }
+    fun stopFinding(){finding=false;findingJob?.cancel();findingJob=null}
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
         handoff.cancel()
@@ -675,6 +686,19 @@ internal fun NexusCloudMediaPane(
         val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+            if(finding||changed)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text(if(finding)"Finding selections · "+selectedItems.size+" of "+selectedKeys.size
+                    else "$missing of "+selectedKeys.size+" changed or unavailable",
+                    Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                if(finding)TextButton(onClick=::stopFinding){Text("Stop")}
+                else{
+                    if(selectedItems.isNotEmpty())TextButton(onClick={
+                        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,loadedVersions.keys,true)
+                    }){Text("Keep "+selectedItems.size)}
+                    TextButton(onClick={selectedKeys=emptyList()}){Text("Clear")}
+                }
+            }
             failedQueue?.let{(item,position)->
                 val same=visibleVersions.value[item.version]==item
                 Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -955,31 +979,48 @@ internal fun NexusCloudMediaPane(
                         NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
                         DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
                             DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedItems.size+" loaded")},enabled=false,onClick={})
-                            val missing=selectedItems.size!=selectedKeys.size
-                            if(missing&&(failed||hasMore))DropdownMenuItem(
-                                text={Text(if(failed)"Retry incomplete folder" else "Load more selected items")},
-                                enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=failed)})
-                            DropdownMenuItem(text={Text(if(missing)"Replace with loaded items" else "Select all loaded items")},
-                                enabled=loadedVersions.isNotEmpty(),onClick={selectionMenu=false;selectedKeys=buildList{
-                                folders.forEach{add(it.version)};rows.forEach{add(it.version)}
-                            }.distinct()})
-                            if(!missing&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
+                            if(missing>0&&!finding&&(failed||hasMore||changed))DropdownMenuItem(
+                                text={Text(when{failed->"Retry incomplete folder";changed->"Refresh selection";else->"Find selected items"})},
+                                enabled=!busy,onClick={
+                                    selectionMenu=false
+                                    if(failed||changed)requestMore(refresh=true)else finding=true
+                                })
+                            if(missing==0)DropdownMenuItem(text={Text("Select all loaded items")},
+                                enabled=loadedVersions.isNotEmpty(),onClick={
+                                    selectionMenu=false
+                                    selectedKeys=NexusFolderSelectionPolicy.appendLoaded(selectedKeys,loadedVersions.keys)
+                                })
+                            if(missing==0&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
                                 DropdownMenuItem(text={Text("Organize selected items")},onClick={
                                     selectionMenu=false
                                     // The refresh callback also runs on a cancelled,
-                                    // failed or partial operation. Only a complete
-                                    // fresh listing can retire unavailable versions.
+                                    // failed or partial operation. The owner chooses
+                                    // whether to retire missing versions afterward.
                                     NexusCloudTreeActions.show(activity,selectedItems.map{
                                         NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
                                     }){requestMore(refresh=true)}
                                 })
-                            else if(!missing)DropdownMenuItem(text={Text("Refresh to check missing TeraBox file IDs")},
+                            else if(missing==0)DropdownMenuItem(text={Text("Refresh to check missing TeraBox file IDs")},
                                 enabled=!busy,onClick={selectionMenu=false;requestMore(refresh=true)})
                             if(selectedKeys.size==1&&selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
-                            if(selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
-                                DropdownMenuItem(text={Text("Assemble")},onClick={
-                                    selectionMenu=false;NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
-                                })
+                            if(selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")}){
+                                val exact=selectedFiles.all{it.size>0L&&it.modified>0L&&(it.objectId.toLongOrNull()?:0L)>0L}
+                                when{
+                                    selectedFiles.size>100->DropdownMenuItem(text={Text("Choose 2–100 videos to assemble")},enabled=false,onClick={})
+                                    !exact->DropdownMenuItem(text={Text("Refresh to check video versions")},enabled=!busy,onClick={
+                                        selectionMenu=false;requestMore(refresh=true)
+                                    })
+                                    else->DropdownMenuItem(text={Text("Assemble")},enabled=!busy,onClick={
+                                        selectionMenu=false
+                                        val inputs=runCatching{selectedFiles.map{it.playbackItem()}}.getOrNull()
+                                        if(inputs!=null)NexusVideoCloudEdit.openAssembly(activity,inputs)
+                                        else android.app.AlertDialog.Builder(activity)
+                                            .setMessage("A selected video could not be opened. Refresh this folder and check your selection.")
+                                            .setPositiveButton("Refresh"){_,_->requestMore(refresh=true)}
+                                            .setNegativeButton("Cancel",null).show()
+                                    })
+                                }
+                            }
                         }
                     }
                 }else{

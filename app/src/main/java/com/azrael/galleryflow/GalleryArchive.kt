@@ -1,9 +1,9 @@
 package com.azrael.galleryflow
 
 import android.content.Context
-import android.net.Uri
 import com.asterion.nexus.NexusCorpusProtocol
 import com.asterion.nexus.NexusGalleryItem
+import com.asterion.nexus.NexusGalleryReceipt
 import com.asterion.videoflow.VideoDb
 import java.io.InterruptedIOException
 import java.util.Locale
@@ -44,7 +44,7 @@ internal object GalleryArchive {
         var next:After?=null
         val sql="SELECT media_index,media_id,content_uri,filename,sha256,updated_at,bytes FROM media WHERE "+
             RECEIPTS+" AND "+predicate(formats.keys)+tail+" ORDER BY media_index,media_id LIMIT "+(LIMIT+1)
-        db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+        NexusGalleryReceipt(context).use{receipts->db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
             var seen=0
             var last:After?=null
             while(c.moveToNext()){
@@ -53,17 +53,17 @@ internal object GalleryArchive {
                 val cursor=After(c.getLong(0),c.getString(1))
                 last=cursor
                 val raw=c.getString(2)
-                val uri=Uri.parse(raw)
+                val uri=receipts.resolve(source.wireName+":"+id+":"+cursor.id,raw,c.getString(4),c.getLong(6))
                 val title=c.getString(3)
                 val mime=imageType(title)
-                if(uri.scheme!="content"||uri.authority.isNullOrBlank()||mime==null){
+                if(uri==null||mime==null){
                     unavailable++;continue
                 }
                 val revision=c.getString(4)?.takeIf{it.isNotBlank()}?:"local:"+c.getLong(5)+":"+c.getLong(6)
-                val key=key(source,id,cursor.id,raw,revision)
+                val key=key(source,id,cursor.id,uri.toString(),revision)
                 images+=NexusGalleryItem(key,uri,mime,title,key)
             }
-        }
+        }}
         Page(images,next,unavailable)
     }
 
@@ -74,19 +74,21 @@ internal object GalleryArchive {
         val originals=linkedMapOf<String,String>()
         var unavailable=0
         val albumUrl=GalleryDb(context).use { db->
-            val sql="SELECT content_uri,filename FROM media WHERE "+RECEIPTS+" AND "+
+            val sql="SELECT content_uri,filename,media_id,sha256,bytes FROM media WHERE "+RECEIPTS+" AND "+
                 predicate(videos)+" ORDER BY media_index,media_id"
-            db.readableDatabase.rawQuery(sql,arrayOf(source.wireName,id)).use { c->
+            NexusGalleryReceipt(context).use{receipts->db.readableDatabase.rawQuery(sql,arrayOf(source.wireName,id)).use { c->
                 while(c.moveToNext()){
                     checkpoint()
-                    val raw=c.getString(0)
-                    val uri=Uri.parse(raw)
-                    val readable=uri.scheme=="content"&&try{
+                    val uri=receipts.resolve(source.wireName+":"+id+":"+c.getString(2),c.getString(0),
+                        c.getString(3),c.getLong(4),requireStored=true)
+                    // Counting Gallery videos must never initiate a remote
+                    // read. Only legacy Android media need a descriptor probe.
+                    val readable=uri!=null&&(uri.authority==context.packageName+".library"||try{
                         context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize>0L}==true
-                    }catch(_:Exception){false}
-                    if(readable)originals[raw]=c.getString(1) else unavailable++
+                    }catch(_:Exception){false})
+                    if(readable)originals[uri.toString()]=c.getString(1) else unavailable++
                 }
-            }
+            }}
             db.galleryCanonicalUrl(source,id)
         }
         checkpoint()

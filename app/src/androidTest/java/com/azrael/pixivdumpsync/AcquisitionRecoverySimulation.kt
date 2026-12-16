@@ -73,9 +73,73 @@ internal object AcquisitionRecoverySimulation {
             heldTranslation(context)
             unicodeUploadHistory(context)
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
+            galleryReceipts(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
+    private fun galleryReceipts(context:IsolatedContext){
+        val source=com.azrael.galleryflow.SourceId.ADAPTIVE
+        val gallery="fixture-gallery"
+        val owner="fixture-owner"
+        val address="https://gallery.example/one.jpg"
+        val firstSource=source.wireName+":"+gallery+":one"
+        val secondSource=source.wireName+":"+gallery+":two"
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        val payload="gallery bytes".toByteArray()
+        val size=payload.size.toLong()
+        fun ingest(origin:String,name:String,scope:String=UUID.randomUUID().toString(),
+                   bytes:ByteArray=payload):com.asterion.nexus.NexusRegistry.Item{
+            if(scope!="device")registry.reserveGalleryRoute(origin,"kyora",scope,"/Fixture")
+            return registry.ingestForPublication(bytes.inputStream(),name,"image/jpeg","downloader/kyora",
+                scope,origin,bytes.size.toLong(),null)
+        }
+        val first=ingest(firstSource,"one.jpg")
+        val second=ingest(secondSource,"two.jpg")
+        val legacy=ingest("adaptive:legacy:one","old.jpg","device")
+        check(first.sha256==second.sha256&&first.locationId!=second.locationId)
+        val hash=first.sha256
+        val bare=com.asterion.nexus.NexusLibraryProvider.uriFor(context,hash).toString()
+        val previous=com.asterion.nexus.NexusLibraryProvider.uriForItem(context,first)
+        val exact=com.asterion.nexus.NexusGalleryReceipt.forItem(context,first,firstSource)
+        val other=com.asterion.nexus.NexusGalleryReceipt.forItem(context,second,secondSource)
+        com.asterion.nexus.NexusGalleryReceipt(context).use{reader->
+            check(reader.resolve(firstSource,bare,hash,size,true)==exact)
+            check(reader.resolve(firstSource,previous.toString(),hash)==exact)
+            check(reader.resolve(firstSource,exact.toString(),hash)==exact)
+            check(reader.resolve(firstSource,other.toString(),hash)==null)
+            check(reader.resolve(firstSource,exact.toString()+"&galleryOrigin=other",hash)==null)
+            check(reader.resolve(secondSource,previous.toString(),hash)==null)
+            check(reader.resolve(secondSource,bare,hash)==other)
+            check(reader.resolve(firstSource,bare,hash,size+1)==null)
+            check(reader.resolve("adaptive:unrelated:one",bare,hash)==null)
+            check(reader.resolve("adaptive:legacy:one",bare,hash)==
+                com.asterion.nexus.NexusGalleryReceipt.forItem(context,legacy,"adaptive:legacy:one"))
+            check(reader.resolve(firstSource,"content://media/images/1",null).toString()=="content://media/images/1")
+        }
+        check(runCatching{com.asterion.nexus.NexusGalleryReceipt.published(context,first)}.isFailure)
+        val media=com.azrael.galleryflow.MediaRef(source,"one",gallery,1,address,address,address)
+        fun record(uri:String)=com.azrael.galleryflow.DownloadResult(uri,first.displayName,"image/jpeg",size,hash,null)
+        com.azrael.galleryflow.GalleryDb(context).use{db->
+            db.addEntity(com.azrael.galleryflow.SourceEntity(source,owner,"Fixture",address),false)
+            db.upsertGallery(com.azrael.galleryflow.GalleryRef(source,gallery,owner,address,"Only this album"))
+            db.upsertMedia(owner,media)
+            db.markMediaComplete(media,record(bare))
+            check(db.galleryCards(owner,1,source).single().firstUri==exact.toString())
+            check(db.latestSelectedGalleries().single{it.second.galleryId==gallery}.second.firstUri==exact.toString())
+            check(com.azrael.galleryflow.GalleryArchive.page(context,source,gallery,null).images.single().uri==exact)
+            val saved=com.azrael.galleryflow.ExtractedDownload(media,record(exact.toString()))
+            check(!db.commitVerifiedReceipts(owner,listOf(saved)).accepted.single().newlyRecorded)
+            db.markMediaComplete(media,record(other.toString()))
+            val blocked=db.galleryCards(owner,1,source).single()
+            check(blocked.firstUri==null&&blocked.firstUrl==null)
+            val archive=com.azrael.galleryflow.GalleryArchive.page(context,source,gallery,null)
+            check(archive.images.isEmpty()&&archive.unavailable==1)
+        }
+        ingest(firstSource,"new.jpg",first.accountKey,payload.copyOf().apply{this[0]=42})
+        check(!com.asterion.nexus.NexusGalleryReceipt.current(context,exact,first))
+        check(com.asterion.nexus.NexusGalleryReceipt.current(context,other,second))
+    }
+
     private fun publicationIntake(context:IsolatedContext){
         val registry=com.asterion.nexus.NexusRegistry(context)
         val scope=UUID.randomUUID().toString()

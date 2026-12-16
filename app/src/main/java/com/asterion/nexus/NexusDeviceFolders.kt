@@ -807,7 +807,7 @@ internal fun NexusDeviceFolders(
                 Row(Modifier.horizontalScroll(rememberScrollState())){
                     NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                     NexusFloatingAction("Review","${selected.size} selected; add every item in this window"){
-                        selected=(selected+shown.map(::version)).distinct()
+                        selected=NexusFolderSelectionPolicy.appendLoaded(selected,shown.map(::version))
                     }
                     val visible=remember(loadedVersions,selectionLookup){loadedVersions.keys.count{it in selectionLookup}}
                     Text(if(visible==selected.size)"${selected.size} selected" else "${selected.size} selected · $visible in view",

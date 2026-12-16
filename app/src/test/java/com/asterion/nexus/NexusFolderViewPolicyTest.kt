@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusFolderViewPolicyTest {
+    @Test fun appendDoesNotRebuildTheWholeDirectoryForEachIncomingPage(){
+        val existing=object:AbstractSet<String>(){
+            override val size=100_000
+            override fun iterator():Iterator<String> = error("Existing directory copied")
+            override fun contains(element:String)=element.startsWith("old:")
+        }
+        NexusFolderViewPolicy.requireDisjoint(existing,listOf("new:1","new:2"))
+        assertTrue(runCatching{NexusFolderViewPolicy.requireDisjoint(existing,listOf("old:8"))}.isFailure)
+        assertTrue(runCatching{NexusFolderViewPolicy.requireDisjoint(existing,listOf("new:1","new:1"))}.isFailure)
+    }
     @Test fun retryRefreshesThroughTheFailedNextPageButDoesNotJumpAnUnobservedGap(){
         assertEquals(4,NexusFolderViewPolicy.refreshDepth(3,4))
         assertEquals(3,NexusFolderViewPolicy.refreshDepth(3,null))

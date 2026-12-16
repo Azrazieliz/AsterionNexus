@@ -1088,6 +1088,32 @@ public final class NexusRegistry {
             return c.moveToFirst()?new GalleryRoute(c):null;
         }finally{helper.close();}
     }
+    /** One reader per Gallery page. A pre-route device receipt can only
+     * name its own unique source; it cannot select a newer account alias. */
+    final class GalleryReceiptReader implements Closeable {
+        private final Database helper=new Database(app);
+        @Override public void close(){helper.close();}
+        Item current(String origin,String sha){
+            if(origin==null||!origin.matches("[0-9a-f]{64}")||sha==null||!sha.matches("[0-9a-f]{64}"))return null;
+            try(Cursor c=helper.getReadableDatabase().rawQuery(
+                "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                "LEFT JOIN gallery_routes r ON r.origin_key=l.origin_key "+
+                "WHERE l.origin_key=? AND l.sha256=? AND l.source_kind IN "+
+                "('downloader/kyora','downloader/images','downloader/videos','downloader/originals',"+
+                "'downloader/books','downloader/comics','downloader/assets','downloader/games','downloader/audio') "+
+                "AND ((r.origin_key IS NULL AND l.account_key='device') OR "+
+                "(l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope)) "+
+                "AND NOT EXISTS (SELECT 1 FROM locations n WHERE n.origin_key=l.origin_key AND "+
+                "n.source_kind=l.source_kind AND n.account_key=l.account_key AND n.id>l.id) LIMIT 2",
+                new String[]{origin,sha})){
+                if(!c.moveToFirst())return null;
+                Item selected=item(c);
+                return c.moveToNext()?null:selected;
+            }
+        }
+    }
+    GalleryReceiptReader galleryReceipts(){return new GalleryReceiptReader();}
     /** A digest alone cannot identify whose permission a queued upload
      * uses. Stream only the matching source routes, not the whole catalogue. */
     public String firstGalleryOwner(String sha,String category,String scope,String name,

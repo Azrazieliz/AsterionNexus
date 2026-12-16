@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
-import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusGalleryReceipt
 import com.asterion.nexus.NexusRegistry
 import com.asterion.nexus.GalleryDestinationDeferred
 import com.github.junrar.Archive
@@ -78,7 +78,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category(media),
                 sourceIdentity(media),file.bytes,file.sha256,route,beforePublication)
         }
-        return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
+        return DownloadResult(NexusGalleryReceipt.forItem(context,original,sourceIdentity(media)).toString(),
             original.displayName,original.mime,original.length,original.sha256,file.averageHash)
     }
 
@@ -95,7 +95,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.verify(category(media),item.displayName,local)
         else if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
             AdaptiveProviderTransport.verifyFile(local,media)
-        return DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
+        return DownloadResult(NexusGalleryReceipt.forItem(context,item,sourceIdentity(media)).toString(),
             item.displayName,item.mime,item.length,item.sha256,
             if(local!=null&&item.mime.startsWith("image/"))averageHash64(local)else null)
     }
@@ -146,17 +146,29 @@ class MediaStoreFiles @JvmOverloads constructor(
     internal fun hasSavedReceipt(record:MediaRecord,expected:MediaRef?=null):Boolean{
         val raw=record.contentUri?:return false
         val uri=Uri.parse(raw)
-        if(uri.scheme=="content"&&uri.authority==context.packageName+".library"&&
-            uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
-            val sha=record.sha256?:return false
-            if(uri.pathSegments[1]!=sha)return false
+        if(expected!=null&&(record.source!=expected.source||record.galleryId!=expected.galleryStableId||
+            record.mediaId!=expected.stableId))
+            throw GalleryDestinationDeferred("Selected Gallery media changed")
+        if(uri.scheme=="content"&&uri.authority==context.packageName+".library"){
             val source=record.source.wireName+":"+record.galleryId+":"+record.mediaId
+            val sha=record.sha256?:throw GalleryDestinationDeferred("Selected Gallery receipt has no digest")
+            NexusGalleryReceipt(context).use{receipts->
+                if(receipts.resolve(source,raw,sha)==null)
+                    throw GalleryDestinationDeferred("Saved Gallery receipt no longer matches its selected original")
+            }
             val edition=expected?.let(::pdfFormat)
             if(edition!=null&&!NexusRegistry(context).hasDerivedPdfReceipt(sha,null,expected?.expectedOriginalBytes,edition))return false
             val recorded=NexusCloudPublication.galleryReceiptRecorded(context,source,sha,
                 if(edition!=null)null else expected?.expectedOriginalBytes)
             if(recorded!=null)return recorded
+            // A legacy device item may have been evicted. Absence of the
+            // exact surviving proof is not an instruction to fetch again.
+            if(NexusGalleryReceipt(context).use{it.resolve(source,raw,sha,requireStored=true)}==null)
+                throw GalleryDestinationDeferred("The saved Gallery original is temporarily unavailable")
+            return true
         }
+        if(uri.scheme!="content"||uri.authority!="media")
+            throw GalleryDestinationDeferred("Review the original Android media location")
         return exists(raw)
     }
 
@@ -629,8 +641,9 @@ class MediaStoreFiles @JvmOverloads constructor(
             record.state==TransferState.COMPLETE){"No matching saved archive"}
         val hash=record.sha256?.takeIf{it.matches(Regex("[a-fA-F0-9]{64}"))}
             ?:throw AdapterException("Saved archive has no verified SHA-256 receipt")
-        val uri=Uri.parse(requireNotNull(record.contentUri))
-        require(uri.scheme=="content"){"Invalid saved archive URI"}
+        val uri=NexusGalleryReceipt(context).use{
+            it.resolve(sourceIdentity(archive),record.contentUri,hash)
+        }?:throw GalleryDestinationDeferred("Selected archive receipt no longer matches its saved source")
         val name=record.filename.orEmpty()
         val mime=context.contentResolver.getType(uri).orEmpty()
         val parent=NexusRegistry(context).galleryRoute(sourceIdentity(archive))

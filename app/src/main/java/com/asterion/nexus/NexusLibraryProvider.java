@@ -43,6 +43,9 @@ public final class NexusLibraryProvider extends ContentProvider {
             catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
         }else item=registry.find(sha);
         if(item==null)throw new IllegalArgumentException("Unknown verified original");
+        if(uri.getQueryParameter(NexusGalleryReceipt.PARAMETER)!=null&&
+           (location==null||!NexusGalleryReceipt.current(context,uri,item)))
+            throw new IllegalArgumentException("Gallery selection changed");
         if(uri.getQueryParameter("localPin")!=null){
             if(location==null||uri.getQueryParameters("localPin").size()!=1||!"1".equals(uri.getQueryParameter("localPin")))
                 throw new IllegalArgumentException("Invalid retained pin");
@@ -108,7 +111,13 @@ public final class NexusLibraryProvider extends ContentProvider {
                 finally{android.os.Binder.restoreCallingIdentity(identity);}
             }
             if(registry.localPresent(item))try{
-                return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+                ParcelFileDescriptor opened=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+                try{
+                    if(uri.getQueryParameter(NexusGalleryReceipt.PARAMETER)!=null&&
+                        !NexusGalleryReceipt.current(getContext(),uri,item))
+                        throw new IOException("Gallery selection changed");
+                    return opened;
+                }catch(Exception changed){opened.close();throw changed;}
             }catch(IOException changed){
                 if(registry.localPresent(item))throw changed;
             }
@@ -116,7 +125,11 @@ public final class NexusLibraryProvider extends ContentProvider {
             // Only Nexus opens the authorized cloud location. The reader gets
             // a read-only descriptor for the selected verified original.
             long identity=android.os.Binder.clearCallingIdentity();
-            try{return NexusCloudRetention.openEvicted(getContext(),item);}
+            try{
+                if(uri.getQueryParameter(NexusGalleryReceipt.PARAMETER)!=null)
+                    return NexusCloudRetention.openGallery(getContext(),uri,item);
+                return NexusCloudRetention.openEvicted(getContext(),item);
+            }
             finally{android.os.Binder.restoreCallingIdentity(identity);}
         }catch(Exception problem){throw new FileNotFoundException("Verified original unavailable: "+problem.getClass().getSimpleName());}
     }

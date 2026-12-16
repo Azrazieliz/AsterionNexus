@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusConnectedNavigationTest {
+    @Test fun extendingASelectionDoesNotReorderEpisodesOrReplaceAChangedVersion(){
+        val selected=listOf("e04:v1","e01:v1","e03:v1")
+        val loaded=listOf("e01:v1","e02:v1","e03:v1","e04:v1","e04:v1")
+        assertEquals(selected+"e02:v1",NexusFolderSelectionPolicy.appendLoaded(selected,loaded))
+        val changed=listOf("e01:v1","e02:v1","e03:v2","e04:v1")
+        assertEquals(selected,NexusFolderSelectionPolicy.retain(selected,changed,false))
+        assertEquals(listOf("e04:v1","e01:v1"),NexusFolderSelectionPolicy.retain(selected,changed,true))
+    }
     @Test fun recentFolderUsesExactAccountRatherThanUnrelatedSelection() {
         assertEquals("beta", NexusNavigationFrame.folderAccount("alpha","beta"))
         assertEquals("", NexusNavigationFrame.folderAccount("","beta"))

@@ -1436,7 +1436,9 @@ private fun NexusHome(
                             if(recovered!=null)recovery=selected to chosen
                         }){Text("Keep "+chosen.size)}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                        NexusFloatingAction("Review","Select all loaded files"){selected=(selected+loadedVersions.keys).distinct()}
+                        NexusFloatingAction("Review","Select all loaded files"){
+                            selected=NexusFolderSelectionPolicy.appendLoaded(selected,loadedVersions.keys)
+                        }
                         val canOfferUpload=remember(chosen){chosen.any(NexusPhoneUpload::libraryCandidate)}
                         if(canOfferUpload&&chosen.size==selected.size&&!loading&&!indexFailure)TextButton(onClick={
                             homeHandoff.cancel()
@@ -1449,9 +1451,9 @@ private fun NexusHome(
                         }){Text("Add to collection")}
                         if(chosen.size==1&&chosen.size==selected.size)NexusFloatingAction("More","File actions"){details(chosen.single())}
                         if(chosen.size>1&&chosen.size==selected.size&&chosen.all{it.mime.startsWith("video/")}){
-                            TextButton(onClick={
+                            TextButton(enabled=!loading&&!indexFailure&&chosen.size<=100,onClick={
                                 if(chosen.size==selected.size)NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)
-                            }){Text("Assemble")}
+                            }){Text(if(chosen.size>100)"Choose 2–100 videos to assemble" else "Assemble")}
                         }
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()){

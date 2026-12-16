@@ -3,6 +3,14 @@ package com.asterion.nexus
 /** Selection references the observed location and version, never its position.
  * A partial page or failed refresh cannot prove that a selected entry is absent. */
 internal object NexusFolderSelectionPolicy {
+    /** A later Select all extends an owner's ordered selection. Replacing
+     * that order with provider listing order can silently re-cut an episode. */
+    fun appendLoaded(selected:List<String>,loaded:Collection<String>):List<String>{
+        val ordered=LinkedHashSet<String>()
+        ordered.addAll(selected)
+        ordered.addAll(loaded)
+        return ordered.toList()
+    }
     fun retain(selected:List<String>,loaded:Collection<String>,complete:Boolean):List<String>{
         if(!complete||selected.isEmpty())return selected
         val available=if(loaded is Set<*>)loaded else loaded.toHashSet()

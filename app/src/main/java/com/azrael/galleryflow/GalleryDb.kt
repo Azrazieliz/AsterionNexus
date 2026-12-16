@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.asterion.nexus.NexusGalleryReceipt
 import org.json.JSONArray
 
 /** Persisted retry inventory is not an active transfer queue. Failed galleries
@@ -38,6 +39,10 @@ internal object AdaptiveMediaHistory{
 
 class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 9) {
     private companion object {
+        const val COVER_JOIN="""LEFT JOIN media cover ON cover.rowid=(
+            SELECT m.rowid FROM media m WHERE m.source=g.source AND m.gallery_id=g.gallery_id
+            AND m.content_uri IS NOT NULL AND m.state='complete' AND m.mime_type LIKE 'image/%'
+            ORDER BY m.media_index,m.media_id LIMIT 1)"""
         const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
     }
 
@@ -407,23 +412,35 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     )
     data class GallerySeek(val stamp:Long,val id:String,val newer:Boolean)
 
+    // Both listings use the same media row for cover locator, revision,
+    // length and source. Never fall back to a publisher URL for a lost pin.
+    private fun cover(c:android.database.Cursor,source:SourceId,gallery:String,offset:Int,
+                      receipts:NexusGalleryReceipt):Pair<String?,String?>{
+        val raw=c.getString(offset)?:return null to AdaptiveMediaHistory.preview(source,c.getString(offset+1))
+        val selected=receipts.resolve(source.wireName+":"+gallery+":"+c.getString(8),raw,c.getString(9),c.getLong(10))
+        return selected?.toString() to null
+    }
+
     fun latestSelectedGalleries(limit:Int=24):List<Pair<String,GalleryCard>>{
         val cards=ArrayList<Pair<String,GalleryCard>>()
         val sql="""SELECT e.display_name,g.source,g.gallery_id,g.title,g.media_count,g.state,
-          (SELECT m.content_uri FROM media m WHERE m.source=g.source
-           AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL
-           AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index LIMIT 1),
+          cover.content_uri,
           (SELECT m.url FROM media m WHERE m.source=g.source
-           AND m.gallery_id=g.gallery_id ORDER BY m.media_index LIMIT 1)
+           AND m.gallery_id=g.gallery_id ORDER BY m.media_index,m.media_id LIMIT 1),
+          cover.media_id,cover.sha256,cover.bytes
           FROM galleries g JOIN entities e ON e.source=g.source AND e.entity_id=g.entity_id
+          $COVER_JOIN
           WHERE e.selected=1 AND e.archived=0
           ORDER BY COALESCE(g.retrieved_at,0) DESC, g.gallery_id DESC LIMIT ?"""
-        readableDatabase.rawQuery(sql,arrayOf(limit.coerceIn(1,100).toString())).use{c->
-            while(c.moveToNext()){
-                cards+=c.getString(0) to GalleryCard(
-                    SourceId.fromWire(c.getString(1)),c.getString(2),
-                    c.getString(3),c.getInt(4),c.getString(5),c.getString(6),
-                    AdaptiveMediaHistory.preview(SourceId.fromWire(c.getString(1)),c.getString(7)))
+        NexusGalleryReceipt(signalContext).use{receipts->
+            readableDatabase.rawQuery(sql,arrayOf(limit.coerceIn(1,100).toString())).use{c->
+                while(c.moveToNext()){
+                    val source=SourceId.fromWire(c.getString(1))
+                    val gallery=c.getString(2)
+                    val (uri,url)=cover(c,source,gallery,6,receipts)
+                    cards+=c.getString(0) to GalleryCard(
+                        source,gallery,c.getString(3),c.getInt(4),c.getString(5),uri,url)
+                }
             }
         }
         return cards
@@ -450,22 +467,23 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         }
         val sql="""
             SELECT g.source, g.gallery_id, g.title, g.media_count, g.state,
-              (SELECT m.content_uri FROM media m WHERE m.source=g.source
-               AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL
-               AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index,m.media_id LIMIT 1),
+              cover.content_uri,
               (SELECT m.url FROM media m WHERE m.source=g.source
                AND m.gallery_id=g.gallery_id ORDER BY m.media_index,m.media_id LIMIT 1),
-              COALESCE(g.retrieved_at,0)
-            FROM galleries g WHERE g.entity_id=? AND g.source=? $predicate
+              COALESCE(g.retrieved_at,0),cover.media_id,cover.sha256,cover.bytes
+            FROM galleries g $COVER_JOIN WHERE g.entity_id=? AND g.source=? $predicate
             ORDER BY COALESCE(g.retrieved_at,0) $order, g.gallery_id $order LIMIT ?
         """.trimIndent()
         args+=limit.coerceIn(1,100).toString()
-        readableDatabase.rawQuery(sql,args.toTypedArray()).use { cursor ->
-            while (cursor.moveToNext()) result.add(GalleryCard(
-                SourceId.fromWire(cursor.getString(0)), cursor.getString(1),
-                cursor.getString(2), cursor.getInt(3), cursor.getString(4),
-                cursor.getString(5), AdaptiveMediaHistory.preview(source,cursor.getString(6)),cursor.getLong(7)
-            ))
+        NexusGalleryReceipt(signalContext).use{receipts->
+            readableDatabase.rawQuery(sql,args.toTypedArray()).use { cursor ->
+                while (cursor.moveToNext()){
+                    val gallery=cursor.getString(1)
+                    val (uri,url)=cover(cursor,source,gallery,5,receipts)
+                    result.add(GalleryCard(source,gallery,cursor.getString(2),cursor.getInt(3),
+                        cursor.getString(4),uri,url,cursor.getLong(7)))
+                }
+            }
         }
         return result
     }
@@ -967,7 +985,11 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 // Deduplicate bytes, not the receipt's filename or obligation.
                 writeMediaReceipt(media,result,duplicateOf)
                 val newlyRecorded=previous==null||previous.state!=TransferState.COMPLETE||previous.sha256!=result.sha256||
-                    previous.contentUri!=result.contentUri||previous.filename!=result.filename
+                    previous.filename!=result.filename||previous.galleryId!=media.galleryStableId||
+                    previous.contentUri!=result.contentUri&&NexusGalleryReceipt(signalContext).use{receipts->
+                        receipts.resolve(media.source.wireName+":"+media.galleryStableId+":"+media.stableId,
+                            previous.contentUri,previous.sha256,result.bytes)?.toString()!=result.contentUri
+                    }
                 accepted+=ReceiptAcceptance(entry,duplicateOf,newlyRecorded)
             }
             if(archive!=null&&archiveHash!=null){

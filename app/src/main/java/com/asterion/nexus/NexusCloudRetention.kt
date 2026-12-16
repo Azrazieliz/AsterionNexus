@@ -310,6 +310,21 @@ object NexusCloudRetention{
         return ReadBinding(context,remote).open(context)
     }
 
+    /** A Gallery location has its own exact publication, even if other
+     * equal bytes also appear in Library or survived a cleanup. */
+    @JvmStatic fun openGallery(context:Context,uri:Uri,item:NexusRegistry.Item):ParcelFileDescriptor{
+        if(!NexusGalleryReceipt.current(context,uri,item))throw SourceUnavailable()
+        val selected=NexusGalleryReceipt.published(context,item)
+        val opened=ReadBinding(context,selected).open(context)
+        try{
+            val current=NexusGalleryReceipt.published(context,item)
+            if(!NexusGalleryReceipt.current(context,uri,item)||selected.account!=current.account||
+                selected.fsId!=current.fsId||selected.path!=current.path||selected.md5!=current.md5||
+                selected.sha256!=current.sha256||selected.length!=current.length)throw SourceUnavailable()
+            return opened
+        }catch(error:Exception){opened.close();throw error}
+    }
+
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val registry=NexusRegistry(context)
         for(remote in locations(registry,item)){
