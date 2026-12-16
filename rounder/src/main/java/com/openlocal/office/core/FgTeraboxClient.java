@@ -783,6 +783,12 @@ public final class FgTeraboxClient {
                                 long expectedSize,long expectedId,String expectedMd5,
                                 FgCloudRevision.Selection selected,Long destinationId,
                                 java.util.function.BooleanSupplier canProceed)throws Exception {
+        moveFileChecked(source,directory,name,expectedSize,expectedId,expectedMd5,selected,destinationId,null,canProceed);
+    }
+    public void moveFileChecked(String source,String directory,String name,
+                                long expectedSize,long expectedId,String expectedMd5,
+                                FgCloudRevision.Selection selected,Long destinationId,Long sourceParentId,
+                                java.util.function.BooleanSupplier canProceed)throws Exception {
         String from=safePath(source),dest=safePath(directory);
         String target=dest.equals("/")?"/"+name:dest+"/"+name;
         if(from.equals("/")||name==null||
@@ -792,8 +798,14 @@ public final class FgTeraboxClient {
             throw new IllegalArgumentException("Invalid move");
         String scope=metadataScope();
         if(!scope.isEmpty())requireScope(scope);
-        if(selected!=null||destinationId!=null){
+        if(selected!=null||destinationId!=null||sourceParentId!=null){
             try{
+                if(sourceParentId!=null){
+                    String parent=cloudParent(from);
+                    long expected=parent.equals(dest)&&destinationId!=null?
+                        destinationId:directoryIdentity(scope,parent);
+                    if(expected!=sourceParentId)throw new IOException("Source folder changed");
+                }
                 if(destinationId!=null&&directoryIdentity(scope,dest)!=destinationId)
                     throw new IOException("Destination changed");
                 JSONObject details=selectedFileDetails(from);
@@ -810,7 +822,7 @@ public final class FgTeraboxClient {
         if(!canProceed.getAsBoolean())throw new MoveNotStarted();
         try{manageCloudFile("move",files);}
         finally{invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);}
-        JSONObject readBack=selected!=null||destinationId!=null?selectedFileDetails(target):fileDetails(target);
+        JSONObject readBack=selected!=null||destinationId!=null||sourceParentId!=null?selectedFileDetails(target):fileDetails(target);
         if(!target.equals(readBack.optString("path","")))
             throw new IOException("Move response unverified: destination path");
         long remoteSize=FgCloudRevision.number(readBack,"size",-1);

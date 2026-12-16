@@ -556,7 +556,8 @@ def check():
     assert 'NexusOriginalStore.matches(inputs.get(i),sources.getJSONObject(i).getLong("bytes"),ids.get(i))' in assembly
     artwork_routing=(APP/"java/com/asterion/nexus/NexusArtworkOrganization.kt").read_text(encoding="utf-8")
     assert 'existingFolder(c,cloud,selected.scope,target,segment,::stop)' in artwork_routing
-    assert 'NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stop)' in artwork_routing
+    assert 'NexusOrganizationListing.walk(c,cloud,selected.scope,target,::stop,destination.objectId)' in artwork_routing
+    assert 'selected=version,' in artwork_routing and 'destinationId=destination.objectId,expectedSourceId=sourceId' in artwork_routing
     assert '"destination_missing"' in artwork_routing and "cloud.createDirectory" not in artwork_routing
     assert 'organizationStatus == "destination_missing"' in runtime
     assert '?: if (nexusCloudArtworkMover == null)' in runtime

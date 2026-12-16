@@ -31,4 +31,17 @@ class NexusCloudAccessTest {
         assertFalse(stale.activeFor(""))
         assertFalse(stale.activeFor("another"))
     }
+
+    @Test fun aBlankDestinationCannotConcealChangesBeforeDownloadConfirmation(){
+        val fresh=NexusCloudAccess.Snapshot(emptyList(),epoch=5L)
+        assertTrue(fresh.sameDownloadSettings(fresh.copy()))
+        val browserOnly=fresh.copy(epoch=0L)
+        assertFalse(browserOnly.sameDownloadSettings(browserOnly))
+        for(changed in listOf(fresh.copy(epoch=6L),fresh.copy(automatic=true),
+            fresh.copy(previousUpload=true),fresh.copy(publicationScope="other"),
+            fresh.copy(available=setOf("other")))){
+            assertFalse(fresh.sameDownloadSettings(changed))
+            assertFalse(changed.sameDownloadSettings(fresh))
+        }
+    }
 }

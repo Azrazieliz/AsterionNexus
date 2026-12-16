@@ -192,6 +192,36 @@ internal object NexusArtworkCatalogSimulation {
             val selected = repository.getImageRecordsByIds(listOf(originalId)).single()
             check(selected.uri == uri(a, "/Art/0000.jpg") && selected.tagsText == "owner-correction")
             check(repository.reviewQueue().first()["uri"] == selected.uri)
+            // Real Core metadata in a rolled-back fixture transaction. No
+            // cloud request, move, deletion or extra grant is performed.
+            val dbMove=core.writableDatabase
+            dbMove.beginTransaction()
+            try{
+                val sha="d".repeat(64)
+                dbMove.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,source_modified_ms,updated_at_ms) VALUES(?,?,1234,1000,1)",
+                    arrayOf(originalId,sha))
+                val copy=NexusArtworkCatalogStore.Relocation(originalId,a,10,1234,"a".repeat(32),sha,
+                    selected.uri,uri(a,"/Filed/Name 1.jpg"),root(a,"/Filed"),root(a,"/Filed"))
+                check(store.permitsRelocation(copy))
+                check(!store.permitsRelocation(copy.copy(objectId=11)))
+                check(!store.permitsRelocation(copy.copy(sha="a".repeat(64))))
+                check(!store.permitsRelocation(copy.copy(newUri=uri(a,"/Hidden/Name 1.jpg"),
+                    folderUri=root(a,"/Hidden"),parentUri=root(a,"/Hidden"))))
+                check(!store.permitsRelocation(copy.copy(newUri=uri(a,"/Art/0001.jpg"),
+                    folderUri=root(a,"/Art"),parentUri=root(a,"/Art"))))
+                check(store.reconcileRelocation(copy,"Name 1.jpg",2000))
+                check(!store.permitsRelocation(copy))
+                check(imageId(a,"/Filed/Name 1.jpg")==originalId)
+                check(store.reconcileRelocation(copy,"Name 1.jpg",2000))
+                val reverse=copy.copy(oldUri=copy.newUri,newUri=selected.uri,
+                    folderUri=root(a),parentUri=root(a,"/Art"))
+                check(store.permitsRelocation(reverse))
+                check(store.reconcileRelocation(reverse,selected.relativePath,3000))
+                check(imageId(a,"/Art/0000.jpg")==originalId)
+                val restored=repository.getImageRecordsByIds(listOf(originalId)).single()
+                check(restored.uri==selected.uri&&restored.modifiedAtMs==3000L&&
+                    restored.tagsText=="owner-correction"&&store.permitsRelocation(copy))
+            }finally{dbMove.endTransaction()}
             check(core.readableDatabase.rawQuery("SELECT rating FROM images WHERE image_id=?", arrayOf(originalId.toString())).use { it.moveToFirst(); it.getInt(0) } == 87)
             for ((path, state) in listOf("/Art/0001.jpg" to "complete", "/Art/0002.jpg" to "failed",
                 "/Art/0003.jpg" to "retry_required", "/Art/0004.jpg" to "complete")) {

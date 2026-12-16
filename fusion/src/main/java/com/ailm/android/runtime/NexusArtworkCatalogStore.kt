@@ -516,6 +516,87 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 row.getInt(4)==1 && row.getInt(5)==0)
         }
 
+    /** One already admitted Core identity. Neither a successful provider
+     * response nor equal bytes authorize adopting a different object. */
+    data class Relocation(val imageId:Int,val account:String,val objectId:Long,
+        val bytes:Long,val checksum:String,val sha:String,val oldUri:String,
+        val newUri:String,val folderUri:String,val parentUri:String)
+
+    fun permitsRelocation(move:Relocation):Boolean=
+        permitted(database.readableDatabase,move,false)
+
+    private fun permitted(db:SQLiteDatabase,m:Relocation,reconcile:Boolean):Boolean{
+        if(m.imageId<=0||m.objectId<=0||m.bytes<=0||!m.sha.matches(Regex("[0-9a-f]{64}"))||
+            !m.checksum.matches(Regex("[0-9a-f]{32}")))return false
+        val old=scopedPath(m.oldUri)?:return false
+        val target=scopedPath(m.newUri)?:return false
+        val folder=scopedPath(m.folderUri)?:return false
+        val parent=target.second.substringBeforeLast('/').ifEmpty{"/"}
+        if(old==target||listOf(old,target,folder).any{it.first!=m.account}||
+            scopedPath(m.parentUri)!=(m.account to parent)||
+            (folder.second!="/"&&!target.second.startsWith(folder.second+"/")))return false
+        // Replay accepts either end of this exact receipt, including a
+        // legacy move that updated the image URI but not the binding path.
+        // Admission accepts only the checked source before dispatch.
+        return db.rawQuery(
+            """SELECT 1 FROM images i
+                JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id
+                JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+                WHERE i.image_id=? AND i.active=1 AND i.size_bytes=? AND i.uri IN (?,?)
+                AND b.account=? AND b.remote_id=? AND lower(b.checksum)=? AND b.path IN (?,?)
+                AND f.sha256=? AND ${FusionArtworkOrder.currentFingerprint} AND $ELIGIBLE_SCOPE
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_conflicts x
+                    WHERE x.account=b.account AND x.path IN (?,?))
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions x
+                    WHERE x.account=b.account AND x.path=?)
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings other
+                    WHERE other.account=b.account AND other.path=? AND other.image_id<>i.image_id)
+                AND NOT EXISTS(SELECT 1 FROM images other
+                    WHERE other.uri=? AND other.image_id<>i.image_id)
+                AND NOT EXISTS(SELECT 1 FROM library_folders l
+                    WHERE l.enabled=0 AND l.folder_uri IN (?,?))
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_roots r
+                    JOIN library_folders l ON l.folder_uri=r.folder_uri AND l.enabled=0
+                    WHERE r.account=b.account AND (r.path='/' OR ?=r.path
+                        OR substr(?,1,length(r.path)+1)=r.path || '/'))""".trimIndent(),
+            arrayOf(m.imageId.toString(),m.bytes.toString(),m.oldUri,if(reconcile)m.newUri else m.oldUri,
+                m.account,m.objectId.toString(),m.checksum,old.second,if(reconcile)target.second else old.second,
+                m.sha,old.second,target.second,target.second,target.second,m.newUri,
+                m.folderUri,m.parentUri,target.second,target.second)
+        ).use{it.moveToFirst()}
+    }
+
+    /** Reconcile only an observed, read-back move or rollback. Keep the
+     * object, fingerprint, grant, owner corrections and row ids intact.
+     * Never create an account, folder permission or binding here. */
+    fun reconcileRelocation(move:Relocation,relativePath:String,modifiedAtMs:Long):Boolean{
+        if(modifiedAtMs<=0)return false
+        val to=scopedPath(move.newUri)?.second?:return false
+        val db=database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(!permitted(db,move,true))return false
+            val record=repository.getImageRecordsByIds(listOf(move.imageId)).singleOrNull()?:return false
+            val folder=to.substringBeforeLast('/').substringAfterLast('/')
+            val alreadyRecorded=record.uri==move.newUri&&record.folderUri==move.folderUri&&
+                record.parentUri==move.parentUri&&record.modifiedAtMs==modifiedAtMs&&
+                record.filename==to.substringAfterLast('/')&&record.relativePath==relativePath
+            if(!alreadyRecorded&&!repository.updateImagePathAndClearThumbnails(move.imageId,move.newUri,
+                    to.substringAfterLast('/'),move.folderUri,move.parentUri,folder,relativePath,
+                    modifiedAtMs,record.uri))return false
+            if(db.update("nexus_artwork_catalog_bindings",ContentValues().apply{put("path",to)},
+                    "image_id=? AND account=? AND remote_id=? AND authorized=1 AND conflicted=0",
+                    arrayOf(move.imageId.toString(),move.account,move.objectId.toString()))!=1)return false
+            if(db.update("fusion_image_fingerprints",ContentValues().apply{put("source_modified_ms",modifiedAtMs)},
+                    "image_id=? AND sha256=? AND source_size_bytes=?",
+                    arrayOf(move.imageId.toString(),move.sha,move.bytes.toString()))!=1)return false
+            rememberFolderScope(db,move.folderUri)
+            if(!permitted(db,move,true))return false
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
+
     data class StoredSelection(val imageId:Int,val uri:String,val manual:Int)
 
     /** Gallery revisions and intake's stable document ID can refer to the

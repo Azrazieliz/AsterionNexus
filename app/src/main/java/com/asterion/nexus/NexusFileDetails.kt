@@ -105,7 +105,8 @@ object NexusFileDetails {
                               val deviceRevision:NexusDeviceRevision?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false,
-                         observed:NexusObservedDeviceImage?=null):Target {
+                         observed:NexusObservedDeviceImage?=null,active:()->Boolean={true}):Target {
+        check(active()){"Rating cancelled"}
         val registry=NexusRegistry(activity)
         val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
             NexusCloudIdentity.selected(activity,uri,requireChecksum=false) else null
@@ -126,7 +127,7 @@ object NexusFileDetails {
             val current={NexusDeviceRevision.read(activity.applicationContext,uri)}
             deviceRevision=NexusLocalRatingSource.bind(opened,current(),
                 observed?.bytes?.takeIf{it>0L},observed?.modified?.takeIf{it>0L})
-            NexusLocalRatingSource.digest(deviceRevision,current){
+            NexusLocalRatingSource.digest(deviceRevision,current,active){
                 activity.contentResolver.openInputStream(uri)
             }
         }else null
@@ -801,6 +802,7 @@ object NexusFileDetails {
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+        val ratingActive={ !cancelled.get()&&!activity.isFinishing&&!activity.isDestroyed }
         val scroll=android.widget.ScrollView(activity).apply{addView(body)}
         val reads=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
         fun stopWatching(){
@@ -848,7 +850,7 @@ object NexusFileDetails {
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
-                        var current=identify(activity,uri,type,observed=observed)
+                        var current=identify(activity,uri,type,observed=observed,active=ratingActive)
                         check(current.remote==identity.remote &&
                             (identity.sha==null||current.sha==identity.sha) &&
                             (identity.coreId==null||current.coreId==identity.coreId) &&
@@ -871,7 +873,7 @@ object NexusFileDetails {
                                         android.text.format.Formatter.formatFileSize(activity,total)
                                 }
                             }
-                            current=identify(activity,uri,type)
+                            current=identify(activity,uri,type,active=ratingActive)
                             check(current.remote==expected&&current.sha==verified.sha256){
                                 "Selected cloud file changed during rating"
                             }
@@ -922,7 +924,7 @@ object NexusFileDetails {
                 reads.launch{
                     try{
                         val (identity,scores)=NexusMetadataRead.read{
-                            val current=identify(activity,uri,type,observed=observed)
+                            val current=identify(activity,uri,type,observed=observed,active=ratingActive)
                             check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
                             current to read(activity,current)
                         }

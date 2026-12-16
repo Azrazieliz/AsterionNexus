@@ -253,10 +253,32 @@ internal fun NexusLibraryHome(
         }
     }
     val deviceLocations=devicePins?.getOrNull().orEmpty()
-    val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
+    // Visits, retained cloud receipts and reconnect must agree on the
+    // account directory. One checked read per visit, not four competing
+    // reads. Discard older cloud rows synchronously while it is pending.
+    // Only consult upload settings to distinguish a genuinely empty first
+    // setup from an existing destination whose browser access is missing.
+    var accountRetry by remember{mutableIntStateOf(0)}
+    val accountRead by key(activity,refresh,resumeEpoch,accountRetry){
+        produceState<Result<NexusCloudAccess.Snapshot>?>(null){
+            if(refresh)value=try{
+                val directory=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                    val app=activity.applicationContext
+                    val browser=NexusCloudAccess(app,controls=false).read()
+                    if(browser.accounts.isNotEmpty())browser else NexusCloudAccess(app,controls=true).read()
+                }
+                Result.success(directory)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(failure:Exception){Result.failure(failure)}
+        }
+    }
+    val directory=accountRead?.getOrNull()
+    val homeAccounts=directory?.accounts
+    val accountsUnavailable=accountRead?.isFailure==true
+    val locationInfo by key(homeAccounts){produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
+        val accounts=homeAccounts?:return@produceState
         if(!refresh||!showLocations){value=HomeLocations();return@produceState}
         value=try{withContext(Dispatchers.IO){
-            val accounts=FgTeraboxClient.accounts(activity)
             val labels=accounts.mapIndexed{index,account->
                 val label=account.label.orEmpty().trim()
                 account.scope to when{
@@ -267,7 +289,7 @@ internal fun NexusLibraryHome(
             }.toMap()
             HomeLocations(NexusFolderVisits.recent(activity,labels.keys),labels)
         }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){HomeLocations()}
-    }
+    }}
     // Keep lazy item keys, labels and rows on the very same snapshot.
     val locationView=locationInfo
     val locations=if(refresh&&showLocations)locationView.visits else emptyList()
@@ -406,13 +428,14 @@ internal fun NexusLibraryHome(
     val reading=readingState.entries
     var homeRetry by remember{mutableIntStateOf(0)}
     fun refreshShelves(){
+        if(accountsUnavailable)accountRetry++
         val edit=prefs.edit()
         prefs.all.keys.filter{it.startsWith("home_probe:")}.forEach{edit.remove(it)}
         edit.apply()
         homeRetry++
     }
     var localMediaFailed by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(false)}
-    var receiptsFailed by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(false)}
+    var receiptsFailed by remember(homeAccounts,refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(false)}
     // Device originals do not need an account listing. Publish them before
     // waiting on any credential, cloud catalogue or receipt lookup.
     val recentMedia by produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry) {
@@ -430,12 +453,12 @@ internal fun NexusLibraryHome(
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){localMediaFailed=true}
     }
-    val verifiedMedia by produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry){
+    val verifiedMedia by key(homeAccounts){produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry){
         value=null
-        if(!refresh||!showRecent)return@produceState
+        if(!refresh||!showRecent||homeAccounts==null)return@produceState
         try{
             val result=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
+                val connected=homeAccounts.map{it.scope}.toSet()
                 NexusHomeShelves.read{category->
                     if(connected.isEmpty())emptyList() else registry.searchPage("",0,48,category).asSequence()
                         .filter{it.sourceKind=="cloud-verified"&&it.accountKey in connected}
@@ -450,18 +473,22 @@ internal fun NexusLibraryHome(
             receiptsFailed=result.failed
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){receiptsFailed=true}
+    }}
+    var homeLoading by remember(accountRead,refresh,resumeEpoch,showRecent,homeRetry){
+        mutableStateOf(refresh&&showRecent&&!accountsUnavailable)
     }
-    var homeLoading by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableStateOf(refresh&&showRecent)}
-    var unavailableAccounts by remember(refresh,resumeEpoch,showRecent,homeRetry){mutableIntStateOf(0)}
-    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch,showRecent,homeRetry){
-        if(!refresh||!showRecent){value=emptyList();return@produceState}
+    var unavailableAccounts by remember(accountRead,refresh,resumeEpoch,showRecent,homeRetry){
+        mutableIntStateOf(if(accountsUnavailable)1 else 0)
+    }
+    val cloudHome by key(homeAccounts){produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch,showRecent,homeRetry){
+        if(!refresh||!showRecent||homeAccounts==null){value=emptyList();return@produceState}
         homeLoading=true
         try{
             data class AccountFolders(val client:FgTeraboxClient,val paths:List<String>,val scope:String)
             val failures=mutableSetOf<String>()
             val folders=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 val folderPrefs=activity.getSharedPreferences("nexus_folder_views",Context.MODE_PRIVATE)
-                FgTeraboxClient.accounts(activity).mapNotNull{account->
+                homeAccounts.mapNotNull{account->
                     val remembered=folderPrefs.all.entries.mapNotNull folder@{(key,value)->
                         if(!key.startsWith("folder:")||value !is String)return@folder null
                         val owner=folderPrefs.getString("scope:"+key.removePrefix("folder:"),"")
@@ -551,7 +578,7 @@ internal fun NexusLibraryHome(
         }catch(e:CancellationException){throw e}
         catch(_:Exception){value=emptyList();unavailableAccounts++}
         finally{homeLoading=false}
-    }
+    }}
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
     val watchingState=homeHistory(registry,true,continuation,refresh,resumeEpoch,watchingRetry)
     val watching=watchingState.entries
@@ -698,15 +725,6 @@ internal fun NexusLibraryHome(
             }
         }
     }
-    var accountRetry by remember{mutableIntStateOf(0)}
-    var accountsUnavailable by remember{mutableStateOf(false)}
-    val homeAccounts by produceState<List<FgTeraboxClient.Account>?>(null,refresh,resumeEpoch,accountRetry){
-        value=null;accountsUnavailable=false
-        if(refresh)try{
-            value=withContext(Dispatchers.IO){FgTeraboxClient.accounts(activity)}
-        }catch(cancel:CancellationException){throw cancel}
-        catch(_:Exception){accountsUnavailable=true}
-    }
     val mediaLead=firstShelf !in setOf("continue","shortcuts","locations","downloads")
     fun NexusHomeRows.locationShelf(){
         if(devicePins?.isFailure==true)item(key="device-locations-unavailable"){
@@ -826,7 +844,10 @@ internal fun NexusLibraryHome(
             @Composable fun AccountAction(){
                 if(access!=null&&access.isNotEmpty())BrowseReconnectAction(access){_,verified->onBrowseAccount(verified.scope)}
                 else if(accountsUnavailable)TextButton(onClick={accountRetry++}){Text("Retry account list")}
-                else if(refresh&&access!=null)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+                else if(refresh&&directory!=null)TextButton(onClick={onRoute("CloudConnect")}){
+                    Text(if(directory.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST)
+                        "Connect TeraBox" else "Review TeraBox access")
+                }
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()){
                 val wide=maxWidth>=320.dp*androidx.compose.ui.platform.LocalDensity.current.fontScale

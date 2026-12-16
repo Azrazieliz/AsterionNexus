@@ -41,7 +41,13 @@ object NexusOrganizationActions{
     private fun account(a:Activity,scope:String,label:String){
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
             val options=sources.map{it.name+" · "+(if(it.enabled)"Enabled" else "Paused")+(if(it.recursive)" · Nested folders" else "")}.toMutableList()
-            options.add("Run enabled sources now");options.add("Move history and rollback");options.add("Last cycle status");options.add("Artwork identity routing · "+if(NexusArtworkOrganization.settings(a,scope).enabled)"Enabled" else "Paused")
+            val routing=NexusArtworkOrganization.settings(a,scope)
+            options.add("Run enabled sources now");options.add("Move history and rollback");options.add("Last cycle status")
+            options.add("Artwork identity routing · "+when{
+                !routing.enabled->"Paused"
+                !routing.identified->"Verify folders"
+                else->"Enabled"
+            })
             AlertDialog.Builder(a).setTitle(literal(label))
                 .setItems(options.toTypedArray()){_,i->
                     when(i){
@@ -62,6 +68,9 @@ object NexusOrganizationActions{
     private fun artwork(a:Activity,scope:String,label:String){
         val config=NexusArtworkOrganization.settings(a,scope)
         val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(18*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
+        if(config.enabled&&!config.identified)layout.addView(TextView(a).apply{
+            text="Routing on hold. Check the saved paths below and tap Enable to verify these two folders."
+        })
         layout.addView(TextView(a).apply{text="Use Core's verified character and content routing for this ingress folder. Nexus moves files into existing folders and suggests missing destinations for review."})
         val source=EditText(a).apply{hint="Existing artwork ingress folder";setText(config.source);setSingleLine()}
         val destination=EditText(a).apply{hint="Existing organized artwork root";setText(config.destination);setSingleLine()}

@@ -85,26 +85,11 @@ object StandaloneRuntime {
             ?:mapOf("ok" to false,"status" to "cloud_unavailable","message" to "Scoped cloud routing unavailable.")
     }
 
-    /** Idempotent exact-source catalog reconciliation, including rollback.
-     * Retain ratings, character evidence, fingerprints and all other IDs. */
-    fun nexusCommitCloudArtworkPath(imageId:Int,oldUri:String,newUri:String,folderUri:String,folderName:String,filename:String,relativePath:String,sha:String,bytes:Long):Boolean{
-        ensureInitialized()
-        val db=database.writableDatabase
-        db.beginTransaction()
-        try{
-            val row=repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()?:return false
-            if(row.sizeBytes!=bytes||row.uri !in setOf(oldUri,newUri))return false
-            val fingerprint=db.rawQuery("SELECT 1 FROM fusion_image_fingerprints f JOIN images i ON i.image_id=f.image_id "+
-                "WHERE f.image_id=? AND f.sha256=? AND f.source_size_bytes=? AND i.active=1 "+
-                "AND ${FusionArtworkOrder.currentFingerprint} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}",
-                arrayOf(imageId.toString(),sha,bytes.toString())).use{it.moveToFirst()}
-            if(!fingerprint)return false
-            val changed=row.uri==newUri||repository.updateImagePathAndClearThumbnails(imageId,newUri,filename,folderUri,folderUri,folderName,relativePath,row.modifiedAtMs,oldUri)
-            if(!changed)return false
-            db.setTransactionSuccessful()
-            return true
-        }finally{db.endTransaction()}
-    }
+    /** Publish image path, exact catalogue binding and fingerprint clock
+     * together, including recovery after an interrupted verified move. */
+    fun nexusCommitCloudArtworkPath(move:NexusArtworkCatalogStore.Relocation,
+        relativePath:String,modifiedAtMs:Long):Boolean =
+        nexusArtworkCatalogStore().reconcileRelocation(move,relativePath,modifiedAtMs)
 
     private const val RUNTIME_TRACE_TAG = "AilmTraceRuntime"
     private const val AUTOMATION_PREFS = "ailm_automation"

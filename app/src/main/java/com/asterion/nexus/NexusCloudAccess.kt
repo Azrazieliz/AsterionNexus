@@ -37,6 +37,16 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         }
         fun activeFor(scope:String)=scope.isNotBlank()&&scope==publicationScope&&automatic&&
             scope in available&&accounts.any{it.scope==scope}
+        fun sameDirectory(other:Snapshot)=accounts.size==other.accounts.size&&accounts.indices.all{index->
+            val old=accounts[index];val fresh=other.accounts[index]
+            old.scope==fresh.scope&&old.primary==fresh.primary&&old.label==fresh.label
+        }
+        /** "Keep active" and "Use for downloads" refer to the exact settings
+         * shown. A blank binding alone does not distinguish a fresh install
+         * from a recent pause, unreadable slot or another settings change. */
+        fun sameDownloadSettings(other:Snapshot)=epoch>0L&&epoch==other.epoch&&
+            publicationScope==other.publicationScope&&automatic==other.automatic&&
+            previousUpload==other.previousUpload&&available==other.available&&sameDirectory(other)
         val attention get()=accounts.isNotEmpty()&&
             (if(automatic)!activeFor(publicationScope)else available.isEmpty())
     }
@@ -80,11 +90,8 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         if(request!==ticket)return null
         // Rechecking settings must not turn an unchanged directory into a
         // fresh listing request or silently disturb the current folder.
-        val prior=snapshot?.accounts
-        val next=if(prior!=null&&prior.size==result.accounts.size&&prior.indices.all{index->
-            val old=prior[index];val fresh=result.accounts[index]
-            old.scope==fresh.scope&&old.primary==fresh.primary&&old.label==fresh.label
-        })result.copy(accounts=prior)else result
+        val prior=snapshot
+        val next=if(prior!=null&&prior.sameDirectory(result))result.copy(accounts=prior.accounts)else result
         failed=false;snapshot=next
         return next
     }

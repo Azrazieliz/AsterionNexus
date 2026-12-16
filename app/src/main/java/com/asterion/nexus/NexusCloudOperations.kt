@@ -227,11 +227,17 @@ object NexusCloudOperations {
             val source=a.sourceUri
             val destination=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(remote.account,move.target,remote.bytes).toString()
             val undo=to==remote.path
-            val folder=if(undo)a.sourceFolder else com.openlocal.office.core.FgTeraboxDocumentsProvider.folderUriForAccount(remote.account,to.substringBeforeLast('/').ifEmpty{"/"}).toString()
+            val parentUri=FgTeraboxDocumentsProvider.folderUriForAccount(remote.account,parent(to)).toString()
+            val relocation=com.ailm.android.runtime.NexusArtworkCatalogStore.Relocation(a.imageId,
+                remote.account,remote.fsId,remote.bytes,remote.md5,a.sha,
+                if(undo)destination else source,if(undo)source else destination,
+                if(undo)a.sourceFolder else parentUri,parentUri)
             com.ailm.android.runtime.StandaloneRuntime.initialize(context.applicationContext)
-            check(com.ailm.android.runtime.StandaloneRuntime.nexusCommitCloudArtworkPath(a.imageId,
-                if(undo)destination else source,if(undo)source else destination,folder,to.substringBeforeLast('/').substringAfterLast('/'),
-                to.substringAfterLast('/'),if(undo)a.sourceRelative else a.destinationRelative,a.sha,remote.bytes)){"Core catalog reconciliation required"}
+            check(com.ailm.android.runtime.StandaloneRuntime.nexusCommitCloudArtworkPath(relocation,
+                if(undo)a.sourceRelative else a.destinationRelative,
+                FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(fresh,"server_mtime",0L)))){
+                "Core catalog reconciliation required"
+            }
         }
     }
     /** A prior MOVED journal, not a matching filename alone, can finish
@@ -271,14 +277,16 @@ object NexusCloudOperations {
     /** The source identity shown in the confirmation is re-read before mutation. */
     @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,
         artwork:ArtworkBinding?=null,selected:FgCloudRevision.Selection?=null,destinationId:Long?=null,
-        canProceed:()->Boolean={true}):Move{
+        expectedSourceId:Long?=null,canProceed:()->Boolean={true}):Move{
+        require(expectedSourceId==null||destinationId!=null)
+        require(artwork==null||(selected!=null&&destinationId!=null&&expectedSourceId!=null))
         val destination=target(directory,name)
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
-            moveLocked(context,expected,destination,automatic,artwork,selected,destinationId,canProceed)
+            moveLocked(context,expected,destination,automatic,artwork,selected,destinationId,expectedSourceId,canProceed)
         }
     }
     private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,
-        selected:FgCloudRevision.Selection?,destinationId:Long?,canProceed:()->Boolean):Move{
+        selected:FgCloudRevision.Selection?,destinationId:Long?,expectedSourceId:Long?,canProceed:()->Boolean):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
@@ -292,6 +300,7 @@ object NexusCloudOperations {
             if(parent(expected.path)==parent(destination))dest else
                 client.directoryIdentity(expected.account,parent(expected.path)).also{check(it!=dest)}
         }
+        check(expectedSourceId==null||sourceId==expectedSourceId){"Selected source folder changed"}
         if(automatic){
             check(expected.md5.isNotEmpty()&&current.md5==expected.md5){"Automatic routing requires matching remote checksum"}
             check(current.fsId !in priorMoves(context,current.account,setOf(current.fsId))){"Prior move requires explicit owner review"}
@@ -315,7 +324,7 @@ object NexusCloudOperations {
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
             client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),
-                current.bytes,current.fsId,current.md5,selected,destinationId){
+                current.bytes,current.fsId,current.md5,selected,destinationId,sourceId){
                 !Thread.currentThread().isInterrupted&&canProceed()
             }
             return reconcileInternal(context,entry,false)
@@ -431,14 +440,20 @@ object NexusCloudOperations {
         }
         val client=FgTeraboxClient.forScope(context,entry.original.account)
         checkParents(client,entry)
-        val current=inspect(client,entry.original.account,entry.target)
+        val row=client.selectedFileDetails(entry.target)
+        val current=observed(entry.original.account,entry.target,row)
         check(entry.original.same(current)){"Moved object has changed"}
+        // Bind Undo to the observed destination revision. Older journals
+        // without a revision retain their original identity checks.
+        val selected=if(entry.sourceRevision==null)null else NexusViewerOriginalPin().bind(
+            current.account,current.path,current.bytes,null,row).deferredRevision()
+        client.requireScope(entry.original.account)
         val previous=entry.original.path
 
         entry=state(context,entry,"UNDO_REQUESTED")
         try{
             client.moveFileChecked(current.path,parent(previous),previous.substringAfterLast('/'),current.bytes,
-                current.fsId,current.md5,null,entry.sourceParentId){!Thread.currentThread().isInterrupted}
+                current.fsId,current.md5,selected,entry.sourceParentId,entry.targetParentId){!Thread.currentThread().isInterrupted}
             return reconcileInternal(context,entry,true)
         }catch(e:FgTeraboxClient.MoveNotStarted){
             return state(context,entry,"MOVED",e.message?:"Stopped before undo")

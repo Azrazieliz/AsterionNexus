@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.io.InterruptedIOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -68,5 +69,29 @@ class NexusLocalRatingSourceTest {
         assertEquals(sha,NexusLocalRatingSource.digest(opened,{inspections++;opened}){"abc".byteInputStream()})
         assertEquals(2,inspections)
         assertEquals(sha,NexusLocalRatingSource.digest(null,{error("No persisted selection")}){"abc".byteInputStream()})
+    }
+
+    @Test fun closedRatingSheetNeverOpensQueuedInputOrContinuesHashing(){
+        assertThrows(InterruptedIOException::class.java){
+            NexusLocalRatingSource.digest(opened,{error("no query")},{false}){error("no open")}
+        }
+        var active=true
+        var reads=0
+        var closed=false
+        val source=object:InputStream(){
+            override fun read():Int=error("Only buffered reads are expected")
+            override fun read(b:ByteArray,off:Int,len:Int):Int {
+                reads++
+                b[off]=1
+                active=false
+                return 1
+            }
+            override fun close(){closed=true}
+        }
+        assertThrows(InterruptedIOException::class.java){
+            NexusLocalRatingSource.digest(opened,{opened},{active}){source}
+        }
+        assertEquals(1,reads)
+        assertEquals(true,closed)
     }
 }

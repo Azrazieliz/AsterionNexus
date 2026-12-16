@@ -26,9 +26,15 @@ internal object NexusLocalRatingSource {
         check(expected==current){"The open document changed or lost access. Reopen it before rating."}
     }
 
-    fun digest(opened:NexusDeviceRevision?, current:()->NexusDeviceRevision?, open:()->InputStream?):String {
+    fun digest(opened:NexusDeviceRevision?, current:()->NexusDeviceRevision?,
+               active:()->Boolean={true},open:()->InputStream?):String {
+        fun checkActive(){
+            if(!active()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Rating read cancelled")
+        }
         fun verifySelection(){
+            checkActive()
             if(opened!=null)requireCurrent(opened,current())
+            checkActive()
         }
         verifySelection()
         val digest=MessageDigest.getInstance("SHA-256")
@@ -38,7 +44,7 @@ internal object NexusLocalRatingSource {
             var total=0L
             var emptyReads=0
             while(true){
-                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Rating read cancelled")
+                checkActive()
                 val n=it.read(buf)
                 if(n<0)break
                 if(n==0){
