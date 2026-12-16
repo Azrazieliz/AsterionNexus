@@ -17,6 +17,30 @@ class NovelEpubTest {
         assertFalse(NovelEpubParser.supportedSeries("https://malicious.invalid/novel/book"))
         assertFalse(NovelEpubParser.supportedSeries("http://freewebnovel.com/novel/book"))
     }
+    @Test fun indexAndOriginalAreBoundToDifferentPathsOfTheExactSelectedSeries(){
+        val chapter=source+"/chapter-7?edition=first&edition=second"
+        assertTrue(NovelEpubParser.indexAddress(source,source+"?page=2"))
+        assertFalse(NovelEpubParser.chapterAddress(source,source+"?page=2"))
+        assertTrue(NovelEpubParser.chapterAddress(source,chapter))
+        assertFalse(NovelEpubParser.indexAddress(source,chapter))
+        assertTrue(NovelEpubParser.sameReaderPage(chapter,chapter
+            .replace("https://freewebnovel.com/","https://www.freewebnovel.com/")))
+        for(invalid in listOf(
+            chapter.replace("first&edition=second","second&edition=first"),
+            chapter.replace("chapter-7","chapter-8"),chapter+"#sample",
+            chapter.replace("chapter-7","chapter-7//")
+        )){
+            assertFalse(invalid,NovelEpubParser.sameReaderPage(chapter,invalid))
+        }
+        for(invalid in listOf(
+            source+"/%2E%2E/chapter-7",source+"/chapter-7%2Fmore",
+            chapter.replace("freewebnovel.com","readnovelfull.com"),
+            chapter.replace("freewebnovel.com","freewebnovel.com:8443"),
+            chapter.replace("my-favorite-book/","my-favorite-book-two/")
+        )){
+            assertFalse(invalid,NovelEpubParser.chapterAddress(source,invalid))
+        }
+    }
     @Test fun suppliedFreewebnovelTitleSelectsCompleteReadableZip(){
         val target="https://freewebnovel.com/novel/i-am-the-fated-villain"
         assertTrue(NovelEpubParser.supportedSeries(target))

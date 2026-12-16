@@ -1,6 +1,9 @@
 package com.azrael.pixivdumpsync
 
 import com.asterion.videoflow.NetworkRoute
+import com.asterion.nexus.NexusDownloadBlocked
+import com.asterion.nexus.NexusDownloadRecovery
+import com.asterion.nexus.NexusDownloadRequirement
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -20,7 +23,8 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-/** Browser-session-compatible chapter to EPUB3 acquisition.
+/** Authorized chapter to EPUB3 acquisition. The browser may read title and
+ * index links; only the selected acquisition route can supply chapter text.
  * Never exports a partial book: each discovered chapter must be accessible
  * and chapter-list pagination must be exhausted before the final EPUB commits.
  */
@@ -28,28 +32,37 @@ object NovelEpubService {
     private const val JOB=49874
     private const val PERIODIC=49875
     private val busy=AtomicBoolean(false)
-    // Queue claims protect database mutations. A re-admitted URL also
-    // shares the previous writer's chapter caches and .part file.
+    // Queue claims protect database mutations. Keep a stopped publisher
+    // attempt from sharing an active write slot after Pause → Resume.
     private val cacheLocks=Array(32){Any()}
     private val scheduleEpoch=java.util.concurrent.atomic.AtomicLong()
-    // Live selected FreeWebNovel pages return HTTP 200 to a real browser
-    // but 403 to the app's Jsoup/JVM transport. After the FIRST successful
-    // authorized browser fallback, do not make 1,147 redundant denied Java
-    // requests while walking the rest of the same novel. This is scoped to
-    // this worker process; a restart can independently revalidate access.
+    // Some series indexes need their normal browser renderer. Remember
+    // that metadata observation only within this worker process. It is
+    // not evidence that the publisher serves an original chapter.
     private val browserOnlyHosts=java.util.concurrent.ConcurrentHashMap
         .newKeySet<String>()
-    private fun renderedReader(context:Context,address:String):Document {
+    private fun indexRoute(context:Context,address:String):NetworkRoute.Route = try{
+        checkNotNull(NetworkRoute.configured(context,address))
+    }catch(failure:Exception){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,failure)}
+
+    private fun canRenderIndex(context:Context,address:String):Boolean =
+        indexRoute(context,address).mode=="direct"&&
+            !SiteSession.explicitlyDisconnected(context,address)&&
+            (BrowserPageFetch.publicEligible(address)||SiteSession.bound(context,address))
+    private fun renderedIndex(context:Context,address:String,stop:()->Boolean):Document {
         // Browser requests must honor the SAME per-host 429 cooldown and
-        // serialization as Jsoup, including concurrent EPUB workers.
+        // serialization as Jsoup. This is index evidence only. A WebView
+        // cannot supply original bytes or stand in for an explicit proxy.
         val html=NovelHttpPacing.serializedRequest(context,address){
-            BrowserPageFetch.html(context,address)
+            check(!stop()&&canRenderIndex(context,address)){"Novel index access changed; retry this novel"}
+            BrowserPageFetch.html(context,address,null,null,exactAdaptivePage=true).also{
+                check(!stop()&&canRenderIndex(context,address)){"Novel index access changed; retry this novel"}
+            }
         }
         val document=Jsoup.parse(html,address)
         require(document.selectFirst(
-            "h1,#article,#chapter-content,.chapter-content,"+
-                ".chapter-list,#chapter-list,.reader-page-title")!=null){
-            "Novel publisher browser returned no recognizable chapter/index content"
+            "h1,.chapter-list,#chapter-list,.reader-page-title")!=null){
+            "Novel publisher browser returned no recognizable chapter index"
         }
         val host=URI(address).host.orEmpty().lowercase()
         if(host.isNotBlank())browserOnlyHosts.add(host)
@@ -86,28 +99,35 @@ object NovelEpubService {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(delay).setOverrideDeadline(delay+60_000L).build())
     }
-    private fun page(context:Context,address:String,source:String):Document {
+    private fun indexPage(context:Context,address:String,source:String,stop:()->Boolean):Document {
         var url=address
+        val visited=hashSetOf<String>()
         repeat(4){
-            require(SourceIndexParser.safe(url) &&
-                SourceIndexParser.sameSite(source,url)){
-                "A novel source tried to fetch an untrusted address"
+            check(!stop()){"Novel index request paused"}
+            require(NovelEpubParser.indexAddress(source,url)&&NovelEpubParser.sameReaderPage(address,url)&&visited.add(url)){
+                "The publisher opened a different novel index or repeated a redirect"
             }
             val host=URI(url).host.orEmpty().lowercase()
-            if(host in browserOnlyHosts &&
-                (BrowserPageFetch.publicEligible(url) ||
-                    SiteSession.bound(context,url))){
-                return renderedReader(context,url)
+            if(host in browserOnlyHosts && canRenderIndex(context,url)){
+                return renderedIndex(context,url,stop)
             }
             // Serialize requests for the same novel host across both EPUB
             // workers. A server's 429 Retry-After survives subsequent jobs.
             val response=NovelHttpPacing.serializedRequest(context,url){
+                check(!stop()){"Novel index request paused"}
                 Jsoup.connect(url).userAgent(HttpClient.USER_AGENT)
                     .timeout(24000).maxBodySize(6_000_001)
                     .followRedirects(false).ignoreHttpErrors(true)
                     .apply{
-                        NetworkRoute.javaProxy(context,url)?.let{proxy(it)}
-                        SiteSession.cookie(context,url)?.let{header("Cookie",it)}
+                        val configured=indexRoute(context,url)
+                        try{NetworkRoute.javaProxy(context,url)?.let{proxy(it)}}
+                        catch(failure:Exception){
+                            throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,failure)
+                        }
+                        if(configured!=indexRoute(context,url))
+                            throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+                        if(SiteSession.bound(context,url)&&!SiteSession.explicitlyDisconnected(context,url))
+                            SiteSession.cookie(context,url)?.let{header("Cookie",it)}
                     }
                     .execute().also{received->
                         if(received.statusCode()==429 ||
@@ -119,32 +139,27 @@ object NovelEpubService {
                         }
                     }
             }
+            check(!stop()){"Novel index request paused"}
             if(response.statusCode() in 300..399){
-                val destination=response.header("Location")
-                    ?.takeIf{it.isNotBlank()}?:error("Chapter redirect has no target")
-                url=URI(url).resolve(destination).toString()
+                url=com.azrael.galleryflow.GalleryOriginalUrl.redirect(url,response.headers("Location"))
+                    ?:error("Novel index redirect has no unique publisher address")
             }else{
                 if(response.statusCode() in setOf(401,403)){
-                    // Real FreeWebNovel HTTP proof: a public chapter is HTTP
-                    // 200 in a browser-compatible client, but Java/Jsoup is
-                    // rejected with 403. Use the same normal public WebView
-                    // rendering path as other website adapters, never assume
-                    // login or silently discard already-cached chapters.
-                    if(BrowserPageFetch.publicEligible(url) ||
-                        SiteSession.bound(context,url)){
-                        return runCatching{renderedReader(context,url)}
+                    // This fallback is for exact series metadata, never a
+                    // chapter page or a way around an explicit site route.
+                    if(canRenderIndex(context,url)){
+                        return runCatching{renderedIndex(context,url,stop)}
                             .getOrElse{browserError->
                                 // A blocked publisher session is NOT
                                 // successfully downloaded novel content.
                                 if(browserError is NovelRateLimited)
                                     throw browserError
-                                error("Novel HTTP "+response.statusCode()+
-                                    "; browser could not load source: "+
-                                    browserError.message.orEmpty().take(150))
+                                if(NexusDownloadRecovery.requirement(browserError)?.needsNetwork==true)
+                                    throw browserError
+                                error("Novel HTTP "+response.statusCode()+"; open the series in its browser and retry")
                             }
                     }
-                    error("Novel source HTTP "+response.statusCode()+
-                        ": connect your eligible website account in the browser")
+                    error("Novel source HTTP "+response.statusCode()+": check website access and retry")
                 }
                 require(response.statusCode() in 200..299){
                     "Novel source unavailable: HTTP "+response.statusCode()
@@ -154,9 +169,8 @@ object NovelEpubService {
                 val result=DiscoveryPageBody.checked(response,6_000_000).parse()
                 if(result.title().contains("Just a moment",true) ||
                     result.title().contains("Access denied",true)){
-                    if(BrowserPageFetch.publicEligible(url) ||
-                        SiteSession.bound(context,url)){
-                        return renderedReader(context,url)
+                    if(canRenderIndex(context,url)){
+                        return renderedIndex(context,url,stop)
                     }
                     error("Novel source requires interactive browser verification")
                 }
@@ -173,27 +187,7 @@ object NovelEpubService {
         return MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString(""){"%02x".format(it.toInt() and 255)}
     }
-    private fun existingCatalog(context:Context,url:String,visible:String):List<NovelChapter>? =
-        runCatching {
-            val file=File(cacheDir(context,url),"catalog-index.json")
-            if(!file.isFile || System.currentTimeMillis()-file.lastModified()>
-                7L*24L*60L*60_000L)return null
-            val root=JSONObject(file.readText())
-            if(root.optString("visible")!=visible)return null
-            val entries=root.getJSONArray("chapters")
-            val directory=cacheDir(context,url)
-            val chapters=(0 until entries.length()).map{i->
-                val item=entries.getJSONObject(i)
-                NovelChapter(item.getDouble("number"),item.getString("title"),
-                    item.getString("url"))
-            }
-            if(chapters.isEmpty() || chapters.any{
-                !File(directory,chapterKey(it.url)+".json").isFile
-            })return null
-            chapters
-        }.getOrNull()
-    private fun saveCatalog(context:Context,url:String,scan:Discovery){
-        val directory=cacheDir(context,url)
+    private fun saveCatalog(directory:File,scan:Discovery){
         val items=JSONArray()
         scan.chapters.forEach{chapter->
             items.put(JSONObject().apply {
@@ -229,11 +223,10 @@ object NovelEpubService {
         var finished:Boolean
     )
 
-    private fun walkFile(context:Context,url:String):File =
-        File(cacheDir(context,url),"reader-walk-v2.json")
+    private fun walkFile(directory:File):File=File(directory,"reader-walk-v2.json")
 
-    private fun readWalk(context:Context,url:String):ReaderWalk? = runCatching {
-        val file=walkFile(context,url)
+    private fun readWalk(directory:File,url:String):ReaderWalk? = runCatching {
+        val file=walkFile(directory)
         if(!file.isFile)return null
         val root=JSONObject(file.readText())
         if(root.optInt("schema")!=2 || root.optString("source")!=url)
@@ -243,20 +236,17 @@ object NovelEpubService {
         for(i in 0 until items.length()){
             val ch=items.getJSONObject(i)
             val address=ch.getString("url")
-            if(!SourceIndexParser.safe(address) ||
-                !SourceIndexParser.sameSite(url,address))return null
-            entries[address]=NovelChapter(ch.getDouble("number"),
-                ch.getString("title"),address)
+            if(!NovelEpubParser.chapterAddress(url,address)||entries.containsKey(address))return null
+            entries[address]=NovelChapter(ch.getDouble("number"),ch.getString("title"),address)
         }
         val next=root.optString("next").takeIf{it.isNotBlank()}
-        if(next!=null && (!SourceIndexParser.safe(next) ||
-            !SourceIndexParser.sameSite(url,next)))return null
+        if(next!=null&&!NovelEpubParser.chapterAddress(url,next))return null
         ReaderWalk(root.getString("title"),root.optString("visible"),
             root.optInt("expected").coerceAtLeast(0),entries,next,
             root.optBoolean("finished"))
     }.getOrNull()
 
-    private fun saveWalk(context:Context,url:String,state:ReaderWalk) {
+    private fun saveWalk(directory:File,url:String,state:ReaderWalk) {
         val root=JSONObject().apply{
             put("schema",2);put("source",url)
             put("title",state.title);put("visible",state.visible)
@@ -271,19 +261,18 @@ object NovelEpubService {
                 }
             })
         }
-        val file=walkFile(context,url)
+        val file=walkFile(directory)
         val part=File(file.parentFile,"reader-walk-v2.part")
         part.writeText(root.toString())
-        if(!part.renameTo(file)){
-            // This checkpoint is only metadata; never touch completed originals.
-            file.delete()
-            check(part.renameTo(file)){"Unable to checkpoint novel chapters"}
-        }
+        try{java.nio.file.Files.move(part.toPath(),file.toPath(),
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)}
+        finally{part.delete()}
     }
 
     private fun discoverFreeWebNovel(context:Context,url:String,
-                                     stop:()->Boolean):Discovery {
-        val landing=page(context,url,url)
+                                     stop:()->Boolean,transport:NovelChapterTransport,
+                                     cache:NovelRoutedChapters):Discovery {
+        val landing=indexPage(context,url,url,stop)
         val indexed=NovelEpubParser.chapters(landing,url)
         val indexedByUrl=indexed.associateBy{it.url.trimEnd('/')}
         val first=indexed.minWithOrNull(compareBy<NovelChapter>{it.number}
@@ -293,7 +282,7 @@ object NovelEpubService {
         val expected=NovelEpubParser.chapterCountHint(landing)
         val title=landing.selectFirst("h1")?.text()?.trim()?.take(180)
             ?.takeIf{it.isNotBlank()} ?: landing.title().take(180)
-        val saved=readWalk(context,url)
+        val saved=readWalk(cache.directory,url)
         val state= saved ?: ReaderWalk(title,visible,expected,
             LinkedHashMap(),first.url,false)
         if(state.finished){
@@ -302,12 +291,12 @@ object NovelEpubService {
             val last=state.chapters.values.maxWithOrNull(
                 compareBy<NovelChapter>{it.number}.thenBy{it.url})
                 ?:error("Completed novel catalogue has no reader chapters")
-            val tail=page(context,last.url,url)
+            val tail=transport.load(last.url)
             val fresh=NovelEpubParser.nextReader(tail,url,last.url)
             if(fresh!=null && !state.chapters.containsKey(fresh)){
                 state.next=fresh
                 state.finished=false
-                saveWalk(context,url,state)
+                saveWalk(cache.directory,url,state)
             }else if(fresh==null){
                 if(state.chapters.size<indexed.size ||
                     (expected>0 && state.chapters.size<expected)){
@@ -316,11 +305,9 @@ object NovelEpubService {
                         maxOf(indexed.size,expected)+" recorded")
                 }
                 // Reuse only if all persisted actual chapter texts survive.
-                val dir=cacheDir(context,url)
                 if(state.chapters.isNotEmpty() &&
-                    state.chapters.values.all{
-                        File(dir,chapterKey(it.url)+".json").isFile
-                    })return Discovery(title,state.chapters.values.sortedWith(
+                    state.chapters.values.all{cache.exists(it)})
+                    return Discovery(title,state.chapters.values.sortedWith(
                     compareBy<NovelChapter>{it.number}.thenBy{it.url}),
                     visible,true)
                 // Missing chapter cache must never be mistaken for a completed
@@ -335,20 +322,20 @@ object NovelEpubService {
         var next=state.next ?: first.url
         val started=android.os.SystemClock.elapsedRealtime()
         var processed=0
-        val directory=cacheDir(context,url)
         while(!stop() && processed<64 &&
             android.os.SystemClock.elapsedRealtime()-started<100_000L){
             if(state.chapters.containsKey(next))
                 error("Reader chapter cursor loops before end of series")
-            val page=page(context,next,url)
+            val page=transport.load(next)
             val chapter=NovelEpubParser.readerChapter(
                 page,next,indexedByUrl[next.trimEnd('/')])
             val text=NovelEpubParser.chapterText(page)
-            storeChapterText(chapter,text,directory)
+            val continuation=NovelEpubParser.nextReader(page,url,next)
+            cache.keep(chapter,page.location(),text,transport::requireActive)
             state.chapters[next]=chapter
-            state.next=NovelEpubParser.nextReader(page,url,next)
+            state.next=continuation
             state.finished=state.next==null
-            saveWalk(context,url,state)
+            saveWalk(cache.directory,url,state)
             processed++
             if(state.finished)break
             next=state.next!!
@@ -369,9 +356,10 @@ object NovelEpubService {
             visible,false)
     }
 
-    private fun discover(context:Context,url:String,stop:()->Boolean):Discovery {
+    private fun discover(context:Context,url:String,stop:()->Boolean,
+                         transport:NovelChapterTransport,cache:NovelRoutedChapters):Discovery {
         if(URI(url).host.orEmpty().removePrefix("www.")=="freewebnovel.com")
-            return discoverFreeWebNovel(context,url,stop)
+            return discoverFreeWebNovel(context,url,stop,transport,cache)
 
         val seen=HashSet<String>()
         val found=LinkedHashMap<String,NovelChapter>()
@@ -381,7 +369,7 @@ object NovelEpubService {
         var minimumChapters=0
         while(current!=null && seen.size<500 && !stop()){
             if(!seen.add(current))break
-            val doc=page(context,current,url)
+            val doc=indexPage(context,current,url,stop)
             if(seen.size==1)title=doc.selectFirst("h1")?.text()?.take(180)
                 ?.takeIf{it.isNotBlank()}?:doc.title().take(180)
             val onPage=NovelEpubParser.chapters(doc,url)
@@ -389,63 +377,10 @@ object NovelEpubService {
                 NovelEpubParser.chapterCountHint(doc))
             if(seen.size==1){
                 visible=fingerprint(onPage)
-                // FreeWebNovel's first catalogue page may remain unchanged
-                // while new chapters are added at the end. Probe the actual
-                // last reader link, not only the first-page fingerprint.
-                if(URI(url).host.orEmpty().removePrefix("www.")==
-                        "freewebnovel.com"){
-                    existingCatalog(context,url,visible)?.let{cached->
-                        val last=cached.maxWithOrNull(
-                            compareBy<NovelChapter>{it.number}.thenBy{it.url})
-                            ?:error("Cached chapter catalogue is empty")
-                        val tail=page(context,last.url,url)
-                        var next=NovelEpubParser.nextReader(tail,url,last.url)
-                        if(next==null)return Discovery(title,cached,visible,true)
-                        val expanded=LinkedHashMap<String,NovelChapter>()
-                        cached.forEach{expanded[it.url]=it}
-                        val walked=HashSet<String>(expanded.keys)
-                        val dir=cacheDir(context,url)
-                        while(next!=null && walked.size<10000 && !stop()){
-                            val address=next
-                            if(!walked.add(address))break
-                            val reader=page(context,address,url)
-                            val chapter=NovelEpubParser.readerChapter(reader,address)
-                            expanded[address]=chapter
-                            storeChapterText(chapter,NovelEpubParser.chapterText(reader),dir)
-                            next=NovelEpubParser.nextReader(reader,url,address)
-                        }
-                        require(next==null && !stop()){
-                            "Reader backfill stopped before reaching the last accessible link"
-                        }
-                        return Discovery(title,expanded.values.sortedWith(
-                            compareBy<NovelChapter>{it.number}.thenBy{it.url}),
-                            visible,false)
-                    }
-                }
             }
             for(item in onPage)found.putIfAbsent(item.url,item)
             // Index links identify observed chapters, not a definitive total.
             current=NovelEpubParser.nextIndex(doc,url,seen)
-        }
-        // Follow the provider's observed reader links without inferring a
-        // published chapter total from numerically encoded URLs or labels.
-        if(URI(url).host.orEmpty().removePrefix("www.")=="freewebnovel.com" &&
-            !stop()){
-            val first=found.values.minByOrNull{it.number}
-                ?:error("Cannot find starting chapter for complete archive")
-            val walked=HashSet<String>()
-            val dir=cacheDir(context,url)
-            var link:String?=first.url
-            while(link!=null && walked.size<10000 && !stop()){
-                val address=link
-                if(!walked.add(address))break
-                val doc=page(context,address,url)
-                val actual=NovelEpubParser.readerChapter(doc,address)
-                found[address]=actual
-                storeChapterText(actual,NovelEpubParser.chapterText(doc),dir)
-                link=NovelEpubParser.nextReader(doc,url,address)
-            }
-            require(link==null){"Reader chapter pagination did not finish"}
         }
         check(!stop()){"EPUB job stopped before chapter discovery ended"}
         check(current==null){"Novel index pagination did not finish"}
@@ -458,62 +393,18 @@ object NovelEpubService {
         }
         return Discovery(title,chapters,visible,false)
     }
-    private fun cacheDir(context:Context,url:String):File{
-        val key=MessageDigest.getInstance("SHA-256")
-            .digest(url.toByteArray()).take(16)
-            .joinToString(""){"%02x".format(it.toInt() and 255)}
-        return File(context.filesDir,"novel-epub-cache/"+key).apply{mkdirs()}
-    }
     /** Real count of completed chapter-cache records, never a guessed percentage. */
-    fun cachedCount(context:Context,url:String):Int=
-        cacheDir(context,url).listFiles()?.count{
-            it.isFile && it.name.matches(Regex("[a-f0-9]{20}\\.json"))
-        }?:0
+    fun cachedCount(context:Context,url:String,selection:String?):Int=
+        NovelRoutedChapters.count(context,url,selection)
 
-    private fun chapterKey(url:String):String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(url.toByteArray()).take(10)
-            .joinToString(""){"%02x".format(it.toInt() and 255)}
-    private fun storeChapterText(chapter:NovelChapter,text:NovelText,directory:File){
-        val id=chapterKey(chapter.url)
-        val cached=File(directory,id+".json")
-        // A torn JSON cache can survive an interrupted job. Validate before
-        // trusting it; the old unconditional early return made every retry
-        // reuse the same broken chapter and could never heal the EPUB.
-        if(cached.isFile){
-            val valid=runCatching{
-                val obj=JSONObject(cached.readText())
-                val entries=obj.getJSONArray("paragraphs")
-                entries.length()>0 && (0 until entries.length()).sumOf{
-                    entries.getString(it).length
-                }>80
-            }.getOrDefault(false)
-            if(valid)return
-            check(cached.delete()){"Unable to repair corrupt cached chapter"}
-        }
-        val body=JSONObject().apply{
-            put("title",chapter.title)
-            put("paragraphs",JSONArray(text.paragraphs))
-        }
-        val tmp=File(directory,id+".part")
-        tmp.writeText(body.toString())
-        check(tmp.renameTo(cached)){"Unable to cache extracted chapter"}
-    }
-    private fun chapterText(context:Context,source:String,chapter:NovelChapter,
-                            directory:File):NovelText {
-        val id=chapterKey(chapter.url)
-        val cached=File(directory,id+".json")
-        if(cached.isFile){
-            runCatching{
-                val data=JSONObject(cached.readText())
-                val list=data.getJSONArray("paragraphs")
-                val paragraphs=(0 until list.length()).map{list.getString(it)}
-                require(paragraphs.sumOf{it.length}>80)
-                return NovelText(data.getString("title"),paragraphs)
-            }
-        }
-        val text=NovelEpubParser.chapterText(page(context,chapter.url,source))
-        storeChapterText(chapter,text,directory)
+    private fun chapterText(chapter:NovelChapter,transport:NovelChapterTransport,
+                            cache:NovelRoutedChapters):NovelText {
+        cache.read(chapter)?.let{return it}
+        val page=transport.load(chapter.url)
+        val actual=NovelEpubParser.readerChapter(page,chapter.url,chapter)
+        check(actual.number==chapter.number){"The reader no longer matches the selected chapter listing"}
+        val text=NovelEpubParser.chapterText(page)
+        cache.keep(chapter,page.location(),text,transport::requireActive)
         return NovelText(chapter.title,text.paragraphs)
     }
     private fun generate(context:Context,claim:NovelEpubTask,stopped:()->Boolean,db:NovelEpubQueue){
@@ -523,7 +414,9 @@ object NovelEpubService {
             binding.requireCurrent(context)
             stopped()
         }
-        val scan=discover(context,task.url,stop)
+        val transport=NovelChapterTransport(context,task.url,stop)
+        val cache=NovelRoutedChapters(context,task.url,task.selection)
+        val scan=discover(context,task.url,stop,transport,cache)
         val (title,chapters)=scan
         val signature=fingerprint(chapters)
         val cached=db.previous(task)
@@ -542,19 +435,19 @@ object NovelEpubService {
             }
             // Auxiliary catalogue caching must not turn a committed EPUB
             // into a failed publisher request, or queue its chapters again.
-            if(!scan.cacheReused)runCatching{saveCatalog(context,task.url,scan)}
+            if(!scan.cacheReused)runCatching{saveCatalog(cache.directory,scan)}
         }
         NovelPublication.retained(context,task,signature)?.let{accept(it);return}
-        val cache=cacheDir(context,task.url)
-        val part=File(cache,"novel.epub.part")
+        val part=File(cache.directory,"novel.epub.part")
         try{
             FileOutputStream(part).use{output->
-                // Build only after ALL chapter texts are acquired, so a failed
-                // response cannot create a plausible-looking partial book.
+                // This is private staging. It leaves no openable file or
+                // publication receipt until every chapter and the output
+                // archive have been checked.
                 NovelEpubParser.writeEpubStreaming(output,title,task.url,
                     chapters.map{it.title}){index->
                     check(!stop()){"EPUB chapter retrieval was interrupted"}
-                    chapterText(context,task.url,chapters[index],cache)
+                    chapterText(chapters[index],transport,cache)
                 }
             }
             check(!stop()){"EPUB job paused or cancelled before saving"}
@@ -604,6 +497,8 @@ object NovelEpubService {
                                     if(!stopTask())db.continueLater(task)
                                 }catch(t:NovelPublication.DestinationIssue){
                                     if(!stopTask())db.waitForDestination(task,t)
+                                }catch(t:NexusDownloadBlocked){
+                                    if(!stopTask())db.waitForRoute(task)
                                 }catch(t:NovelRateLimited){
                                     if(!stopTask())db.failure(task,t.message?:"Novel source HTTP 429",
                                         t.retryAtEpochMs)

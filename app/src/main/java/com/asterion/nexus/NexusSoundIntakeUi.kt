@@ -136,7 +136,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                         val receipt = NexusCreatorTraining.runFull(app, run, signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) status = label }
                         }
-                        run.verifiedStep(app, receipt, signal)
+                        run.verifiedStep(app, receipt, signal, integrated)
                     }
                     signal.throwIfCanceled()
                     step = done

@@ -136,7 +136,7 @@ class NovelEpubQueue(context:Context):
         writableDatabase.update("novels",ContentValues().apply{
             put("state","PAUSED");put("retry_after",0L);putNull("claim")
             put("last_update",System.currentTimeMillis())
-        },"url=? AND state IN ('WORKING','PENDING','RETRY','ERROR','WAIT_LOGIN','WAIT_STORAGE','PUBLISHING')",
+        },"url=? AND state IN ('WORKING','PENDING','RETRY','ERROR','WAIT_LOGIN','WAIT_ROUTE','WAIT_STORAGE','PUBLISHING')",
             arrayOf(url))>0
     fun resumePaused(url:String):Boolean=writableDatabase.compileStatement("""
         UPDATE novels SET state=CASE WHEN pending IS NOT NULL THEN 'PUBLISHING' ELSE 'PENDING' END,
@@ -249,14 +249,14 @@ class NovelEpubQueue(context:Context):
             put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
-        },"url=? AND state IN ('RETRY','ERROR','DONE','WAIT_STORAGE')",arrayOf(url))>0
+        },"url=? AND state IN ('RETRY','ERROR','DONE','WAIT_ROUTE','WAIT_STORAGE')",arrayOf(url))>0
 
     fun requestedRefresh(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
             put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
-        },"url=? AND state IN ('DONE','RETRY','ERROR','WAIT_STORAGE')",arrayOf(url))>0
+        },"url=? AND state IN ('DONE','RETRY','ERROR','WAIT_ROUTE','WAIT_STORAGE')",arrayOf(url))>0
 
     internal fun previous(task:NovelEpubTask):Pair<String,String>?=readableDatabase.rawQuery(
         "SELECT saved_uri,fingerprint FROM novels WHERE $ownership",args(task)).use{c->
@@ -306,6 +306,17 @@ class NovelEpubQueue(context:Context):
             put("state","WAIT_STORAGE");putNull("claim")
             put("last_error",issue.message);put("last_update",System.currentTimeMillis())
         },ownership,args(task))
+    }
+
+    internal fun waitForRoute(task:NovelEpubTask){
+        writableDatabase.update("novels",ContentValues().apply{
+            put("state","WAIT_ROUTE");putNull("claim");put("retry_after",0L)
+            put("last_error",ROUTE_GUIDANCE);put("last_update",System.currentTimeMillis())
+        },ownership,args(task))
+    }
+
+    internal companion object {
+        const val ROUTE_GUIDANCE="Connect an authorized Android VPN or save a proxy in Network route, then retry. Saved chapters stay on this phone."
     }
     fun failure(item:NovelEpubTask,error:String,notBeforeEpochMs:Long=0L){
         val n=(item.attempts+1).coerceAtMost(30)

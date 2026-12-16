@@ -130,9 +130,11 @@ internal class AsterionAcquisitionPanels(
                     val phase=when{
                         item.state=="DONE"->"Saved EPUB"
                         item.pending!=null->if(item.state=="PAUSED")"Saving paused" else "Waiting for TeraBox verification"
+                        item.state=="WAIT_ROUTE"->"Download route needed"
                         else->item.state
                     }
-                    val cached=if(item.pending!=null||item.state=="DONE")0 else NovelEpubService.cachedCount(this,item.url)
+                    val cached=if(item.pending!=null||item.state=="DONE")0 else
+                        NovelEpubService.cachedCount(this,item.url,item.selection)
                     val publisherCooling=item.state=="RETRY" &&
                         item.error.orEmpty().contains("HTTP 429") &&
                         item.retryAfter>System.currentTimeMillis()
@@ -142,7 +144,7 @@ internal class AsterionAcquisitionPanels(
                             !item.error.isNullOrBlank())
                     val stateColor=when(item.state){
                         "DONE"->android.graphics.Color.rgb(105,212,162)
-                        "WAIT_LOGIN"->design.danger
+                        "WAIT_LOGIN","WAIT_ROUTE"->design.danger
                         "WORKING"->design.white
                         else->design.secondary
                     }
@@ -204,6 +206,10 @@ internal class AsterionAcquisitionPanels(
                             startActivity(Intent(this,
                                 com.azrael.galleryflow.SiteLoginActivity::class.java)
                                 .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,item.url))
+                        },5)
+                    if(item.state=="WAIT_ROUTE")
+                        put(archive,button("NETWORK ROUTE"){
+                            com.asterion.nexus.NexusNetworkRouteDialog.show(activity,item.url)
                         },5)
                     if(item.state=="DONE" && item.savedUri!=null)
                         put(archive,button("OPEN EPUB"){

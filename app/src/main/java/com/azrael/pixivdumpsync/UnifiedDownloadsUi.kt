@@ -542,7 +542,7 @@ object UnifiedDownloadsUi {
         }}
         source("Novels"){NovelEpubQueue(a).use{db->
             val tracked=listOf(listOf("WORKING"),listOf("PENDING"),listOf("RETRY"),listOf("WAIT_LOGIN"),
-                listOf("WAIT_STORAGE"),listOf("PUBLISHING"),listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
+                listOf("WAIT_ROUTE"),listOf("WAIT_STORAGE"),listOf("PUBLISHING"),listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("WORKING"))100 else 60)}
                 .distinctBy{it.url}
             for(item in tracked){
@@ -553,7 +553,7 @@ object UnifiedDownloadsUi {
                 }.getOrDefault(NexusSavedOriginal.unavailable) else null
                 val state=when{
                     receipt!=null->State.DONE
-                    item.state in setOf("WAIT_LOGIN","WAIT_STORAGE")->State.HELD
+                    item.state in setOf("WAIT_LOGIN","WAIT_ROUTE","WAIT_STORAGE")->State.HELD
                     item.state=="ERROR"->State.FAILED
                     item.state=="RETRY" && (item.error.isNullOrBlank() ||
                         item.error.startsWith("Chapter extraction continuing:"))->
@@ -565,7 +565,7 @@ object UnifiedDownloadsUi {
                 }
                 val type=if(zip)"Novel ZIP" else "EPUB"
                 val name=receipt?.publication?.name?:item.title+if(zip)".zip" else ".epub"
-                val cached=if(receipt!=null||item.pending!=null)0 else NovelEpubService.cachedCount(a,item.url)
+                val cached=if(receipt!=null||item.pending!=null)0 else NovelEpubService.cachedCount(a,item.url,item.selection)
                 val key="novel:"+(item.selection?:com.asterion.nexus.NexusOriginalStore.sourceKey(item.url))+
                     ":"+item.signature.orEmpty()
                 val providerCooling=item.state=="RETRY" &&
@@ -577,6 +577,7 @@ object UnifiedDownloadsUi {
                         State.FAILED->item.error?:"Saved archive is missing"
                         State.HELD->if(item.state=="WAIT_LOGIN")
                             "Account sign-in required"
+                            else if(item.state=="WAIT_ROUTE")NovelEpubQueue.ROUTE_GUIDANCE
                             else if(item.state=="WAIT_STORAGE")NovelPublication.DestinationIssue().message.orEmpty()
                             else if(providerCooling)
                                 "Publisher rate limit · automatically resumes at "+
@@ -637,7 +638,8 @@ object UnifiedDownloadsUi {
                         if(state==State.DONE)hideRow(a,Row(type,name,"",state,
                             null,0L,{},key=key))
                         else NovelEpubQueue(a).use{it.cancel(item.url)}
-                    },key=key,transferStage=if(item.pending!=null)"epub_publication_pending" else null)
+                    },key=key,transferStage=if(item.pending!=null)"epub_publication_pending" else null,
+                    routeSite=if(item.state=="WAIT_ROUTE")com.asterion.videoflow.NetworkRoute.siteKey(item.url) else null)
             }
         }}
         source("X"){XPhotoQueue(a).use{db->

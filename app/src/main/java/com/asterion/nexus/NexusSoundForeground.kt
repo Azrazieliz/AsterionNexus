@@ -114,7 +114,7 @@ internal class NexusSoundForeground private constructor(private val selected: Re
 
     /** Never show completion based on a UI counter alone. Check the exact
      * independent, terminal E05 registry without selecting a resolver. */
-    fun verifiedStep(c: Context, receipt: JSONObject, signal: CancellationSignal): Int {
+    fun verifiedStep(c: Context, receipt: JSONObject, signal: CancellationSignal, integrated: Boolean): Int {
         live(signal)
         require(receipt.get("profile") == profile && receipt.get("job") == job &&
             receipt.get("approvalBinding") == binding && receipt.get("steps") == NexusSoundIntake.STEPS &&
@@ -126,7 +126,16 @@ internal class NexusSoundForeground private constructor(private val selected: Re
             receipt.get("complete") == complete)
         val request = NexusGenesisInput.hash(receipt.get("requestSha256") as String)
         val checkpoint = NexusGenesisInput.hash(receipt.get("checkpointSha256") as String)
-        if (complete) {
+        if (complete && integrated) {
+            // Embedded Sound reopens its own signed terminal checkpoint.
+            // Legacy Sound/Writing pair issuance is separate and is not
+            // required just to review the saved Sound lesson.
+            NexusCreatorDrafts(c, job).exclusive {
+                val input = checkNotNull(NexusCreatorTraining.fullTerminal(c, job, profile, signal))
+                require(input.profile == profile && input.job == job && input.approval == binding &&
+                    input.requestSha == request && input.checkpointSha == checkpoint)
+            }
+        } else if (complete) {
             val member = checkNotNull(NexusGenesisJobs.soundPairSource(c, profile, job, signal)).member
             require(member.profile == profile && member.job == job && member.approval == binding &&
                 member.request == request && member.checkpoint == checkpoint)
