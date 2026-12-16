@@ -88,6 +88,10 @@ internal object AdaptiveProviderUrl {
     }
 }
 
+/** A sealed one-off selection cannot change its original on Retry. A
+ * regular Gallery scan may instead take a fresh publisher observation. */
+internal class SelectedRevisionChanged:AdapterException("Selected original revision changed")
+
 internal class AdaptiveProviderTransport(
     private val context: Context,
     private val provider: String,
@@ -244,18 +248,25 @@ internal class AdaptiveProviderTransport(
         val response=request(media.url,media.referer,transfer=true,resume=resume)
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
-            if(media.observedTag!=null&&response.header("ETag")!=media.observedTag||
-                media.observedResource!=null&&
-                    AdaptiveProviderEngine.observedResource(response.request.url.toString())!=media.observedResource)
-                throw AdapterException("Selected original revision changed")
+            val type=response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+            if(type.contains("html")||type.contains("xml")||
+                media.kind!=MediaKind.FILE&&(type.startsWith("text/")||type.contains("json")))
+                throw AdapterException("The website requires verification in its own browser session")
             if(!identityEncoding(response.header("Content-Encoding")))
                 throw AdapterException("Original response is not identity-encoded")
+            val currentTag=response.header("ETag")
+            if(media.observedTag!=null&&!GalleryRangePolicy.strong(currentTag))
+                throw AdapterException("The provider did not confirm the selected revision")
+            if(media.observedTag!=null&&currentTag!=media.observedTag||
+                media.observedResource!=null&&
+                    AdaptiveProviderEngine.observedResource(response.request.url.toString())!=media.observedResource)
+                throw SelectedRevisionChanged()
             val size=body.contentLength()
             if(response.code==200){
                 if(response.header("Content-Range")!=null)
                     throw AdapterException("Full original unexpectedly carries a partial range")
                 if(media.expectedOriginalBytes!=null&&size>=0L&&size!=media.expectedOriginalBytes)
-                    throw AdapterException("Original length changed after provider verification")
+                    throw SelectedRevisionChanged()
             }else if(response.code!=206||resume==null)
                 throw AdapterException("Unrequested partial original")
             return object : GalleryMediaResponse {
@@ -380,8 +391,11 @@ internal class AdaptiveProviderTransport(
                 MediaKind.IMAGE -> {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(file.path, bounds)
-                    if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight)
-                        throw AdapterException("Image dimensions changed after provider verification")
+                    if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight){
+                        if(bounds.outWidth>0&&bounds.outHeight>0&&media.expectedOriginalWidth!=null&&
+                            media.expectedOriginalHeight!=null)throw SelectedRevisionChanged()
+                        throw AdapterException("Selected image dimensions could not be verified")
+                    }
                     val sample = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 512).coerceAtLeast(1))
                     try {
                         ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->

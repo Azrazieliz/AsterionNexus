@@ -26,6 +26,7 @@ import com.azrael.pixivdumpsync.CreatorTransferGrant
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.galleryflow.CreatorAttachment
 import com.azrael.galleryflow.SelectedPageTransfer
+import com.azrael.galleryflow.SelectedRevisionChanged
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -187,6 +188,12 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             // Reuse the app's keystore-sealed locator for explicit retry only.
             // Exceptions/provider URLs are not echoed into UI or logs.
             if(isStopped||powerOff())return Result.retry()
+            if(selected!=null)renewalRequired(e,selected.creator!=null)?.let{problem->
+                // A fresh choice must be explicit. A recurring creator
+                // refresh cannot silently re-arm a superseded attachment.
+                if(selected.creator!=null)CrossSourceDedup(app).use{it.dismissWorker(root)}
+                return Result.failure(workDataOf("problem" to problem))
+            }
             val routeBlocked=e is NexusDirectAcquisition.RouteRequired||
                 e.message.orEmpty().startsWith("Acquisition route changed;")||e.message.orEmpty().contains("VPN",true)
             Result.failure(workDataOf("problem" to safeFailure(e),"routeBlocked" to routeBlocked,
@@ -215,6 +222,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                     putInt("percent",(100.0*received/expected).toInt().coerceIn(0,99))
                 }
             }.build()
+        internal fun renewalRequired(e:Exception,attachment:Boolean):String?{
+            if(e !is SelectedRevisionChanged&&e !is SelectedPageTransfer.SelectionChanged)return null
+            return if(attachment)"The attachment changed. Choose the current file in View posts. Saved originals were kept."
+                else "The selected edition changed. Choose its current link in Add a link. Saved originals were kept."
+        }
         internal fun safeFailure(e:Exception):String {
             // Fixed messages only; never interpolate publisher URLs or response text.
             val message=e.message.orEmpty()
@@ -250,6 +262,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 }->"Free space on this device, then retry the selected original."
                 message.contains("No verified originals",true)->"No complete original verified. Check the selected item and module."
                 message.contains("verification in its own browser",true)->"Verify your account in this provider’s own module."
+                message=="The provider did not confirm the selected revision"->
+                    "The provider did not confirm the saved version. Retry when the original file is available."
                 message.startsWith("No verified playable") || message.startsWith("Media URL returned")->
                     "The source did not return a verifiable video. Check the original link."
                 message.contains("range",true) || message.contains("revision",true)->
@@ -407,16 +421,22 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
             val root=shown.root
             check(shown.phase==expected)
             val latest=attemptsFor(context,root).firstOrNull()
-            if(latest!=null){
-                check(latest.id==job&&phase(context,latest)==expected){"Download changed"}
-                if(!latest.state.isFinished){
-                    cancel(context,job)
-                    check(current(context,job).state==WorkInfo.State.CANCELLED){"Cancellation unconfirmed"}
-                }
-            }else check(shown.finished)
+            if(latest!=null)check(latest.id==job&&phase(context,latest)==expected){"Download changed"}
+            else check(shown.finished)
+            // A board refresh may reconcile CANCELLED and release the
+            // sealed locator before cancelWorkById returns. Capture only
+            // this exact attempt's private handle while it still owns it.
+            // No stage access until cancellation and dismissal are durable.
+            val locator=if(shown.phase=="DONE")null else runCatching{
+                val sealed=DirectTransferControl.read(context,job,root)
+                sealed.takeIf{latest==null||cleanupMatches(job,root,shown.stamp,sealed,latest.tags)}
+            }.getOrNull()
+            if(latest!=null&&!latest.state.isFinished){
+                cancel(context,job)
+                check(current(context,job).state==WorkInfo.State.CANCELLED){"Cancellation unconfirmed"}
+            }
             val attempts=attemptsFor(context,root)
             check(attempts.all{it.state.isFinished}&&(attempts.isEmpty()||attempts.first().id==job))
-            val locator=runCatching{DirectTransferControl.read(context,job,root)}.getOrNull()
             if(shown.phase!="DONE")CrossSourceDedup(context).use{it.dismissWorker(root)}
             DirectTransferControl.dismiss(context,root,(attempts.map{it.id}+job).distinct())
             DirectTransferIndex(context).use{it.forget(root)}
@@ -429,6 +449,11 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 if(SelectedPageTransfer.parse(value)==null)
                     NexusDirectAcquisition.releasePartial(context,origin(root,value),value)
             }
+        }
+        internal fun cleanupMatches(job:UUID,root:UUID,stamp:Long,sealed:String,tags:Set<String>):Boolean{
+            val identities=tags.filter{it.startsWith(INPUT)}
+            if(identities.isEmpty())return LEGACY_TAG in tags&&TAG !in tags
+            return TAG in tags&&identities.singleOrNull()==inputTag(job,root,stamp,sealed)
         }
         internal fun inputTag(job:UUID,root:UUID,stamp:Long,sealed:String)=
             INPUT+DirectRangeJournal.digest("direct/1\n$job\n$root\n$stamp\n$sealed")

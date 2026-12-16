@@ -77,6 +77,28 @@ class NexusDirectAcquisitionWorkerContractTest {
         assertEquals(4,remedies.toSet().size)
         assertTrue(remedies.none{it.contains("PRIVATE")||it.contains("publisher.example")})
     }
+    @Test fun permanentRevisionChangesNeedFreshOwnerSelectionButTransientFailuresDoNot(){
+        val worker=NexusDirectAcquisitionWorker
+        val stale=com.azrael.galleryflow.SelectedRevisionChanged()
+        assertTrue(worker.renewalRequired(stale,false)!!.contains("Add a link"))
+        assertTrue(worker.renewalRequired(stale,true)!!.contains("View posts"))
+        assertNotNull(worker.renewalRequired(com.azrael.galleryflow.SelectedPageTransfer.SelectionChanged(),false))
+        assertNull(worker.renewalRequired(java.io.IOException("original revision check timed out"),false))
+        assertNull(worker.renewalRequired(com.azrael.galleryflow.HttpStatusException(503,"private"),true))
+    }
+    @Test fun removalCannotBorrowASealedLocatorFromAnotherAttempt(){
+        val worker=NexusDirectAcquisitionWorker
+        val job=UUID.randomUUID()
+        val root=UUID.randomUUID()
+        val tags=setOf(worker.TAG,worker.inputTag(job,root,10L,"sealed"))
+        assertTrue(worker.cleanupMatches(job,root,10L,"sealed",tags))
+        assertFalse(worker.cleanupMatches(root,root,10L,"sealed",tags))
+        assertFalse(worker.cleanupMatches(job,job,10L,"sealed",tags))
+        assertFalse(worker.cleanupMatches(job,root,11L,"sealed",tags))
+        assertFalse(worker.cleanupMatches(job,root,10L,"another",tags))
+        assertFalse(worker.cleanupMatches(job,root,10L,"sealed",tags+worker.inputTag(job,root,10L,"another")))
+        assertFalse(worker.cleanupMatches(job,root,10L,"sealed",setOf(worker.TAG)))
+    }
     @Test fun blockedAndTerminalAreNotActiveOrSaved() {
         assertEquals("QUEUED",NexusDirectAcquisitionWorker.state(WorkInfo.State.ENQUEUED))
         assertEquals("ACTIVE",NexusDirectAcquisitionWorker.state(WorkInfo.State.RUNNING))
