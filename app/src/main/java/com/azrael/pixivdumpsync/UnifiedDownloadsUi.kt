@@ -1455,11 +1455,13 @@ object UnifiedDownloadsUi {
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
             val editionHeld=row.error==NduCloudQueue.EDITION_HOLD
-            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld
+            val originalHeld=row.error==NduCloudQueue.PHONE_SOURCE_HOLD
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld||originalHeld
             val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
                 complete&&browser!=null&&pendingCleanup!=null&&(!phone||powered)->"Retry temporary cleanup"
                 complete||row.state=="CANCELLED"->null
+                originalHeld->null
                 browser==null->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 phone&&!powered->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 row.state=="PAUSED"->"Resume saving"
@@ -1476,6 +1478,7 @@ object UnifiedDownloadsUi {
                 browser==null->"Original TeraBox account unavailable. Reconnect it to continue."
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
+                originalHeld->NexusPublicationIssue.explain(NduCloudQueue.PHONE_SOURCE_HOLD)
                 phone&&!powered->"Nexus is powered off. The request is retained."
                 editionHeld->"Held for edition approval. Review the exact English book or send a clean comic release from Translation. Raw drafts stay local."
                 permissionNeeded->"Upload permission expired. Approve only this request to continue."

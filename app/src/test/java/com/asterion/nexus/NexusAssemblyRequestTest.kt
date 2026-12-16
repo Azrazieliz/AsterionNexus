@@ -12,6 +12,20 @@ class NexusAssemblyRequestTest {
     private val mine=UUID(1,1)
     private val previous=UUID(1,2)
 
+    @Test fun historicalOrderRemainsReadableButCannotChooseAnArbitrarySameByteCopy(){
+        val restored=NexusAssemblyRequest.decode(order.bytes(),pin)
+        assertEquals(order,restored)
+        assertFalse(NexusAssemblyAdmission.sourceSelection(restored))
+        assertTrue(runCatching{NexusAssemblyAdmission.requireSourceSelection(restored)}.isFailure)
+        val chosen=restored.copy(locations=listOf(31L,42L))
+        assertTrue(NexusAssemblyAdmission.sourceSelection(chosen))
+        NexusAssemblyAdmission.requireSourceSelection(chosen)
+        val remote=restored.copy(ids=emptyList(),cloud=listOf("one","two").map{
+            NexusAssemblyRequest.Remote("content://cloud/$it",it,"video/mp4","revision:$it")
+        })
+        assertTrue(NexusAssemblyAdmission.sourceSelection(remote))
+    }
+
     @Test fun orderTitleAndDraftPolicyArePartOfOneReceipt(){
         assertEquals(order,NexusAssemblyRequest.decode(order.bytes(),pin))
         for(other in listOf(order.copy(ids=listOf(b,a)),order.copy(title="Different"),order.copy(respectDraft=false))){

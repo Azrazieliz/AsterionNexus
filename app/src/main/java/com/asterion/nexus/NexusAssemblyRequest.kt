@@ -93,6 +93,17 @@ internal object NexusTimelineDrafts {
 /** An enqueue Operation succeeds even if KEEP discarded its request.
  * Never borrow another selection or a past terminal run as admission. */
 internal object NexusAssemblyAdmission {
+    /** Old content-only manifests are still readable history. They cannot
+     * choose a replacement Library copy when background work is resumed. */
+    fun sourceSelection(chosen:NexusAssemblyRequest):Boolean =
+        chosen.cloud.isNotEmpty() || chosen.locations.size==chosen.ids.size
+
+    fun requireSourceSelection(chosen:NexusAssemblyRequest) {
+        check(sourceSelection(chosen)) {
+            "This saved order has no original-location receipt. Choose the exact originals again in Episode assembly; the saved order is retained."
+        }
+    }
+
     fun output(succeeded:Boolean,pin:String?,receipt:String?,sha:String?):String? =
         sha?.takeIf { succeeded && pin==receipt && NexusAssemblyRequest.HEX.matches(it) &&
             (pin==null || NexusAssemblyRequest.HEX.matches(pin)) }

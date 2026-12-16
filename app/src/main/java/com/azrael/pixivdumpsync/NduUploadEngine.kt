@@ -281,7 +281,7 @@ object NduUploadEngine {
                             }
                         }
                         if(retained!=null)com.asterion.nexus.NexusCloudPublication.reverifyRetained(
-                            context,uri,account,retained,::stopped,::record,oneOff,::observe)
+                            context,uri,account,retained,::stopped,::record,oneOff,::observe,edition?.original)
                         else if(nexus)com.asterion.nexus.NexusCloudPublication.publishScopedRecorded(
                             context,client,uri,job.name,path,account,::stopped,progress,job.destinationFolderId,::bind,::record,
                             oneOff,job.category=="phone-upload",::observe,edition)
@@ -307,7 +307,10 @@ object NduUploadEngine {
                         if(throttle!=null||!clients.containsKey(account.scope)||NexusPublicationIssue.needsReconnect(reason))
                             failedAccounts[account.scope]=throttle?:System.currentTimeMillis()+120_000L
                     }finally{
-                        if(edition?.denied==true)queue.holdEdition(job)
+                        if(edition?.denied==true) {
+                            if(job.category=="phone-upload" && job.editionLocation==null)queue.holdPhoneSource(job)
+                            else queue.holdEdition(job)
+                        }
                     }
                 }
                 if(!advanced)break

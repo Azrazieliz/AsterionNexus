@@ -46,6 +46,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 }
             }
             title=selection.title
+            NexusAssemblyAdmission.requireSourceSelection(selection)
             val result = runInterruptible(Dispatchers.IO) {
                 // Hold staged sources across the exact-to-transcode decision.
                 NexusVideoInputs.begin(app)
@@ -64,8 +65,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                     // lease as the assembly. Activity destruction cannot end it.
                     val sources=if(selection.cloud.isEmpty())selection.ids.mapIndexed{index,sha->
                         val registry=NexusRegistry(app)
-                        val location=selection.locations.getOrNull(index)
-                        val item=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
+                        val location=selection.locations[index]
+                        val item=registry.findLocation(location,sha)
                         checkNotNull(item){"Restore the selected episode location before continuing."}
                     } else selection.cloud.mapIndexed{index,clip->
                         val uri=android.net.Uri.parse(clip.uri)
@@ -176,6 +177,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
          * silently creates a second job after cancellation or retirement. */
         fun submit(context:Context,selection:NexusAssemblyRequest,proposed:UUID,
                    allowEnqueue:Boolean):UUID {
+            NexusAssemblyAdmission.requireSourceSelection(selection)
             val manager=WorkManager.getInstance(context)
             val pin=NexusAssemblyRequest.digest(selection.bytes())
             val existing=manager.getWorkInfoById(proposed).get(10,TimeUnit.SECONDS)

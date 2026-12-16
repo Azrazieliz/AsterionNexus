@@ -118,7 +118,7 @@ class NduCloudQueue(context: Context) :
     }
     internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
         require(scope.matches(Regex("[0-9a-f-]{36}"))&&folder>0&&path==NduSettings.validateDirectory(path)&&
-            name==NduTeraboxClient.safeFileName(name)&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
+            name==NduTeraboxClient.safeFileName(name)&&com.asterion.nexus.NexusPhoneUpload.sourceUri(app,uri))
         NduSettings.requestPhoneWake(app,epoch)
         check(acceptsPhoneApproval(epoch))
         writableDatabase.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
@@ -224,7 +224,7 @@ class NduCloudQueue(context: Context) :
             require(scope.isNotBlank()&&pinnedDestination!=null&&pinnedFolderId!=null&&pinnedFolderId>0&&
                 pinnedDestination==NduSettings.validateDirectory(pinnedDestination)&&NduTeraboxClient.safeFileName(name)==name)
             val sha=requireNotNull(uri.lastPathSegment)
-            require(sha.matches(Regex("[0-9a-f]{64}"))&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,sha))
+            require(sha.matches(Regex("[0-9a-f]{64}"))&&com.asterion.nexus.NexusPhoneUpload.sourceUri(app,uri))
         }
         NduTeraboxClient.safeFileName(name)
         require(uri.scheme=="content") { "Only locally owned files may be queued" }
@@ -273,7 +273,8 @@ class NduCloudQueue(context: Context) :
     }
     companion object {
         internal const val EDITION_HOLD="Waiting for edition authorization"
-        private const val ELIGIBLE_EDITION=" AND (last_error IS NULL OR last_error<>'$EDITION_HOLD')"
+        internal const val PHONE_SOURCE_HOLD="Waiting for the selected phone original"
+        internal const val ELIGIBLE_EDITION=" AND (last_error IS NULL OR last_error NOT IN ('$EDITION_HOLD','$PHONE_SOURCE_HOLD'))"
         internal fun publicationObligation(name:String,destination:String?,folderId:Long?):String {
             require(folderId==null||folderId>0&&destination!=null)
             val key=name+"\n"+destination.orEmpty()+(folderId?.let{"\nfolder-id="+it}.orEmpty())
@@ -451,6 +452,33 @@ class NduCloudQueue(context: Context) :
      * authority, cooldown and history, but stop polling the provider. */
     internal fun holdEdition(job:Job){
         writableDatabase.update("jobs",ContentValues().apply{put("last_error",EDITION_HOLD)},runnable,worker(job))
+    }
+    /** An unbound legacy request or unavailable exact local copy cannot
+     * gain source authority through repeated network retries. */
+    internal fun holdPhoneSource(job:Job){
+        check(job.category=="phone-upload")
+        writableDatabase.update("jobs",ContentValues().apply{put("last_error",PHONE_SOURCE_HOLD)},runnable,worker(job))
+    }
+    /** Called only after the foreground byte check and renewed exact upload
+     * approval. A source hold is not cleared by sign-in, a wake or Retry. */
+    @Synchronized internal fun selectedPhoneSource(scope:String,uri:Uri,name:String,path:String,folder:Long,
+                                                   verifiedIntake:Boolean=false) {
+        check(com.asterion.nexus.NexusPhoneUpload.sourceUri(app,uri) &&
+            (uri.getQueryParameter("location")!=null || verifiedIntake))
+        check(approvedIntake(scope,uri,name,path,folder,NduSettings.policyEpoch(app)))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val where="category='phone-upload' AND content_uri=? AND account_scope=? AND name=? AND destination_folder=? AND destination_folder_id=? AND state IN ('PENDING','VERIFY_PENDING')"
+            val args=arrayOf(uri.toString(),scope,name,path,folder.toString())
+            if(db.update("jobs",ContentValues().apply{putNull("last_error")},
+                    "$where AND last_error=?",args+PHONE_SOURCE_HOLD)==1) {
+                // Invalidate a late reply from the invocation which lost its
+                // original. Keep provider cooldown, byte receipts and history.
+                db.execSQL("UPDATE jobs SET authority_generation=authority_generation+1 WHERE $where",args)
+            }
+            db.setTransactionSuccessful()
+        } finally {db.endTransaction()}
     }
     internal fun approvedBook(scope:String,uri:String,name:String,location:Long,unambiguous:Boolean){
         require(scope.isNotBlank()&&location>0L)
@@ -688,6 +716,7 @@ class NduCloudQueue(context: Context) :
      * of the same bytes in this account. The compare and transition occur
      * under one writer lock, including the original URI and destination. */
     @Synchronized internal fun command(row:NexusPublication,action:PublicationAction,oneOff:Long=0L):Boolean{
+        if(row.error==PHONE_SOURCE_HOLD && action in setOf(PublicationAction.RESUME,PublicationAction.RETRY))return false
         val renew=row.obligationKey.startsWith("phone-upload:")&&
             action in setOf(PublicationAction.RESUME,PublicationAction.RETRY)
         if(renew!=(oneOff!=0L))return false

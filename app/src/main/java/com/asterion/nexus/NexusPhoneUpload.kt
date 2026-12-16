@@ -30,6 +30,74 @@ internal object NexusPhoneUpload {
                         val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
+    /** Queue identity may name private staged bytes or one exact Library
+     * location. Pins, receipt-only links and arbitrary query flags are not
+     * ordinary upload sources. This check grants no access to the bytes. */
+    internal fun sourceUri(c:Context,uri:Uri):Boolean {
+        if(uri.scheme!="content" || uri.authority!=c.packageName+".library" ||
+            uri.fragment!=null || uri.pathSegments.size!=2 || uri.pathSegments.first()!="original")return false
+        val sha=uri.lastPathSegment?:return false
+        if(!sha.matches(Regex("[0-9a-f]{64}")))return false
+        val canonical=NexusLibraryProvider.uriFor(c,sha)
+        if(uri==canonical)return true
+        val location=uri.getQueryParameter("location")?.toLongOrNull()?:return false
+        return location>0 && uri==NexusLibraryProvider.uriForCollection(c,sha,location,false)
+    }
+
+    internal fun sameOriginal(a:NexusRegistry.Item,b:NexusRegistry.Item):Boolean =
+        a.locationId==b.locationId && a.sha256==b.sha256 && a.length==b.length &&
+            a.mime==b.mime && a.displayName==b.displayName && a.sourceKind==b.sourceKind && a.accountKey==b.accountKey
+
+    /** Rejoin an explicit original on every worker lease. Content-only
+     * historical phone requests have no authority to choose a Library alias.
+     * Managed picker intake has its own exact destination/source receipt. */
+    internal fun queuedSource(c:Context,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):NexusRegistry.Item {
+        check(job.category==CATEGORY && job.accountScope==account.scope)
+        val uri=Uri.parse(job.uri)
+        check(sourceUri(c,uri))
+        val registry=NexusRegistry(c)
+        val sha=checkNotNull(uri.lastPathSegment)
+        val selected=when {
+            job.editionLocation!=null -> {
+                check(uri==NexusLibraryProvider.uriFor(c,sha))
+                checkNotNull(registry.findLocation(job.editionLocation,sha))
+            }
+            uri.getQueryParameter("location")!=null -> {
+                val item=NexusLibraryProvider.selectedOriginal(c,uri)
+                check(uri==NexusLibraryProvider.uriForItem(c,item))
+                if(!registry.phoneUploadSource(item)) {
+                    // The MP4 action is also an exact local output. Prose
+                    // and clean comics retain their separate edition lease.
+                    check(item.sourceKind in setOf("nexus-assembly","nexus-video-edit"))
+                    check(sameOriginal(item,NexusMediaEditionUpload.resolve(c,uri)))
+                    NexusMediaEditionUpload.requireDestination(c,item,account.browserScope)
+                }
+                item
+            }
+            else -> {
+                val path=checkNotNull(job.destination)
+                val folder=checkNotNull(job.destinationFolderId)
+                val bytes=registry.retainedResultIndex().use{helper->
+                    helper.readableDatabase.rawQuery("SELECT byte_length FROM originals WHERE sha256=?",arrayOf(sha)).use{
+                        check(it.moveToFirst());it.getLong(0)
+                    }
+                }
+                val identity=source(account.browserScope,account.scope,path,folder,job.name,bytes,sha)
+                val item=checkNotNull(registry.findSourceIdentity(KIND,account.scope,identity))
+                val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
+                NduCloudQueue(c).use{queue->
+                    check(approvedIntakeFolder(c,registry,queue,account.browserScope,account.scope,item,route,job.phoneEpoch)==folder)
+                }
+                item
+            }
+        }
+        check(selected.sha256==sha && selected.length>0 && registry.localPresent(selected))
+        if(job.editionLocation==null)check(registry.publicationEdition(sha)==0L){
+            "Review this exact edition in Translation before uploading it."
+        }
+        return selected
+    }
+
     private fun active(stopped:()->Boolean){
         if(stopped()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Preparation stopped")
     }
@@ -413,7 +481,8 @@ internal object NexusPhoneUpload {
                 val selected=if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder) else null
                 val editionLocation=selected?.let(::editionBinding)
                 checkGrant()
-                val uri=NexusLibraryProvider.uriFor(c,item.sha)
+                val uri=if(selected!=null && editionLocation==null)NexusLibraryProvider.uriForItem(c,selected)
+                    else NexusLibraryProvider.uriFor(c,item.sha)
                 // A fresh picker selection must never silently restart an
                 // interrupted grant, restage an already saved copy or turn a
                 // cancelled request into a new one under the same name.
@@ -444,6 +513,7 @@ internal object NexusPhoneUpload {
                             if(old!=null)throw Refused("An earlier edition uses this upload name. Choose a new remote name.")
                             throw e
                         }
+                        if(editionLocation==null)queue.selectedPhoneSource(owner.scope,uri,item.name,folder.path,folder.id)
                         requirePhoneSubject(checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id)),
                             folder.path,editionLocation)
                     }
@@ -484,7 +554,13 @@ internal object NexusPhoneUpload {
                 // Finish admission even if the sheet closes between these writes.
                 runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
                 val route=checkNotNull(registry.galleryRouteForLocation(copied.locationId))
-                NduCloudQueue(c).use{queue->handoff(c,registry,queue,owner,copied,route,folder.policy)}
+                NduCloudQueue(c).use{queue->
+                    handoff(c,registry,queue,owner,copied,route,folder.policy)
+                    // This foreground copy has just proved every selected
+                    // byte. Background discovery cannot clear this hold.
+                    queue.selectedPhoneSource(owner.scope,uri,item.name,folder.path,folder.id,verifiedIntake=true)
+                    checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id))
+                }
             }
         }finally{
             // The same persisted, network-constrained job also reconciles

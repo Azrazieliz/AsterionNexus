@@ -221,8 +221,9 @@ class NexusTranslationQueue(context:Context){
             }
         }finally{helper.close()}
         return rows.map{row->
-            val item=if(row.location>0)registry.findLocation(row.location,row.sha) else registry.find(row.sha)
-            row.copy(name=item?.displayName?:"Unavailable original",location=item?.locationId?:0L)
+            val item=if(row.location>0)registry.findLocation(row.location,row.sha) else null
+            row.copy(name=item?.displayName?:if(row.location>0)"Unavailable original" else "Choose the original again",
+                location=item?.locationId?:0L)
         }
     }
     /** Han alone isn't language evidence. Only a confirmed language on
@@ -937,7 +938,14 @@ class NexusTranslationQueue(context:Context){
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
         val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
-        val item=if(job.location>0)registry.findLocation(job.location,job.sha) else registry.find(job.sha)
+        // Earlier queue records have bytes and checkpoints, but no receipt
+        // identifying the owner's selected Library copy. Keep that work and
+        // require an explicit choice before reopening any source or model.
+        if(job.location<=0L) {
+            update(job,"paused","Open the exact original in Library and choose Resume translation. This earlier job has no original-location receipt; completed checkpoints are retained.")
+            return hasPending()
+        }
+        val item=registry.findLocation(job.location,job.sha)
         if(item==null || item.mime!=job.mime || derived(item) || registry.hasTranslationSource(job.sha)){
             update(job,"failed","Restore the original Library copy selected for this translation.")
             return hasPending()
