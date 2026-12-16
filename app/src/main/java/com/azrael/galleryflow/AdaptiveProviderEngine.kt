@@ -383,6 +383,13 @@ internal class AdaptiveProviderEngine(
         val rendered=evidence.rendered(address)?.takeIf{
             sameProvider(it.location())&&AdaptiveProviderUrl.sameSelection(address,it.location())
         }?:return null
+        // The browser's ordinary compact stream groups links before pictures.
+        // Only its separate, inert projection preserves their actual DOM order.
+        // Never interpret this internal marker on a publisher HTTP document.
+        rendered.selectFirst("nexus-picture-order[data-members]")?.let{marker->
+            val ordered=org.jsoup.Jsoup.parseBodyFragment(marker.attr("data-members"),rendered.location())
+            htmlObserved[rendered]=readHtmlPictures(ordered)
+        }
         // Never turn failure of one published member into success by
         // switching to a compact DOM containing only the cover.
         val initial=structured(page)
@@ -391,6 +398,19 @@ internal class AdaptiveProviderEngine(
             if(initial.explicitGallery&&(!current.explicitGallery||
                     !sameMembers(initial.images,current.images)))return null
             if(initial.videos.isNotEmpty()&&!sameMembers(initial.videos,current.videos))return null
+        }
+        if(!initial.explicitGallery&&initial.videos.isEmpty()){
+            val known=htmlPictures(page)
+            if(known.mixed){
+                val current=htmlPictures(rendered)
+                if(!known.complete||!current.complete)return null
+                var retained=0
+                for(member in current.members){
+                    if(retained<known.members.size&&mediaIdentity(member.url)==
+                        mediaIdentity(known.members[retained].url))retained++
+                }
+                if(retained!=known.members.size)return null
+            }
         }
         return rendered
     }
@@ -486,6 +506,8 @@ internal class AdaptiveProviderEngine(
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
         for ((scope, _) in imageScopes) yield(AdaptiveRecipe(null, "$scope img", MediaKind.IMAGE))
         if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
+        if(htmlPictures(page).let{it.mixed&&it.complete})
+            yield(AdaptiveRecipe(null, MIXED_PICTURES, MediaKind.IMAGE))
         if (page.selectFirst(STRUCTURED) != null){
             yield(AdaptiveRecipe(null, STRUCTURED, MediaKind.IMAGE))
             yield(AdaptiveRecipe(null, STRUCTURED_VIDEO, MediaKind.VIDEO))
@@ -579,8 +601,14 @@ internal class AdaptiveProviderEngine(
             published.images.isEmpty())return emptyList()
         if(rule.kind==MediaKind.VIDEO&&published!=null&&published.explicitGallery&&
             published.videos.isEmpty())return emptyList()
+        val declared=if(rule.kind==MediaKind.IMAGE&&published?.explicitGallery!=true)
+            htmlPictures(page) else null
+        if(rule.originalSelector==MIXED_PICTURES)
+            return declared?.takeIf{it.complete}?.members.orEmpty()
+        if(declared?.mixed==true&&!declared.complete)return emptyList()
         if(rule.originalSelector==STRUCTURED)
-            return published?.images?.takeIf{rule.kind==MediaKind.IMAGE}.orEmpty()
+            return published?.images?.takeIf{rule.kind==MediaKind.IMAGE&&
+                (declared?.mixed!=true||sameMembers(declared.members,it))}.orEmpty()
         if(rule.originalSelector==STRUCTURED_VIDEO)
             return published?.videos?.takeIf{rule.kind==MediaKind.VIDEO}.orEmpty()
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
@@ -600,6 +628,7 @@ internal class AdaptiveProviderEngine(
                     }
                 }
             }.distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1).toList()
+        if(declared?.mixed==true&&!sameMembers(declared.members,found))return emptyList()
         if(published!=null){
             if(rule.kind==MediaKind.IMAGE&&published.explicitGallery&&
                 !sameMembers(published.images,found))return emptyList()
@@ -636,7 +665,7 @@ internal class AdaptiveProviderEngine(
         val explicit=node.hasAttr("download")||node.attr("rel").split(Regex("\\s+")).contains("original")||
             node.hasAttr("data-download-url")||node.hasAttr("data-file-url")
         if(hint==null&&!explicit)return null
-        if(hint==null&&(IMAGE.containsMatchIn(URI(url).path.orEmpty())||
+        if(hint==null&&(IMAGE.containsMatchIn(URI(url).path.orEmpty())||IMAGE.containsMatchIn(node.attr("download"))||
             VIDEO.containsMatchIn(URI(url).path.orEmpty())||ARCHIVE.containsMatchIn(URI(url).path.orEmpty())||
             node.attr("type").startsWith("image/")||node.attr("type").startsWith("video/")))return null
         return media(link,page,MediaKind.FILE)?.copy(fileFormat=hint)
@@ -662,6 +691,56 @@ internal class AdaptiveProviderEngine(
 
     private fun sameMembers(left:List<AdaptiveCandidate>,right:List<AdaptiveCandidate>):Boolean=
         left.size==right.size&&left.indices.all{mediaIdentity(left[it].url)==mediaIdentity(right[it].url)}
+
+    // A CSS recipe matching every <img> is not proof that it also captured
+    // an explicit original link between them. Keep a single exact article or
+    // main, in publication order. Never turn ordinary src, srcset or a cover
+    // without an original declaration into another album member.
+    private data class HtmlPictures(
+        val members:List<AdaptiveCandidate>,val mixed:Boolean,val complete:Boolean
+    )
+    private val htmlObserved=java.util.WeakHashMap<Document,HtmlPictures>()
+    private fun htmlPictures(page:Document)=htmlObserved.getOrPut(page){readHtmlPictures(page)}
+    private fun readHtmlPictures(page:Document):HtmlPictures{
+        val members=linkedMapOf<String,AdaptiveCandidate>()
+        val anchors=hashMapOf<Element,String>()
+        var owner:Element?=null
+        var pictures=false
+        var links=false
+        var complete=true
+        for(node in page.select(PICTURE_DECLARATIONS)){
+            if(ignored(node))continue
+            val container=node.closest("article,main")?:continue
+            val anchor=node.normalName()=="a"
+            val raw=if(anchor){
+                if(!node.hasAttr("download")&&!node.attr("rel").split(SPACE).any{it.equals("original",true)})
+                    continue
+                val type=node.attr("type").substringBefore(';').trim().lowercase()
+                val href=node.attr("href")
+                val path=href.substringBefore('?').substringBefore('#')
+                if(!type.startsWith("image/")&&!IMAGE.containsMatchIn(node.attr("download"))&&
+                    !IMAGE.containsMatchIn(path)&&node.selectFirst(DECLARED_IMAGES)==null)continue
+                links=true
+                if(type.isNotBlank()&&!type.startsWith("image/")&&type!="application/octet-stream"||
+                    VIDEO.containsMatchIn(path)||ARCHIVE.containsMatchIn(path))complete=false
+                href
+            }else{
+                val field=ORIGINAL_ATTRIBUTES.firstOrNull{node.attr(it).isNotBlank()}?:continue
+                pictures=true
+                node.attr(field)
+            }
+            if(owner==null)owner=container else if(owner!==container)complete=false
+            val candidate=media(raw,page.location(),MediaKind.IMAGE)
+            if(candidate==null){complete=false;continue}
+            val identity=mediaIdentity(candidate.url)
+            if(anchor)anchors[node]=identity else node.closest("a")?.let{parent->
+                if(anchors[parent]?.let{it!=identity}==true)complete=false
+            }
+            if(identity !in members)members[identity]=candidate
+            if(members.size>MAX_ALBUM_ORIGINALS)return HtmlPictures(emptyList(),true,false)
+        }
+        return HtmlPictures(members.values.toList(),pictures&&links,complete&&members.isNotEmpty())
+    }
 
     private fun explicitImage(node: Element, page: String): AdaptiveCandidate? {
         if (ignored(node)) return null
@@ -731,6 +810,9 @@ internal class AdaptiveProviderEngine(
         private const val MAX_ALBUM_ORIGINALS = 160
         private const val STRUCTURED = "script[type=application/ld+json]"
         private const val STRUCTURED_VIDEO = "@selected-video-jsonld"
+        private const val MIXED_PICTURES = "@selected-image-members"
+        private const val DECLARED_IMAGES = "img[data-full-src],img[data-full],img[data-original],img[data-orig-file],img[data-zoom-image]"
+        private const val PICTURE_DECLARATIONS = DECLARED_IMAGES + ",a[download],a[rel]"
         private const val EXCLUDED = "nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]"
         private val CSS_TOKEN = Regex("[A-Za-z_][A-Za-z0-9_-]{0,60}")
         private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-original", "data-orig-file", "data-zoom-image")

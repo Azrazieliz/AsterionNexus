@@ -55,6 +55,46 @@ internal object RenderedCatalogueEvidence {
                 extra+=scope(el,'<'+tag+attrs+'>'+(tag==='link'?'':label+'</'+tag+'>'));
                 if(extra.length>512*1024)return null;
             }
+            // The ordinary reader projection emits links and images in two
+            // separate groups. Preserve the order of explicitly published
+            // members without introducing duplicate clickable links or
+            // exporting nearby text, form values, or arbitrary attributes.
+            const pictureKeys=['data-full-src','data-full','data-original','data-orig-file','data-zoom-image'];
+            const pictureSelector=pictureKeys.map(k=>'img['+k+']').join(',');
+            const originalSelector='a[download],a[rel~=original i]';
+            const excluded=rejected+',nav,header,footer,.preview,.trailer,.teaser';
+            if(document.querySelector(pictureSelector)&&document.querySelector(originalSelector)){
+                const claims=document.querySelectorAll(pictureSelector+','+originalSelector);
+                if(claims.length>12500)return null;
+                const attributes=(el,keys)=>keys.filter(k=>el.hasAttribute(k)).map(
+                    k=>' '+k+'="'+esc(el.getAttribute(k)||'')+'"').join('');
+                const picture=el=>'<img'+attributes(el,pictureKeys)+'>';
+                let grouped='',last=null;
+                for(const el of claims){
+                    const owner=el.closest('article,main');
+                    if(!owner||el.closest(excluded))continue;
+                    const link=el.matches('a');
+                    if(!link&&el.closest(originalSelector))continue;
+                    if(last!==owner){
+                        grouped+=(last?'</article>':'')+'<article>';
+                        last=owner;
+                    }
+                    if(link){
+                        grouped+='<a'+attributes(el,['download','rel','type','href'])+'>';
+                        for(const child of el.querySelectorAll(pictureSelector)){
+                            if(child.closest(excluded))continue;
+                            if(child.closest('article,main')!==owner)return {invalid:true};
+                            grouped+=picture(child);
+                            if(grouped.length>512*1024)return null;
+                        }
+                        grouped+='</a>';
+                    }else grouped+=picture(el);
+                    if(grouped.length>512*1024)return null;
+                }
+                if(last)extra+='<nexus-picture-order data-members="'+esc(grouped+'</article>')+
+                    '"></nexus-picture-order>';
+                if(extra.length>512*1024)return null;
+            }
             // Keep just the inert fields used by the on-phone JSON-LD
             // reader. No script execution, network expansion or form
             // fields. Never project an original list by clipping its tail.

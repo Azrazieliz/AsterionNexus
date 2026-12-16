@@ -654,6 +654,58 @@ class AdaptiveProviderEngineTest {
             engine.album(root, urls.last(), listOf(catalog.recipe)).originals.single().candidate.url)
     }
 
+    @Test fun mixedMarkedPicturesRequireCompletePublicationOrderEvenWithACachedRecipe(){
+        val old=AdaptiveRecipe(null,"section#shots img",MediaKind.IMAGE)
+        evidence.pages[first]="""
+            <main><article><section id=shots>
+            <img src="/cover.jpg"><img data-full="/one.jpg">
+            <a download="original.jpg" href="/asset?id=2">Download photo</a>
+            <a href="/three.jpg" rel="original"><img data-full="/three.jpg"></a>
+            </section><aside><a download href="/ad.jpg">Ad</a></aside></article></main>"""
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(old),allowRepair=false)}
+        assertTrue(evidence.probed.isEmpty())
+        val expected=listOf(root+"one.jpg",root+"asset?id=2",root+"three.jpg")
+        val repaired=engine.album(first,first,listOf(old))
+        assertEquals(expected,repaired.originals.map{it.candidate.url})
+        assertEquals(expected,evidence.probed)
+        assertEquals(expected,engine.album(first,first,listOf(repaired.recipe),allowRepair=false)
+            .originals.map{it.candidate.url})
+    }
+
+    @Test fun brokenConflictingAndAdjacentClaimsCannotBecomePartialSelections(){
+        val artwork=AdaptiveProviderEngine(evidence,"ARTWORK"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val claims=listOf(
+            "<a download='two.jpg' href='#'>Photo</a>",
+            "<a rel='original' href='/two.jpg'><img data-full='/other.jpg'></a>",
+            "<a href='/two.jpg' type='video/mp4' download>Photo</a>",
+            "</article><article><a download href='/adjacent.jpg'>Another post</a>",
+            "<img data-full='data:,'><a download href='/two.jpg'>Photo</a>"
+        )
+        for(claim in claims){
+            evidence.pages[first]="<main><article><img data-full='/one.jpg'>"+claim+"</article></main>"
+            assertThrows(AdapterException::class.java){artwork.album(first,first,emptyList())}
+        }
+        assertTrue(evidence.probed.none{it.endsWith(".jpg")})
+    }
+
+    @Test fun orderedBrowserProjectionCannotRescueASubsetOrReorderMixedMembers(){
+        evidence.pages[first]="<main><img data-full='/one.jpg'><a download href='/two.jpg'>Two</a></main>"
+        evidence.invalid+=root+"two.jpg"
+        evidence.renderedPages[first]="<main><img data-full='/one.jpg'></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        evidence.invalid.clear()
+        evidence.pages[first]="<main>Waiting for the publisher</main>"
+        val ordered="<article><img data-full='/one.jpg'><a download href='/two.jpg'>Two</a></article>"
+        val split="<main><a download href='/two.jpg'>Two</a></main><main><img data-full='/one.jpg'></main>"
+        val marker=org.jsoup.nodes.Element("nexus-picture-order").attr("data-members",ordered).outerHtml()
+        evidence.renderedPages[first]=split+marker
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            engine.album(first,first,emptyList()).originals.map{it.candidate.url})
+        evidence.pages[first]=split+marker
+        evidence.renderedPages.clear()
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+    }
+
     @Test fun explicitlyLinkedImageDoesNotRequireAnImgElement() {
         evidence.pages[first] = """
             <main><h1>Selected image</h1>
