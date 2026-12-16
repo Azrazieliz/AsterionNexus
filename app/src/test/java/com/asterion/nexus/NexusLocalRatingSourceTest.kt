@@ -11,6 +11,23 @@ class NexusLocalRatingSourceTest {
     private val replacement=NexusDeviceRevision("device-revision:replacement",3,2000)
     private val sha="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
+    @Test fun galleryListingBindsExactRevisionBeforeRating(){
+        assertEquals(opened,NexusLocalRatingSource.bind(null,opened,3L,1000L))
+        for(current in listOf(replacement,null)){
+            assertThrows(IllegalStateException::class.java){
+                NexusLocalRatingSource.bind(null,current,3L,1000L)
+            }
+            assertThrows(IllegalStateException::class.java){
+                NexusLocalRatingSource.bind(opened,current,null,null)
+            }
+        }
+        assertThrows(IllegalStateException::class.java){
+            NexusLocalRatingSource.bind(null,replacement,null,1000L)
+        }
+        assertEquals(opened,NexusLocalRatingSource.bind(null,opened,null,null))
+        assertEquals(null,NexusLocalRatingSource.bind(null,null,null,null))
+    }
+
     @Test fun sameLengthReplacementBeforeRateOrRevokedGrantNeverOpensTheReplacement(){
         for(current in listOf(replacement,null)){
             var opens=0

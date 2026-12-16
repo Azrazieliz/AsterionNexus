@@ -101,14 +101,17 @@ object NexusFileDetails {
 
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null,
                               val boundCloud:Boolean=false,val coreUri:String?=null,val retainedManual:Int?=null,
-                              val localSource:StandaloneRuntime.NexusRatingSource?=null)
+                              val localSource:StandaloneRuntime.NexusRatingSource?=null,
+                              val deviceRevision:NexusDeviceRevision?=null)
     private data class Scores(val manual:Int,val pending:Int?)
-    private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false):Target {
+    private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false,
+                         observed:NexusObservedDeviceImage?=null):Target {
         val registry=NexusRegistry(activity)
         val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
             NexusCloudIdentity.selected(activity,uri,requireChecksum=false) else null
         val stored=if(remote!=null&&mime.startsWith("image/"))
             NexusCloudIdentity.boundArtwork(activity,uri,remote) else null
+        var deviceRevision:NexusDeviceRevision?=null
         val sha=if(uri.authority==activity.packageName+".library"&&
             uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
             val item=NexusLibraryProvider.selectedOriginal(activity,uri)
@@ -120,7 +123,10 @@ object NexusFileDetails {
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
             val opened=(activity as? NexusReaderActivity)?.openedRatingRevision(uri)
-            NexusLocalRatingSource.digest(opened,{NexusDeviceRevision.read(activity.applicationContext,uri)}){
+            val current={NexusDeviceRevision.read(activity.applicationContext,uri)}
+            deviceRevision=NexusLocalRatingSource.bind(opened,current(),
+                observed?.bytes?.takeIf{it>0L},observed?.modified?.takeIf{it>0L})
+            NexusLocalRatingSource.digest(deviceRevision,current){
                 activity.contentResolver.openInputStream(uri)
             }
         }else null
@@ -150,7 +156,12 @@ object NexusFileDetails {
             checkNotNull(StandaloneRuntime.nexusLocalRatingSource(core,uri.toString(),sha)){
                 "Original changed or is no longer available. Reopen details."
             } else null
-        return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource)
+        return Target(sha,core,remote,bound,coreUri=localSource?.uri,localSource=localSource,
+            deviceRevision=deviceRevision)
+    }
+    private fun checkDeviceRevision(activity:Activity,uri:Uri,target:Target){
+        target.deviceRevision?.let{NexusLocalRatingSource.requireCurrent(it,
+            NexusDeviceRevision.read(activity.applicationContext,uri))}
     }
     private fun read(activity:Activity,target:Target):Scores{
         val local=target.sha?.let{NexusRegistry(activity).fileRating(it)}?:-1
@@ -166,6 +177,7 @@ object NexusFileDetails {
         val id=identity.coreId?:return "Suggested rating unavailable · no verified artwork link"
         val remote=identity.remote
         val label=StandaloneRuntime.nexusRetainedRatingSuggestion(activity,id,identity.coreUri?:uri.toString())
+        checkDeviceRevision(activity,uri,identity)
         identity.localSource?.let{check(StandaloneRuntime.nexusRatingSource(id)==it)}
         if(remote!=null){
             com.openlocal.office.core.FgTeraboxClient.forScope(activity,remote.account).requireScope(remote.account)
@@ -214,6 +226,7 @@ object NexusFileDetails {
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
         check(score in -1..100)
+        checkDeviceRevision(activity,uri,target)
         val registry=NexusRegistry(activity)
         if(target.coreId!=null){
             val previous=target.sha?.let{registry.fileRating(it)}?:-1
@@ -259,6 +272,9 @@ object NexusFileDetails {
 
     @JvmStatic fun show(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null)
+    }
+    internal fun showObserved(activity:Activity,uri:Uri,mime:String?,title:String?,observed:NexusObservedDeviceImage?){
+        showInternal(activity,uri,mime,title,null,observed=observed)
     }
     @JvmStatic fun showWithOpen(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable){
         showInternal(activity,uri,mime,title,open)
@@ -832,10 +848,11 @@ object NexusFileDetails {
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
-                        var current=identify(activity,uri,type)
+                        var current=identify(activity,uri,type,observed=observed)
                         check(current.remote==identity.remote &&
                             (identity.sha==null||current.sha==identity.sha) &&
                             (identity.coreId==null||current.coreId==identity.coreId) &&
+                            (identity.deviceRevision==null||current.deviceRevision==identity.deviceRevision) &&
                             current.localSource==identity.localSource &&
                             (!identity.boundCloud||(current.boundCloud&&current.coreUri==identity.coreUri))){
                             "File identity changed; reopen details before saving"
@@ -905,7 +922,7 @@ object NexusFileDetails {
                 reads.launch{
                     try{
                         val (identity,scores)=NexusMetadataRead.read{
-                            val current=identify(activity,uri,type)
+                            val current=identify(activity,uri,type,observed=observed)
                             check(current.sha!=null||current.coreId!=null||current.remote!=null){"Stable file identity unavailable"}
                             current to read(activity,current)
                         }

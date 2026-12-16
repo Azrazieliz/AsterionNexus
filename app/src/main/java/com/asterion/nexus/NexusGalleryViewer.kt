@@ -539,7 +539,9 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
         candidate as? Activity
     } ?: return
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
-        NexusFloatingAction("Info","File and rating"){NexusFileDetails.show(activity,item.uri,item.mime,item.title)}
+        NexusFloatingAction("Info","File and rating"){
+            NexusFileDetails.showObserved(activity,item.uri,item.mime,item.title,item.deviceImage)
+        }
         NexusFloatingAction("More","Artwork metadata"){NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}
     }
 }

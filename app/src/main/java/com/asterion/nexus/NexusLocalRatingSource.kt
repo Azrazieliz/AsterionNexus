@@ -8,11 +8,27 @@ import java.security.MessageDigest
  * additional guard, never a substitute for that key. No read is performed
  * when merely opening the book or showing its metadata. */
 internal object NexusLocalRatingSource {
+    /** A gallery row identifies the pixels the owner chose to rate. Never
+     * replace that row with the current same-name document at Rate time. */
+    fun bind(opened:NexusDeviceRevision?, current:NexusDeviceRevision?, listedBytes:Long?,
+             listedModified:Long?):NexusDeviceRevision? {
+        if(opened!=null)requireCurrent(opened,current)
+        val matches=if(current==null)listedBytes==null||listedModified==null else
+            (listedBytes==null||current.size()==listedBytes)&&
+                (listedModified==null||current.modified()==listedModified)
+        check(matches){
+            "The selected picture changed or lost access. Reopen it before rating."
+        }
+        return opened?:current
+    }
+
+    fun requireCurrent(expected:NexusDeviceRevision, current:NexusDeviceRevision?){
+        check(expected==current){"The open document changed or lost access. Reopen it before rating."}
+    }
+
     fun digest(opened:NexusDeviceRevision?, current:()->NexusDeviceRevision?, open:()->InputStream?):String {
         fun verifySelection(){
-            if(opened!=null)check(opened==current()){
-                "The open document changed or lost access. Reopen it before rating."
-            }
+            if(opened!=null)requireCurrent(opened,current())
         }
         verifySelection()
         val digest=MessageDigest.getInstance("SHA-256")
