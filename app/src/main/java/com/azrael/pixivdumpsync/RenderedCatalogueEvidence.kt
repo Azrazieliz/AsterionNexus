@@ -5,6 +5,7 @@ package com.azrael.pixivdumpsync
  * scripts, form values or inferred pagination URL are introduced here. */
 internal object RenderedCatalogueEvidence {
     const val TOO_LARGE="ASTERION_EXACT_DOM_EXCEEDS_BUDGET"
+    const val UNREADABLE="ASTERION_EXACT_DOM_INVALID_METADATA"
     fun projection():String="""
         (function(){
             const names=['aria-label','aria-current','aria-disabled','download','data-filename',
@@ -58,6 +59,67 @@ internal object RenderedCatalogueEvidence {
                 const label=tag==='button'||tag==='a'||el.closest(navigation)?
                     esc((el.innerText||el.textContent||'').trim().slice(0,80)):'';
                 extra+=scope(el,'<'+tag+attrs+'>'+(tag==='link'?'':label+'</'+tag+'>'));
+                if(extra.length>512*1024)return null;
+            }
+            // The ordinary reader projection emits links and images in two
+            // separate groups. Preserve the order of explicitly published
+            // members without introducing duplicate clickable links or
+            // exporting nearby text, form values, or arbitrary attributes.
+            const pictureKeys=['data-full-src','data-full','data-highres','data-original','data-orig-file','data-zoom-image'];
+            const pictureSelector=pictureKeys.map(k=>'img['+k+']').join(',');
+            const originalSelector='a[download],a[rel~=original i]';
+            const excluded=rejected+',nav,header,footer,.preview,.trailer,.teaser';
+            // Preserve article boundaries even for a single markup family.
+            // The compact stream otherwise flattens adjacent posts into one.
+            if(document.querySelector(pictureSelector)||document.querySelector(originalSelector)){
+                const claims=document.querySelectorAll(pictureSelector+','+originalSelector);
+                if(claims.length>12500)return null;
+                const attributes=(el,keys)=>keys.filter(k=>el.hasAttribute(k)).map(
+                    k=>' '+k+'="'+esc(el.getAttribute(k)||'')+'"').join('');
+                const picture=el=>'<img'+attributes(el,pictureKeys)+'>';
+                let grouped='',last=null;
+                for(const el of claims){
+                    const owner=el.closest('article,main');
+                    if(!owner||el.closest(excluded))continue;
+                    const link=el.matches('a');
+                    if(!link&&el.closest(originalSelector))continue;
+                    if(last!==owner){
+                        grouped+=(last?'</article>':'')+'<article>';
+                        last=owner;
+                    }
+                    if(link){
+                        grouped+='<a'+attributes(el,['download','rel','type','href'])+'>';
+                        for(const child of el.querySelectorAll(pictureSelector)){
+                            if(child.closest(excluded))continue;
+                            if(child.closest('article,main')!==owner)return {invalid:true};
+                            grouped+=picture(child);
+                            if(grouped.length>512*1024)return null;
+                        }
+                        grouped+='</a>';
+                    }else grouped+=picture(el);
+                    if(grouped.length>512*1024)return null;
+                }
+                if(last)extra+='<nexus-picture-order data-members="'+esc(grouped+'</article>')+
+                    '"></nexus-picture-order>';
+                if(extra.length>512*1024)return null;
+            }
+            // Keep just the inert fields used by the on-phone JSON-LD
+            // reader. No script execution, network expansion or form
+            // fields. Never project an original list by clipping its tail.
+            const keys=['@id','@type','@graph','@list','url','mainEntity',
+                'mainEntityOfPage','image','associatedMedia','contentUrl',
+                'name','width','numberOfItems'];
+            let allowance=12*200000;
+            for(const el of document.querySelectorAll('script[type="application/ld+json" i]:not([src])')){
+                if(el.closest(rejected+',nav,header,footer,.preview,.trailer,.teaser'))continue;
+                const raw=el.textContent||'';
+                if(!raw.trim())continue;
+                allowance-=raw.length;
+                if(allowance<0||raw.length>200000)return null;
+                try{
+                    const data=JSON.stringify(JSON.parse(raw),keys).replace(/</g,'\\u003c');
+                    extra+='<script type="application/ld+json">'+data+'</script>';
+                }catch(_){return {invalid:true};}
                 if(extra.length>512*1024)return null;
             }
             return {fields,scope,extra};

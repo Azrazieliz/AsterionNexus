@@ -1,8 +1,5 @@
 package com.azrael.galleryflow
 
-import org.json.JSONArray
-import org.json.JSONObject
-import org.json.JSONTokener
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -110,7 +107,7 @@ internal class AdaptiveProviderEngine(
             throw AdapterException("Provider redirected away from the requested continuation")
         val eligible=saved.filter(::allowed)
         val attempted = findCatalog(page,eligible,progress)
-            ?: renderedPage(page.location())?.let { findCatalog(it,eligible,progress) }
+            ?: renderedPage(page)?.let { findCatalog(it,eligible,progress) }
         return attempted ?: throw AdapterException(
             "No catalog or selected media route could be verified. " +
                 "The provider may require a connected session or an explicitly marked original.")
@@ -132,7 +129,7 @@ internal class AdaptiveProviderEngine(
             incomplete = failure
             null
         }
-        val attempted = verifyAlbum(page) ?: renderedPage(page.location())?.let(::verifyAlbum)
+        val attempted = verifyAlbum(page) ?: renderedPage(page)?.let(::verifyAlbum)
         if (attempted == null) incomplete?.let { throw AdapterException(it.message.orEmpty()) }
         return attempted ?: throw AdapterException(
             "No verified originals for this selection. The last working provider recipe was retained.")
@@ -160,7 +157,7 @@ internal class AdaptiveProviderEngine(
             }
             val initial = detailPages[card.url] ?: return@sequence
             yield(initial)
-            if (card.url !in renderedDetails) renderedDetails[card.url] = renderedPage(initial.location())
+            if (card.url !in renderedDetails) renderedDetails[card.url] = renderedPage(initial)
             renderedDetails[card.url]?.let { yield(it) }
         }
         var restricted=false
@@ -282,7 +279,7 @@ internal class AdaptiveProviderEngine(
             return try{
                 val listing=availablePage(root)?:return false
                 val entries=cards(listing,listingSelector).ifEmpty{
-                    renderedPage(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
+                    renderedPage(listing)?.let{cards(it,listingSelector)}.orEmpty()
                 }
                 val other=entries.firstOrNull{!AdaptiveProviderUrl.sameSelection(page.location(),it.url)}
                     ?.let{detailPage(it.url)}?:return false
@@ -353,7 +350,7 @@ internal class AdaptiveProviderEngine(
                 // Static HTML may expose stale signed originals. Retry the
                 // exact continuation after rendering, without retaining any
                 // partially verified static candidates or changing albums.
-                val rendered=renderedPage(page.location())?:return null
+                val rendered=renderedPage(page,originals.keys)?:return null
                 if(rendered.location()!=page.location())return null
                 val result=verifiedPage(rendered)?:return null
                 page=rendered
@@ -380,10 +377,49 @@ internal class AdaptiveProviderEngine(
         return AdaptiveAlbum(title(first), confirmed, originals.values.toList(), pages.toList())
     }
 
-    private fun renderedPage(address:String):Document?=
-        evidence.rendered(address)?.takeIf{
+    private fun renderedPage(page:Document,prior:Set<String> = emptySet()):Document?{
+        val address=page.location()
+        val rendered=evidence.rendered(address)?.takeIf{
             sameProvider(it.location())&&AdaptiveProviderUrl.sameSelection(address,it.location())
+        }?:return null
+        // The browser's ordinary compact stream groups links before pictures.
+        // Only its separate, inert projection preserves their actual DOM order.
+        // Never interpret this internal marker on a publisher HTTP document.
+        rendered.selectFirst("nexus-picture-order[data-members]")?.let{marker->
+            val ordered=org.jsoup.Jsoup.parseBodyFragment(marker.attr("data-members"),rendered.location())
+            htmlObserved[rendered]=readHtmlPictures(ordered)
         }
+        // Never turn failure of one published member into success by
+        // switching to a compact DOM containing only the cover.
+        val initial=structured(page)
+        if(initial.explicitGallery||initial.videos.isNotEmpty()){
+            val current=structured(rendered)
+            if(initial.explicitGallery&&(!current.explicitGallery||
+                    !sameMembers(initial.images,current.images)))return null
+            if(initial.videos.isNotEmpty()&&!sameMembers(initial.videos,current.videos))return null
+        }
+        if(!initial.explicitGallery&&initial.videos.isEmpty()){
+            val known=htmlPictures(page)
+            if(known.mixed || known.multiple && known.oneOwner){
+                val current=htmlPictures(rendered)
+                if(!known.complete||!current.complete)return null
+                // A stale continuation can replay the previous page. Those
+                // exact originals were already verified; they need not be
+                // repeated in a fresh continuation of this same album.
+                val required=if(known.mixed||prior.isEmpty())known.members
+                    else known.members.filterNot{mediaIdentity(it.url) in prior}
+                if(current.members.size<required.size)return null
+                // Some sites replace every stale static photo URL when
+                // rendering this exact detail. Keep that recovery, but never
+                // let the same surviving prefix mask missing or reordered
+                // originals. Mixed link/image claims always require identity.
+                val old=required.mapTo(hashSetOf()){mediaIdentity(it.url)}
+                if((known.mixed||current.members.any{mediaIdentity(it.url) in old})&&
+                    !includesInOrder(current.members,required))return null
+            }
+        }
+        return rendered
+    }
 
     private fun availablePage(url: String): Document? = try {
         evidence.page(url)
@@ -401,7 +437,7 @@ internal class AdaptiveProviderEngine(
             candidateRules(page).any { originals(page, it).isNotEmpty() }
         else originals(page, recipe).isNotEmpty()
         if (hasOriginals) return page
-        return renderedPage(page.location()) ?: page
+        return renderedPage(page) ?: page
     }
 
     private fun selectedFileArea(format:AdaptiveFileFormat):String=
@@ -476,6 +512,8 @@ internal class AdaptiveProviderEngine(
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
         for ((scope, _) in imageScopes) yield(AdaptiveRecipe(null, "$scope img", MediaKind.IMAGE))
         if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
+        if(htmlPictures(page).let{it.mixed&&it.complete})
+            yield(AdaptiveRecipe(null, MIXED_PICTURES, MediaKind.IMAGE))
         if (page.selectFirst(STRUCTURED) != null){
             yield(AdaptiveRecipe(null, STRUCTURED, MediaKind.IMAGE))
             yield(AdaptiveRecipe(null, STRUCTURED_VIDEO, MediaKind.VIDEO))
@@ -564,10 +602,21 @@ internal class AdaptiveProviderEngine(
             val areas=declarations.flatten().map(::selectedFileArea).distinct()
             if(areas.size!=1||rule.fileArea!=null&&rule.fileArea!=areas.single())return emptyList()
         }
-        if (rule.originalSelector == STRUCTURED)
-            return structuredImages(page).distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1)
+        val published=if(rule.kind==MediaKind.IMAGE||rule.kind==MediaKind.VIDEO)structured(page) else null
+        if(rule.kind==MediaKind.IMAGE&&published!=null&&published.videos.isNotEmpty()&&
+            published.images.isEmpty())return emptyList()
+        if(rule.kind==MediaKind.VIDEO&&published!=null&&published.explicitGallery&&
+            published.videos.isEmpty())return emptyList()
+        val declared=if(rule.kind==MediaKind.IMAGE&&published?.explicitGallery!=true)
+            htmlPictures(page) else null
+        if(rule.originalSelector==MIXED_PICTURES)
+            return declared?.takeIf{it.complete}?.members.orEmpty()
+        if(declared?.multiple==true&&!declared.complete)return emptyList()
+        if(rule.originalSelector==STRUCTURED)
+            return published?.images?.takeIf{rule.kind==MediaKind.IMAGE&&
+                coversDeclarations(it,declared)}.orEmpty()
         if(rule.originalSelector==STRUCTURED_VIDEO)
-            return structuredVideos(page).distinctBy{mediaIdentity(it.url)}.singleOrNull()?.let(::listOf).orEmpty()
+            return published?.videos?.takeIf{rule.kind==MediaKind.VIDEO}.orEmpty()
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
             .mapNotNull { node ->
                 when (rule.kind) {
@@ -585,6 +634,13 @@ internal class AdaptiveProviderEngine(
                     }
                 }
             }.distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1).toList()
+        if(!coversDeclarations(found,declared))return emptyList()
+        if(published!=null){
+            if(rule.kind==MediaKind.IMAGE&&published.explicitGallery&&
+                !sameMembers(published.images,found))return emptyList()
+            if(rule.kind==MediaKind.VIDEO&&published.videos.isNotEmpty()&&
+                !sameMembers(published.videos,found))return emptyList()
+        }
         return if (rule.kind in setOf(MediaKind.IMAGE,MediaKind.FILE)) found else found.singleOrNull()?.let(::listOf).orEmpty()
     }
 
@@ -615,7 +671,7 @@ internal class AdaptiveProviderEngine(
         val explicit=node.hasAttr("download")||node.attr("rel").split(Regex("\\s+")).contains("original")||
             node.hasAttr("data-download-url")||node.hasAttr("data-file-url")
         if(hint==null&&!explicit)return null
-        if(hint==null&&(IMAGE.containsMatchIn(URI(url).path.orEmpty())||
+        if(hint==null&&(IMAGE.containsMatchIn(URI(url).path.orEmpty())||IMAGE.containsMatchIn(node.attr("download"))||
             VIDEO.containsMatchIn(URI(url).path.orEmpty())||ARCHIVE.containsMatchIn(URI(url).path.orEmpty())||
             node.attr("type").startsWith("image/")||node.attr("type").startsWith("video/")))return null
         return media(link,page,MediaKind.FILE)?.copy(fileFormat=hint)
@@ -630,103 +686,87 @@ internal class AdaptiveProviderEngine(
                         node.attr("rel").split(Regex("\\s+")).contains("original"))
         }
 
-    /**
-     * Learn an explicitly published selected VideoObject's file URL rather
-     * than an iframe, related video, thumbnail, or arbitrary script string.
-     * The transport must still verify that contentUrl serves real video bytes.
-     * Several distinct declared originals are ambiguous, not a reason to
-     * download whichever happens to be first.
-     */
-    private fun structuredVideos(page:Document):List<AdaptiveCandidate>{
-        fun objects(value:Any?):List<JSONObject> = when(value){
-            is JSONObject->listOf(value)
-            is JSONArray->(0 until minOf(value.length(),MAX_ALBUM_ORIGINALS+1))
-                .mapNotNull{value.optJSONObject(it)}
-            else->emptyList()
-        }
-        fun typed(record:JSONObject,type:String):Boolean{
-            val declared=record.opt("@type")
-            return declared==type||declared is JSONArray&&
-                (0 until minOf(declared.length(),16)).any{declared.optString(it)==type}
-        }
-        fun selected(record:JSONObject):Boolean{
-            val ref=record.opt("mainEntityOfPage")
-            val identity=when(ref){
-                is JSONObject->ref.optString("@id").ifBlank{ref.optString("url")}
-                is String->ref
-                else->record.optString("url").ifBlank{record.optString("@id")}
-            }
-            return AdaptiveProviderUrl.resolve(page.location(),identity)==page.location()
-        }
-        val videos=mutableListOf<AdaptiveCandidate>()
-        for(script in page.select(STRUCTURED).take(12)){
-            val raw=script.data()
-            if(raw.length !in 2..200_000)continue
-            val roots=objects(runCatching{JSONTokener(raw).nextValue()}.getOrNull())
-            val records=roots.flatMap{listOf(it)+objects(it.opt("@graph"))}
-            for(record in records){
-                if(!selected(record))continue
-                val items=when{
-                    typed(record,"VideoObject")->listOf(record)
-                    typed(record,"WebPage")||typed(record,"ItemPage")->
-                        objects(record.opt("mainEntity")).filter{typed(it,"VideoObject")}
-                    else->emptyList()
-                }
-                for(item in items){
-                    if(item.optString("name").contains("trailer",true)||
-                        item.optString("name").contains("preview",true))continue
-                    val rawUrl=item.opt("contentUrl") as? String?:continue
-                    media(rawUrl,page.location(),MediaKind.VIDEO)?.let{videos+=it}
-                }
-            }
-        }
-        return videos
+    // Only cache the selected declarations for this inspection, not page
+    // scripts, response bytes or any authority to fetch the linked ids.
+    private val observed=java.util.WeakHashMap<Document,AdaptiveStructuredMedia.Selection>()
+    private fun structured(page:Document):AdaptiveStructuredMedia.Selection=observed.getOrPut(page){
+        AdaptiveStructuredMedia.read(page.location(),
+            page.select(STRUCTURED).asSequence().filterNot(::ignored).map{it.data()},MAX_ALBUM_ORIGINALS
+        ){raw,kind->media(raw,page.location(),kind)}
     }
 
-    private fun structuredImages(page: Document): List<AdaptiveCandidate> {
-        fun objects(value: Any?): List<JSONObject> = when (value) {
-            is JSONObject -> listOf(value)
-            is JSONArray -> (0 until minOf(value.length(), MAX_ALBUM_ORIGINALS + 1))
-                .mapNotNull { value.optJSONObject(it) }
-            else -> emptyList()
+    private fun sameMembers(left:List<AdaptiveCandidate>,right:List<AdaptiveCandidate>):Boolean=
+        left.size==right.size&&left.indices.all{mediaIdentity(left[it].url)==mediaIdentity(right[it].url)}
+
+    private fun includesInOrder(actual:List<AdaptiveCandidate>,required:List<AdaptiveCandidate>):Boolean{
+        var retained=0
+        for(member in actual){
+            if(retained==required.size)break
+            if(mediaIdentity(member.url)==mediaIdentity(required[retained].url))retained++
         }
-        fun namedPage(record: JSONObject): Boolean {
-            val pageRef = record.opt("mainEntityOfPage")
-            val identity = when (pageRef) {
-                is JSONObject -> pageRef.optString("@id").ifBlank { pageRef.optString("url") }
-                is String -> pageRef
-                else -> record.optString("url")
+        return retained==required.size
+    }
+
+    // A remembered section may still work after an album gains a second
+    // section. Never probe or issue just the surviving selector's subset.
+    // Mixed markup needs exact ordered membership; homogeneous declarations
+    // may also have separately eligible responsive originals between them.
+    private fun coversDeclarations(actual:List<AdaptiveCandidate>,declared:HtmlPictures?):Boolean = when{
+        declared==null || !declared.multiple->true
+        !declared.complete->false
+        declared.mixed->sameMembers(declared.members,actual)
+        else->includesInOrder(actual,declared.members)
+    }
+
+    private data class HtmlPictures(
+        val members:List<AdaptiveCandidate>,val mixed:Boolean,val complete:Boolean,
+        val multiple:Boolean,val oneOwner:Boolean
+    )
+    private val htmlObserved=java.util.WeakHashMap<Document,HtmlPictures>()
+    private fun htmlPictures(page:Document)=htmlObserved.getOrPut(page){readHtmlPictures(page)}
+    private fun readHtmlPictures(page:Document):HtmlPictures{
+        val members=linkedMapOf<String,AdaptiveCandidate>()
+        val anchors=hashMapOf<Element,String>()
+        var owner:Element?=null
+        var pictures=false
+        var links=false
+        var complete=true
+        var claims=0
+        var oneOwner=true
+        for(node in page.select(PICTURE_DECLARATIONS)){
+            if(ignored(node))continue
+            val container=node.closest("article,main")?:continue
+            val anchor=node.normalName()=="a"
+            val raw=if(anchor){
+                if(!node.hasAttr("download")&&!node.attr("rel").split(SPACE).any{it.equals("original",true)})
+                    continue
+                val type=node.attr("type").substringBefore(';').trim().lowercase()
+                val href=node.attr("href")
+                val path=href.substringBefore('?').substringBefore('#')
+                if(!type.startsWith("image/")&&!IMAGE.containsMatchIn(node.attr("download"))&&
+                    !IMAGE.containsMatchIn(path)&&node.selectFirst(DECLARED_IMAGES)==null)continue
+                links=true
+                if(type.isNotBlank()&&!type.startsWith("image/")&&type!="application/octet-stream"||
+                    VIDEO.containsMatchIn(path)||ARCHIVE.containsMatchIn(path))complete=false
+                href
+            }else{
+                val field=ORIGINAL_ATTRIBUTES.firstOrNull{node.attr(it).isNotBlank()}?:continue
+                pictures=true
+                node.attr(field)
             }
-            return AdaptiveProviderUrl.resolve(page.location(), identity) == page.location()
-        }
-        val images = mutableListOf<AdaptiveCandidate>()
-        for (script in page.select(STRUCTURED).take(12)) {
-            val data = script.data()
-            if (data.length !in 2..200_000) continue
-            val roots = objects(runCatching { JSONTokener(data).nextValue() }.getOrNull())
-            for (record in roots.flatMap { listOf(it) + objects(it.opt("@graph")) }) {
-                if (!namedPage(record)) continue
-                val items = when (record.optString("@type")) {
-                    "ImageObject" -> listOf(record)
-                    "ImageGallery" -> objects(record.opt("associatedMedia")) + objects(record.opt("image"))
-                    "WebPage" -> objects(record.opt("mainEntity")).flatMap { item ->
-                        when (item.optString("@type")) {
-                            "ImageGallery" -> objects(item.opt("associatedMedia")) + objects(item.opt("image"))
-                            "ImageObject" -> listOf(item)
-                            else -> emptyList()
-                        }
-                    }
-                    else -> emptyList()
-                }
-                for (item in items) {
-                    if (item.optString("@type") != "ImageObject") continue
-                    media(item.optString("contentUrl"), page.location(), MediaKind.IMAGE)?.let {
-                        images.add(it.copy(advertisedWidth = item.optInt("width").takeIf { width -> width > 0 }))
-                    }
-                }
+            claims++
+            if(owner==null)owner=container else if(owner!==container)oneOwner=false
+            val candidate=media(raw,page.location(),MediaKind.IMAGE)
+            if(candidate==null){complete=false;continue}
+            val identity=mediaIdentity(candidate.url)
+            if(anchor)anchors[node]=identity else node.closest("a")?.let{parent->
+                if(anchors[parent]?.let{it!=identity}==true)complete=false
             }
+            if(identity !in members)members[identity]=candidate
+            if(members.size>MAX_ALBUM_ORIGINALS)return HtmlPictures(emptyList(),true,false,true,oneOwner)
         }
-        return images
+        return HtmlPictures(members.values.toList(),pictures&&links,
+            complete&&oneOwner&&members.isNotEmpty(),claims>1,oneOwner)
     }
 
     private fun explicitImage(node: Element, page: String): AdaptiveCandidate? {
@@ -797,9 +837,12 @@ internal class AdaptiveProviderEngine(
         private const val MAX_ALBUM_ORIGINALS = 160
         private const val STRUCTURED = "script[type=application/ld+json]"
         private const val STRUCTURED_VIDEO = "@selected-video-jsonld"
+        private const val MIXED_PICTURES = "@selected-image-members"
+        private const val DECLARED_IMAGES = "img[data-full-src],img[data-full],img[data-highres],img[data-original],img[data-orig-file],img[data-zoom-image]"
+        private const val PICTURE_DECLARATIONS = DECLARED_IMAGES + ",a[download],a[rel]"
         private const val EXCLUDED = "nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]"
         private val CSS_TOKEN = Regex("[A-Za-z_][A-Za-z0-9_-]{0,60}")
-        private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-original", "data-orig-file", "data-zoom-image")
+        private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-highres", "data-original", "data-orig-file", "data-zoom-image")
         private val WIDTH_VARIANT = Regex("""(\S+)\s+(\d{2,5})w""")
         private val IMAGE = Regex("""(?i)\.(?:png|jpe?g|gif|webp|avif)$""")
         private val ARCHIVE = Regex("""(?i)\.(?:zip|rar|7z)$""")

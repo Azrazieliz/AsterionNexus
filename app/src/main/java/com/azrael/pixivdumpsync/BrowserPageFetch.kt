@@ -433,6 +433,8 @@ object BrowserPageFetch {
             const exactCatalogue=${exactAdaptivePage};
             const catalogue=${if(exactAdaptivePage)RenderedCatalogueEvidence.projection() else "null"};
             const sourceAnchors=document.querySelectorAll('a[href],option[value]');
+            if(exactCatalogue&&catalogue&&catalogue.invalid)
+                return '${RenderedCatalogueEvidence.UNREADABLE}';
             if(exactCatalogue&&(!catalogue||sourceAnchors.length>10000))
                 return '${RenderedCatalogueEvidence.TOO_LARGE}';
             const anchors=[...sourceAnchors]
@@ -1405,6 +1407,11 @@ object BrowserPageFetch {
                             }.getOrNull()
                             if(!stillSelected(v.url)){
                                 error.set("The publisher changed the selected item. Reopen its original page.")
+                                latch.countDown()
+                                return@evaluateJavascript
+                            }
+                            if(exactAdaptivePage&&observedPage==RenderedCatalogueEvidence.UNREADABLE){
+                                error.set("Publisher metadata is incomplete. The previous verified listing was retained.")
                                 latch.countDown()
                                 return@evaluateJavascript
                             }

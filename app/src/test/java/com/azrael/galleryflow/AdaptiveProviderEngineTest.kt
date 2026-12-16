@@ -520,6 +520,63 @@ class AdaptiveProviderEngineTest {
         assertEquals(setOf(media.url), evidence.probed.toSet())
     }
 
+    @Test fun resolvesOnlyLocalPublishedMembersInDeclaredOrderAcrossScripts(){
+        fun block(json:String)="<script type='application/ld+json'>$json</script>"
+        val page=block("""{"@type":["WebPage","ItemPage"],"url":"$first","mainEntity":{"@id":"#set"}}""")
+        val set=block("""{"@graph":[
+            {"@type":"ImageGallery","@id":"$first#set","numberOfItems":"2",
+                "associatedMedia":{"@list":[{"@id":"#two"},"#one"]},
+                "image":{"@type":"ImageObject","contentUrl":"/cover.jpg"}},
+            {"@type":["CreativeWork","ImageObject"],"@id":"#one","contentUrl":"/one.jpg"},
+            {"@type":"ImageObject","@id":"#unused","contentUrl":"/other.jpg"}
+        ]}""")
+        val two=block("""{"@type":"https://schema.org/ImageObject","@id":"#two","contentUrl":"/two.jpg","width":1600}""")
+        val noise=block("""{"@type":"Organization","url":"$second"}""").repeat(12)
+        evidence.pages[first]="<main><img data-full='/cover.jpg'></main>"+page+set+noise+two
+        val learned=engine.catalog(first,emptyList())
+        val result=engine.album(first,first,listOf(learned.recipe),allowRepair=false)
+        assertEquals(listOf("${root}two.jpg","${root}one.jpg"),result.originals.map{it.candidate.url})
+        assertEquals(1600,result.originals.first().candidate.advertisedWidth)
+        assertEquals(setOf(first),evidence.requests.toSet())
+        assertEquals(setOf("${root}two.jpg","${root}one.jpg"),evidence.probed.toSet())
+        evidence.probed.clear()
+        for(tail in listOf("",two+two,two.replace("/two.jpg","/preview/image.jpg"),
+            two.replace("#two","$second#two"),two.replace("1600}","1600}{}"))){
+            evidence.pages[first]=page+set+tail+"<main><img data-full='/cover.jpg'></main>"
+            assertThrows(AdapterException::class.java){engine.album(first,first,listOf(learned.recipe))}
+        }
+        assertTrue(evidence.probed.isEmpty())
+    }
+
+    @Test fun renderedCoverCannotReplaceAnUnavailableDeclaredAlbumMember(){
+        evidence.pages[first]="""<script type="application/ld+json">{
+            "@type":"ImageGallery","url":"$first","associatedMedia":[
+                {"@type":"ImageObject","contentUrl":"/one.jpg"},
+                {"@type":"ImageObject","contentUrl":"/two.jpg"}]}</script>"""
+        evidence.invalid+="${root}two.jpg"
+        evidence.renderedPages[first]="<main><img data-full='/one.jpg'></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        assertEquals(listOf(first),evidence.renderRequests)
+    }
+
+    @Test fun videoClaimsBeyondTheOldSampleCannotCreateFalseSingleSelection(){
+        fun video(id:String)="""<script type="application/ld+json">{"@type":"VideoObject","@id":"#$id",
+            "contentUrl":"/$id.mp4","mainEntityOfPage":{"@id":"#page"}}</script>"""
+        val page="""<script type="application/ld+json">{"@type":"WebPage","@id":"#page","url":"$first",
+            "mainEntity":{"@id":"#one"}}</script>"""
+        val scoped=AdaptiveProviderEngine(evidence,"VIDEOS"){AdaptiveProviderUrl.sameProvider(root,it)}
+        evidence.pages[first]=page+video("one")+"<main><img data-full='/cover.jpg'></main>"
+        assertEquals(MediaKind.VIDEO,engine.catalog(first,emptyList()).recipe.kind)
+        assertFalse(evidence.probed.any{it.endsWith("/cover.jpg")})
+        val recipe=scoped.catalog(first,emptyList()).recipe
+        assertEquals("${root}one.mp4",scoped.album(first,first,listOf(recipe)).originals.single().candidate.url)
+        evidence.probed.clear()
+        val filler="<script type='application/ld+json'>{}</script>".repeat(12)
+        evidence.pages[first]=page+video("one")+filler+video("two")
+        assertThrows(AdapterException::class.java){scoped.album(first,first,listOf(recipe))}
+        assertTrue(evidence.probed.isEmpty())
+    }
+
     @Test fun learnsSelectedDirectVideoFromStructuredPublisherMetadata(){
         evidence.pages[first]="""<script type="application/ld+json">{"@graph":[
             {"@type":"WebPage","url":"$first","mainEntity":{"@type":"VideoObject",
@@ -638,6 +695,102 @@ class AdaptiveProviderEngineTest {
         assertTrue(evidence.probed.contains("${root}files/319.png"))
         assertEquals("${root}files/319.png",
             engine.album(root, urls.last(), listOf(catalog.recipe)).originals.single().candidate.url)
+    }
+
+    @Test fun aSurvivingSectionCannotTruncateANewlySplitAlbum(){
+        val cached=AdaptiveRecipe(null,"section#shots img",MediaKind.IMAGE)
+        evidence.pages[first]="""
+            <main><article><section id=shots><img data-full="/one.jpg"></section>
+            <figure><img src="/thumb.jpg" srcset="/small.jpg 600w, /two.jpg 1800w"></figure>
+            <section id=more><img src="/preview.jpg" data-highres="/three.jpg"></section>
+            <aside><img data-full="/unrelated.jpg"></aside></article></main>"""
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached),allowRepair=false)}
+        assertTrue(evidence.probed.isEmpty())
+        val repaired=engine.album(first,first,listOf(cached))
+        val expected=listOf(root+"one.jpg",root+"two.jpg",root+"three.jpg")
+        assertEquals(expected,repaired.originals.map{it.candidate.url})
+        assertEquals(expected,evidence.probed)
+        assertEquals(expected,engine.album(first,first,listOf(repaired.recipe),allowRepair=false)
+            .originals.map{it.candidate.url})
+    }
+
+    @Test fun aReducedOrReorderedBrowserFallbackCannotHideAMissingPublishedPhoto(){
+        fun section(vararg photos:String)="<main><article>"+
+            photos.joinToString(""){"<img data-full='/$it.jpg'>"}+"</article></main>"
+        evidence.pages[first]=section("one","two","three")
+        evidence.invalid+=root+"three.jpg"
+        for(reduced in listOf(section("one","two"),section("two","one","new"),section("one","two","new"))){
+            evidence.renderedPages[first]=reduced
+            assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        }
+        evidence.renderedPages.clear()
+        evidence.invalid.clear()
+        evidence.pages[first]="<main><article><img data-full='/one.jpg'><img data-full='data:,'></article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+    }
+
+    @Test fun pureExplicitLinksKeepAllSectionsButDoNotMergeAdjacentPosts(){
+        val cached=AdaptiveRecipe(null,"section#shots a[download]",MediaKind.IMAGE)
+        val a="<section id=shots><a download href='/one.jpg'>First</a></section>"
+        val b="<section><a download href='/two.jpg'>Last</a></section>"
+        evidence.pages[first]="<main><article>$a$b</article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached),allowRepair=false)}
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            engine.album(first,first,listOf(cached)).originals.map{it.candidate.url})
+        evidence.pages[first]="<main><article>$a</article><article>$b</article></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(cached))}
+    }
+
+    @Test fun mixedMarkedPicturesRequireCompletePublicationOrderEvenWithACachedRecipe(){
+        val old=AdaptiveRecipe(null,"section#shots img",MediaKind.IMAGE)
+        evidence.pages[first]="""
+            <main><article><section id=shots>
+            <img src="/cover.jpg"><img data-full="/one.jpg">
+            <a download="original.jpg" href="/asset?id=2">Download photo</a>
+            <a href="/three.jpg" rel="original"><img data-full="/three.jpg"></a>
+            </section><aside><a download href="/ad.jpg">Ad</a></aside></article></main>"""
+        assertThrows(AdapterException::class.java){engine.album(first,first,listOf(old),allowRepair=false)}
+        assertTrue(evidence.probed.isEmpty())
+        val expected=listOf(root+"one.jpg",root+"asset?id=2",root+"three.jpg")
+        val repaired=engine.album(first,first,listOf(old))
+        assertEquals(expected,repaired.originals.map{it.candidate.url})
+        assertEquals(expected,evidence.probed)
+        assertEquals(expected,engine.album(first,first,listOf(repaired.recipe),allowRepair=false)
+            .originals.map{it.candidate.url})
+    }
+
+    @Test fun brokenConflictingAndAdjacentClaimsCannotBecomePartialSelections(){
+        val artwork=AdaptiveProviderEngine(evidence,"ARTWORK"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val claims=listOf(
+            "<a download='two.jpg' href='#'>Photo</a>",
+            "<a rel='original' href='/two.jpg'><img data-full='/other.jpg'></a>",
+            "<a href='/two.jpg' type='video/mp4' download>Photo</a>",
+            "</article><article><a download href='/adjacent.jpg'>Another post</a>",
+            "<img data-full='data:,'><a download href='/two.jpg'>Photo</a>"
+        )
+        for(claim in claims){
+            evidence.pages[first]="<main><article><img data-full='/one.jpg'>"+claim+"</article></main>"
+            assertThrows(AdapterException::class.java){artwork.album(first,first,emptyList())}
+        }
+        assertTrue(evidence.probed.none{it.endsWith(".jpg")})
+    }
+
+    @Test fun orderedBrowserProjectionCannotRescueASubsetOrReorderMixedMembers(){
+        evidence.pages[first]="<main><img data-full='/one.jpg'><a download href='/two.jpg'>Two</a></main>"
+        evidence.invalid+=root+"two.jpg"
+        evidence.renderedPages[first]="<main><img data-full='/one.jpg'></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        evidence.invalid.clear()
+        evidence.pages[first]="<main>Waiting for the publisher</main>"
+        val ordered="<article><img data-full='/one.jpg'><a download href='/two.jpg'>Two</a></article>"
+        val split="<main><a download href='/two.jpg'>Two</a></main><main><img data-full='/one.jpg'></main>"
+        val marker=org.jsoup.nodes.Element("nexus-picture-order").attr("data-members",ordered).outerHtml()
+        evidence.renderedPages[first]=split+marker
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            engine.album(first,first,emptyList()).originals.map{it.candidate.url})
+        evidence.pages[first]=split+marker
+        evidence.renderedPages.clear()
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
     }
 
     @Test fun explicitlyLinkedImageDoesNotRequireAnImgElement() {
