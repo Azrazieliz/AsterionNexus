@@ -18,7 +18,7 @@ class NexusCreatorPersonalLessonTest {
     private val personal=NexusCreatorPersonalLesson
     private val r=Recipe(List(5){p.digest("address-$it")},List(5){p.digest("root-$it")},p.digest("reserve"),
         24,18,listOf(Point(1,1),Point(5,2),Point(6,4),Point(11,7)),24,40,44100,Basis.PREVIOUS,
-        "ball","Trace its bounce","Ball at left","Tap","Moves right",123456,128L shl 20)
+        "ball","Trace its bounce","Ball at left","Tap","Moves right",123456,128L shl 20,p.digest("origin"))
     private val frames=List(4){i->IntArray(64){-0x1000000 or ((i+1) shl 16) or it}}
     private val audio=ByteArray(NexusCreatorIntake.bytes(1))
 

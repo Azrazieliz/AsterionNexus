@@ -31,13 +31,13 @@ internal object NexusCreatorPersonalLesson {
         val addresses:List<String>, val roots:List<String>, val reserved:String, val width:Int, val height:Int,
         val points:List<Point>, val fps:Int, val audioMs:Long, val rate:Int, val basis:Basis, val marker:String,
         val instruction:String, val image:String, val sound:String, val motion:String,
-        val start:Long, val maximum:Long
+        val start:Long, val maximum:Long, val origin:String
     ) {
         val end get() = Math.addExact(start,HOURS * 60L * 60 * 1000)
         init {
             require(addresses.size == COUNT && roots.size == COUNT && addresses.distinct() == addresses &&
                 roots.distinct() == roots && reserved !in roots)
-            require((addresses+roots+reserved).all { p.sha.matches(it) && it.any { digit -> digit!='0' } })
+            require((addresses+roots+reserved+origin).all { p.sha.matches(it) && it.any { digit -> digit!='0' } })
             require(width >= 8 && height >= 8 && width.toLong()*height <= Int.MAX_VALUE/4L)
             require(points.size == 4 && points.all { it.x in 0 until width && it.y in 0 until height })
             if(points.distinct().size < 2) throw NexusCreatorLessonSet.Problem("Mark a point that moves between frames.")
@@ -59,7 +59,7 @@ internal object NexusCreatorPersonalLesson {
             .put("points",JSONArray().apply { points.forEach { put(JSONArray().put(it.x).put(it.y)) } })
             .put("fps",fps).put("audioMs",audioMs).put("rate",rate).put("basis",basis.name)
             .put("marker",marker).put("instruction",instruction).put("image",image).put("sound",sound)
-            .put("motion",motion).put("start",start).put("maximum",maximum).put("declaration",DECLARATION)
+            .put("motion",motion).put("start",start).put("maximum",maximum).put("origin",origin).put("declaration",DECLARATION)
         companion object {
             fun read(o:JSONObject):Recipe {
                 fun texts(key:String) = List(COUNT) { o.getJSONArray(key).getString(it) }
@@ -68,7 +68,7 @@ internal object NexusCreatorPersonalLesson {
                     o.getInt("height"),List(4){ Point(rows.getJSONArray(it).getInt(0),rows.getJSONArray(it).getInt(1)) },
                     o.getInt("fps"),o.getLong("audioMs"),o.getInt("rate"),Basis.valueOf(o.getString("basis")),
                     o.getString("marker"),o.getString("instruction"),o.getString("image"),o.getString("sound"),
-                    o.getString("motion"),o.getLong("start"),o.getLong("maximum"))
+                    o.getString("motion"),o.getLong("start"),o.getLong("maximum"),o.getString("origin"))
                 require(p.same(o,result.wire()))
                 return result
             }
