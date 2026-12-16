@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,10 +45,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import kotlinx.coroutines.CancellationException
@@ -67,10 +75,14 @@ import kotlinx.coroutines.sync.withPermit
  * request. Fit the scrolling axis first and reduce the cross-axis uniformly
  * only when a full-width strip cannot be represented. Never trim the tail. */
 internal object NexusReaderStripLayout{
+    private fun length(cross:Int,ratio:Float,horizontal:Boolean)=
+        if(horizontal)cross*ratio.toDouble() else cross/ratio.toDouble()
+
     fun frame(cross:Int,ratio:Float,horizontal:Boolean):Constraints{
         require(cross in 1 until Constraints.Infinity && ratio.isFinite() && ratio>0f)
-        val width=if(horizontal)cross*ratio.toDouble() else cross.toDouble()
-        val height=if(horizontal)cross.toDouble() else cross/ratio.toDouble()
+        val axis=length(cross,ratio,horizontal)
+        val width=if(horizontal)axis else cross.toDouble()
+        val height=if(horizontal)cross.toDouble() else axis
         fun finite(pixels:Double)=pixels.roundToInt().coerceIn(1,Constraints.Infinity-1)
         val w=finite(width)
         val h=finite(height)
@@ -80,6 +92,32 @@ internal object NexusReaderStripLayout{
         val scale=minOf(fit.maxWidth/width,fit.maxHeight/height)
         return Constraints.fixed((width*scale).roundToInt().coerceIn(1,fit.maxWidth),
             (height*scale).roundToInt().coerceIn(1,fit.maxHeight))
+    }
+
+    /** One original, one logical page. Only the lazy drawing cells are
+     * split. Their common measured type carries the mapping, so an old
+     * placeholder can never lend its dimensions to a newly decoded page. */
+    data class Bands(val extent:Int,val cross:Int,val step:Int){
+        val count=1+(extent-1)/step
+        fun start(index:Int)=index*step
+        fun size(index:Int)=minOf(step,extent-start(index))
+        fun origin(index:Int,reversed:Boolean)=if(reversed)extent-start(index)-size(index) else start(index)
+        fun position(offset:Int)=offset.coerceIn(0,extent-1).let{it/step to it%step}
+        fun cell(index:Int,horizontal:Boolean)=if(horizontal)Constraints.fixed(size(index),cross)
+            else Constraints.fixed(cross,size(index))
+    }
+
+    fun bands(cross:Int,ratio:Float,horizontal:Boolean,frame:Constraints):Bands{
+        val fittedCross=if(horizontal)frame.maxHeight else frame.maxWidth
+        val fittedExtent=if(horizontal)frame.maxWidth else frame.maxHeight
+        val full=length(cross,ratio,horizontal).roundToInt()
+        // The native canvas transforms pixel edges with Float. Beyond
+        // its exact integer range keep the complete scaled fallback.
+        // 4096 also fits beside every representable cross-axis size.
+        if(fittedCross<cross&&full>fittedExtent&&full<=(1 shl 24)&&
+            Constraints.fitPrioritizingWidth(0,cross,0,4096).maxWidth==cross)
+            return Bands(full,cross,4096)
+        return Bands(fittedExtent,fittedCross,fittedExtent)
     }
 }
 
@@ -134,12 +172,14 @@ internal class NexusContinuousReader(
     private var detailAttempt by mutableIntStateOf(0)
     private var foregroundReading by mutableStateOf(false)
     fun setReadingActive(active:Boolean){foregroundReading=active}
+    private val singleArchive=count==1&&comicDetail!=null
     private val initialIndex=initial.coerceIn(0,count-1)
     private val relativeRestore=NexusReaderPagePolicy.normalizedAnchor(initialFraction)
-    private val list = LazyListState(initialIndex, if(relativeRestore)0 else initialOffset.coerceAtLeast(0))
+    private val rawRestore=singleArchive&&!relativeRestore&&initialOffset>0
+    private val list = LazyListState(initialIndex, if(relativeRestore||rawRestore)0 else initialOffset.coerceAtLeast(0))
     private data class Seek(val index:Int,val sequence:Int,val fraction:Double)
     private var target by mutableStateOf(Seek(initialIndex,0,initialFraction))
-    private var appliedSequence by mutableIntStateOf(if(relativeRestore)-1 else 0)
+    private var appliedSequence by mutableIntStateOf(if(relativeRestore||rawRestore)-1 else 0)
     private var superseded by mutableIntStateOf(-1)
     private var preferredPage by mutableIntStateOf(
         NexusReaderPagePolicy.initialSelection(readingPage,initialIndex,initialOffset,initialFraction))
@@ -157,15 +197,20 @@ internal class NexusContinuousReader(
             return Offset.Zero
         }
     }
+    private val LazyListItemInfo.bands get()=contentType as? NexusReaderStripLayout.Bands
+    private val LazyListItemInfo.page get()=if(singleArchive)0 else index
+    private val LazyListItemInfo.decoded get()=displayedPages[page]==true&&(!singleArchive||bands?.size(index)==size)
+    private val LazyListItemInfo.base get()=bands?.start(index)?:0
+    private val LazyListItemInfo.extent get()=bands?.extent?:size
     private fun displayedIndex():Int?{
         if(!navigationSettled)return null
         val info=list.layoutInfo
         var best:Int?=null
         var coverage=0
         for(entry in info.visibleItemsInfo){
-            val pixels=NexusReaderPagePolicy.visibleExtent(preferredPage,entry.index,displayedPages[entry.index]==true,
+            val pixels=NexusReaderPagePolicy.visibleExtent(preferredPage,entry.page,entry.decoded,
                 entry.offset,entry.size,info.viewportStartOffset,info.viewportEndOffset)
-            if(pixels>coverage){coverage=pixels;best=entry.index}
+            if(pixels>coverage){coverage=pixels;best=entry.page}
         }
         return best
     }
@@ -174,11 +219,11 @@ internal class NexusContinuousReader(
     private fun visibleAnchor():Anchor?{
         val info=list.layoutInfo
         val first=info.visibleItemsInfo.firstOrNull{
-            NexusReaderPagePolicy.visibleExtent(preferredPage,it.index,displayedPages[it.index]==true,
+            NexusReaderPagePolicy.visibleExtent(preferredPage,it.page,it.decoded,
                 it.offset,it.size,info.viewportStartOffset,info.viewportEndOffset)>0
         }?:return null
-        val offset=(info.viewportStartOffset-first.offset).coerceIn(0,first.size-1)
-        return Anchor(first.index,NexusReaderPagePolicy.anchorFraction(offset,first.size),offset)
+        val offset=first.base+(info.viewportStartOffset-first.offset).coerceIn(0,first.size-1)
+        return Anchor(first.page,NexusReaderPagePolicy.anchorFraction(offset,first.extent),offset)
     }
     fun readingAnchor():Anchor?=if(navigationSettled)visibleAnchor()?:retainedAnchor else null
     // Saving a manual bookmark requires pixels actually visible now.
@@ -186,9 +231,9 @@ internal class NexusContinuousReader(
     fun bookmarkAnchor(page:Int):Anchor?=
         if(!list.isScrollInProgress&&displayedIndex()==page)visibleAnchor() else null
     fun finalEdgeVisible():Boolean{
-        if(!navigationSettled||displayedPages[count-1]!=true)return false
+        if(!navigationSettled)return false
         val info=list.layoutInfo
-        val page=info.visibleItemsInfo.lastOrNull{it.index==count-1}?:return false
+        val page=info.visibleItemsInfo.lastOrNull{it.page==count-1&&it.decoded&&it.base+it.size==it.extent}?:return false
         return NexusReaderPagePolicy.finalEdgeVisible(page.offset,page.size,info.viewportStartOffset,info.viewportEndOffset)
     }
     val view = ComposeView(context).apply {
@@ -197,21 +242,27 @@ internal class NexusContinuousReader(
             val request=target
             LaunchedEffect(request) {
                 try{
-                    if(request.sequence!=0&&superseded!=request.sequence)list.scrollToItem(request.index)
-                    if(!NexusReaderPagePolicy.normalizedAnchor(request.fraction))return@LaunchedEffect
+                    val relative=NexusReaderPagePolicy.normalizedAnchor(request.fraction)
+                    if(request.sequence!=0&&superseded!=request.sequence&&(!singleArchive||!relative))
+                        list.scrollToItem(request.index)
+                    if(!relative&&!(request.sequence==0&&rawRestore))return@LaunchedEffect
                     // A tall PDF/comic page may still be a differently sized
                     // placeholder. Use the measured page for both session
                     // restore and explicit bookmarks, never a pixel guess.
-                    val extent=snapshotFlow{
+                    val position=snapshotFlow{
                         when{
-                            request!=target||superseded==request.sequence||list.isScrollInProgress->-1
+                            request!=target||superseded==request.sequence||list.isScrollInProgress->-1 to 0
                             else->list.layoutInfo.visibleItemsInfo.firstOrNull{
-                                it.index==request.index&&it.size>0&&displayedPages[it.index]==true
-                            }?.size?:0
+                                it.page==request.index&&it.size>0&&it.decoded
+                            }?.let{entry->
+                                val offset=if(relative)NexusReaderPagePolicy.anchorOffset(request.fraction,entry.extent)
+                                    else initialOffset
+                                entry.bands?.position(offset)?: (request.index to offset)
+                            }
                         }
-                    }.first{it!=0}
-                    if(extent>0&&!list.isScrollInProgress&&request==target&&superseded!=request.sequence)
-                        list.scrollToItem(request.index,NexusReaderPagePolicy.anchorOffset(request.fraction,extent))
+                    }.first{it!=null}?:return@LaunchedEffect
+                    if(position.first>=0&&!list.isScrollInProgress&&request==target&&superseded!=request.sequence)
+                        list.scrollToItem(position.first,position.second)
                 }finally{
                     if(request==target)appliedSequence=request.sequence
                 }
@@ -239,6 +290,16 @@ internal class NexusContinuousReader(
             BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(readingScroll).background(NexusVisual.imageBackdrop)) {
                 val viewportPixels=if(horizontal)constraints.maxHeight else constraints.maxWidth
                 if(viewportPixels<=0 || viewportPixels==Constraints.Infinity)return@BoxWithConstraints
+                if(singleArchive){
+                    // A change of viewing width can replace many cells by
+                    // one while a fresh authorized overview is pending.
+                    // Keep the last actually seen fraction, not a cell ID.
+                    val prior=remember(viewportPixels){if(navigationSettled)retainedAnchor else null}
+                    if(prior!=null)LaunchedEffect(viewportPixels){
+                        if(request==target&&navigationSettled&&!list.isScrollInProgress)
+                            jump(0,0,prior.fraction)
+                    }
+                }
                 LaunchedEffect(list,viewportPixels,horizontal){
                     // Wait for a genuinely displayed, settled page, then
                     // fill its two immediate neighbours. Scrolling cancels
@@ -257,14 +318,11 @@ internal class NexusContinuousReader(
                         }
                     }
                 }
-                if (horizontal) {
-                    LazyRow(state=list,modifier=Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
-                        items(count,key={it}) { index -> Page(index, viewportPixels, true, decoder, cached,knownAspect) }
-                    }
-                } else {
-                    LazyColumn(state=list,modifier=Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
-                        items(count,key={it}) { index -> Page(index, viewportPixels, false, decoder, cached,knownAspect) }
-                    }
+                // A lone archive member owns its overview and detail lease
+                // outside the lazy cells, never one decoder per band.
+                if(singleArchive)Page(0,viewportPixels,horizontal,decoder,cached,knownAspect)
+                else PageList(horizontal,count,null){index->
+                    Page(index,viewportPixels,horizontal,decoder,cached,knownAspect)
                 }
                 if(detailNotice!=null&&!list.isScrollInProgress&&detailNotice==displayedIndex()){
                     TextButton(onClick={detailNotice=null;detailAttempt++},
@@ -300,22 +358,35 @@ internal class NexusContinuousReader(
         target=Seek(anchor,target.sequence+1,fraction)
     }
 
-    fun scrollOffset() = list.firstVisibleItemScrollOffset
-    fun scrollAnchor() = list.firstVisibleItemIndex
-    fun hasDisplayed(index:Int)=displayedPages[index]==true&&list.layoutInfo.visibleItemsInfo.any{it.index==index}
+    fun scrollOffset() = if(singleArchive)visibleAnchor()?.offset?:0 else list.firstVisibleItemScrollOffset
+    fun scrollAnchor() = if(singleArchive)0 else list.firstVisibleItemIndex
+    fun hasDisplayed(index:Int)=list.layoutInfo.visibleItemsInfo.any{it.page==index&&it.decoded}
 
-    private fun visibleComicWindow(index:Int,viewportPixels:Int,overviewCross:Int,horizontal:Boolean):NexusComicPageDetail.Window?{
+    @Composable
+    private fun PageList(horizontal:Boolean,size:Int,bands:NexusReaderStripLayout.Bands?,cell:@Composable (Int)->Unit){
+        // A placeholder with the same dimensions must also be remeasured
+        // before any bookmark or completion can be inferred from its size.
+        val identity:(Int)->Any={if(singleArchive&&bands==null)-1 else it}
+        if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically){
+            items(size,key=identity,contentType={bands}){index->cell(index)}
+        }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally){
+            items(size,key=identity,contentType={bands}){index->cell(index)}
+        }
+    }
+
+    private fun visibleComicWindow(index:Int,viewportPixels:Int,overviewCross:Int,horizontal:Boolean,rtl:Boolean,
+                                   bands:NexusReaderStripLayout.Bands?):NexusComicPageDetail.Window?{
         if(list.isScrollInProgress||viewportPixels<=overviewCross)return null
         val info=list.layoutInfo
-        val item=info.visibleItemsInfo.firstOrNull{it.index==index&&it.size>0}?:return null
-        val lo=(info.viewportStartOffset.toLong()-item.offset).coerceIn(0L,item.size.toLong())
-        val hi=(info.viewportEndOffset.toLong()-item.offset).coerceIn(0L,item.size.toLong())
-        if(hi<=lo)return null
+        val item=info.visibleItemsInfo.firstOrNull{it.page==index&&it.decoded&&it.bands==bands&&it.size>0}?:return null
+        val slice=NexusImageRegion.slice(horizontal,rtl,item.offset-item.base,item.extent,
+            info.viewportStartOffset,info.viewportEndOffset)
+        if(slice.end<=slice.start)return null
         // Quantize a modest margin, so a small scroll can keep the same
         // original window and a large one replaces it, not the whole strip.
-        val start=(lo/128L*128L).toInt()
-        val end=((hi+127L)/128L*128L).coerceAtMost(item.size.toLong()).toInt()
-        return NexusComicPageDetail.Window(horizontal,item.size,start,end,viewportPixels,overviewCross)
+        val start=slice.start/128*128
+        val end=((slice.end+127L)/128L*128L).coerceAtMost(item.extent.toLong()).toInt()
+        return NexusComicPageDetail.Window(horizontal,item.extent,start,end,viewportPixels,overviewCross)
     }
 
     @Composable
@@ -349,11 +420,16 @@ internal class NexusContinuousReader(
         val frame=remember(viewportPixels,ratio,horizontal){
             NexusReaderStripLayout.frame(viewportPixels,ratio,horizontal)
         }
-        val shownCross=if(horizontal)frame.maxHeight else frame.maxWidth
-        var tile by remember(bitmap,index,frame){mutableStateOf<NexusComicPageDetail.Tile?>(null)}
+        val bands=if(singleArchive&&bitmap!=null)remember(viewportPixels,ratio,horizontal,frame){
+            NexusReaderStripLayout.bands(viewportPixels,ratio,horizontal,frame)
+        }else null
+        val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
+        val shownCross=bands?.cross?:if(horizontal)frame.maxHeight else frame.maxWidth
+        var tile by remember(bitmap,index,frame,bands,rtl){mutableStateOf<NexusComicPageDetail.Tile?>(null)}
         val overviewCross=if(horizontal)bitmap?.height else bitmap?.width
         if(comicDetail!=null&&overviewCross!=null&&overviewCross<shownCross){
-            LaunchedEffect(index,bitmap,frame,detailAttempt){
+            LaunchedEffect(index,bitmap,frame,bands,rtl,detailAttempt){
+                fun currentWindow()=visibleComicWindow(index,shownCross,overviewCross,horizontal,rtl,bands)
                 snapshotFlow{foregroundReading&&navigationSettled&&displayedIndex()==index}.collectLatest{focused->
                     if(!focused){
                         tile=null
@@ -364,7 +440,7 @@ internal class NexusContinuousReader(
                     var notSharper=false
                     var last:NexusComicPageDetail.Window?=null
                     try{
-                        snapshotFlow{visibleComicWindow(index,shownCross,overviewCross,horizontal)}.collectLatest window@{visible->
+                        snapshotFlow{currentWindow()}.collectLatest window@{visible->
                             if(visible==null||visible==last||notSharper)return@window
                             delay(180L)
                             var pending:NexusComicPageDetail.Tile?=null
@@ -375,7 +451,7 @@ internal class NexusContinuousReader(
                                 }
                                 currentCoroutineContext().ensureActive()
                                 if(!foregroundReading || displayedIndex()!=index ||
-                                    visible!=visibleComicWindow(index,shownCross,overviewCross,horizontal))return@window
+                                    visible!=currentWindow())return@window
                                 tile=pending
                                 pending=null
                                 if(!notSharper)detailNotice=if(tile==null)index else null
@@ -406,23 +482,46 @@ internal class NexusContinuousReader(
         }
         LaunchedEffect(index,bitmap){displayedPages[index]=bitmap!=null}
         DisposableEffect(index){onDispose{displayedPages.remove(index)}}
-        Box(Modifier.nexusStripFrame(frame), contentAlignment = Alignment.Center) {
-            when {
-                bitmap != null -> {
-                    Image(bitmap.asImageBitmap(),"Page ${index + 1}",
-                        modifier=Modifier.fillMaxSize().clickable(onClick={onTap.run()}).drawWithContent{
-                            val exact=tile
-                            if(exact==null)drawContent() else
-                                exact.draw(drawContext.canvas.nativeCanvas,0f,0f,size.width,size.height){drawContent()}
-                        },
-                        contentScale=if(comicDetail==null)ContentScale.Fit else ContentScale.FillBounds)
+        @Composable fun PageContent() {
+            Box(Modifier.nexusStripFrame(frame), contentAlignment = Alignment.Center) {
+                when {
+                    bitmap != null -> {
+                        Image(bitmap.asImageBitmap(),"Page ${index + 1}",
+                            modifier=Modifier.fillMaxSize().clickable(onClick={onTap.run()}).drawWithContent{
+                                val exact=tile
+                                if(exact==null)drawContent() else
+                                    exact.draw(drawContext.canvas.nativeCanvas,0f,0f,size.width,size.height){drawContent()}
+                            },
+                            contentScale=if(comicDetail==null)ContentScale.Fit else ContentScale.FillBounds)
+                    }
+                    result?.isFailure == true -> TextButton(onClick = { retries++ }) {
+                        Text("Retry page ${index + 1}", color = NexusVisual.silver)
+                    }
+                    else -> Column(horizontalAlignment=Alignment.CenterHorizontally){
+                        CircularProgressIndicator(Modifier.width(20.dp).height(20.dp),strokeWidth=2.dp,color=NexusVisual.silver)
+                        Text("Loading page ${index + 1}",color=NexusVisual.muted,modifier=Modifier.padding(6.dp))
+                    }
                 }
-                result?.isFailure == true -> TextButton(onClick = { retries++ }) {
-                    Text("Retry page ${index + 1}", color = NexusVisual.silver)
-                }
-                else -> Column(horizontalAlignment=Alignment.CenterHorizontally){
-                    CircularProgressIndicator(Modifier.width(20.dp).height(20.dp),strokeWidth=2.dp,color=NexusVisual.silver)
-                    Text("Loading page ${index + 1}",color=NexusVisual.muted,modifier=Modifier.padding(6.dp))
+            }
+        }
+        if(!singleArchive)PageContent()
+        else PageList(horizontal,bands?.count?:1,bands){part->
+            if(bands==null||bands.count==1||bitmap==null)PageContent()
+            else{
+                val origin=bands.origin(part,horizontal&&rtl)
+                val left=if(horizontal)-origin else 0
+                val top=if(horizontal)0 else -origin
+                val width=if(horizontal)bands.extent else bands.cross
+                val height=if(horizontal)bands.cross else bands.extent
+                val overview=remember(bitmap){bitmap.asImageBitmap()}
+                Canvas(Modifier.nexusStripFrame(bands.cell(part,horizontal))
+                    .clickable(onClick={onTap.run()}).semantics{contentDescription="Page 1"}){
+                    clipRect{
+                        fun drawOverview()=drawImage(overview,dstOffset=IntOffset(left,top),dstSize=IntSize(width,height))
+                        val exact=tile
+                        if(exact==null)drawOverview() else exact.draw(drawContext.canvas.nativeCanvas,
+                            left.toFloat(),top.toFloat(),width.toFloat(),height.toFloat()){drawOverview()}
+                    }
                 }
             }
         }

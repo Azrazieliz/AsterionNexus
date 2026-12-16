@@ -39,8 +39,12 @@ internal class NexusComicPageDetail private constructor(
         private val filter=Paint(Paint.FILTER_BITMAP_FLAG)
         fun draw(canvas:Canvas,left:Float,top:Float,width:Float,height:Float,overview:()->Unit){
             fun project(region:Rect){
-                destination.set(left+width*region.left/sourceWidth,top+height*region.top/sourceHeight,
-                    left+width*region.right/sourceWidth,top+height*region.bottom/sourceHeight)
+                // Project before rounding. A cell at the far end of a long
+                // strip may have a large negative origin in page pixels.
+                destination.set((left+width.toDouble()*region.left/sourceWidth).toFloat(),
+                    (top+height.toDouble()*region.top/sourceHeight).toFloat(),
+                    (left+width.toDouble()*region.right/sourceWidth).toFloat(),
+                    (top+height.toDouble()*region.bottom/sourceHeight).toFloat())
             }
             project(source)
             val saved=canvas.save()
