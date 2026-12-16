@@ -38,7 +38,7 @@ public final class NexusMediaOperations {
         try{ex.setDataSource(file.getAbsolutePath());return ex;}
         catch(Exception e){ex.release();throw new IOException("Media parser unavailable",e);}
     }
-    private static String hash(File file)throws Exception{
+    static String hash(File file)throws Exception{
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
         try(InputStream in=new FileInputStream(file)){
             byte[] buf=new byte[131072];

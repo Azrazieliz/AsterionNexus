@@ -9,6 +9,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.LongSupplier;
 
 /** Selected-track AAC remux. No re-encoding, discarded audio packets or
  * mislabeled codec output; unsupported streams remain in the source. */
@@ -49,16 +50,19 @@ public final class NexusAudioExtraction {
     private static final class Evidence{
         long count,last=-1,first=-1;
         final MessageDigest hash;
+        final ByteBuffer header=ByteBuffer.allocate(12);
         Evidence()throws Exception{hash=MessageDigest.getInstance("SHA-256");}
         void add(ByteBuffer sample,int size,long time)throws IOException{
             require(time>=0&&time>last,"Nonmonotonic AAC timeline");
             if(first<0)first=time;
-            hash.update(ByteBuffer.allocate(12).putInt(size).putLong(time-first).array());
+            header.clear();header.putInt(size).putLong(time-first);
+            hash.update(header.array());
             ByteBuffer data=sample.duplicate();data.position(0);data.limit(size);hash.update(data);
             last=time;count++;
         }
     }
-    private static Evidence transfer(MediaExtractor ex,int index,MediaMuxer muxer,int target)throws Exception{
+    private static Evidence transfer(MediaExtractor ex,int index,MediaMuxer muxer,int target,
+                                     NexusEpisodePacketReserve reserve)throws Exception{
         ex.selectTrack(index);
         Evidence evidence=new Evidence();
         ByteBuffer data=ByteBuffer.allocateDirect(65536);
@@ -70,11 +74,13 @@ public final class NexusAudioExtraction {
             int flags=ex.getSampleFlags();
             require((flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))==0,
                 "Encrypted or partial AAC sample");
-            if(data.capacity()<size)data=ByteBuffer.allocateDirect((int)size);
+            if(data.capacity()<size)data=ByteBuffer.allocateDirect(
+                NexusDerivativePolicy.probeBufferSize(size,65536,4*1024*1024));
             data.clear();int read=ex.readSampleData(data,0);require(read==size,"AAC packet truncated");
             long time=ex.getSampleTime();
             evidence.add(data,read,time);
             if(muxer!=null){
+                reserve.packet(read,time-evidence.first,evidence.count-1L);
                 info.set(0,read,time-evidence.first,0);
                 data.position(0);data.limit(read);muxer.writeSampleData(target,data,info);
             }
@@ -83,6 +89,40 @@ public final class NexusAudioExtraction {
         require(evidence.count>0,"Audio track is empty");
         return evidence;
     }
+    /** Registering into the private original store performs a second copy.
+     * This reserve is distinct from the muxer buffer and is checked again as
+     * intake advances. A capacity failure never admits partial AAC bytes. */
+    static InputStream publicationInput(InputStream raw,long length,LongSupplier available){
+        if(length<=0)throw new IllegalArgumentException("Invalid AAC output extent");
+        return new FilterInputStream(raw){
+            private long remaining=length,budgetCheck;
+            private void active()throws IOException{
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
+                if(budgetCheck<=0){
+                    if(remaining>available.getAsLong())
+                        throw new IOException("Free more phone storage before saving the extracted audio.");
+                    budgetCheck=4L*1024*1024;
+                }
+            }
+            private void observed(int count)throws IOException{
+                if(count<0){require(remaining==0,"Incomplete AAC output");return;}
+                require(count>0&&count<=remaining,"AAC output extent changed");
+                remaining-=count;budgetCheck-=count;
+            }
+            @Override public int read()throws IOException{
+                active();
+                int value=in.read();observed(value<0?-1:1);
+                return value;
+            }
+            @Override public int read(byte[] bytes,int offset,int size)throws IOException{
+                if(size==0)return 0;
+                active();
+                int count=in.read(bytes,offset,size);observed(count);
+                return count;
+            }
+        };
+    }
+
     private static boolean sameCodec(MediaFormat a,MediaFormat b){
         if(!Objects.equals(a.getString(MediaFormat.KEY_MIME),b.getString(MediaFormat.KEY_MIME)))return false;
         for(String k:new String[]{"sample-rate","channel-count"})
@@ -116,7 +156,13 @@ public final class NexusAudioExtraction {
         try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
             File source=original.getFile();
             write(receipt,journal);
-            output=File.createTempFile("nexus-audio-",".m4a",context.getCacheDir());
+            final File cache=context.getCacheDir();
+            final File stage=File.createTempFile("nexus-audio-",".m4a",cache);
+            output=stage;
+            NexusEpisodePacketReserve reserve=new NexusEpisodePacketReserve(
+                ()->NexusPhoneBudget.INSTANCE.spendable(cache),stage::length,
+                android.os.SystemClock::elapsedRealtime,1L<<20);
+            reserve.preflight(0L,0L);
             registry.job(identity,"RECEIVING",0,null);
             MediaExtractor ex=open(source);
             MediaFormat format;
@@ -129,7 +175,9 @@ public final class NexusAudioExtraction {
                 MediaMuxer muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 try{
                     int target=muxer.addTrack(format);muxer.start();
-                    expected=transfer(ex,track,muxer,target);muxer.stop();
+                    expected=transfer(ex,track,muxer,target,reserve);
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
+                    reserve.finish(expected.last-expected.first);muxer.stop();
                 }finally{muxer.release();}
             }finally{ex.release();}
             try(RandomAccessFile file=new RandomAccessFile(output,"rw")){file.getFD().sync();}
@@ -137,7 +185,7 @@ public final class NexusAudioExtraction {
             MediaExtractor verify=open(output);
             try{
                 require(verify.getTrackCount()==1&&sameCodec(format,verify.getTrackFormat(0)),"Output codec configuration changed");
-                Evidence actual=transfer(verify,0,null,-1);
+                Evidence actual=transfer(verify,0,null,-1,null);
                 require(expected.count==actual.count&&MessageDigest.isEqual(expected.hash.digest(),actual.hash.digest()),
                     "Audio packet or relative timestamp readback mismatch");
             }finally{verify.release();}
@@ -146,9 +194,12 @@ public final class NexusAudioExtraction {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
-            try(InputStream input=new FileInputStream(output)){
+            long length=output.length();
+            String sha=NexusMediaOperations.hash(output);
+            try(InputStream input=publicationInput(new FileInputStream(output),length,
+                    ()->NexusPhoneBudget.INSTANCE.spendable(context.getFilesDir()))){
                 result=registry.ingestForPublication(input,NexusDerivativePolicy.name(item.displayName,"audio track "+(track+1),"m4a"),
-                    "audio/mp4","nexus-derivative","device",identity,output.length(),null);
+                    "audio/mp4","nexus-derivative","device",identity,length,sha);
             }
             require(registry.verifyOriginal(result),"Registered output failed readback");
             registry.linkDerivative(result.sha256,item.sha256,"derived_from",identity);
