@@ -46,7 +46,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private final java.util.concurrent.ConcurrentHashMap<Integer,int[]> rasterBounds=new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.locks.ReentrantLock pageDecode=
         new java.util.concurrent.locks.ReentrantLock(true);
-    private Future<?> renderTask,prefetchTask;
+    private Future<?> initializationTask,renderTask,prefetchTask;
     private volatile boolean readerClosed;
     private ReaderWebView web;
     private NexusContinuousReader continuous;
@@ -311,7 +311,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest request){
                 Uri uri=request.getUrl();
-                if(!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))
+                if(readerClosed||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))
                     return denied();
                 try{
                     BookArchive currentBook=book;
@@ -349,7 +349,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     expectedHtmlUrl.equals(request.getUrl().toString()))
                     renderError(htmlIndex,htmlGeneration,"Chapter could not be displayed");
             }
+            @Override public boolean onRenderProcessGone(WebView stopped,RenderProcessGoneDetail detail){
+                previewRendererStopped(stopped);
+                // Returning false would let Android terminate the application.
+                return true;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest request){
+                if(readerClosed||w!=web)return true;
                 Uri uri=request.getUrl();
                 if(!request.isForMainFrame()||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))return true;
                 BookArchive opened=book;
@@ -376,6 +382,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     if(!renderFailed)setReaderChrome(false);return false;
                 }
                 @Override public boolean onSingleTapConfirmed(android.view.MotionEvent event){
+                    if(readerClosed||web==null)return false;
                     WebView.HitTestResult hit=web.getHitTestResult();
                     if(hit!=null&&hit.getType()!=WebView.HitTestResult.UNKNOWN_TYPE)return false;
                     int delta=NexusReaderPagePolicy.tapDelta(event.getX(),web.getWidth());
@@ -384,6 +391,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         web.setOnTouchListener((v,event)->{
+            if(readerClosed||v!=web)return false;
             int action=event.getActionMasked();
             if(action==android.view.MotionEvent.ACTION_DOWN){
                 boundaryGesture=proseContinuous()&&ready&&!renderFailed&&current==requestedPage&&
@@ -420,6 +428,51 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         view.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         image.setVisibility(View.GONE);
         startInitialization();
+    }
+
+    private static void disposePreview(WebView preview){
+        if(preview.getParent() instanceof ViewGroup parent)parent.removeView(preview);
+        try{preview.destroy();}
+        catch(java.util.concurrent.CancellationException cancelled){throw cancelled;}
+        catch(RuntimeException stopped){
+            android.util.Log.w("NexusReader","Preview disposal unavailable: "+stopped.getClass().getSimpleName());
+        }
+    }
+
+    /** A dead document renderer is not permission to advance reading progress
+     * or choose a different file. Retry reopens through the original revision
+     * checks, and only after the owner chooses it. */
+    private void previewRendererStopped(WebView stopped){
+        if(stopped!=web)return;
+        readerClosed=true;ready=false;renderFailed=true;renderGeneration++;web=null;
+        if(initializationTask!=null)initializationTask.cancel(true);
+        if(renderTask!=null)renderTask.cancel(true);
+        if(prefetchTask!=null)prefetchTask.cancel(true);
+        if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
+        disposePreview(stopped);
+        if(isFinishing()||isDestroyed())return;
+        if(textOpening!=null){textOpening.close();textOpening=null;}
+        if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
+        closeReaderMetadata();
+        setReaderChrome(false);
+        ScrollView recovery=new ScrollView(this);
+        recovery.setFillViewport(true);
+        recovery.setBackgroundColor(NexusViewRoles.CANVAS);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);content.setGravity(Gravity.CENTER_VERTICAL);
+        content.setPadding(dp(24),dp(24),dp(24),dp(24));
+        content.addView(text("Document preview stopped",22));
+        TextView guidance=text("You can reopen this original or return to your files.",15);
+        guidance.setTextColor(NexusViewRoles.MUTED);guidance.setPadding(0,dp(10),0,dp(20));
+        content.addView(guidance);
+        TextView retry=button("Reopen this original",this::recreate);
+        TextView close=button("Back to files",this::finish);
+        NexusViewRoles.action(retry);NexusViewRoles.action(close);
+        content.addView(retry,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams below=new LinearLayout.LayoutParams(-1,-2);below.topMargin=dp(8);
+        content.addView(close,below);
+        recovery.addView(content,new ScrollView.LayoutParams(-1,-2));
+        NexusViewRoles.install(this,recovery);
     }
 
     /** Single-page taps follow the horizontal paging axis. Continuous
@@ -551,7 +604,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(textOpening!=null){textOpening.close();textOpening=null;}
         initializing=true;renderFailed=false;mode=originalMode;
         position.setText("Opening original");opening.setVisibility(View.VISIBLE);setReaderChrome(true);
-        work.submit(()->initialize(password));
+        initializationTask=work.submit(()->initialize(password));
     }
     private void requestPdfPassword(boolean retry){
         if(readerClosed||isDestroyed()||isFinishing()||initializing||ready)return;
@@ -733,11 +786,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             (rasterMode()?"\nThe indexed page is exact; a pixel region has not been verified.":"\nThe private text index records the section and matched text, not a rendered layout coordinate.");
         android.app.AlertDialog.Builder finding=new android.app.AlertDialog.Builder(this).setTitle("Indexed section "+(indexedChapter+1))
             .setMessage(description).setNegativeButton("Close",null).setPositiveButton("Go to match",(d,w)->{
+                if(readerClosed||web==null)return;
                 if(rasterContinuous()){layoutMode=0;closeContinuous();}
                 if(current==indexedChapter&&!rasterMode()&&web.getVisibility()==View.VISIBLE)focusIndexedText();
                 else{matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();display(indexedChapter);}
             });
         if(anchor.crossesSection() && indexedChapter+1<count)finding.setNeutralButton("Continuation",(d,w)->{
+            if(readerClosed||web==null)return;
             if(rasterContinuous()){layoutMode=0;closeContinuous();}
             if(current==indexedChapter+1&&web.getVisibility()==View.VISIBLE)web.restore(proseHorizontal(),0);
             else{restoreChapter=-1;display(indexedChapter+1);}
@@ -745,6 +800,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         finding.show();
     }
     private void focusIndexedText(){
+        if(readerClosed||web==null)return;
         NexusBookIndex.Anchor anchor=indexedMatch;
         if(anchor==null||anchor.matched().isBlank()||rasterMode()||current!=indexedChapter)return;
         if(anchor.crossesSection()){
@@ -1677,7 +1733,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
     }
     @Override protected void onResume(){
-        super.onResume();progressPaused=false;
+        super.onResume();
+        if(readerClosed)return;
+        progressPaused=false;
         if(textOpening!=null)textOpening.refresh(false);
         scheduleReadingPosition();
     }
@@ -1685,8 +1743,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         progressPaused=true;
         if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
-        captureReadingViewport();
-        persistReadingPosition();
+        if(!readerClosed){
+            captureReadingViewport();
+            persistReadingPosition();
+        }
         super.onPause();
     }
     @Override protected void onDestroy(){
@@ -1694,6 +1754,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;
+        if(initializationTask!=null)initializationTask.cancel(true);
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
@@ -1701,7 +1762,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         closeContinuous();
         decodedPages.evictAll();
         pageAspects.clear();rasterBounds.clear();
-        if(web!=null){web.loadUrl("about:blank");web.destroy();}
+        if(web!=null){ReaderWebView previous=web;web=null;disposePreview(previous);}
         NexusPdfSession pdf=pdfSession.getAndSet(null);
         if(pdf!=null)try{pdf.close();}catch(Exception ignored){}
         if(book!=null)try{book.close();}catch(Exception ignored){}
