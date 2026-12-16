@@ -5,14 +5,25 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.asterion.videoflow.MainActivity
+import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.NduCloudQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private class PhoneDocuments:ActivityResultContracts.OpenMultipleDocuments(){
     override fun createIntent(context:Context,input:Array<String>):Intent=
@@ -23,6 +34,18 @@ private class PhoneDocuments:ActivityResultContracts.OpenMultipleDocuments(){
  * picker result must not inherit whichever folder happens to be open. */
 @Composable
 internal fun rememberPhoneUploadPicker(a:Activity,onEnqueued:(()->Unit)?=null):(String,String,Long?)->Unit{
+    if(onEnqueued!=null&&a is ComponentActivity){
+        val updated by rememberUpdatedState<()->Unit>(onEnqueued)
+        // Only this current board can change its filters. The worker never
+        // holds a callback or references an old Activity through rotation.
+        LaunchedEffect(a){
+            val session=ViewModelProvider(a)[NexusUploadPreparation::class.java]
+            a.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+                session.state.map{it?.takeIf{frame->frame.report!=null}?.ticket}
+                    .distinctUntilChanged().collect{if(it!=null)updated()}
+            }
+        }
+    }
     var browser by rememberSaveable{mutableStateOf("")}
     var label by rememberSaveable{mutableStateOf("")}
     var upload by rememberSaveable{mutableStateOf("")}
@@ -51,6 +74,59 @@ internal fun rememberPhoneUploadPicker(a:Activity,onEnqueued:(()->Unit)?=null):(
 internal object NexusPhoneUploadActions {
     private val worker=Executors.newSingleThreadExecutor()
     private fun active(a:Activity)=!a.isFinishing&&!a.isDestroyed
+    private const val PREPARATION_MARKER="nexus.phone-upload.outcome"
+    /** Install once after super.onCreate. The saved bit is evidence that
+     * a check was on screen, never permission to prepare another upload. */
+    @JvmStatic fun attach(owner:ComponentActivity,history:Boolean=false){
+        val session=ViewModelProvider(owner)[NexusUploadPreparation::class.java]
+        val restored=owner.savedStateRegistry.consumeRestoredStateForKey(PREPARATION_MARKER)
+        session.attach(restored?.getBoolean("unfinished")==true)
+        owner.savedStateRegistry.registerSavedStateProvider(PREPARATION_MARKER){
+            Bundle().apply{if(session.state.value!=null)putBoolean("unfinished",true)}
+        }
+        owner.lifecycleScope.launch{
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+                var dialog:AlertDialog?=null
+                var showing:NexusUploadPreparation.Ticket?=null
+                try{
+                    session.state.collect{frame->
+                        if(!active(owner))return@collect
+                        when{
+                            frame==null->{
+                                dialog?.dismiss()
+                                dialog=null
+                                showing=null
+                            }
+                            frame.report!=null->{
+                                dialog?.dismiss()
+                                dialog=outcome(owner,frame.report,history){session.acknowledge(frame)}
+                            }
+                            else->{
+                                val ticket=frame.ticket
+                                if(showing!==ticket){
+                                    dialog?.dismiss()
+                                    val progress=AlertDialog.Builder(owner).setTitle("Preparing uploads")
+                                        .setMessage(frame.progress).setCancelable(false)
+                                        .setNegativeButton("Stop",null).show()
+                                    showing=ticket
+                                    progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
+                                        it.isEnabled=false
+                                        session.stop(ticket)
+                                    }
+                                    dialog=progress
+                                }
+                                dialog?.setMessage(frame.progress)
+                                dialog?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled=!ticket.stopped()
+                            }
+                        }
+                    }
+                }finally{
+                    // Losing the window is not an owner Stop or response.
+                    dialog?.dismiss()
+                }
+            }
+        }
+    }
     fun notice(a:Activity,reason:String){
         if(active(a))AlertDialog.Builder(a).setTitle("TeraBox upload").setMessage(reason)
             .setPositiveButton("Close",null).show()
@@ -452,41 +528,100 @@ internal object NexusPhoneUploadActions {
         else->"Review in Upload history"
     }
 
-    private fun enqueue(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
-        task(a,"Preparing uploads","Keeping your originals in place…",
-            "Preparation stopped. Check Upload history before retrying.",{stop,status->
-            val items=request.originals
-            val c=a.applicationContext
-            val guard=NexusPhoneUpload.batchGuard(c,request.folder,stop)
+    private fun prepare(c:Context,request:NexusPhoneUpload.Request,power:Any,stop:()->Boolean,
+                        status:(String)->Unit):NexusUploadPreparation.Report{
+        val items=request.originals
+        val rows=ArrayList<String>(items.size)
+        try{
+            if(stop())throw java.io.InterruptedIOException()
+            if(!AppPower.current(c,power))throw SecurityException()
+            // A short off/on sequence must not restart work approved before
+            // the power change, even between two read callbacks.
+            val interrupted={
+                if(AppPower.ticket()!==power)throw SecurityException()
+                stop()
+            }
+            val guard=NexusPhoneUpload.batchGuard(c,request.folder,interrupted)
             guard()
             NexusPhoneUpload.requirePickedGrants(c,items)
-            buildList{
-                for((index,item) in items.withIndex()){
-                    guard()
-                    val display=NexusCloudTreeActions.literal(item.name)
-                    try{
-                        val result=NexusPhoneUpload.prepare(c,request.folder,item,stop){bytes->
-                            guard()
-                            status("Preparing ${index+1} of ${items.size} · $display\n"+
-                                NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
-                        }
-                        add(display+"\n"+summary(result))
-                    }catch(e:Exception){
-                        if(e is SecurityException||e is java.io.InterruptedIOException)throw e
+            for((index,item) in items.withIndex()){
+                guard()
+                val display=NexusCloudTreeActions.literal(item.name)
+                try{
+                    val result=NexusPhoneUpload.prepare(c,request.folder,item,interrupted){bytes->
                         guard()
-                        NexusPhoneUpload.requirePickedGrants(c,items)
-                        add(display+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
-                            "Could not confirm admission. Check Upload history before retrying."))
+                        status("Preparing "+(index+1)+" of "+items.size+" · "+display+"\n"+
+                            NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
                     }
+                    rows.add(display+"\n"+summary(result))
+                }catch(e:Exception){
+                    if(e is SecurityException||e is java.io.InterruptedIOException)throw e
+                    guard()
+                    NexusPhoneUpload.requirePickedGrants(c,items)
+                    rows.add(display+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
+                        "Could not confirm admission. Check Upload history before retrying."))
                 }
             }
-        },finished=onEnqueued){results->
-            val dialog=AlertDialog.Builder(a).setTitle("Upload requests")
-                .fileList(NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path),
-                    results.size){results[it]}
-                .setNegativeButton("Close",null)
-            if(onEnqueued==null)dialog.setPositiveButton("Upload history"){_,_->a.startActivity(MainActivity.savingHistory(a))}
-            dialog.show()
+            guard()
+            return NexusUploadPreparation.Report(NexusUploadPreparation.End.COMPLETE,
+                NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path),rows)
+        }catch(problem:Exception){
+            val known="Received "+rows.size+" of "+items.size+" results. Check Upload history before retrying."
+            return when{
+                problem is SecurityException||problem is NexusPhoneUpload.Refused->
+                    NexusUploadPreparation.Report(NexusUploadPreparation.End.ACCESS_CHANGED,
+                        "Check the file permissions, app power and TeraBox account before selecting again. "+known)
+                stop()->NexusUploadPreparation.Report(NexusUploadPreparation.End.STOPPED,
+                    "Already queued requests were not cancelled. "+known,rows)
+                else->NexusUploadPreparation.Report(NexusUploadPreparation.End.INTERRUPTED,known,rows)
+            }
+        }
+    }
+
+    private fun outcome(a:Activity,report:NexusUploadPreparation.Report,history:Boolean,close:()->Unit):AlertDialog{
+        val title=when(report.end){
+            NexusUploadPreparation.End.COMPLETE->"Upload requests"
+            NexusUploadPreparation.End.STOPPED->"Preparation stopped"
+            NexusUploadPreparation.End.ACCESS_CHANGED->"Upload access unavailable"
+            NexusUploadPreparation.End.INTERRUPTED->"Preparation interrupted"
+            NexusUploadPreparation.End.RESTARTED->"Review previous uploads"
+        }
+        val builder=AlertDialog.Builder(a).setTitle(title)
+            .setNegativeButton("Close"){_,_->close()}.setOnCancelListener{close()}
+        if(report.rows.isEmpty())builder.setMessage(report.detail)
+        else builder.fileList(report.detail,report.rows.size){report.rows[it]}
+        if(!history)builder.setPositiveButton("Upload history"){_,_->
+            close()
+            runCatching{a.startActivity(MainActivity.savingHistory(a))}
+                .onFailure{notice(a,"Open Upload history from Downloads.")}
+        }
+        return builder.show()
+    }
+
+    private fun enqueue(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
+        if(!active(a))return
+        val c=a.applicationContext
+        val power=AppPower.ticket()
+        val session=(a as? ComponentActivity)?.let{ViewModelProvider(it)[NexusUploadPreparation::class.java]}
+        if(session!=null&&session.attached){
+            val ticket=session.begin()?:return notice(a,"Finish the previous upload review first. This selection was not queued.")
+            try{
+                worker.execute{
+                    val report=prepare(c,request,power,{ticket.stopped()}){session.progress(ticket,it)}
+                    session.finish(ticket,report)
+                }
+            }catch(_:java.util.concurrent.RejectedExecutionException){
+                session.finish(ticket,NexusUploadPreparation.Report(NexusUploadPreparation.End.INTERRUPTED,
+                    "The phone could not start preparation. Nothing from this selection was queued."))
+            }
+            return
+        }
+        // Plain Activity hosts have no retained store. Do not transfer
+        // authority to another screen or to an application-wide singleton.
+        task(a,"Preparing uploads","Keeping your originals in place…",
+            "Preparation stopped. Check Upload history before retrying.",
+            {stop,status->prepare(c,request,power,stop,status)},finished=onEnqueued){report->
+            outcome(a,report,onEnqueued!=null){}
         }
     }
 }

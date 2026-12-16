@@ -184,6 +184,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        NexusPhoneUploadActions.attach(this,false);
         restoredSession=saved!=null;
         if(saved!=null){
             restoredPage=saved.getInt("displayed-page",-1);

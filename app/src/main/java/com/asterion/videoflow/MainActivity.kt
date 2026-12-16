@@ -62,6 +62,7 @@ class MainActivity:ComponentActivity() {
         window.navigationBarColor=ui.background
         when(intent?.action){
             SAVING_HISTORY->{
+                com.asterion.nexus.NexusPhoneUploadActions.attach(this,history=true)
                 val openOnly=intent.getBooleanExtra(OPEN_SAVES,false)
                 setContent{NexusSkin{com.asterion.nexus.NexusPublicationHistory(this@MainActivity,openOnly)}}
                 return
