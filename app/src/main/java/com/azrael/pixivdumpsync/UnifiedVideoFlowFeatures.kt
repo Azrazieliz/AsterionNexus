@@ -184,7 +184,7 @@ internal object UnifiedVideoFlowFeatures {
             val loading=ui.text(a,"Reading monitored sources…",12f,ui.secondary)
             host.addView(loading,ui.lp(a,4))
             AsterionAccountPanels.readWhileAttached(loading,{
-                VideoDb(app).use{it.watchPage(after)}
+                VideoDb(app).use{it.watchPage(after,videoPanel=true)}
             }){result->
                 busy=false
                 if(a.isFinishing||a.isDestroyed)return@readWhileAttached

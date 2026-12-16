@@ -355,6 +355,7 @@ class SourceIndexDb(context:Context):
 
     private fun watchedItem(c:android.database.Cursor,seed:DiscoverySeed):IndexedItem?{
         val indexed=discoveryItem(c)
+        if(seed.mode<=2&&RegistrationMedia.pictureResult(indexed.url,indexed.kind))return null
         // A registered publisher supersedes public guesses, not vice versa.
         if(c.getInt(14)==0)return indexed
         val mode=seed.mode
@@ -434,6 +435,7 @@ class SourceIndexDb(context:Context):
      * inspection never returns. Pending rows have no acquisition authority. */
     internal fun registerPendingAdaptive(url:String,name:String,area:String):IndexedSource{
         require(area in AdaptiveProviderRouting.areas)
+        require(area!="VIDEOS"||RegistrationMedia.videoWatchAddress(url)){RegistrationMedia.PICTURE_WEBSITE}
         require(!ProviderRetirement.isRetired(url)&&AdaptiveProviderActions.websiteAddress(url)?.toString()==url)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -969,8 +971,8 @@ class SourceIndexDb(context:Context):
     }
     // A module is the owner's catalogue placement, not a transfer recipe.
     // Keep original adapter, media kind, receipts, cursors and storage routing.
-    private val moduleExpression="COALESCE(module_area,CASE WHEN adapter='"+
-        AdultGalleryActions.INDEX_ADAPTER+"' THEN 'ARTWORK' ELSE area END)"
+    private fun moduleExpression(table:String)="COALESCE($table.module_area,CASE WHEN $table.adapter='"+
+        AdultGalleryActions.INDEX_ADAPTER+"' THEN 'ARTWORK' ELSE $table.area END)"
     /** Move the exact selected registration, not its same-host neighbors.
      * A pending source changes recipe area and invalidates older discovery;
      * a verified source retains its recipe, cursor and transfer authority. */
@@ -983,6 +985,7 @@ class SourceIndexDb(context:Context):
                 ?:error("The selected registration changed. Open Sources and choose it again.")
             val pending=site.adapter==AdaptiveProviderActions.PENDING
             if(pending)require(module in AdaptiveProviderRouting.areas)
+            require(RegistrationMedia.mayPlace(site,module)){RegistrationMedia.PICTURE_WEBSITE}
             val changeRecipe=pending&&site.area!=module
             val epoch=if(changeRecipe)Math.addExact(site.historyEpoch,1L) else site.historyEpoch
             val nextArea=if(changeRecipe)module else site.area
@@ -1029,12 +1032,15 @@ class SourceIndexDb(context:Context):
     private fun readSources(address:String?):List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
         readableDatabase.rawQuery("SELECT url,name,area,enabled,cursor,last_check,error,"+
-                "discovered,adapter,history_complete,history_epoch,"+moduleExpression+
+                "discovered,adapter,history_complete,history_epoch,"+moduleExpression("sources")+
                 " FROM sources "+(if(address==null)"ORDER BY name COLLATE NOCASE" else "WHERE url=?"),
                 address?.let{arrayOf(it)}).use{c->
-            while(c.moveToNext())out+=IndexedSource(c.getString(0),c.getString(1),
-                c.getString(2),c.getInt(3)==1,c.getString(4),c.getLong(5),
-                c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1,c.getLong(10),c.getString(11))
+            while(c.moveToNext()){
+                val url=c.getString(0);val area=c.getString(2);val adapter=c.getString(8)
+                out+=IndexedSource(url,c.getString(1),area,c.getInt(3)==1,c.getString(4),c.getLong(5),
+                    c.getString(6),c.getInt(7),adapter,c.getInt(9)==1,c.getLong(10),
+                    RegistrationMedia.module(url,area,adapter,c.getString(11)))
+            }
         }
         return out
     }
@@ -1048,7 +1054,7 @@ class SourceIndexDb(context:Context):
     }
     internal fun retainVideoWatch(url:String,name:String,area:String,enabled:Boolean):IndexedSource{
         require(area in setOf("ADULT","HENTAI","VIDEOS","CREATORS") &&
-            SourceIndexParser.safe(url)&&!ProviderRetirement.isRetired(url))
+            SourceIndexParser.safe(url)&&!ProviderRetirement.isRetired(url)&&RegistrationMedia.videoWatchAddress(url))
         writableDatabase.insertWithOnConflict("sources",null,ContentValues().apply{
             put("url",url);put("name",name);put("area",area);put("adapter","native")
             put("enabled",if(enabled)1 else 0)
@@ -1372,23 +1378,13 @@ class SourceIndexDb(context:Context):
         manualRows(source,true,1,false).firstOrNull()?.second,
         manualRows(source,false,1,false).firstOrNull()?.second)
     /** Filter the actual index before paging; never search only the newest N rows. */
-    fun nexusPage(term:String,area:String?,source:String?,offset:Int,limit:Int,unqueuedOnly:Boolean,
-                  registeredCatalogue:Boolean=false):List<IndexedItem>{
+    fun nexusPage(term:String,area:String?,source:String?,offset:Int,limit:Int,unqueuedOnly:Boolean):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         val where=ArrayList<String>()
         val args=ArrayList<String>()
         if(term.isNotBlank()){where.add("(instr(lower(title),lower(?))>0 OR instr(lower(COALESCE(discovery_creators,'')),lower(?))>0)");args.add(term);args.add(term)}
-        if(registeredCatalogue){
-            where.add("discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source)")
-        }
-        if(area!=null){
-            where.add(if(registeredCatalogue)
-                "(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source)=?"
-                else "area=?")
-            args.add(area)
-        }
-        // The user selected one URL, not a host. The EXISTS predicate and
-        // this exact selection are evaluated in the same SQLite snapshot.
+        if(area!=null){where.add("area=?");args.add(area)}
+        // The user selected one URL, not a host.
         if(source!=null){where.add("source=?");args.add(source)}
         if(unqueuedOnly)where.add("queued=0")
         args.add(limit.coerceIn(1,250).toString());args.add(offset.coerceAtLeast(0).toString())
@@ -1405,28 +1401,34 @@ class SourceIndexDb(context:Context):
      * offset into a changing list. Even a sparse slice can be continued.
      * No publisher access or acquisition is performed by this local query. */
     internal fun nexusCatalogueSlice(term:String,modules:Set<String>?,source:String?,
-            after:SourceIndex.NexusCatalogueCursor?,limit:Int):SourceIndex.NexusCatalogueSlice{
+            after:SourceIndex.NexusCatalogueCursor?,limit:Int,
+            videoOnly:Boolean=false):SourceIndex.NexusCatalogueSlice{
         val pageSize=limit.coerceIn(1,250)
         val scanLimit=2048
         val out=ArrayList<IndexedItem>(pageSize)
         val where=ArrayList<String>()
         val args=ArrayList<String>()
-        where.add("discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source)")
+        where.add("entries.discovery_only=0")
         if(modules!=null){
             require(modules.isNotEmpty())
-            where.add("(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source) IN ("+
-                modules.joinToString(","){"?"}+")")
-            args.addAll(modules)
+            // Include legacy Video assignments that could be relocated to
+            // this module, then check the exact registered row before paging.
+            val placements=RegistrationMedia.cataloguePlacements(modules)
+            where.add(moduleExpression("s")+" IN ("+placements.joinToString(","){"?"}+")")
+            args.addAll(placements)
         }
         // Never reinterpret a removed exact URL as its still-registered siblings.
-        if(source!=null){where.add("source=?");args.add(source)}
+        if(source!=null){where.add("entries.source=?");args.add(source)}
         if(after!=null){
-            where.add("(discovered_at<? OR (discovered_at=? AND url>?))")
+            where.add("(entries.discovered_at<? OR (entries.discovered_at=? AND entries.url>?))")
             args.add(after.discoveredAt.toString());args.add(after.discoveredAt.toString());args.add(after.url)
         }
         args.add((scanLimit+1).toString())
-        val sql="SELECT "+discoveryColumns+" FROM entries WHERE "+where.joinToString(" AND ")+
-            " ORDER BY discovered_at DESC,url ASC LIMIT ?"
+        val columns=discoveryColumns.split(',').joinToString(","){"entries."+it}
+        val sql="SELECT "+columns+",s.area,s.adapter,"+moduleExpression("s")+
+            " FROM entries JOIN sources s ON s.url=entries.source WHERE "+where.joinToString(" AND ")+
+            " ORDER BY entries.discovered_at DESC,entries.url ASC LIMIT ?"
+        val placement=HashMap<String,String>()
         var inspected=0
         var last:SourceIndex.NexusCatalogueCursor?=null
         var more=false
@@ -1437,8 +1439,14 @@ class SourceIndexDb(context:Context):
                 val row=discoveryItem(c)
                 inspected++
                 last=SourceIndex.NexusCatalogueCursor(row.discoveredAt,row.url)
-                if(!ProviderRetirement.isRetired(row.url)&&!ProviderRetirement.isRetired(row.source)&&
-                    SearchExactness.catalogueMatches(term,row.title,row.filename,row.creators))out.add(row)
+                if(ProviderRetirement.isRetired(row.url)||ProviderRetirement.isRetired(row.source))continue
+                val module=placement.getOrPut(row.source){
+                    RegistrationMedia.module(row.source,c.getString(13),c.getString(14),c.getString(15))
+                }
+                if(modules!=null&&module !in modules)continue
+                if((videoOnly||modules!=null&&module=="VIDEOS")&&
+                    (!RegistrationMedia.videoWatchAddress(row.source)||RegistrationMedia.pictureResult(row.url,row.kind)))continue
+                if(SearchExactness.catalogueMatches(term,row.title,row.filename,row.creators))out.add(row)
             }
         }
         return SourceIndex.NexusCatalogueSlice(out,if(more)last else null,inspected)
@@ -2930,13 +2938,9 @@ object SourceIndex {
     fun moveRegisteredWebsite(context:Context,address:String,module:String):Int =
         SourceIndexDb(context).use{db->db.moveRegisteredWebsite(address,module)}
 
-    internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
-        val active=db.sources().filter{AdaptiveProviderActions.isRegistration(it.adapter)&&
-            !ProviderRetirement.isRetired(it.url)}
-        // The visible module is independent of the verified media recipe.
-        // Reassignment must not hide an adaptive site under its old module.
-        active.map{it.moduleArea}.toSet()
-    }
+    internal fun websiteModuleAreas(context:Context):Set<String> = status(context,"ALL").asSequence()
+        .filter{AdaptiveProviderActions.isRegistration(it.adapter)||RegistrationMedia.nativeArtworkWebsite(it)}
+        .map{it.moduleArea}.toSet()
     data class NexusCatalogueCursor(val discoveredAt:Long,val url:String)
     data class NexusCatalogueSlice(val entries:List<IndexedItem>,val next:NexusCatalogueCursor?,val scanned:Int)
     fun nexusCatalogueSlice(context:Context,term:String,area:String,source:String?,
@@ -2945,23 +2949,13 @@ object SourceIndex {
             val modules=area.takeUnless{it=="ALL"}?.let{setOf(it)}
             db.nexusCatalogueSlice(term.trim().take(180),modules,source,after,limit)
         }
-    /** Category searches use the same source assignment as the module
-     * catalogue, never the media recipe used to resolve the original. */
+    /** Bound every search and catalogue page to the same live registered
+     * placement. Video-only web search excludes picture results in the
+     * intentionally mixed Porn website category as well. */
     internal fun retainedWebsiteSlice(context:Context,term:String,modules:Set<String>?,
-            after:NexusCatalogueCursor?,limit:Int):NexusCatalogueSlice =
+            after:NexusCatalogueCursor?,limit:Int,videoOnly:Boolean=false):NexusCatalogueSlice =
         SourceIndexDb(context).use{db->
-            db.nexusCatalogueSlice(term.trim().take(180),modules,null,after,limit)
-        }
-    data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
-    /** A raw look-ahead row prevents "Next" from opening a known empty page.
-     * Retired records may leave a sparse page; they must never be shown. */
-    fun nexusBrowsePage(context:Context,term:String,area:String,source:String?,offset:Int,limit:Int):NexusBrowsePage =
-        SourceIndexDb(context).use{db->
-            val count=limit.coerceIn(1,249)
-            val raw=db.nexusPage(term.trim().take(180),area.takeUnless{it=="ALL"},source,offset,count+1,false,registeredCatalogue=true)
-            NexusBrowsePage(raw.take(count).filter{entry->
-                !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)
-            },raw.size>count)
+            db.nexusCatalogueSlice(term.trim().take(180),modules,null,after,limit,videoOnly=videoOnly)
         }
     fun nexusPage(context:Context,term:String,area:String?=null,source:String?=null,offset:Int=0,
                   limit:Int=100,unqueuedOnly:Boolean=false):List<IndexedItem> =

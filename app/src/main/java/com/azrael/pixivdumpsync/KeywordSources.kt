@@ -115,15 +115,20 @@ object KeywordSources {
         // User-selected providers are SEARCHABLE in every category; the old
         // early return prevented saved sources from ever joining adult search.
         val saved=runCatching {com.asterion.videoflow.VideoDb(context).use{db->
-            db.listWatches().filter{it.enabled}.mapNotNull{watch->
-                val url=watch.address
-                val host=runCatching{URI(url.replace("{query}","test"))
-                    .host.orEmpty().lowercase()}.getOrDefault("")
-                if(host.endsWith(".onion") && !torEnabled)null
-                else runCatching{
-                    SearchRanking.parseProviders(
-                        "html|"+url+"|"+watch.label).first()
-                }.getOrNull()
+            val watches=db.listWatches()
+            SourceIndexDb(context).use{index->
+                watches.filter{watch->
+                    watch.enabled&&com.asterion.videoflow.VideoWatchCommands.registered(index,watch.address)
+                        ?.let(RegistrationMedia::videoRecipe)!=false
+                }.mapNotNull{watch->
+                    val url=watch.address
+                    val host=runCatching{URI(url.replace("{query}","test"))
+                        .host.orEmpty().lowercase()}.getOrDefault("")
+                    if(host.endsWith(".onion")&&!torEnabled)null
+                    else runCatching{
+                        SearchRanking.parseProviders("html|"+url+"|"+watch.label).first()
+                    }.getOrNull()
+                }
             }
         }}.getOrDefault(emptyList())
         val category=when(area){
@@ -361,7 +366,7 @@ object KeywordSources {
                 SearchRanking.isDiscoverablePage(absolute) &&
                 node.closest("article,.video-item,.video-card,.videoBox,"+
                     ".thumb-block,.post-card,li.pcVideoListItem,main")!=null
-            if(!eligibleDiscoveryUrl(absolute) ||
+            if(!eligibleDiscoveryUrl(absolute)||RegistrationMedia.pictureResult(absolute) ||
                 !(SearchRanking.isVideoUrl(absolute) || indexedTorrent ||
                     customArticle))continue
             val resultHost=runCatching{URI(absolute).host.orEmpty().removePrefix("www.")}.getOrDefault("")

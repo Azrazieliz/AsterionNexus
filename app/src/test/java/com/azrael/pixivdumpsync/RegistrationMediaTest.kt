@@ -39,6 +39,43 @@ class RegistrationMediaTest {
         assertEquals(4L,saved.historyEpoch)
     }
 
+    @Test fun picturePlacementPreservesExactOriginalStateWithoutPromotingLegacyVideoLabels(){
+        val wrong=IndexedSource("https://m.erosberry.com/photos?before=one","Photos","VIDEOS",false,
+            "saved-cursor",555L,"Earlier check",100,AdultGalleryActions.INDEX_ADAPTER,false,3,"VIDEOS")
+        fun project(site:IndexedSource)=site.copy(moduleArea=RegistrationMedia.module(
+            site.url,site.area,site.adapter,site.moduleArea))
+        val repaired=project(wrong)
+        assertEquals(wrong.copy(moduleArea="ARTWORK"),repaired)
+        assertTrue(RegistrationMedia.nativeArtworkWebsite(repaired))
+        assertFalse(RegistrationMedia.mayPlace(repaired,"VIDEOS"))
+        assertEquals("PORTRAITS",RegistrationMedia.module(wrong.url,wrong.area,wrong.adapter,"PORTRAITS"))
+
+        val custom=wrong.copy(url="https://publisher.invalid/exact-gallery",adapter="adaptive",area="COSPLAY")
+        assertEquals(custom.copy(moduleArea="COSPLAY"),project(custom))
+        assertFalse(RegistrationMedia.videoPanel(project(custom)))
+        val file=wrong.copy(url="https://publisher.invalid/cover%2EJPG",adapter="native")
+        assertEquals("ARTWORK",project(file).moduleArea)
+        assertEquals(setOf("ARTWORK","VIDEOS"),RegistrationMedia.cataloguePlacements(setOf("ARTWORK")))
+        assertEquals(setOf("VIDEOS"),RegistrationMedia.cataloguePlacements(setOf("VIDEOS")))
+
+        val genuine=wrong.copy(url="https://publisher.invalid/videos",adapter="native")
+        assertTrue(RegistrationMedia.videoRecipe(genuine))
+        assertTrue(RegistrationMedia.videoPanel(project(genuine)))
+        val moved=genuine.copy(moduleArea="ARTWORK")
+        assertTrue(RegistrationMedia.videoRecipe(moved))
+        assertFalse(RegistrationMedia.videoPanel(moved))
+    }
+
+    @Test fun currentRegistrationFiltersStaleWatchesBeforePaging(){
+        val photo=Watch(1L,"https://custom.invalid/artwork","Custom",true,0L,null)
+        val video=photo.copy(id=2L,address="https://custom.invalid/videos")
+        val registered=IndexedSource(photo.address,"Art","ARTWORK",true,null,0L,null,1,"adaptive")
+        val page=videoWatchPage(0,1,eligible={row->
+            row.address!=photo.address||RegistrationMedia.videoPanel(registered)
+        }){after,count->listOf(photo,video).filter{it.id>after}.take(count)}
+        assertEquals(listOf(video),page)
+    }
+
     @Test fun neverGuessFromANameOrAHostSubstring(){
         for(site in photos){
             val key=RegistrationMedia.key(site.url)

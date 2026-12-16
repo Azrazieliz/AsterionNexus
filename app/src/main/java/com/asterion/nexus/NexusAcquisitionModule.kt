@@ -251,7 +251,23 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Books -> panels.books()
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
-            AcquisitionModule.Artwork,AcquisitionModule.Audio -> Unit
+            AcquisitionModule.Artwork -> {
+                // Use the canonical indexed catalogue, not a second gallery
+                // directory or a second set of source controls.
+                val button=NocturneDesign.action(activity,"Browse indexed artwork",false){
+                    val host=activity as? NexusPremiumHomeActivity
+                    if(host!=null)host.openIndexedArtworkWebsites()
+                    else com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(activity,listOf("ARTWORK"),"Artwork")
+                }.apply{visibility=android.view.View.GONE}
+                body.addView(button,NocturneDesign.lp(activity,8))
+                AsterionAccountPanels.readWhileAttached(button,{
+                    com.azrael.pixivdumpsync.SourceIndex.status(activity.applicationContext,"ARTWORK")
+                        .any(com.azrael.pixivdumpsync.RegistrationMedia::nativeArtworkWebsite)
+                }){result->
+                    button.visibility=if(result.getOrDefault(false))android.view.View.VISIBLE else android.view.View.GONE
+                }
+            }
+            AcquisitionModule.Audio -> Unit
             AcquisitionModule.Sources -> panels.sources()
         }
         if(focusedWebsite==null&&adaptiveAreas.isNotEmpty())

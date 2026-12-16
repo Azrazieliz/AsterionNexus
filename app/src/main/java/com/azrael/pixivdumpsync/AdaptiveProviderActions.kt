@@ -137,6 +137,7 @@ internal object AdaptiveProviderActions {
                 "Website registration changed; reopen its controls","Website assignment changed; reopen its controls",
                 "The registered website is no longer available","Enter a supported HTTPS website",
                 "Select the provider's content module","Use this website's existing Nexus module",AMBIGUOUS_REGISTRATION,CLEAN_WEBSITE,
+                RegistrationMedia.PICTURE_WEBSITE,
                 "Choose a website, not a file or restricted address")->reason
             reason.contains("resume downloads",true)->"Downloads paused · resume to continue indexing"
             reason.contains("account",true)||reason.contains("verification in its own browser",true)||
@@ -244,6 +245,7 @@ internal object AdaptiveProviderActions {
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
         val parsed=requireNotNull(websiteAddress(address)){CLEAN_WEBSITE}
         val seed=parsed.toString()
+        require(area!="VIDEOS"||RegistrationMedia.videoWatchAddress(seed)){RegistrationMedia.PICTURE_WEBSITE}
         require(inspectable(seed)){"Choose a website, not a file or restricted address"}
         val choices=registeredChoices(context,seed)
         check(choices.size<=1){AMBIGUOUS_REGISTRATION}

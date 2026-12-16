@@ -1306,14 +1306,14 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
             // just because the other local catalogue is unavailable.
             var failed=false
             try{
-                registeredAreas=withContext(Dispatchers.IO){SourceIndex.adaptiveAreas(context)}
+                registeredAreas=withContext(Dispatchers.IO){SourceIndex.websiteModuleAreas(context)}
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(_:Exception){failed=true}
             try{
                 monitoredVideo=withContext(Dispatchers.IO){
                     val app=context.applicationContext
                     app.getDatabasePath("videoflow.sqlite").isFile&&
-                        com.asterion.videoflow.VideoDb(app).use{it.watchPage(0L,1).isNotEmpty()}
+                        com.asterion.videoflow.VideoDb(app).use{it.watchPage(0L,1,videoPanel=true).isNotEmpty()}
                 }
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(_:Exception){failed=true}
@@ -1720,7 +1720,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=4.dp,bottom=8.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
             staggeredItems(rows,key={it.web?:it.title},span={entry->
-                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+                if(NexusOnlineFederationPolicy.video(entry))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){entry->
                 val source=entry.web
                 val dismiss:(()->Unit)?=if(suggestions&&source!=null){
@@ -1901,7 +1901,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     assignProvider?.let{provider->
         AlertDialog(onDismissRequest={assignProvider=null},title={Text("Choose module for "+sourceLabel(provider))},
             text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
-                modules.forEach{(target,label)->
+                modules.filter{(target,_)->
+                    com.azrael.pixivdumpsync.RegistrationMedia.mayPlace(provider,target)
+                }.forEach{(target,label)->
                     TextButton(onClick={
                         assignProvider=null
                         scope.launch{

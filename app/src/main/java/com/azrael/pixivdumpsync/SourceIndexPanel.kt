@@ -467,12 +467,14 @@ object SourceIndexPanel {
         val sourceUrls=sources.mapTo(hashSetOf()){it.url}
         val items=areas.flatMap{area->
             val result=ArrayList<IndexedItem>()
-            var offset=0
+            var cursor:SourceIndex.NexusCatalogueCursor?=null
+            var scanned=0
             do{
-                val page=SourceIndex.nexusBrowsePage(a,"",area,null,offset,100)
+                val page=SourceIndex.nexusCatalogueSlice(a,"",area,null,cursor,100)
                 result.addAll(page.entries)
-                offset+=100
-            }while(page.hasMore&&offset<500)
+                scanned+=page.scanned
+                cursor=page.next
+            }while(cursor!=null&&result.size<500&&scanned<5*2048)
             result
         }
             .filter{entry->entry.source in sourceUrls && when(entry.area){
@@ -565,7 +567,7 @@ object SourceIndexPanel {
                             url=item.url,title=item.title,
                             thumbnail=item.preview.orEmpty(),
                             attribution=display,referer=item.url,
-                            video=item.kind=="video"
+                            video=item.kind=="video"&&!RegistrationMedia.pictureResult(item.url)
                         )}){tile->
                         visual.firstOrNull{it.url==tile.url}
                             ?.let{details(a,it)}
@@ -730,7 +732,7 @@ object SourceIndexPanel {
                 Toast.LENGTH_LONG).show()
             return
         }
-        if(item.area=="ADULT" && AdultGalleryActions.isAlbum(item.source,item.url)){
+        if(AdultGalleryActions.isAlbum(item.source,item.url)){
             thread(name="asterion-adult-selected-album"){
                 val result=runCatching {
                     AdultGalleryActions.selectedGallery(a,item.source,item.url,item.title)
@@ -835,7 +837,9 @@ object SourceIndexPanel {
                 val group=listOf(site)
                 root.addView(ui.text(a,name,15f,ui.white,true),ui.lp(a,2))
                 root.addView(ui.action(a,"Module: "+AdaptiveProviderRouting.registrationLabel(site),false){
-                    val modules=AdaptiveProviderRouting.modules.toList()
+                    val modules=AdaptiveProviderRouting.modules.toList().filter{(target,_)->
+                        RegistrationMedia.mayPlace(site,target)
+                    }
                     AlertDialog.Builder(a).setTitle("Assign "+name+" to module")
                         .setItems(modules.map{it.second}.toTypedArray()){_,position->
                             thread(name="nexus-website-module"){

@@ -38,6 +38,18 @@ class NexusOnlineFederationPolicyTest{
         retry.put("total_hits",91)
         assertTrue(more(3))
     }
+    @Test fun oldVideoReceiptsCannotRelabelPictureSitesOrPhotoFiles(){
+        fun decode(url:String,kind:String="video",mode:Int=0)=NexusOnlineFederationPolicy.decode(mode,
+            JSONObject().put("url",url).put("kind",kind).put("title","Candidate"))
+        assertNull(decode("https://pornpics.com/watch/selected"))
+        assertNull(decode("https://publisher.invalid/watch/selected.jpg"))
+        assertNull(decode("https://publisher.invalid/item/selected","provider_album"))
+        val movie=checkNotNull(decode("https://cdn.cosplaytele.com/selected/full.mp4"))
+        assertTrue(NexusOnlineFederationPolicy.video(movie))
+        assertFalse(NexusOnlineFederationPolicy.video(movie.copy(web="https://buondua.net/albums/35")))
+        assertTrue(NexusOnlineFederationPolicy.video(movie.copy(web="https://pimpbunny.com/videos/selected-series")))
+    }
+
     @Test fun duplicateCandidatesRetainActualResolverAndEvidence(){
         val first=NexusUnifiedEntry("Title","","First",web="https://example.com/book.epub",area="BOOKS",origin="https://example.com/")
         val second=first.copy(source="Second",sources=listOf("Second"),web="https://example.com/book.epub?utm_source=x",preview="https://example.com/cover.jpg")

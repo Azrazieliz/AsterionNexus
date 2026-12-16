@@ -7,7 +7,6 @@ import com.azrael.pixivdumpsync.*
  * All operations run off the UI thread. Monitoring indexes video cards;
  * downloading an original still requires its distinct selection. */
 internal object VideoWatchCommands {
-    private val areas=setOf("ADULT","VIDEOS","HENTAI","CREATORS")
     private val defaults by lazy{AlohaSources.all.filter{it.videoDefault}.associateBy{SiteControls.registrationKey(it.url)}}
 
     internal fun listing(address:String):Boolean=
@@ -16,13 +15,18 @@ internal object VideoWatchCommands {
             !WebDiscovery.isVideoPage(address)&&
             !address.substringBefore('?').lowercase().matches(Regex(""".*\.(?:mp4|webm|mov|m4v|mkv|m3u8|mpd)$"""))
 
+    internal fun registered(db:SourceIndexDb,url:String):IndexedSource? =
+        db.exactSource(url)?:defaults[SiteControls.registrationKey(url)]?.let{db.exactSource(it.url)}
+
     private fun retain(app:Context,url:String,label:String):IndexedSource {
         require(listing(url)){"Choose a stable HTTPS listing. Use Add a link for a single video."}
         val builtin=defaults[SiteControls.registrationKey(url)]
         return SourceIndexDb(app).use{db->
-            val source=db.exactSource(url)?:builtin?.let{db.exactSource(it.url)}
+            val matches=db.matchingRegistrations(url)
+            check(matches.size<=1){AdaptiveProviderActions.AMBIGUOUS_REGISTRATION}
+            val source=matches.singleOrNull()?:registered(db,url)
                 ?:db.retainVideoWatch(url,label,builtin?.area?.name?:"VIDEOS",false)
-            check(source.area in areas&&source.adapter in setOf("native","generic")){
+            check(RegistrationMedia.videoRecipe(source)){
                 "Use the existing source's module controls"
             }
             source

@@ -339,6 +339,7 @@ object AsterionSearchHub {
 
     internal fun retainedResult(hit:Found,mode:Int):Found?{
         val url=hit.url
+        if(mode<=2&&RegistrationMedia.pictureResult(url,hit.kind))return null
         if(!stablePublicLink(url)&&!(mode==3&&publicMagnet(url)))return null
         if(hit.title.isBlank()||!publicText(hit.title)||!publicText(hit.filename)||!publicLabel(hit.source)||
             ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer)||

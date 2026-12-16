@@ -295,6 +295,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     // Resolving a website and downloading a selected original are separate.
     // The host opens only the retained registration and never stores its URL
     // in the system instance state, navigation preferences, or a route name.
+    internal fun openIndexedArtworkWebsites(){navigate("Indexed sources:ARTWORK")}
+
     internal fun openRegisteredWebsite(site:IndexedSource){
         val module=AcquisitionModule.forAdaptiveArea(site.moduleArea)?:return
         if(!AdaptiveProviderActions.isRegistration(site.adapter))return

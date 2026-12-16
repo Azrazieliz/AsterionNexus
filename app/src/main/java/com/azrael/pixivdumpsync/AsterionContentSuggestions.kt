@@ -185,6 +185,7 @@ object AsterionContentSuggestions {
                 val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms)
                 if(rows.isEmpty())return DiscoveryPage(ranked(candidates,evidence),null,inspected)
                 val scoped=available(a,rows.take(extent).map{it.item}).asSequence()
+                    .filter{!RegistrationMedia.videoArea(mode)||!RegistrationMedia.pictureResult(it.url,it.kind)}
                     .filter{SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)}.map{it.url}.toHashSet()
                 val relevant=ranked(rows.take(extent).asSequence().map{it.item}.filter{it.url in scoped}.toList(),evidence)
                     .map{it.url}.toHashSet()

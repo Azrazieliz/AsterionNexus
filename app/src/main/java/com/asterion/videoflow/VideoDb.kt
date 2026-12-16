@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import com.azrael.pixivdumpsync.RegistrationMedia
+import com.azrael.pixivdumpsync.SourceIndexDb
 import com.azrael.pixivdumpsync.PerformerQueueGrant
 import com.azrael.pixivdumpsync.NameWatchDb
 import com.azrael.pixivdumpsync.CreatorTransferGrant
@@ -17,11 +18,13 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     init { setWriteAheadLoggingEnabled(true) }
     private val staleLeaseMs=90_000L
     private val performerReader=lazy{NameWatchDb(appContext)}
+    private val websiteReader=lazy{SourceIndexDb(appContext)}
     private val savedReceipts=lazy{com.azrael.pixivdumpsync.NduCloudQueue(appContext)}
     internal fun videoReceipts()=savedReceipts.value
     override fun close(){
         if(savedReceipts.isInitialized())savedReceipts.value.close()
         if(performerReader.isInitialized())performerReader.value.close()
+        if(websiteReader.isInitialized())websiteReader.value.close()
         super.close()
     }
     internal fun allowed(origin:String):Boolean =when{
@@ -211,8 +214,14 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             arrayOf(if(enabled)1 else 0,id))
     }
 
-    internal fun watchPage(afterId:Long,limit:Int=25):List<Watch> =
-        videoWatchPage(afterId,limit){after,count->
+    internal fun watchPage(afterId:Long,limit:Int=25,videoPanel:Boolean=false):List<Watch> =
+        videoWatchPage(afterId,limit,eligible={row->
+            // A custom publisher can be a saved image source even without a
+            // built-in host rule. Exact registration ownership wins over
+            // an older watch. A legitimate moved video can still sync.
+            val site=VideoWatchCommands.registered(websiteReader.value,row.address)
+            site==null||(if(videoPanel)RegistrationMedia.videoPanel(site) else RegistrationMedia.videoRecipe(site))
+        }){after,count->
             readableDatabase.rawQuery(
                 "SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete,revision FROM watches "+
                     "WHERE id>? ORDER BY id LIMIT ?",arrayOf(after.toString(),count.toString())).use{cursor->

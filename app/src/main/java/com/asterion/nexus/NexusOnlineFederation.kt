@@ -342,9 +342,12 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
             try{
                 val (slice,partial)=runInterruptible(Dispatchers.IO){
                     val modules=NexusOnlineFederationPolicy.retainedModules(mode)
-                    val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,old,64)
+                    val videoOnly=mode<=2
+                    val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,old,64,
+                        videoOnly=videoOnly)
                     val count=SourceIndex.status(activity.applicationContext,"ALL").count{
-                        (modules==null||it.moduleArea in modules)&&(!it.historyComplete||!it.error.isNullOrBlank())
+                        (modules==null||it.moduleArea in modules)&&(!videoOnly||RegistrationMedia.videoCatalogue(it))&&
+                            (!it.historyComplete||!it.error.isNullOrBlank())
                     }
                     page to count
                 }

@@ -33,7 +33,7 @@ internal object NexusProviderDispatch {
         val exact=SelectedOriginalDestination.exactFilename(url)
         val actual=if(exact==null)area else SelectedOriginalDestination.areaForName(exact,area)
             ?:error("Choose a specialist category for this original archive")
-        if(actual=="COSPLAY")return Route.GALLERY
+        if(actual=="COSPLAY"||exact==null&&ApprovedCosplayActions.isApprovedSelection(url))return Route.GALLERY
         if(exact!=null){
             // A signed URL with a known file suffix is still a file, even
             // when the public server-side URL-import policy rejects its token.
@@ -45,6 +45,9 @@ internal object NexusProviderDispatch {
         if(actual=="BOOKS"&&kind.equals("epub",true)&&wikiEpub(uri,filename))return Route.PUBLIC_FILE
         if(actual=="COMICS")return Route.COMIC_SERIES
         if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
+        require(!RegistrationMedia.pictureResult(url)||!RegistrationMedia.videoArea(actual)){
+            RegistrationMedia.PICTURE_WEBSITE
+        }
         if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return Route.NATIVE_VIDEO
         if(kind=="video"||actual=="VIDEOS")return Route.WEB_VIDEO
         require(actual in ModuleOriginalAgents.MODULES||actual in setOf("KOIKATSU","GALLERY","VIDEO")){"No supported acquisition category"}

@@ -52,6 +52,7 @@ internal object RegistrationMedia {
     }
 
     private val imageFiles=Regex("""(?i)\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|svg)$""")
+    private val pictureKinds=setOf("image","gallery","album","cosplay","provider_album","xphoto")
     private val videoFiles=Regex("""(?i)\.(?:mp4|webm|mov|m4v|mkv|m3u8|mpd)$""")
     fun videoWatchAddress(address:String):Boolean = webUri(address)?.let{
         pictureWebsiteModule(it)==null&&!imageFiles.containsMatchIn(it.path.orEmpty())
@@ -65,11 +66,44 @@ internal object RegistrationMedia {
         val path=uri?.path.orEmpty()
         if(imageFiles.containsMatchIn(path))return true
         if(videoFiles.containsMatchIn(path))return false
-        return kind in setOf("image","gallery","album","cosplay","provider_album","xphoto")||
-            uri?.let(::pictureWebsiteModule)!=null
+        return kind in pictureKinds||uri?.let(::pictureWebsiteModule)!=null
     }
 
-    private val videoAreas = setOf("ADULT", "HENTAI", "VIDEOS")
+    private val pictureAreas=setOf("ARTWORK","COSPLAY","COMICS","X")
+    private val videoAreas=setOf("ADULT","HENTAI","VIDEOS")
+    fun videoArea(area:String):Boolean=area in videoAreas
+    private val monitorAreas=videoAreas+"CREATORS"
+    fun cataloguePlacements(modules:Set<String>):Set<String> =
+        if(modules.any{it in pictureAreas})modules+"VIDEOS" else modules
+
+    // Display placement is separate from route, receipts and scan grants.
+    // Correct only the inappropriate Video shelf; keep all other deliberate
+    // assignments. Registered picture routes also catch custom publishers
+    // without requiring their domain to be in the built-in list.
+    fun module(address:String,recipeArea:String,adapter:String,placement:String):String=when{
+        placement!="VIDEOS"->placement
+        adapter==AdultGalleryActions.INDEX_ADAPTER->"ARTWORK"
+        recipeArea in pictureAreas&&adapter!=AdaptiveProviderActions.PENDING->recipeArea
+        else->webUri(address)?.let{uri->
+            pictureWebsiteModule(uri)?:if(imageFiles.containsMatchIn(uri.path.orEmpty()))"ARTWORK" else null
+        }?:placement
+    }
+    fun mayPlace(site:IndexedSource,target:String):Boolean =
+        target!="VIDEOS"||module(site.url,site.area,site.adapter,target)==target
+    fun videoRecipe(site:IndexedSource):Boolean =
+        site.area in monitorAreas&&site.adapter in setOf("native","generic")&&
+            videoWatchAddress(site.url)
+    fun videoPanel(site:IndexedSource):Boolean =
+        videoRecipe(site)&&site.moduleArea in monitorAreas
+    fun videoCatalogue(site:IndexedSource):Boolean =
+        site.area in videoAreas&&videoWatchAddress(site.url)
+
+    /** Keep source-backed photo catalogues reachable outside Video without
+     * moving Pixiv account subscriptions to another workflow. */
+    fun nativeArtworkWebsite(site:IndexedSource):Boolean =
+        site.moduleArea=="ARTWORK"&&!AdaptiveProviderActions.isRegistration(site.adapter)&&
+            webUri(site.url)?.let{!matchesHost(it,artworkHosts)}==true
+
     fun kind(url: String, area: String): MediaKind? = when {
         photoPublisher(url) -> MediaKind.IMAGE
         area in videoAreas -> MediaKind.VIDEO

@@ -68,6 +68,8 @@ internal object VideoCatalogScan {
             RegistrationMedia.videoWatchAddress(address)&&!ProviderRetirement.isRetired(address)){
             "Choose the exact registered video page. Private links belong in Add a link."
         }
+        val selected=SourceIndexDb(context).use{VideoWatchCommands.registered(it,address)}
+        check(selected==null||RegistrationMedia.videoRecipe(selected)&&selected.area==area){CHANGED}
         VideoDb(context).use{db->
             var watch=registration(db.listWatches(),address)
             if(watch==null){
@@ -86,8 +88,7 @@ internal object VideoCatalogScan {
         val registered=SourceIndexDb(context).use{db->
             db.exactSource(watch.address)?:defaults?.let{db.exactSource(it.url)}
         }
-        if(registered!=null && (registered.area !in areas ||
-            registered.adapter !in setOf("generic","native")))return
+        if(registered!=null&&!RegistrationMedia.videoRecipe(registered))return
         VideoDb(context).use{db->
             scan(context,db,watch,registered?.url?:watch.address,
                 registered?.area?:defaults?.area?.name?:"VIDEOS",manual=false,stop={false})
@@ -118,7 +119,7 @@ internal object VideoCatalogScan {
                 }
                 val source=index.exactSource(address)?:index.retainVideoWatch(address,display,area,
                     SiteControls.sync(context,address)||SiteControls.backfill(context,address))
-                check(source.area==area && source.adapter in setOf("native","generic") &&
+                check(source.area==area&&RegistrationMedia.videoRecipe(source)&&
                     (source.enabled||manual)){CHANGED}
                 registration=source
                 // The generic source scanner has its own native API cursor
