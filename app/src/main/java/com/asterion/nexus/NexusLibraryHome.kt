@@ -528,7 +528,7 @@ internal fun NexusLibraryHome(
                             // composition or take the place of a local tile.
                             item.uri()
                             NexusHomeShelves.MediaRevision(item.scope,item.path,id,item.size,
-                                com.openlocal.office.core.FgCloudRevision.canonicalMillis(item.modified))
+                                com.openlocal.office.core.FgCloudRevision.canonicalMillis(item.modified),item.checksum)
                         }catch(cancel:CancellationException){throw cancel}
                         catch(_:Exception){failures+=item.scope;null}
                     }
@@ -618,6 +618,16 @@ internal fun NexusLibraryHome(
     val recentVideos=recentRegistry("Videos",watching,cloudVideos)
     val recentBooks=recentRegistry("Books",reading,cloudBooks)
     val recentArtwork=recentRegistry("Images",emptyList(),cloudArtwork)
+    var artworkStrip by rememberSaveable{mutableStateOf<ArrayList<String>?>(null)}
+    artworkStrip?.let{strip->
+        // Resolve the tapped set from the full bounded observations. A
+        // cloud response can displace a local tile after the owner opens it.
+        HomeArtworkGallery(strip,cloudHome,recentMedia?.get("Images").orEmpty(),
+            verifiedMedia?.get("Images").orEmpty(),
+            loading=!refresh||showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)||
+                (verifiedMedia==null&&!receiptsFailed&&!accountsUnavailable)),
+            close={artworkStrip=null})
+    }
 
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
@@ -689,10 +699,9 @@ internal fun NexusLibraryHome(
     // continuation and media locator; never synthesize a lead picture.
     fun NexusHomeRows.recentShelves(){
         if(showRecent){
-            val art=cloudArtwork.map{it to null}+recentArtwork
-                .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
-            val video=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
-            val books=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
+            val art=homeTiles(recentArtwork,cloudArtwork,6)
+            val video=homeTiles(recentVideos,cloudVideos,4)
+            val books=homeTiles(recentBooks,cloudBooks,6)
             // A Home shelf contains actual media, not a second gallery with
             // blank cells inserted to complete rows. Preserve stable card slots
             // and all source aspect ratios until the user opens a folder.
@@ -710,14 +719,18 @@ internal fun NexusLibraryHome(
                     Column{
                         HomeShelfHeader(label,null,{})
                         val strip=androidx.compose.foundation.lazy.rememberLazyListState()
-                        val keys=remember(entries){entries.map{(cloud,local)->
-                            cloud?.let(::homeMediaKey)?:checkNotNull(local).let{"registry:"+it.locationId+":"+it.sha256}
-                        }}
+                        val keys=remember(entries){entries.map{it.key}}
                         NexusHomeAnchor(strip,keys,label,refresh,resumeEpoch)
                         LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            itemsIndexed(entries,key={index,_->keys[index]}){_,(cloud,local)->
-                                if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
-                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
+                            itemsIndexed(entries,key={index,_->keys[index]}){index,(cloud,local)->
+                                val open:(Uri,String,String,Int)->Unit={uri,mime,name,position->
+                                    if(entries===art){
+                                        homeHandoff.cancel()
+                                        artworkStrip=arrayListOf(keys[index]).apply{addAll(keys)}
+                                    }else onRead(uri,mime,name,position)
+                                }
+                                if(cloud!=null)HomeCloudMediaTile(cloud,open,width)
+                                else if(local!=null)HomeRegistryMediaTile(local,open,width)
                             }
                         }
                     }
@@ -1212,7 +1225,52 @@ private fun HomeShelfHeader(title:String,action:String?,onAction:()->Unit){
 }
 
 private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
-    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(entry.scope,entry.path,entry.objectId,entry.size,entry.modified,"home-item")
+    NexusOriginalStore.sourceKey(com.openlocal.office.core.FgDerivedPreviewCache.identity(
+        "home-item-v2",entry.scope,entry.path,entry.name,entry.kind,entry.objectId,
+        entry.size.toString(),entry.modified.toString(),entry.checksum.orEmpty()))
+
+private data class HomeTile(val cloud:FgTeraboxSearchIndex.HomeMedia?=null,val local:NexusRegistry.Item?=null){
+    val key by lazy(LazyThreadSafetyMode.NONE){
+        cloud?.let(::homeMediaKey)?:checkNotNull(local).registeredSelectionKey()
+    }
+}
+
+private fun homeTiles(local:List<NexusRegistry.Item>,cloud:List<FgTeraboxSearchIndex.HomeMedia>,
+                      count:Int)=NexusHomeShelves.mix(local.take(count).map{HomeTile(local=it)},
+    cloud.take(count).map{HomeTile(cloud=it)},count)
+
+/** The first key identifies the tap. The remainder is exactly the visible
+ * sequence at that instant, not credentials, paths or a second gallery
+ * index. The same native viewer rechecks the selected source on open. */
+@Composable
+private fun HomeArtworkGallery(strip:List<String>,cloud:List<FgTeraboxSearchIndex.HomeMedia>,
+                               device:List<HomeRegistryEntry>,verified:List<HomeRegistryEntry>,
+                               loading:Boolean,close:()->Unit){
+    val context=LocalContext.current.applicationContext
+    val images=remember(strip,cloud,device,verified,context){
+        val available=cloud.filter{it.kind=="image"}.map{HomeTile(cloud=it)}+
+            (device+verified).filter{it.item.mime.startsWith("image/")}.map{HomeTile(local=it.item)}
+        NexusHomeShelves.resolve(strip.drop(1),available){it.key}.map{entry->
+            val source=entry.cloud
+            if(source!=null)NexusGalleryItem(entry.key,source.uri(),FgTeraboxClient.mime(source.path),source.name,entry.key)
+            else{
+                val original=checkNotNull(entry.local)
+                NexusGalleryItem(entry.key,NexusLibraryProvider.uriForItem(context,original),
+                    original.mime,original.displayName,entry.key)
+            }
+        }
+    }
+    var current by rememberSaveable(strip){mutableStateOf(strip.first())}
+    // A returning account can reinsert an earlier member after a local
+    // member was restored. Re-anchor before decoding another ordinal.
+    key(images.map{it.key}){
+        val anchor=remember{current}
+        NexusGalleryDialog(images,anchor,hasMore=false,loading=loading&&images.size<strip.size-1,failed=false,
+            onMore={},onRetry={},onClose=close,onCurrent={current=it},preview={item->
+                remember(item.key){NexusMediaPreviews.cachedSelection(context,item.uri)}
+            })
+    }
+}
 
 internal data class HomePreview(val image:Bitmap?,val loading:Boolean,val failed:Boolean,val retry:()->Unit)
 
@@ -1250,7 +1308,8 @@ internal fun homePreview(revision:String,warm:Bitmap?,load:suspend ((Bitmap)->Un
 private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit,
                               width:androidx.compose.ui.unit.Dp){
     val context=LocalContext.current
-    val uri=remember(homeMediaKey(entry)){entry.uri()}
+    val identity=remember(entry){homeMediaKey(entry)}
+    val uri=remember(identity){entry.uri()}
     val mime=remember(entry.kind,entry.path){
         when(entry.kind){
             "comic"->if(entry.path.endsWith(".cbr",true))"application/vnd.comicbook-rar" else "application/vnd.comicbook+zip"
@@ -1260,24 +1319,24 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         }
     }
     val restored=NexusPreviewRestoration.version(uri)
-    val warm=remember(homeMediaKey(entry),restored){
+    val warm=remember(identity,restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"))
     }
-    val state=homePreview(homeMediaKey(entry)+":$restored",warm){publish,onFailure->
+    val state=homePreview(identity+":$restored",warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)publish(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 NexusBookCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
             })
-        }else NexusMediaPreviews.observePreview(context,uri,homeMediaKey(entry),entry.size,entry.modified,
+        }else NexusMediaPreviews.observePreview(context,uri,identity,entry.size,entry.modified,
             entry.parent,entry.page,entry.objectId,warm,true,onFailure,publish)
     }
     val preview=state.image
     val image=entry.kind=="image"
     val video=entry.kind=="video"
     val cardWidth=when {
-        image->homeMediaWidth(preview,width,132f,homeMediaKey(entry))
-        video->homeMediaWidth(preview,width,112f,homeMediaKey(entry))
+        image->homeMediaWidth(preview,width,132f,identity)
+        video->homeMediaWidth(preview,width,112f,identity)
         else->width
     }
     val frame=when {

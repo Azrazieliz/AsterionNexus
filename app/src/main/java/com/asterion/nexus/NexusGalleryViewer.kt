@@ -92,7 +92,11 @@ import kotlin.math.max
 internal enum class NexusViewerPane { Details, Rating, Actions }
 
 internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String,
-    val geometryKey:String?=null,val deviceImage:NexusObservedDeviceImage?=null)
+    val geometryKey:String?=null,val deviceImage:NexusObservedDeviceImage?=null){
+    // Metadata restoration needs a match, not a saved copy of even a
+    // short path. The current gallery must still supply the scoped URI.
+    val addressWitness get()=NexusOriginalStore.sourceKey(uri.toString())
+}
 
 /** A large SAF document ID is not a suitable saved-state field. The full
  * address stays in the admitting directory; never open by the witness. */
@@ -148,7 +152,7 @@ internal fun NexusGalleryDialog(
     }
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
         if(scrolling)return
-        selectedKey=item.key;metadataKey=item.key;metadataUri=galleryWitness(item.uri.toString())
+        selectedKey=item.key;metadataKey=item.key;metadataUri=item.addressWitness
         pane=section;chrome=false;showLayouts=false
     }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -161,7 +165,7 @@ internal fun NexusGalleryDialog(
     val current=items.getOrNull(at)
     val latestItems by rememberUpdatedState(items)
     LaunchedEffect(items,metadataKey,metadataUri){
-        if(metadataKey!=null&&items.none{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}){
+        if(metadataKey!=null&&items.none{it.key==metadataKey&&it.addressWitness==metadataUri}){
             metadataKey=null;metadataUri=null
         }
     }
@@ -177,7 +181,7 @@ internal fun NexusGalleryDialog(
         }
         // A viewport callback or refresh cannot redirect an open action pane
         // to a different file. Require both the inspected key and scoped URI.
-        val metadataItem=items.firstOrNull{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}
+        val metadataItem=items.firstOrNull{it.key==metadataKey&&it.addressWitness==metadataUri}
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
             val wide=maxWidth>=600.dp&&maxWidth>maxHeight

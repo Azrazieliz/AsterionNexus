@@ -38,4 +38,25 @@ class NexusHomeShelvesTest {
         assertEquals(listOf(other),NexusHomeShelves.recent(listOf(replacement,conflict,old,other)){it})
         assertEquals(listOf(reread,other),NexusHomeShelves.recent(listOf(conflict,replacement,reread,other)){it})
     }
+    @Test fun fullCloudShelfSharesSpaceWithoutComparingDifferentClocks(){
+        val local=listOf("saved","edited","imported")
+        val cloud=listOf("one","two","three","four","five","six")
+        assertEquals(listOf("saved","one","edited","two"),NexusHomeShelves.mix(local,cloud,4))
+        assertEquals(listOf("saved","one","two","three"),NexusHomeShelves.mix(local.take(1),cloud,4))
+        assertEquals(cloud,NexusHomeShelves.mix(emptyList(),cloud,6))
+        assertEquals(local,NexusHomeShelves.mix(local,emptyList(),6))
+        assertTrue(NexusHomeShelves.mix(local,cloud,0).isEmpty())
+    }
+    @Test fun swipesUseTheTappedSequenceNotNewOrderReplacementsOrAmbiguousRows(){
+        val strip=listOf("1/old","2/cloud","3/old","4/cloud","5/local")
+        val later=listOf("3/new","5/local","4/cloud","2/cloud","new","1/old","4/cloud")
+        assertEquals(listOf("1/old","2/cloud","5/local"),NexusHomeShelves.resolve(strip,later){it})
+    }
+    @Test fun aStrongerRevisionWinsButADigestConflictIsNotAnOriginal(){
+        val old=NexusHomeShelves.MediaRevision("scope","/image",6,8,20)
+        val strong=old.copy(checksum="exact")
+        val changed=strong.copy(checksum="other")
+        assertEquals(listOf(strong),NexusHomeShelves.recent(listOf(old,strong,old)){it})
+        assertTrue(NexusHomeShelves.recent(listOf(old,strong,changed,old)){it}.isEmpty())
+    }
 }
