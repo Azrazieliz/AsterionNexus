@@ -1002,11 +1002,12 @@ internal object NexusCreatorTraining {
         return WritingHead(approved, request, latest, previous, matrices)
     }
 
-    /** Recheck a paused foreground selection without opening a draft,
-     * creating a grant, enrolling a staged slice or performing learning.
-     * The owner must explicitly approve the same witness again to resume. */
+    /** A review never enrolls a slice or starts learning. Only an explicit
+     * recovery may renew read access, after rechecking the signed progress,
+     * scope and original bytes. Resuming still needs a separate owner tap. */
     internal fun reviewPausedCreator(c: Context, address: NexusCreatorResume.Address,
-                                    signal: CancellationSignal): NexusCreatorForeground.Review =
+                                    signal: CancellationSignal,
+                                    recovery: NexusCreatorResume.Recovery? = null): NexusCreatorForeground.Review =
         NexusIntegratedExecutables.learningLease(c, "E09") {
             signal.throwIfCanceled()
             require(address == NexusCreatorResume.available(c))
@@ -1014,11 +1015,13 @@ internal object NexusCreatorTraining {
                 val route = checkNotNull(NexusFullAcquisition.route("E09"))
                 val journal = Journal(c, address.job, full = route, signal = signal)
                 val (witness, source) = journal.creatorSelection(address)
-                val review = NexusCreatorForeground.resume(c, source, witness, signal)
+                recovery?.requireExact(address.job, source, witness)
+                val existing = if (recovery == null) NexusCreatorForeground.resume(c, source, witness, signal) else null
                 if (witness.step > 0) NexusNativeHost.initialize(c)
                 val head = fullHead(journal, route, address.job, signal)
                 require(head.step == witness.step && sha(head.approved.raw) == witness.request &&
                     (head.previous?.let { sha(it.raw) } ?: "") == witness.checkpoint)
+                val review = existing ?: NexusCreatorForeground.resume(c, source, witness, signal, checkNotNull(recovery))
                 signal.throwIfCanceled()
                 require(address == NexusCreatorResume.available(c))
                 review

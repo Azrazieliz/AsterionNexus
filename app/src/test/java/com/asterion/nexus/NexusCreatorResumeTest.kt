@@ -24,6 +24,48 @@ class NexusCreatorResumeTest {
             assertTrue(runCatching { NexusCreatorResume.resolve(source.documents, bad.asSequence()) }.isFailure)
     }
 
+    @Test fun exactPickerRepairInSeveralFoldersCannotReviseAPausedSelection() {
+        val signed = NexusCreatorResume.Witness(address, request, refinement,
+            p.digest("record"), 8, p.digest("checkpoint"))
+        for (files in listOf(documents, documents + "content://local/recording")) {
+            val current = source.copy(documents = files.map { p.digest(it) })
+            val missing = listOf(current.documents.first(), current.documents.last())
+            val recovery = NexusCreatorResume.Recovery(job, current, signed, missing)
+            assertEquals(listOf(0, files.lastIndex), recovery.remaining)
+            val partial = recovery.add(listOf(files.last()))
+            assertEquals(listOf(0), partial.remaining)
+            assertFalse(partial.ready)
+            assertTrue(runCatching { partial.requireExact(job, current, signed) }.isFailure)
+            for (wrong in listOf(listOf(files.first(), files.first()),
+                listOf(files.first(), "content://another/selected-0"), files + "unrelated")) {
+                assertTrue(runCatching { partial.add(wrong) }.isFailure)
+            }
+            val restored = partial.add(listOf(files.first()))
+            assertTrue(restored.ready)
+            restored.requireExact(job, current, signed)
+            assertEquals(files, NexusCreatorResume.resolve(current.documents,
+                (files.drop(1).dropLast(1) + restored.chosen).asSequence()))
+            val all = recovery.add(files.reversed())
+            assertEquals(files, NexusCreatorResume.resolve(current.documents, all.chosen.asSequence()))
+            assertTrue(runCatching { all.requireExact(job, current, null) }.isFailure)
+            assertTrue(runCatching { all.requireExact(job, current, signed.copy(step = 12)) }.isFailure)
+            assertTrue(runCatching { all.requireExact(job, current.copy(sheet = p.digest("other")), signed) }.isFailure)
+            assertTrue(runCatching { all.requireExact(job, current.copy(documents = current.documents.reversed()), signed) }.isFailure)
+            assertTrue(runCatching { all.requireExact(id, current, signed) }.isFailure)
+        }
+    }
+
+    @Test fun unstartedPersonalApprovalCannotAcquireAPausedWitness() {
+        val docs = documents + "content://local/recording"
+        val local = source.copy(documents = docs.map { p.digest(it) })
+        val requestAccess = NexusCreatorResume.Recovery(job, local, null, local.documents).add(docs)
+        requestAccess.requireExact(job, local, null)
+        assertTrue(runCatching {
+            requestAccess.requireExact(job, local, NexusCreatorResume.Witness(address, request, refinement,
+                p.digest("record"), 0, ""))
+        }.isFailure)
+    }
+
     @Test fun bindingAndPredecessorCannotMoveAcrossForegroundRechecks() {
         val record = NexusCreatorResume.record(address, request, refinement, source)
         assertFalse(record.toString().contains("selected-"))

@@ -44,7 +44,8 @@ import kotlin.math.abs
  * Approval, native actions and picker grants are never restored from here. */
 internal class NexusCreatorPersonalDraft:ViewModel() {
     enum class Page { PICK, MARK, DESCRIBE, REVIEW }
-    enum class Slot { FRAMES, SOUND, RESERVE }
+    enum class Slot { FRAMES, SOUND, RESERVE, RESTORE }
+    var repair by mutableStateOf<NexusCreatorResume.Recovery?>(null)
     var page by mutableStateOf(Page.PICK)
     var picker by mutableStateOf<Slot?>(null)
     var frames by mutableStateOf<List<Uri>>(emptyList())
@@ -75,7 +76,7 @@ internal class NexusCreatorPersonalDraft:ViewModel() {
     }
     fun clear() {
         resetMarks()
-        frames=emptyList();sound=null;reserved=null;picker=null
+        frames=emptyList();sound=null;reserved=null;picker=null;repair=null
         fps="";ms="0";marker="";request="";picture="";audio="";movement=""
         basis=null;allowance="";message="";page=Page.PICK
     }
@@ -108,6 +109,7 @@ internal fun NexusCreatorPersonalUi(
     val permit=NexusCreatorPersonalPermit
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var prompting by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf("") }
     var recent by remember { mutableStateOf<NexusCreatorPersonalVault.Record?>(null) }
     var checked by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
@@ -143,6 +145,7 @@ internal fun NexusCreatorPersonalUi(
             recent=info.first
             if(d.allowance.isEmpty())d.allowance=info.second.toString()
             d.frames.forEach(protect);d.sound?.let(protect)
+            d.repair?.chosen?.forEach { protect(Uri.parse(it)) }
             checked=true
         }catch(cancel:CancellationException){throw cancel}
         catch(e:Exception){unavailable=true;d.message=problem(e)}
@@ -163,7 +166,8 @@ internal fun NexusCreatorPersonalUi(
         if(active!=null)return
         val signal=CancellationSignal()
         active=signal
-        d.message=label
+        d.message=""
+        progress=label
         scope.launch {
             try { action(signal) }
             catch(cancel:CancellationException){ throw cancel }
@@ -182,6 +186,7 @@ internal fun NexusCreatorPersonalUi(
         if(d.picker!=null)return
         if(!checked){leave();return}
         d.message=""
+        if(d.repair!=null){d.repair=null;return}
         when(d.page) {
             NexusCreatorPersonalDraft.Page.PICK->leave()
             NexusCreatorPersonalDraft.Page.MARK->{
@@ -196,9 +201,15 @@ internal fun NexusCreatorPersonalUi(
     BackHandler { back() }
 
     val frames=rememberLauncherForActivityResult(NexusCreatorDocuments()) { picked->
-        val expected=d.picker==NexusCreatorPersonalDraft.Slot.FRAMES
+        val expected=d.picker
+        val request=d.repair
         d.picker=null
-        if(expected && picked.isNotEmpty() && active==null && d.page==NexusCreatorPersonalDraft.Page.PICK){
+        if(expected==NexusCreatorPersonalDraft.Slot.RESTORE && request!=null && picked.isNotEmpty() &&
+            active==null && d.page==NexusCreatorPersonalDraft.Page.PICK) {
+            try { d.repair=request.select(picked,protect);d.message="" }
+            catch(failure:Problem){d.message=problem(failure)}
+        }
+        if(expected==NexusCreatorPersonalDraft.Slot.FRAMES && picked.isNotEmpty() && active==null && d.page==NexusCreatorPersonalDraft.Page.PICK){
             if(picked.size!=4 || picked.distinct()!=picked || d.sound?.let { it in picked }==true)
                 d.message="Choose four different consecutive frames."
             else{
@@ -232,6 +243,7 @@ internal fun NexusCreatorPersonalUi(
         d.message=""
         try {
             when(slot){
+                NexusCreatorPersonalDraft.Slot.RESTORE->frames.launch(arrayOf("*/*"))
                 NexusCreatorPersonalDraft.Slot.FRAMES->frames.launch(arrayOf("image/png","image/jpeg"))
                 NexusCreatorPersonalDraft.Slot.SOUND->single.launch(arrayOf("audio/*","application/octet-stream"))
                 NexusCreatorPersonalDraft.Slot.RESERVE->single.launch(arrayOf("*/*"))
@@ -249,16 +261,26 @@ internal fun NexusCreatorPersonalUi(
         d.clear()
         signed(approved)
     }
-    fun reopen(row:NexusCreatorPersonalVault.Record) {
-        if(!ready || !foreground())return
+    fun reopen(row:NexusCreatorPersonalVault.Record,restore:NexusCreatorResume.Recovery?=null) {
+        if(!ready || !foreground() || row!=recent || (restore!=null &&
+            (restore!=d.repair || restore.job!=row.job || !restore.ready || restore.witness!=null)))return
         work("Rechecking your saved approval…") { signal->
-            val approved=withContext(Dispatchers.IO) {
-                val source=NexusCreatorResume.Source(row.owner,row.sheet,row.binding,row.recipe.addresses)
-                val documents=NexusCreatorResume.documents(app,source,signal)
-                permit.restore(app,row.job,source,documents,signal)
+            try {
+                val approved=withContext(Dispatchers.IO) {
+                    val origin=permit.origin(app)
+                    if(NexusCreatorResume.available(app)!=null || NexusCreatorPersonalVault.latest(app,origin,signal)!=row)
+                        throw Problem("Your current lesson changed. Return to Creator lessons to refresh.")
+                    val source=NexusCreatorResume.Source(row.owner,row.sheet,row.binding,row.recipe.addresses)
+                    val documents=NexusCreatorResume.documents(app,row.job,source,signal,recovery=restore)
+                    permit.restore(app,row.job,source,documents,signal,recovery=restore)
+                }
+                signal.throwIfCanceled()
+                finish(approved)
+            } catch(missing:NexusCreatorResume.MissingAccess) {
+                signal.throwIfCanceled()
+                d.repair=missing.recovery
+                d.message=""
             }
-            signal.throwIfCanceled()
-            finish(approved)
         }
     }
     fun inspect() {
@@ -310,7 +332,7 @@ internal fun NexusCreatorPersonalUi(
     TextButton(onClick={back()},enabled=idle) {
         Text(if(d.page==NexusCreatorPersonalDraft.Page.PICK)"‹  Creator lessons" else "‹  Back")
     }
-    if(d.message.isNotBlank())Text(d.message)
+    if(active!=null)Text(progress) else if(d.message.isNotBlank())Text(d.message)
     if(!checked) {
         if(unavailable)OutlinedButton(onClick={d.message="";generation++}){Text("Check again")}
         else LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -324,6 +346,12 @@ internal fun NexusCreatorPersonalUi(
     when(d.page){
         NexusCreatorPersonalDraft.Page.PICK->{
             recent?.let { row->
+                val request=d.repair
+                if(request!=null && request.job==row.job && request.witness==null) {
+                    NexusCreatorRestoreUi(request,ready,pick={choose(NexusCreatorPersonalDraft.Slot.RESTORE)},
+                        restore={reopen(row,request)},cancel={d.repair=null;d.message=""})
+                    return
+                }
                 OutlinedButton(onClick={reopen(row)},enabled=ready,modifier=Modifier.fillMaxWidth()){
                     Text("Review saved approval · "+row.recipe.marker)
                 }

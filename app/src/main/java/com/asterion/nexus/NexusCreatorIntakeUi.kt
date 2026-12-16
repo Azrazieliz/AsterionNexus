@@ -38,6 +38,7 @@ internal class NexusCreatorIntakeDraft : androidx.lifecycle.ViewModel() {
     val manual = mutableStateOf(false)
     val trusted = mutableStateOf<Uri?>(null)
     val paste = mutableStateOf(false)
+    val repair = mutableStateOf<NexusCreatorResume.Recovery?>(null)
     val authoring = mutableStateOf(false)
     val imported = mutableStateOf(false)
 }
@@ -63,13 +64,16 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var manual by draft.manual
     var trusted by draft.trusted
     var paste by draft.paste
+    var repair by draft.repair
     var authoring by draft.authoring
     var imported by draft.imported
     LaunchedEffect(draft) {
         selected.filterNotNull().forEach(protect)
         trusted?.let(protect)
+        repair?.chosen?.forEach { protect(Uri.parse(it)) }
     }
     fun clearDraft() {
+        repair = null
         owner = ""
         trusted = null
         selected = List(4) { null }
@@ -132,6 +136,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     val pickMedia = selected.size
     val pickSet = selected.size + 1
     val pickOwner = selected.size + 2
+    val pickRepair = selected.size + 3
     val picker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
         val index = picking
         picking = -1
@@ -155,6 +160,13 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     val originals = rememberLauncherForActivityResult(NexusCreatorDocuments()) { files ->
         val requested = picking
         picking = -1
+        val request = repair
+        if (requested == pickRepair && request != null && files.isNotEmpty() && active == null && review == null) {
+            try {
+                repair = request.select(files, protect)
+                message = ""
+            } catch (failure: NexusCreatorLessonSet.Problem) { message = checkNotNull(failure.message) }
+        }
         if ((requested == pickSet || requested == pickMedia) && files.isNotEmpty() && active == null && review == null) {
             val sheet = selected.first()
             val batch = requested == pickSet
@@ -176,11 +188,11 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     }
 
     fun choose(index: Int) {
-        if (index !in 0..pickOwner || active != null || review != null || picking != -1 ||
+        if (index !in 0..pickRepair || active != null || review != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         picking = index
         try {
-            if (index == pickSet || index == pickMedia) originals.launch(arrayOf("*/*"))
+            if (index == pickSet || index == pickMedia || index == pickRepair) originals.launch(arrayOf("*/*"))
             else picker.launch(arrayOf("*/*"))
         } catch (_: Exception) {
             picking = -1
@@ -214,7 +226,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
-    fun reviewPaused(address: NexusCreatorResume.Address) {
+    fun reviewPaused(address: NexusCreatorResume.Address, restore: NexusCreatorResume.Recovery? = null) {
+        if (restore != null && (repair != restore || !restore.ready || restore.witness?.address != address)) return
         if (active != null || picking != -1 || review != null || address != paused || followUp != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
@@ -223,11 +236,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         scope.launch {
             try {
                 val checked = withContext(Dispatchers.IO) {
-                    NexusCreatorTraining.reviewPausedCreator(app, address, signal)
+                    NexusCreatorTraining.reviewPausedCreator(app, address, signal, restore)
                 }
                 signal.throwIfCanceled()
                 require(checked.resuming?.address == address && followUp == null && paused == address)
                 checked.documents.forEach(protect)
+                repair = null
                 review = checked
                 message = ""
             } catch (cancel: CancellationException) { throw cancel }
@@ -235,6 +249,10 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped checking. No learning was started."
+                    failure is NexusCreatorResume.MissingAccess -> {
+                        repair = failure.recovery
+                        ""
+                    }
                     failure is NexusCreatorLessonSet.Problem || failure is NexusCreatorSpans.StorageUnavailable ->
                         checkNotNull(failure.message)
                     else -> "Could not verify this selection and its saved progress. Restore the original documents and edition before resuming."
@@ -312,7 +330,11 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     }
                     signal.throwIfCanceled()
                     message = status.first
-                    if (status.second) { clearDraft(); another = false; onAcquired() }
+                    if (status.second || host is NexusExecutableLearningActivity) {
+                        clearDraft()
+                        another = false
+                    }
+                    if (status.second) onAcquired()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -386,6 +408,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         } else if (current == null) {
             val empty = selected.all { it == null } && owner.isEmpty() && trusted == null
             if (empty && followUp == null) paused?.let { address ->
+                val request = repair
+                if (request != null && request.witness?.address == address) {
+                    NexusCreatorRestoreUi(request, free, pick = { choose(pickRepair) },
+                        restore = { reviewPaused(address, request) }, cancel = { repair = null; message = "" })
+                    return@Column
+                }
                 Button(enabled = free, onClick = { reviewPaused(address) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Review paused Creator lessons")
                 }

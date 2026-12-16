@@ -77,6 +77,58 @@ internal object NexusCreatorResume {
         return source
     }
 
+    /** Held in the foreground draft only. It carries no permission and is
+     * invalidated by another signed scope, checkpoint or address. Batches
+     * let Android return the WAV and the frames from different folders. */
+    class MissingAccess(val recovery: Recovery) : IllegalArgumentException()
+
+    data class Recovery(
+        val job: String, val source: Source, val witness: Witness?,
+        val missing: List<String>, val chosen: List<String> = emptyList()
+    ) {
+        init {
+            schema(source.documents.size)
+            require(p.uuid.matches(job) && (witness == null || job == witness.address.job))
+            require(source.documents.distinct() == source.documents)
+            require(missing.isNotEmpty() && missing == source.documents.filter { it in missing })
+            require(chosen.size <= source.documents.size && chosen.distinct() == chosen &&
+                chosen.all { p.digest(it) in source.documents })
+        }
+
+        private val pins get() = chosen.map { p.digest(it) }
+        val remaining get() = source.documents.indices.filter { i ->
+            source.documents[i] in missing && source.documents[i] !in pins
+        }
+        val ready get() = remaining.isEmpty()
+
+        fun add(batch: List<String>): Recovery {
+            if (batch.isEmpty() || batch.size > source.documents.size || batch.distinct() != batch ||
+                batch.any { it.length > 8192 || p.digest(it) !in source.documents })
+                throw NexusCreatorLessonSet.Problem("Use the same files in their original locations. No replacements were accepted.")
+            return copy(chosen = (chosen + batch).distinct())
+        }
+
+        fun requireExact(expectedJob: String, expected: Source, progress: Witness?) {
+            if (!ready || job != expectedJob || source != expected || witness != progress)
+                throw NexusCreatorLessonSet.Problem("Creator’s saved progress changed. Review the current lesson again.")
+        }
+
+        /** Call only after reopening the signed scope and byte-checking
+         * every original. Never expand a picker result to a folder grant. */
+        fun retain(c: Context, ordered: List<Uri>, signal: CancellationSignal) {
+            require(ready && ordered.map { p.digest(it.toString()) } == source.documents)
+            val fresh = chosen.toSet()
+            require(fresh.all { text -> ordered.any { it.toString() == text } })
+            for (uri in ordered) {
+                signal.throwIfCanceled()
+                require(NexusCreatorWriting.local(c, uri))
+                if (uri.toString() in fresh) NexusRetainedRead.retain(c, uri)
+                else require(NexusRetainedRead.has(c, uri))
+            }
+            signal.throwIfCanceled()
+        }
+    }
+
     internal fun resolve(digests: List<String>, retained: Sequence<String>): List<String> {
         schema(digests.size)
         require(digests.distinct() == digests)
@@ -89,15 +141,26 @@ internal object NexusCreatorResume {
             "A saved document is no longer available. Restore access to the same originals and try again.") }
     }
 
-    fun documents(c: Context, source: Source, signal: CancellationSignal): List<Uri> {
+    fun documents(c: Context, job: String, source: Source, signal: CancellationSignal,
+                  witness: Witness? = null, recovery: Recovery? = null): List<Uri> {
         signal.throwIfCanceled()
+        recovery?.requireExact(job, source, witness)
+        val picked = recovery?.chosen.orEmpty()
         val grants = c.contentResolver.persistedUriPermissions.asSequence().filter {
             signal.throwIfCanceled()
             it.isReadPermission && it.uri.encodedAuthority == "com.android.externalstorage.documents"
-        }.map { it.uri.toString() }
-        return resolve(source.documents, grants).map {
+        }.map { it.uri.toString() }.filter { p.digest(it) in source.documents }.toList()
+        val missing = source.documents.filterNot { pin -> grants.any { p.digest(it) == pin } }
+        if (missing.any { pin -> picked.none { p.digest(it) == pin } })
+            throw MissingAccess(Recovery(job, source, witness, missing, picked))
+        val ordered = resolve(source.documents, (grants + picked.filterNot { it in grants }).asSequence())
+        return ordered.map { text ->
             signal.throwIfCanceled()
-            Uri.parse(it).also { uri -> require(NexusCreatorWriting.local(c, uri) && NexusRetainedRead.has(c, uri)) }
+            Uri.parse(text).also { uri ->
+                require(NexusCreatorWriting.local(c, uri))
+                if (text !in picked && !NexusRetainedRead.has(c, uri))
+                    throw NexusCreatorLessonSet.Problem("Android read access changed. Review your saved lesson again.")
+            }
         }
     }
 }

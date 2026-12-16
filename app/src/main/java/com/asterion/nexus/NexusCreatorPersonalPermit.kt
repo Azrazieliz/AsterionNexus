@@ -183,7 +183,10 @@ internal object NexusCreatorPersonalPermit {
 
     /** The independent owner pin comes from AndroidKeyStore, not from a
      * selected file or the operator-signed vault record. */
-    fun reopen(c:Context,record:Record,documents:List<Uri>,signal:CancellationSignal):
+    fun reopen(c:Context,record:Record,documents:List<Uri>,signal:CancellationSignal)=
+        remeasure(c,record,documents,signal,retained=true)
+
+    private fun remeasure(c:Context,record:Record,documents:List<Uri>,signal:CancellationSignal,retained:Boolean):
         Pair<NexusCreatorApproval,List<NexusCreatorIntake.Source>> {
         signal.throwIfCanceled()
         require(record==vault.load(c,record.job))
@@ -192,7 +195,7 @@ internal object NexusCreatorPersonalPermit {
         val key=owner(false)
         val pin=NexusCreatorIntake.hash(key)
         require(pin==record.owner)
-        val data=sources.observe(c,documents,r,true,signal)
+        val data=sources.observe(c,documents,r,retained,signal)
         val measured=lesson.prepare(r,data.frames,data.samples,pin)
         val proof=ByteArray(record.proof.length/2) { i->record.proof.substring(2*i,2*i+2).toInt(16).toByte() }
         val envelope=measured.envelope(key,proof)
@@ -204,11 +207,25 @@ internal object NexusCreatorPersonalPermit {
     }
 
     fun restore(c:Context,job:String,source:NexusCreatorResume.Source,documents:List<Uri>,
-                signal:CancellationSignal,witness:NexusCreatorResume.Witness?=null):NexusCreatorForeground.Review {
+                signal:CancellationSignal,witness:NexusCreatorResume.Witness?=null,
+                recovery:NexusCreatorResume.Recovery?=null):NexusCreatorForeground.Review {
         val record=vault.load(c,job)
         require(record.owner==source.owner && record.binding==source.binding && record.sheet==source.sheet &&
             source.documents==record.recipe.addresses)
         preflight(c,record.recipe,signal)
+        if(recovery!=null) {
+            recovery.requireExact(job,source,witness)
+            // Rebuild every measured input and authenticate its original
+            // phone approval before taking even one new durable grant.
+            val (temporary,media)=remeasure(c,record,documents,signal,retained=false)
+            val measured=NexusCreatorIntake.inspect(media,temporary)
+            require(measured.job==job && measured.binding==record.binding && measured.derivative=="K06")
+            NexusCreatorSpans.review(c,"E09",job,record.recipe.maximum,signal)
+            preflight(c,record.recipe,signal)
+            require(witness?.address==NexusCreatorResume.available(c))
+            if(witness==null)require(vault.latest(c,record.recipe.origin,signal)==record)
+            recovery.retain(c,documents,signal)
+        }
         val (approval,inputs)=reopen(c,record,documents,signal)
         val pin=NexusCreatorIntake.inspect(inputs,approval)
         require(pin.job==job && pin.binding==record.binding && pin.derivative=="K06")

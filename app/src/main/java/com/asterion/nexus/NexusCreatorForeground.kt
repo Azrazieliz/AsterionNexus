@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import org.json.JSONObject
 import java.io.DataInputStream
+import java.io.ByteArrayOutputStream
 
 /** No acquisition by picker or grant alone. Reopen current authority
  * before reading any of the three separate local originals. */
@@ -83,12 +84,50 @@ internal class NexusCreatorForeground private constructor(
             return Review(owner,refs,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
         }
 
+        private fun restoreReadAccess(c: Context, files: List<Uri>, source: NexusCreatorResume.Source,
+                                      witness: NexusCreatorResume.Witness, recovery: NexusCreatorResume.Recovery,
+                                      signal: CancellationSignal) {
+            recovery.requireExact(witness.address.job, source, witness)
+            fun selected(uri: Uri, limit: Int): ByteArray {
+                require(NexusCreatorWriting.local(c, uri))
+                val output = ByteArrayOutputStream()
+                NexusBaselineDocuments.reading(c, uri, signal) {
+                    NexusBaselineDocuments.copy(it, output, limit.toLong(), signal::throwIfCanceled)
+                }
+                return output.toByteArray()
+            }
+            // Temporary picker access only. The independently pinned owner and
+            // unchanged signed sheet must verify before touching any media.
+            val proof = selected(files.first(), NexusCreatorApproval.MAX_BYTES)
+            val auth = NexusCreatorApproval.read(proof, source.owner, System.currentTimeMillis())
+            if (auth.sheetSha != source.sheet)
+                throw NexusCreatorLessonSet.Problem("The saved lesson sheet changed. Select the original signed sheet.")
+            val inputs = files.drop(1).mapIndexed { i, uri ->
+                require(auth.current(System.currentTimeMillis()))
+                val limit = NexusCreatorIntake.bytes(i)
+                val raw = selected(uri, limit)
+                if (raw.size != limit || NexusCreatorIntake.hash(raw) != auth.roots.getValue(NexusCreatorIntake.media[i]))
+                    throw NexusCreatorLessonSet.Problem("An observation has changed. Restore the original files before continuing.")
+                NexusCreatorIntake.Source(uri.toString(), raw)
+            }
+            val pin = NexusCreatorIntake.inspect(inputs, auth)
+            require(pin.job == witness.address.job && pin.binding == source.binding)
+            NexusCreatorSpans.review(c, "E09", pin.job, auth.maximumStorageBytes, signal)
+            require(auth.current(System.currentTimeMillis()) && witness.address == NexusCreatorResume.available(c))
+            if (!NexusImprovementCampaign.personalCreatorAvailable(c))
+                throw NexusCreatorLessonSet.Problem("Finish the active Creator campaign before restoring this foreground lesson.")
+            recovery.retain(c, files, signal)
+        }
+
         internal fun resume(c: Context, source: NexusCreatorResume.Source,
-                            witness: NexusCreatorResume.Witness, signal: CancellationSignal): Review {
-            val files = NexusCreatorResume.documents(c, source, signal)
-            if(files.size==NexusCreatorPersonalLesson.COUNT)
-                return NexusCreatorPersonalPermit.restore(c,witness.address.job,source,files,signal,witness)
-            require(files.size==4)
+                            witness: NexusCreatorResume.Witness, signal: CancellationSignal,
+                            recovery: NexusCreatorResume.Recovery? = null): Review {
+            val job = witness.address.job
+            val files = NexusCreatorResume.documents(c, job, source, signal, witness, recovery)
+            if (files.size == NexusCreatorPersonalLesson.COUNT)
+                return NexusCreatorPersonalPermit.restore(c, job, source, files, signal, witness, recovery)
+            require(files.size == 4)
+            if (recovery != null) restoreReadAccess(c, files, source, witness, recovery, signal)
             val sheet = files.first()
             val media = files.drop(1)
             val permission = permit(c, sheet, source.owner, signal)
@@ -96,7 +135,7 @@ internal class NexusCreatorForeground private constructor(
                 throw NexusCreatorLessonSet.Problem("The saved lesson sheet changed. Restore the exact signed sheet before resuming.")
             val originals = read(c, media, permission, signal)
             val pin = NexusCreatorIntake.inspect(originals, permission)
-            require(pin.job == witness.address.job && pin.binding == source.binding)
+            require(pin.job == job && pin.binding == source.binding)
             NexusCreatorSpans.review(c, "E09", pin.job, permission.maximumStorageBytes, signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
