@@ -18,7 +18,7 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,15){
+    internal class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,16){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
@@ -33,6 +33,7 @@ class NexusTranslationQueue(context:Context){
             NexusProseContext.install(db)
             NexusProseWording.install(db)
             addSource(db)
+            NexusProseReview.installWordLocations(db)
         }
         private fun addSource(db:SQLiteDatabase){
             // Historical work has no location receipt. Keep NULL until
@@ -50,7 +51,7 @@ class NexusTranslationQueue(context:Context){
             db.execSQL("CREATE TABLE comic_wording(source_sha TEXT NOT NULL,page INTEGER NOT NULL,region_key TEXT NOT NULL,source_text TEXT NOT NULL,english TEXT NOT NULL,event_id INTEGER NOT NULL REFERENCES comic_review_events(id),PRIMARY KEY(source_sha,page,region_key))")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..14&&new==15){"Unsupported translation schema migration"}
+            require(old in 1..15&&new==16){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
             if(old<3){
                 db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
@@ -67,7 +68,8 @@ class NexusTranslationQueue(context:Context){
             if(old<12)NexusComicPageIndex.install(db)
             if(old<13)NexusProseContext.install(db)
             if(old<14)NexusProseWording.install(db)
-            addSource(db)
+            if(old<15)addSource(db)
+            NexusProseReview.installWordLocations(db)
         }
     }
     internal data class Locations(val source:Long,val draft:Long)
@@ -735,7 +737,8 @@ class NexusTranslationQueue(context:Context){
     /** A restart may reuse only a scoped digest derived from the exact full
      * original. Never assemble or publish a draft via this member-only path. */
     private fun epub(item:NexusRegistry.Item,work:File,p:Work,engine:NexusMarianEngine,
-                     memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder):File? {
+                     memory:NexusLoreStore.Snapshot,stop:()->Boolean,review:NexusProseReview.Recorder,
+                     input:NexusTranslationInput.Session):File? {
         val scope=NexusEpubSourceSlices.scope(registry,item)
         val run=NexusProseReview.run(p.sha,checkNotNull(p.model))
         val selected=scope?.let { binding->
@@ -766,8 +769,8 @@ class NexusTranslationQueue(context:Context){
                 return null
             }
         }
-        return NexusCloudRetention.processingFile(app,item,stop).use{input->
-            completeSourceEpub(input.file,work,p,engine,memory,stop,review,scope,selected==null)
+        return input.file(app,registry,item,stop){file->
+            completeSourceEpub(file,work,p,engine,memory,stop,review,scope,selected==null)
         }
     }
 
@@ -867,10 +870,11 @@ class NexusTranslationQueue(context:Context){
         }
     }
     /** One service invocation may keep the already admitted immutable
-     * translator for consecutive blocks. This is not a cache of outputs,
-     * source handles, permission checks or owner instructions. Every part
-     * claims its own lease and rejoins the current source, cursor and rules. */
+     * translator and one verified private input for consecutive blocks.
+     * Every part claims a new lease and rejoins current custody, cursor
+     * and rules. No remote sessions, owner decisions or output cache. */
     private class Slice:Closeable{
+        val input=NexusTranslationInput.Session()
         private var engine:NexusMarianEngine?=null
         private var expected:Work?=null
         private var location=0L
@@ -898,7 +902,7 @@ class NexusTranslationQueue(context:Context){
             expected=null
             val old=engine
             engine=null
-            old?.close()
+            try{input.close()}finally{old?.close()}
         }
     }
 
@@ -961,10 +965,10 @@ class NexusTranslationQueue(context:Context){
         }
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
-        val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
+        val cancelled={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
         val engine=try{
-            checkStop(shouldStop)
-            slice.acquire(app,job,item.locationId,shouldStop)
+            checkStop(cancelled)
+            slice.acquire(app,job,item.locationId,cancelled)
         }
         catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
         catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
@@ -973,8 +977,13 @@ class NexusTranslationQueue(context:Context){
         catch(e:Exception){update(job,"blocked_engine","Pinned offline model unavailable or failed initialization");return hasPending()}
         catch(e:LinkageError){update(job,"blocked_engine","Native tokenizer unavailable");return hasPending()}
         try{
+            slice.input.prepare(app,registry,item,cancelled)
+            val shouldStop={
+                val interrupted=cancelled()
+                if(!interrupted)slice.input.guard()
+                interrupted
+            }
             checkStop(shouldStop)
-            NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
             val baseRevision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-page-dialogue-v7:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-reading-order-v6" else if(job.mime=="text/plain")":utf8-ranges-v5" else if(job.mime=="application/pdf")":pdf-reflow-v5" else ":prose-paragraph-v4")
@@ -1012,27 +1021,30 @@ class NexusTranslationQueue(context:Context){
                 }
                 NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,
                     {translated(it,engine,memory,shouldStop)},{next,total->
+                        slice.input.recheck(registry,item)
                         if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
                     },order){page,key,source->
                     comic.wording(page,key,source)?.let{NexusLorePolicy.checked(source,it,memory.terms)}
                 }
             }else NexusProseReview.Recorder(app,job.sha,job.language,revision,job.token,memory).use{review->
                 fun checkpoint(next:Int,total:Int){
+                    slice.input.recheck(registry,item)
                     if(!update(job,"running",next=next,total=total,model=revision))throw InterruptedException()
                 }
                 fun passage(text:String)=translated(text,engine,memory,shouldStop,review)
                 when(job.mime){
-                    "application/epub+zip"->epub(item,work,current,engine,memory,shouldStop,review)
+                    "application/epub+zip"->epub(item,work,current,engine,memory,shouldStop,review,slice.input)
                     "text/plain"->txt(item,work,current,engine,memory,shouldStop,review)
-                    NexusDocxEdition.MIME->NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
-                        NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,
-                            ::passage,::checkpoint,review::begin,review::seal)
+                    NexusDocxEdition.MIME->slice.input.file(app,registry,item,shouldStop){file->
+                        NexusDocxEdition.step(file,work,current.next,job.sha,revision,shouldStop,
+                            ::passage,::checkpoint,review::begin,review::seal,review::wordBlock)
                     }
                     "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,
                         shouldStop,::passage,::checkpoint,review)
                     else->error("Unsupported layout adapter")
                 }
             }
+            slice.input.recheck(registry,item)
             if(output!=null || retained!=null){
                 checkStop(shouldStop)
                 val location=retained?.location?:item.locationId
@@ -1060,6 +1072,7 @@ class NexusTranslationQueue(context:Context){
                     NexusComicPageIndex.remember(app,output,seal.digest,job.sha,revision,parts,shouldStop)
                     checkStop(shouldStop)
                 }
+                slice.input.recheck(registry,source)
                 val edition=registry.adoptTranslation(source,revision,title,outputMime,seal.length,seal.digest){shouldStop()}
                 check(edition.length==seal.length && edition.sha256==seal.digest && edition.mime==outputMime &&
                     registry.translationSourceMatches(edition.sha256,job.sha,revision)){"The verified translation link was not retained."}
@@ -1085,7 +1098,7 @@ class NexusTranslationQueue(context:Context){
             return hasPending()
         }
         catch(e:Exception){
-            if(shouldStop())update(job,"queued","Interrupted safely; will resume")
+            if(cancelled())update(job,"queued","Interrupted safely; will resume")
             else update(job,"failed",e.message?.take(160)?:e.javaClass.simpleName)
         }
         return hasPending()

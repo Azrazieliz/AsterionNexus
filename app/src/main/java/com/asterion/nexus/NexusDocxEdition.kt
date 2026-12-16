@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.util.AtomicFile
+import com.openlocal.office.core.RichDocxPreview
 import java.io.*
 import java.security.MessageDigest
 import java.util.zip.*
@@ -18,6 +19,11 @@ import org.json.JSONObject
  * remain structurally intact. Translation can change text wrapping. */
 internal object NexusDocxEdition{
     const val MIME="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const val BODY="word/document.xml"
+    data class Block(val index:Int,val count:Int){
+        init{require(count in 1..RichDocxPreview.MAX_BLOCKS&&index in 0 until count)}
+        val page get()=index/RichDocxPreview.BLOCKS_PER_PAGE
+    }
     private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     private const val STRICT_W="http://purl.oclc.org/ooxml/wordprocessingml/main"
     private const val XML="http://www.w3.org/XML/1998/namespace"
@@ -111,9 +117,14 @@ internal object NexusDocxEdition{
         }
         flush()
     }
-    internal fun rewrite(bytes:ByteArray,stop:()->Boolean,translate:(String)->String):ByteArray{
+    internal fun rewrite(bytes:ByteArray,stop:()->Boolean,translate:(String)->String):ByteArray=
+        rewriteLocated(bytes,stop,null,translate)
+    internal fun rewriteLocated(bytes:ByteArray,stop:()->Boolean,locate:((Block?)->Unit)?,
+                                translate:(String)->String):ByteArray{
         val doc=document(bytes)
-        for(p in paragraphs(doc)){
+        val order=if(locate==null)null else RichDocxPreview.BodyOrder(doc)
+        val source=paragraphs(doc)
+        for(p in source){
             if(stop())throw InterruptedException()
             // Never change a field-result paragraph or a tracked deletion.
             var ancestor:Node?=p.parentNode
@@ -124,7 +135,13 @@ internal object NexusDocxEdition{
             }
             if(excluded)continue
             val field=elements(p).any{r->elements(r).any{supported(it)&&it.localName in setOf("fldChar","instrText")}}
-            if(!field)translateContainer(p,stop,translate)
+            if(!field){
+                if(order!=null&&locate!=null){
+                    val index=order.block(p)
+                    locate(if(index<0)null else Block(index,order.size()))
+                }
+                translateContainer(p,stop,translate)
+            }
         }
         val factory=TransformerFactory.newInstance()
         val transformer=factory.newTransformer()
@@ -134,8 +151,18 @@ internal object NexusDocxEdition{
         transformer.transform(DOMSource(doc),StreamResult(out))
         val result=out.toByteArray()
         require(result.size<=MAX_PART){"Translated Word XML exceeds budget"}
-        // Verify well-formedness before checkpointing.
-        document(result)
+        // The English package must open with the same block map. Neither
+        // a repeated sentence nor translated run count proves a location.
+        val reopened=document(result)
+        if(order!=null&&order.size()>0){
+            val exported=RichDocxPreview.BodyOrder(reopened)
+            val target=paragraphs(reopened)
+            require(exported.size()==order.size()&&source.size==target.size){"Word block inventory changed"}
+            source.indices.forEach { i->
+                if(i%256==0&&stop())throw InterruptedException()
+                require(order.block(source[i])==exported.block(target[i])){"Word paragraph moved during translation"}
+            }
+        }
         return result
     }
     private fun sha(input:InputStream):String{
@@ -150,7 +177,7 @@ internal object NexusDocxEdition{
     }
     fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
              translate:(String)->String,checkpoint:(Int,Int)->Unit,
-             begin:(Int,String)->Unit,seal:()->Unit):File?{
+             begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit):File?{
         val plan=NexusZipExtraction.inspect(source)
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
@@ -168,7 +195,7 @@ internal object NexusDocxEdition{
                 val bytes=zip.getInputStream(zip.getEntry(part.path)).use{it.readBytes()}
                 require(bytes.size.toLong()==part.length){"Word XML length changed"}
                 begin(i,part.path)
-                val rewritten=rewrite(bytes,stop,translate)
+                val rewritten=rewriteLocated(bytes,stop,if(part.path==BODY)locate else null,translate)
                 seal()
                 val file=File(work,"docx-"+i+".xml")
                 atomic(file,rewritten)

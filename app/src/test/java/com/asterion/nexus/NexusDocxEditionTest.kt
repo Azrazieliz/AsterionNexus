@@ -26,6 +26,20 @@ class NexusDocxEditionTest{
         val result=NexusDocxEdition.rewrite(input.toByteArray(),{false}){error("Field changed")}
         assertTrue(String(result).contains("日本語"))
     }
+    @Test fun onlyVisibleParagraphsReceiveTheActualReaderBlock(){
+        val p="<w:p><w:r><w:t>雨</w:t></w:r></w:p>"
+        val table="<w:tbl><w:tr><w:tc>"+p+p+"</w:tc></w:tr></w:tbl>"
+        val source=xml("<w:p/>".repeat(35)+p+table+
+            "<w:unhandled>"+p+"</w:unhandled>"+p)
+        val seen=mutableListOf<NexusDocxEdition.Block?>()
+        var cursor:NexusDocxEdition.Block?=null
+        NexusDocxEdition.rewriteLocated(source.toByteArray(),{false},{cursor=it}){
+            seen+=cursor;"Rain"
+        }
+        assertEquals(listOf(35,36,36,null,37),seen.map{it?.index})
+        assertEquals(listOf(0,1,1,null,1),seen.map{it?.page})
+        assertTrue(seen.filterNotNull().all{it.count==38})
+    }
     @Test fun unsafeDtdRejected(){
         try{
             NexusDocxEdition.rewrite(("<!DOCTYPE w:document [<!ENTITY x 'unsafe'>]>"+xml("<w:p/>")).toByteArray(),{false}){it}

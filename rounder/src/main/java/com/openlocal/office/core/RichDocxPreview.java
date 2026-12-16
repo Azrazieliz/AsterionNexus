@@ -10,6 +10,8 @@ import org.w3c.dom.*;
  * existing editable DocxSession without modifying or rewriting its source.
  */
 public final class RichDocxPreview {
+    public static final int MAX_BLOCKS=75_000,BLOCKS_PER_PAGE=36;
+    private static final int TABLE_DEPTH=5;
     private static final String W="http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static final String R="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static final String A="http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -42,8 +44,8 @@ public final class RichDocxPreview {
         Document document=XmlUtil.parse(data);
         NodeList bodies=document.getElementsByTagNameNS(W,"body");
         if(bodies.getLength()==0)throw new IllegalArgumentException("DOCX has no Word body");
-        gather((Element)bodies.item(0));
-        if(blocks.size()>75000)throw new IllegalArgumentException("DOCX exceeds paragraph preview limit");
+        gather((Element)bodies.item(0),blocks);
+        if(blocks.size()>MAX_BLOCKS)throw new IllegalArgumentException("DOCX exceeds paragraph preview limit");
         // A random jump and a sequential scan must share the same list
         // counters without walking the whole prefix on every 36-block page.
         previous=new int[blocks.size()];
@@ -129,7 +131,7 @@ public final class RichDocxPreview {
 
     int blockCount(){return blocks.size();}
     String window(int start,int count)throws java.io.IOException{
-        int from=Math.min(blocks.size(),Math.max(0,start)),to=Math.min(blocks.size(),from+Math.max(0,Math.min(36,count)));
+        int from=Math.min(blocks.size(),Math.max(0,start)),to=Math.min(blocks.size(),from+Math.max(0,Math.min(BLOCKS_PER_PAGE,count)));
         Map<String,Integer> numbers=new HashMap<>();
         StringBuilder output=new StringBuilder("[");
         for(int i=from;i<to;i++){
@@ -147,7 +149,7 @@ public final class RichDocxPreview {
         return output.append(']').toString();
     }
 
-    private void gather(Element parent){
+    private static void gather(Element parent,List<Element> blocks){
         for(Node n=parent.getFirstChild();n!=null;n=n.getNextSibling()){
             if(!(n instanceof Element))continue;
             Element e=(Element)n;
@@ -157,8 +159,39 @@ public final class RichDocxPreview {
             } else if(W.equals(e.getNamespaceURI())&&
                       ("sdt".equals(e.getLocalName())||"sdtContent".equals(e.getLocalName())||
                        "customXml".equals(e.getLocalName())||"ins".equals(e.getLocalName()))) {
-                gather(e);
+                gather(e,blocks);
             }
+        }
+    }
+
+    /** Capture a paragraph's actual visible top-level block. Paragraph
+     * ordinals are not block ordinals: a whole table is a single block.
+     * Do not infer anchors for a textbox, unsupported wrapper, unrendered
+     * deeply nested table, or document without a unique readable body. */
+    public static final class BodyOrder {
+        private final IdentityHashMap<Element,Integer> order=new IdentityHashMap<>();
+        public BodyOrder(Document doc){
+            NodeList bodies=doc.getElementsByTagNameNS(W,"body");
+            if(bodies.getLength()!=1)return;
+            List<Element> visible=new ArrayList<>();
+            gather((Element)bodies.item(0),visible);
+            if(visible.size()>MAX_BLOCKS)return;
+            for(int i=0;i<visible.size();i++)order.put(visible.get(i),i);
+        }
+        public int size(){return order.size();}
+        public int block(Element paragraph){
+            if(!W.equals(paragraph.getNamespaceURI())||!"p".equals(paragraph.getLocalName()))return -1;
+            Element at=paragraph;
+            for(int depth=0;depth<=TABLE_DEPTH+1;depth++){
+                Integer index=order.get(at);
+                if(index!=null)return index;
+                for(String path:new String[]{"tc","tr","tbl"}){
+                    if(!(at.getParentNode() instanceof Element parent)||
+                        !W.equals(parent.getNamespaceURI())||!path.equals(parent.getLocalName()))return -1;
+                    at=parent;
+                }
+            }
+            return -1;
         }
     }
 
@@ -258,7 +291,7 @@ public final class RichDocxPreview {
     }
 
     private String table(Element t,int depth){
-        if(depth>5)return "<p>[Nested table exceeds preview depth]</p>";
+        if(depth>TABLE_DEPTH)return "<p>[Nested table exceeds preview depth]</p>";
         StringBuilder out=new StringBuilder("<div class=\"fg-docx-table-scroll\"><table class=\"fg-docx-table\"><tbody>");
         for(Element row:direct(t,"tr")){
             out.append("<tr>");

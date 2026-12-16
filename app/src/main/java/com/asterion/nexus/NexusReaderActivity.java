@@ -91,6 +91,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private volatile Uri source;
     private String sourceKey;
     private byte[] document;
+    private volatile int wordBlocks,wordFocus=-1;
+    private static final int WORD_PAGE=RichDocxPreview.BLOCKS_PER_PAGE;
     private final java.util.concurrent.atomic.AtomicReference<SeekableDocxPreview> wordFlow=
         new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
@@ -363,6 +365,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest request){
                 Uri uri=request.getUrl();
                 if(!request.isForMainFrame()||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))return true;
+                if(mode==3&&wordFocus>=0&&wordFocus/WORD_PAGE==current&&current==requestedPage&&
+                    "word-review".equals(uri.getFragment())&&uri.buildUpon().fragment(null).build().toString().equals(expectedHtmlUrl))
+                    return false;
                 BookArchive opened=book;
                 if(mode!=0||opened==null||uri.getEncodedPath()==null)return true;
                 int index=opened.chapterIndexForAsset(uri.getEncodedPath());
@@ -706,7 +711,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 (mode==4&&"text/plain".equals(getIntent().getType()))))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
-                    if(mode==4){
+                    if(mode==3)review.showWord(current,wordBlocks);
+                    else if(mode==4){
                         try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current));}
                         catch(IOException changed){android.widget.Toast.makeText(this,"Reopen this text page to review its wording.",android.widget.Toast.LENGTH_SHORT).show();}
                     }else{
@@ -787,6 +793,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     /** Resolve a linked prose address against the *opened* original.
      * A repeated spine entry is ambiguous; do not choose one at random. */
     private int reviewTarget()throws IOException{
+        if(mode==3){
+            int block=getIntent().getIntExtra("review_word_block",-1);
+            int extent=getIntent().getIntExtra("review_word_extent",-1);
+            if(extent!=wordBlocks||block<0||block>=extent)return -1;
+            wordFocus=block;
+            return block/WORD_PAGE;
+        }
         if(mode==1){
             int page=getIntent().getIntExtra("review_pdf_page",-1);
             return page>=0&&page<count?page:-1;
@@ -953,6 +966,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
             boolean reviewed=!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
                 getIntent().hasExtra("review_text_start");
+            if(mode==3&&restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
+                    canonicalSha.equals(restoredRevision)&&getIntent().hasExtra("review_word_block"))
+                reviewTarget(); // Retain the marker; never replace the restored page.
             if(reviewed)requested=reviewTarget();
             final boolean unavailableReview=reviewed&&requested<0;
             if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
@@ -1183,7 +1199,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
      * editor. A Word flow is display only, never an editable substitute. */
     private boolean openWord()throws Exception{
         final int editLimit=24*1024*1024;
-        document=null;
+        document=null;wordBlocks=0;wordFocus=-1;
         long length=-1L;
         NexusRegistry.Item selected=null;
         if(canonicalSha!=null){
@@ -1197,7 +1213,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             byte[] original=readBounded(source,editLimit);
             if(length>0&&original.length!=length)throw new IOException("Word document length changed");
             verifyDeviceRevision();
-            count=(RichDocxPreview.blockCount(original)+35)/36;
+            wordBlocks=RichDocxPreview.blockCount(original);
+            count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
             document=original;
             return true;
         }
@@ -1212,7 +1229,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     !current.sha256.equals(selected.sha256)||!current.accountKey.equals(selected.accountKey))
                 throw new IOException("Selected Word edition changed");
         }
-        count=(opened.blockCount()+35)/36;
+        wordBlocks=opened.blockCount();
+        count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
         return true;
     }
     private byte[] readOfficeOriginal()throws Exception{
@@ -1630,12 +1648,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 } else if(mode==3){
                     SeekableDocxPreview opened=wordFlow.get();
                     JSONArray chunks=new JSONArray(opened==null?
-                        RichDocxPreview.window(document,index*36,36):opened.window(index*36,36));
+                        RichDocxPreview.window(document,index*WORD_PAGE,WORD_PAGE):opened.window(index*WORD_PAGE,WORD_PAGE));
                     if(opened!=null){verifyDeviceRevision();verifyPageScope();}
+                    if(chunks.length()!=Math.min(WORD_PAGE,wordBlocks-index*WORD_PAGE))
+                        throw new IOException("Incomplete Word reading page");
                     StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#f4f2ed;color:#151721;font:17px/1.6 sans-serif;padding:18px}img{max-width:100%}table{max-width:100%;overflow:auto}</style>");
+                    int focus=wordFocus;
+                    if(focus>=0&&focus/WORD_PAGE==index)
+                        html.append("<a href='#word-review'>Go to review block ").append(focus+1).append("</a>");
                     for(int i=0;i<chunks.length();i++){
-                        JSONArray block=chunks.optJSONArray(i);
-                        if(block!=null)html.append(block.optString(1));
+                        JSONArray block=chunks.getJSONArray(i);
+                        int ordinal=block.getInt(0);
+                        if(ordinal!=index*WORD_PAGE+i)throw new IOException("Word block order changed");
+                        if(ordinal==focus)html.append("<section id='word-review' style='background:#f6e7bd;border-left:4px solid #85520f;padding:0.2em 0.65em'>");
+                        html.append(block.getString(1));
+                        if(ordinal==focus)html.append("</section>");
                     }
                     html.append("</html>");
                     showHtml(html.toString(),"https://fg-assets.invalid/",index,generation);

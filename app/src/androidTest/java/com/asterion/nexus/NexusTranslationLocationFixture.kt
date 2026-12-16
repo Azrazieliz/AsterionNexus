@@ -57,9 +57,27 @@ internal object NexusTranslationLocationFixture {
         // Use the upgrade callback only on this private in-memory fixture,
         // never the application's actual translation database.
         SQLiteDatabase.create(null).use{db->
+            NexusProseReview.install(db)
+            db.execSQL("INSERT INTO prose_segments VALUES('r',0,0,'word/document.xml','old','雨','Rain')")
+            db.execSQL("INSERT INTO prose_decisions(run,draft,address,decision,created) VALUES('r','d','old','reviewed',1)")
+            NexusTranslationQueue.DB(context).use{it.onUpgrade(db,15,16)}
+            db.rawQuery("""SELECT word_block,word_extent,english,decision FROM prose_segments
+                JOIN prose_decisions USING(run,address)""",null).use{
+                check(it.moveToFirst()&&it.isNull(0)&&it.isNull(1)&&it.getString(2)=="Rain"&&it.getString(3)=="reviewed")
+            }
+            db.execSQL("INSERT INTO prose_segments VALUES('r',0,1,'word/document.xml','new','雨','Rain',36,37)")
+            db.rawQuery("""SELECT address FROM prose_segments WHERE run='r' AND word_extent=37
+                AND word_block>=36 AND word_block<37""",null).use{
+                check(it.moveToFirst()&&it.getString(0)=="new"&&!it.moveToNext())
+            }
+            check(runCatching{db.execSQL("UPDATE prose_segments SET word_block=37 WHERE address='new'")}.isFailure)
+            check(runCatching{db.execSQL("UPDATE prose_segments SET member='word/comments.xml' WHERE address='new'")}.isFailure)
+        }
+        SQLiteDatabase.create(null).use{db->
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,model TEXT,next INTEGER,run_token TEXT)")
             db.execSQL("INSERT INTO jobs VALUES('x','model',9,'worker')")
-            NexusTranslationQueue.DB(context).use{helper->helper.onUpgrade(db,14,15)}
+            NexusProseReview.install(db)
+            NexusTranslationQueue.DB(context).use{helper->helper.onUpgrade(db,14,16)}
             db.rawQuery("SELECT source_location,next,run_token,model FROM jobs WHERE sha='x'",null).use{
                 check(it.moveToFirst() && it.isNull(0) && it.getInt(1)==9 &&
                     it.getString(2)=="worker" && it.getString(3)=="model")
