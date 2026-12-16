@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusSearchOrderTest {
+    @Test fun orderedCloudFolderOnlyFetchesTheSourceWhoseUnseenRowsMightEnterTheRequestedPage(){
+        fun page(scope:String,count:Int)=NexusSearchOrder.cloudStream(scope,scope,
+            (0 until count).map{v(scope+it.toString().padStart(3,'0'))},true,false,false)
+        val first=prefix(listOf(page("a",96),page("z",96)),96)
+        assertEquals(96,first.rows.size);assertTrue(first.more);assertTrue(first.hungry.isEmpty())
+        val waiting=prefix(listOf(page("a",96),page("z",96)),192)
+        assertEquals(first.rows,waiting.rows);assertEquals(setOf(0),waiting.hungry)
+        val next=prefix(listOf(page("a",192),page("z",96)),192)
+        assertEquals(192,next.rows.size);assertTrue(next.hungry.isEmpty())
+    }
     private fun v(name:String,tie:String=name,size:Long=1,modified:Long=0,folder:Boolean=false)=
         NexusSearchOrder.Value(name,size,modified,folder,tie)
     private fun prefix(streams:List<NexusSearchOrder.Stream<NexusSearchOrder.Value>>,limit:Int=64)=

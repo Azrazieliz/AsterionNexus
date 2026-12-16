@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.launch
 import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgFilenameSearch
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.clickable
@@ -80,8 +81,8 @@ internal data class FolderMatch(
     val page: Int,
     val checksum: String?=null
 ) {
-    val key get() = account.scope + ":" + path
-    val version get() = key + ":" + objectId + ":" + size + ":" + modified + (checksum?.let{":$it"}?:"")
+    val key = account.scope + ":" + path
+    val version = key + ":" + objectId + ":" + size + ":" + modified + (checksum?.let{":$it"}?:"")
     val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified,checksum)
     fun selection(context:Context):NexusSearchTarget{
         check(NexusFolderPolicy.directChild(parent,path))
@@ -98,6 +99,8 @@ internal data class FolderMatch(
     }
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
+
+private data class RankedFolderMatch(val match:FolderMatch,val label:String,val rank:Int)
 
 internal class ScopedFolderSearch(
     context: Context,
@@ -378,22 +381,57 @@ internal fun NexusFolderSearch(
     }
     DisposableEffect(searches) { onDispose { searches.forEach(ScopedFolderSearch::close) } }
     RecheckBrowseAccess(searches)
+    var issued by remember(searches,query){mutableStateOf(false)}
+    var requested by remember(searches,query){mutableIntStateOf(96)}
     LaunchedEffect(searches, query) {
         delay(240)
         searches.forEach { it.search(query.trim()) }
+        issued=true
     }
-    val readableScopes=searches.filterNot{it.accessLost}.map{it.account.scope}.toSet()
-    val available=((if(order=="Relevance")knownMatches else emptyList())+searches.flatMap { it.rows }).distinctBy{it.key}
-        .filter{it.account.scope in readableScopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0&&filter.accepts(it.name,it.size,it.directory)}
-    val globalOrderReady=searches.size==1||searches.all{
-        !it.loading&&(!it.building||it.unavailable)&&(!it.hasMore||it.observedScope==null||it.catalogueChanged)
+    // The current folder may have been browsed before the scanner reached
+    // it. Evaluate the real eligible matches once per metadata change, not
+    // once per comparator call on every recomposition or progress tick.
+    val ranked by remember(searches,query,filter,knownMatches){
+        val matcher=FgFilenameSearch.Prepared(query)
+        derivedStateOf{
+            val readable=searches.filterNot{it.accessLost}.mapTo(hashSetOf()){it.account.scope}
+            val indexed=if(issued)searches.asSequence().flatMap{it.rows.asSequence()} else emptySequence()
+            (knownMatches.asSequence()+indexed)
+                .filter{it.account.scope in readable&&filter.accepts(it.name,it.size,it.directory)}
+                .distinctBy{it.key}
+                .mapNotNull{match->
+                    val label=FgFilenameSearch.needle(match.name)
+                    val rank=matcher.rankFolded(label)
+                    if(rank<0)null else RankedFolderMatch(match,label,rank)
+                }
+                .sortedWith(compareBy<RankedFolderMatch>{it.rank}.thenBy{it.label}.thenBy{it.match.key})
+                .map{it.match}.toList()
+        }
     }
-    val results=if(order=="Relevance")available.sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
-        .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
-        else if(searches.size==1)available else NexusFolderViewPolicy.ordered(available,order,globalOrderReady,
-            {it.name},{it.modified},{it.size},{it.key},{it.directory})
-    LaunchedEffect(order,searches.flatMap{listOf(it.loading,it.hasMore,it.rows.size,it.observedScope,it.catalogueChanged)}){
-        if(order!="Relevance"&&searches.size>1)searches.filter{it.hasMore&&!it.loading&&it.observedScope==it.account.scope&&!it.catalogueChanged}.forEach(ScopedFolderSearch::more)
+    // A name/date/size ordering needs only those source prefixes which
+    // can contribute to the requested window. Never drain every account
+    // before presenting the first screen of ordered results.
+    val streams=if(order=="Relevance"||!issued)emptyList() else searches.map{source->
+        NexusSearchOrder.cloudStream(source.account.scope,source.observedScope,source.rows,source.hasMore,
+            source.loading,source.catalogueChanged)
+    }
+    val ordered=remember(order,issued,streams,requested){
+        if(order=="Relevance"||!issued)null else runCatching{
+            NexusSearchOrder.prefix(order,streams,requested){match->
+                NexusSearchOrder.Value(match.name,match.size,FgCloudRevision.canonicalMillis(match.modified),
+                    match.directory,match.key)
+            }
+        }
+    }
+    val prefix=ordered?.getOrNull()
+    val globalOrderReady=prefix!=null&&prefix.hungry.isEmpty()
+    val results=if(order=="Relevance")ranked else prefix?.rows.orEmpty()
+    LaunchedEffect(searches,query,prefix?.hungry,searches.map{listOf(it.loading,it.hasMore,it.rows.size)}){
+        prefix?.hungry?.forEach{index->
+            val source=searches[index]
+            if(!source.loading&&source.hasMore&&!source.catalogueChanged&&source.observedScope==source.account.scope)
+                source.more()
+        }
     }
     val selectionTasks=key(query,searches){rememberCoroutineScope()}
     val latestRows by rememberUpdatedState(results)
@@ -402,8 +440,15 @@ internal fun NexusFolderSearch(
     var failedSelection by remember(query,searches){mutableStateOf<ScopedFolderSearch?>(null)}
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
-    val searching = searches.any { it.loading }
-    val failed = searches.size != selectedAccounts.size || searches.any { it.unavailable }
+    val searching = !issued || searches.any { it.loading }
+    val failed = searches.size != selectedAccounts.size || searches.any { it.unavailable } || ordered?.isFailure==true
+    val canExtend=if(order=="Relevance")issued&&searches.any{it.hasMore&&!it.loading}
+        else !searching&&globalOrderReady&&prefix?.more==true
+    fun extend(){
+        if(!canExtend)return
+        if(order=="Relevance")searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
+        else requested=(requested.toLong()+96).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
     val blocked=searches.sumOf{it.blockedPages}
     val pending=searches.sumOf{it.pendingPages}
     fun retry(){
@@ -428,6 +473,7 @@ internal fun NexusFolderSearch(
         val detail=when{
             selectedAccounts.isEmpty()->"No connected account in this scope"
             single?.needsSession==true->single.account.label+" · verify access"
+            ordered?.isFailure==true->"Result order changed · refresh the catalogue"
             incomplete->if(blocked>0)"Partial catalogue · $blocked pages blocked" else "Some accounts are unavailable"
             order!="Relevance"&&!globalOrderReady->"Ordering available matches"
             indexing->if(pending>0)"Indexing · $pending folder pages pending" else "Indexing available folders"
@@ -466,7 +512,7 @@ internal fun NexusFolderSearch(
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
-            if(searches.any{it.hasMore&&!it.loading})TextButton(onClick={searches.forEach(ScopedFolderSearch::more)}){
+            if(canExtend)TextButton(onClick={extend()}){
                 Text("Load more results")
             }
             Spacer(Modifier.height(64.dp))
@@ -489,7 +535,7 @@ internal fun NexusFolderSearch(
             }
         }
         val onVisible:(Int)->Unit={position->
-            if(position>=0&&position>=results.size-6)searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
+            if(position>=0&&position>=results.size-6)extend()
         }
         if(category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->
