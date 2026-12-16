@@ -51,6 +51,8 @@ internal object AcquisitionRecoverySimulation {
         }
     }
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        val books=IsolatedContext(instrumentation.targetContext)
+        try{com.asterion.nexus.NexusDirectBookReceiptFixture.run(books)}finally{books.dispose()}
         val context=IsolatedContext(instrumentation.targetContext)
         try{
             batteryAndIncidentHold(context)

@@ -39,8 +39,12 @@ internal class NexusCreatorForeground private constructor(
             }
         }
 
-        private fun permit(c: Context, sheet: Uri, owner: String, signal: CancellationSignal) =
+        private fun permit(c: Context, sheet: Uri, owner: String, signal: CancellationSignal) = try {
             NexusCreatorApproval.read(bytes(c, sheet, signal, NexusCreatorApproval.MAX_BYTES), owner, System.currentTimeMillis())
+        } catch (_: Exception) {
+            signal.throwIfCanceled()
+            throw NexusCreatorLessonSet.Problem("The Creator sheet could not be verified. Check the trusted owner key, permission dates and signed eight-lesson selection.")
+        }
 
         private fun read(c: Context, media: List<Uri>, permission: NexusCreatorApproval, signal: CancellationSignal) =
             media.mapIndexed { i, uri ->
@@ -79,7 +83,11 @@ internal class NexusCreatorForeground private constructor(
                     require(permission.current(System.currentTimeMillis()))
                     NexusCreatorIntake.Source(uri.toString(), bytes(c, uri, signal, limit))
                 }
-                NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+                try {
+                    NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+                } catch (_: IllegalArgumentException) {
+                    throw NexusCreatorLessonSet.Problem("The sheet is signed, but these observations do not match. Choose the exact image, audio and video supplied with it.")
+                }
             } else media
             // Re-read through the ordinary per-role limits and live hash
             // checks. A change during matching can never sign another job.

@@ -3,7 +3,12 @@ package com.asterion.nexus
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +34,10 @@ internal class NexusCreatorIntakeDraft : androidx.lifecycle.ViewModel() {
     val selected = mutableStateOf(List<Uri?>(4) { null })
     val picking = mutableIntStateOf(-1)
     val matchMedia = mutableStateOf(false)
+    val group = mutableStateOf(false)
+    val manual = mutableStateOf(false)
+    val trusted = mutableStateOf<Uri?>(null)
+    val paste = mutableStateOf(false)
 }
 
 @Composable
@@ -48,7 +57,23 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var selected by draft.selected
     var picking by draft.picking
     var matchMedia by draft.matchMedia
-    LaunchedEffect(draft) { selected.filterNotNull().forEach(protect) }
+    var group by draft.group
+    var manual by draft.manual
+    var trusted by draft.trusted
+    var paste by draft.paste
+    LaunchedEffect(draft) {
+        selected.filterNotNull().forEach(protect)
+        trusted?.let(protect)
+    }
+    fun clearDraft() {
+        owner = ""
+        trusted = null
+        selected = List(4) { null }
+        matchMedia = false
+        group = false
+        manual = false
+        paste = false
+    }
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -57,6 +82,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var needsWriting by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf<NexusCreatorAdvance.Offer?>(null) }
+    var details by remember(review) { mutableStateOf(false) }
     val version=NexusPhoneBudget.version("E09")
     LaunchedEffect(refresh,version,review) {
         if(host is NexusExecutableLearningActivity){
@@ -92,15 +118,23 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         onDispose { lifecycle.removeObserver(observer); active?.cancel() }
     }
 
+    val pickMedia = selected.size
+    val pickSet = selected.size + 1
+    val pickOwner = selected.size + 2
     val picker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
         val index = picking
         picking = -1
-        if (uri != null && index in selected.indices && active == null && review == null) {
-            if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents" ||
-                selected.withIndex().any { it.index != index && it.value == uri }) {
-                message = "Choose separate local documents."
+        if (uri != null && (index in selected.indices || index == pickOwner) && active == null && review == null) {
+            if (uri.scheme != "content" || uri.encodedAuthority != "com.android.externalstorage.documents" ||
+                selected.withIndex().any { it.index != index && it.value == uri } ||
+                index != pickOwner && uri == trusted) {
+                message = "Choose separate local documents. Keep the owner’s public key apart from the lesson set."
             } else {
-                selected = selected.toMutableList().apply { set(index, uri) }
+                if (index == pickOwner) {
+                    trusted = uri
+                    owner = ""
+                    paste = false
+                } else selected = selected.toMutableList().apply { set(index, uri) }
                 protect(uri)
                 message = ""
             }
@@ -108,32 +142,35 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     }
 
     val originals = rememberLauncherForActivityResult(NexusCreatorDocuments()) { files ->
-        val requested = picking == selected.size
+        val requested = picking
         picking = -1
-        if (requested && files.isNotEmpty() && active == null && review == null) {
+        if ((requested == pickSet || requested == pickMedia) && files.isNotEmpty() && active == null && review == null) {
             val sheet = selected.first()
-            if (sheet == null || files.size != NexusCreatorIntake.media.size ||
+            val batch = requested == pickSet
+            if (files.size != (if (batch) 4 else 3) || (!batch && (sheet == null || sheet in files)) ||
                 files.distinct().size != files.size || files.any {
-                    it == sheet || it.scheme != "content" || it.authority != "com.android.externalstorage.documents"
+                    it == trusted || it.scheme != "content" || it.encodedAuthority != "com.android.externalstorage.documents"
                 }) {
-                message = "Choose exactly three separate local originals, without the lesson sheet."
+                message = if (batch) "Choose the signed sheet, image, audio and video together from device storage. Choose the owner key separately."
+                    else "Choose exactly three separate local originals, without the lesson sheet or key."
             } else {
-                // Do not read the selections until Review verifies the independent owner.
+                // Capture only URIs. Review authenticates the sheet first.
                 files.forEach(protect)
-                selected = listOf(sheet) + files
+                selected = if (batch) files.toList() else listOf(sheet) + files
+                group = batch
                 matchMedia = true
-                message = "Three files selected. Review will match each original to the signed sheet."
+                message = ""
             }
         }
     }
 
     fun choose(index: Int) {
-        if (index !in 0..selected.size || active != null || review != null || picking != -1 ||
+        if (index !in 0..pickOwner || active != null || review != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         picking = index
         try {
-            if (index == selected.size) originals.launch(arrayOf("*/*"))
-            else picker.launch(if (index == 0) arrayOf("application/json", "text/plain") else arrayOf("*/*"))
+            if (index == pickSet || index == pickMedia) originals.launch(arrayOf("*/*"))
+            else picker.launch(arrayOf("*/*"))
         } catch (_: Exception) {
             picking = -1
             message = "The local document picker is unavailable. Your selection has not changed."
@@ -152,8 +189,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 val checked = withContext(Dispatchers.IO) { NexusCreatorStudy.reopen(app, saved, signal) }
                 signal.throwIfCanceled()
                 needsWriting = checked.needsWriting
-                message = "Reopened 16 steps · ${checked.study.parameters} parameter tensors. " +
-                    "Study revision: ${checked.study.revision}\n${checked.detail}"
+                message = "All 16 steps verified. ${checked.detail}"
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: LinkageError) { message = "The native Creator runtime could not load." }
             catch (_: Exception) {
@@ -170,7 +206,9 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     fun run(approved: NexusCreatorForeground.Review?) {
         val files = selected.filterNotNull()
         if (files.size != 4) return
-        val fingerprint = owner
+        val typed = owner
+        val key = trusted
+        val batch = group
         val matchSelection = matchMedia
         if (approved !== review || active != null || picking != -1 ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -183,13 +221,16 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             try {
                 if (approved == null) {
                     val (checked, retained) = withContext(Dispatchers.IO) {
-                        NexusCreatorForeground.inspect(app, files, fingerprint, signal, matchSelection) to NexusCreatorStudy.latest(app)
+                        val fingerprint = NexusCreatorLessonSet.owner(app, key, typed, files, signal)
+                        val ordered = if (batch) NexusCreatorLessonSet.ordered(app, files, signal) else files
+                        NexusCreatorForeground.inspect(app, ordered, fingerprint, signal, matchSelection) to NexusCreatorStudy.latest(app)
                     }
                     signal.throwIfCanceled()
                     latest = retained
                     if (matchSelection) {
                         selected = listOf(checked.sheet) + checked.media
                         matchMedia = false
+                        group = false
                     }
                     if (retained?.matches(checked.pin) == true) {
                         message = "These lessons already have a completed checkpoint. Reopen it instead of submitting another run."
@@ -199,6 +240,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     }
                 } else {
                     val status = withContext(Dispatchers.IO) {
+                        val fingerprint = NexusCreatorLessonSet.owner(app, key, typed, files, signal)
                         require(approved.owner == fingerprint && approved.sheet == files.first() &&
                             approved.media == files.drop(1))
                         val intake = approved.start(signal)
@@ -213,15 +255,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                         require(step in 4..16 && step % 4 == 0 && result.get("complete") == (step == 16))
                         val detail = if (step < 16) "Paused at step $step of 16. Review the same inputs to resume."
                         else {
-                            val study = intake.retained(app, result, signal)
-                            "Reopened the private Creator study · 16 steps · ${study.parameters} parameter tensors. " +
-                                "Study revision: ${study.revision}\nReopen the signed checkpoint to check which edition is usable."
+                            intake.retained(app, result, signal)
+                            "All 16 steps saved and verified. Check the saved study to see whether File Creator is ready for requests."
                         }
                         detail to (step == 16)
                     }
                     signal.throwIfCanceled()
                     message = status.first
-                    if (status.second) onAcquired()
+                    if (status.second) { clearDraft(); onAcquired() }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -230,9 +271,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             } catch (failure: Exception) {
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same inputs to resume."
-                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
-                    approved == null && matchSelection -> "Check the signed lesson sheet, owner key, permission dates and all three original hashes and sizes."
-                    approved == null -> "Check the owner key, signed lessons, permission dates and exact raw file sizes."
+                    failure is NexusCreatorSpans.StorageUnavailable || failure is NexusCreatorLessonSet.Problem -> checkNotNull(failure.message)
+                    approved == null -> "Check the trusted owner key, current permission and the original files that came with this sheet."
                     else -> "Could not verify or advance Creator. Restore the exact files and check permission before resuming."
                 }
             } finally {
@@ -248,7 +288,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         if(active!=null||review!==approved||followUp!=offer||picking != -1||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
         val documents=selected.filterNotNull()
-        val fingerprint=owner
+        val typed=owner
+        val key=trusted
         val signedCases=cases.toList()
         val signal=CancellationSignal()
         active=signal
@@ -256,13 +297,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         scope.launch {
             try {
                 message=withContext(Dispatchers.IO){
+                    val fingerprint=NexusCreatorLessonSet.owner(app,key,typed,documents,signal)
                     require(approved.owner==fingerprint&&documents==listOf(approved.sheet)+approved.media)
                     NexusImprovementCampaign.approveCreator(app,offer,approved,signedCases,signal)
                 }
                 review=null
-                owner=""
-                selected=List(4){null}
-                matchMedia=false
+                clearDraft()
             } catch(cancel:CancellationException){throw cancel}
             catch(_:LinkageError){message="The native Creator runtime is unavailable."}
             catch(_:Exception){
@@ -278,67 +318,116 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
 
     val current = review
     val free = active == null && picking == -1
-    Column {
-        Text("Creator · Eight lessons", style = MaterialTheme.typography.titleMedium)
+    val picked = selected.none { it == null }
+    val hasKey = trusted != null || NexusCorpusProtocol.sha.matches(owner) && owner.any { it != '0' }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (message.isNotBlank()) Text(message)
         if (active != null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
             latest?.let { saved ->
-                Text("Recorded checkpoint ${saved.checkpoint.take(12)}", style = MaterialTheme.typography.bodyMedium)
-                OutlinedButton(enabled = free, onClick = { reopen(saved) }) { Text("Reopen signed Creator study") }
-                if (needsWriting) Button(enabled = free, onClick = {
+                OutlinedButton(enabled = free, onClick = { reopen(saved) }) { Text("Check saved Creator study") }
+                if (needsWriting && host !is NexusExecutableLearningActivity) Button(enabled = free, onClick = {
                     host.startActivity(NexusExecutableLearningActivity.intent(host, "E07")
                         .putExtra("project", (host as? android.app.Activity)?.intent?.getStringExtra("project")))
-                }) { Text("Open Writing learning") }
+                }) { Text("Prepare Writing for production") }
             }
             if (unavailable) {
                 Text("Creator learning history is unavailable. Check it before starting a new run.")
                 OutlinedButton(enabled = free, onClick = { refresh++ }) { Text("Refresh history") }
             }
-            followUp?.let{Text("A Creator trial is in review. You can choose fresh lessons for trial ${it.round}. They will only start if the current trial is independently approved, activated and checked for regression.")}
-            Text("The signed lesson sheet includes geometry and text. Choose its three separate originals as little-endian 32-bit floats in channel-first order, from −1 to 1. Compressed media won’t match.")
-            OutlinedTextField(value = owner, onValueChange = { owner = it.trim().lowercase().take(65); message = "" }, enabled = free, singleLine = true,
-                label = { Text("Independent owner key SHA-256") })
-            for ((index, name) in listOf("signed Creator sheet", "image · 4 × 8 × 8",
-                "audio · 2 × 256", "video · 4 × 4 × 8 × 8").withIndex()) {
-                if (index != 0 && matchMedia) continue
-                OutlinedButton(enabled = free, onClick = { choose(index) }) {
-                    Text((if (selected[index] == null) "Choose " else "Change ") + name)
+            followUp?.let { Text("For trial ${it.round}, choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.") }
+            Text("Choose the signed Creator lesson sheet and its matching image, audio and video observations. The sheet includes text and geometry.", style = MaterialTheme.typography.bodyMedium)
+            if (!manual) {
+                if (!picked) Button(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = { choose(pickSet) }) {
+                    Text("Choose four lesson files")
+                } else OutlinedButton(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = { choose(pickSet) }) {
+                    Text("Four files selected · Change")
                 }
-                if (index == 0) {
-                    OutlinedButton(enabled = free && selected.first() != null, onClick = { choose(selected.size) }) {
-                        Text(if (matchMedia) "Change all three originals" else "Choose all three originals in any order")
+            } else {
+                val labels = listOf("signed lesson sheet", "image", "audio", "video")
+                labels.forEachIndexed { index, role ->
+                    if (index == 0 || !matchMedia) OutlinedButton(enabled = free, onClick = { choose(index) }) {
+                        Text((if (selected[index] == null) "Choose " else "Change ") + role)
                     }
-                    if (matchMedia) Text("Image, audio and video will be matched by exact signed content, not filenames.")
+                    if (index == 0 && selected.first() != null) {
+                        OutlinedButton(enabled = free, onClick = { choose(pickMedia) }) {
+                            Text(if (matchMedia) "Change all three observations" else "Choose all three observations together")
+                        }
+                    }
                 }
+                if (matchMedia) TextButton(enabled = free, onClick = {
+                    selected = listOf(selected.first(), null, null, null)
+                    matchMedia = false
+                }) { Text("Choose each observation separately") }
             }
-            if (matchMedia) OutlinedButton(enabled = free, onClick = {
-                selected = List<Uri?>(4) { if (it == 0) selected.first() else null }
-                matchMedia = false
+            TextButton(enabled = free, onClick = {
+                if (group) {
+                    selected = List(4) { null }
+                    group = false
+                    matchMedia = false
+                }
+                manual = !manual
                 message = ""
-            }) { Text("Choose files individually instead") }
-            Button(enabled = free && NexusCorpusProtocol.sha.matches(owner) && selected.none { it == null },
-                onClick = { run(null) }) { Text("Review signed lessons") }
-            if (owner.isNotEmpty() || selected.any { it != null }) OutlinedButton(enabled = free, onClick = {
-                owner = ""
-                selected = List<Uri?>(4) { null }
-                matchMedia = false
+            }) { Text(when {
+                manual -> "Choose all four together"
+                group -> "Replace with individual files"
+                else -> "Choose files separately"
+            }) }
+            if (picked) {
+                Text("Use the owner’s public key or fingerprint from a separate, trusted source. Never choose a private key.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (paste) OutlinedTextField(value = owner, onValueChange = { value ->
+                    val normalized = value.trim().lowercase(java.util.Locale.ROOT)
+                    owner = normalized.takeIf { it.length <= 64 && it.all { c -> c in "0123456789abcdef" } }.orEmpty()
+                    message = ""
+                }, enabled = free, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Owner fingerprint · SHA-256") })
+                else OutlinedButton(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = { choose(pickOwner) }) {
+                    Text(if (trusted == null) "Choose trusted public key or fingerprint" else "Owner file selected · Change")
+                }
+                TextButton(enabled = free, onClick = {
+                    paste = !paste
+                    owner = ""
+                    trusted = null
+                    message = ""
+                }) { Text(if (paste) "Use a public key file" else "Paste fingerprint instead") }
+                if (hasKey) Button(enabled = free && !unavailable, modifier = Modifier.fillMaxWidth(),
+                    onClick = { run(null) }) { Text("Review lessons") }
+            }
+            if (picked || owner.isNotEmpty() || trusted != null || selected.any { it != null }) TextButton(enabled = free, onClick = {
+                clearDraft()
                 message = "Selection cleared. Saved checkpoints and file permissions are unchanged."
-            }) { Text("Clear draft") }
+            }) { Text("Clear selection") }
+            TextButton(enabled = free, onClick = { details = !details }) {
+                Text(if (details) "Hide file details" else "Which files work?")
+            }
+            if (details) Text("This path uses an independently signed eight-lesson Creator sheet, not a finished .asterion file. Its observations must match the signed originals exactly: channel-first little-endian 32-bit samples from −1 to 1 (image 4 × 8 × 8, audio 2 × 256, video 4 × 4 × 8 × 8). Compressed media cannot replace them. The separate public key is P-256 DER or PEM, or use its 64-character fingerprint.", style = MaterialTheme.typography.bodySmall)
         } else {
-            Text("Construction · " + current.pin.derivative + " · 13 original sources")
-            Text("Limits: " + current.approval.limits)
-            Text("Approved private learning storage: "+NexusCreatorSpans.label(current.approval.maximumStorageBytes))
-            Text("Expires " + DateFormat.getDateTimeInstance().format(Date(current.approval.end)) +
-                " · excluded sources: " + current.approval.heldCount)
-            Text("Selection SHA-256: " + current.approval.scopeSha, style = MaterialTheme.typography.bodySmall)
+            val kind = NexusAstraExecutables.knowledge.getValue(current.pin.derivative)
+            Text("Eight verified lessons · $kind", style = MaterialTheme.typography.titleMedium)
+            Text("The owner’s signature and all 13 source fingerprints match.", style = MaterialTheme.typography.bodyMedium)
+            if (current.pin.derivative == "K06") Text("Motion covers digital animation only, not physical measurements.")
+            Text("Signed limits: " + current.approval.limits)
+            Text("Private storage: up to " + NexusCreatorSpans.label(current.approval.maximumStorageBytes) +
+                ". Permission ends " + DateFormat.getDateTimeInstance().format(Date(current.approval.end)) +
+                ". This is not a training time estimate.", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { details = !details }) { Text(if (details) "Hide evidence" else "Review fingerprints and exclusions") }
+            if (details) SelectionContainer {
+                Text(buildString {
+                    append("Owner: ").append(current.owner)
+                    append("\nSelection: ").append(current.approval.scopeSha)
+                    append("\nExcluded sources: ").append(current.approval.heldCount)
+                    NexusCreatorIntake.media.forEach { role ->
+                        append("\n").append(role).append(": ").append(current.approval.roots.getValue(role))
+                    }
+                }, style = MaterialTheme.typography.bodySmall)
+            }
             val offer=followUp
             if(offer==null){
-                Text("Start or resume 16 local steps. Retains the lessons, original observations and learned parameters privately. " +
-                    "Checkpoints every four steps. With Writing available, Nexus can prepare a signed private File Creator revision. " +
-                    "This does not certify its quality or authorize external publication.")
-                Button(onClick = { run(current) }) { Text("Approve and acquire E09") }
+                Text("Learn on this phone in 16 steps, saving every four. Lessons, original observations and progress stay private. Preparing requests needs Writing later. This does not certify quality or publish a file.")
+                Button(onClick = { run(current) }, modifier = Modifier.fillMaxWidth()) { Text("Approve and start or resume") }
             }else{
                 Text("Prepare trial ${offer.round}",style=MaterialTheme.typography.titleMedium)
                 Text("Only after ${offer.candidate.take(12)} passes all seven proposals, the downstream comparison, activation and matched monitoring. Keep every case and the Illustration controls from ${offer.comparison.take(12)}.")
