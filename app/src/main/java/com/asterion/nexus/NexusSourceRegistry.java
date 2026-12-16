@@ -17,7 +17,9 @@ import java.util.UUID;
 public final class NexusSourceRegistry {
     private static final String PREFERENCES="nexus_sources_v1";
     private static final String KEY="persisted_roots";
-    private static final int MAX_SOURCES=32;
+    // Older versions could only admit the first 32 records. Never infer
+    // authority for an unversioned tail from a historical preferences file.
+    private static final int LEGACY_SOURCES=32;
     private static final Object LOCK=new Object();
     private static final String EPOCH="connection_epoch:";
     private static final String GRANT_TIME="grant_time:";
@@ -43,6 +45,10 @@ public final class NexusSourceRegistry {
         return !REVOKED.equals(epoch)&&current!=null&&
             (recorded==Long.MIN_VALUE||recorded==current.longValue());
     }
+    static boolean admitted(int index,String epoch,long recorded){
+        return index<LEGACY_SOURCES||(!LEGACY.equals(epoch)&&!REVOKED.equals(epoch)&&epoch!=null&&
+            !epoch.isBlank()&&recorded!=Long.MIN_VALUE);
+    }
     private Map<Uri,String> connectionsLocked(Map<String,Long> active){
         LinkedHashMap<Uri,String> result=new LinkedHashMap<>();
         SharedPreferences p=prefs();
@@ -50,13 +56,14 @@ public final class NexusSourceRegistry {
         boolean changed=false;
         try{
             JSONArray saved=new JSONArray(p.getString(KEY,"[]"));
-            for(int i=0;i<saved.length()&&i<MAX_SOURCES;i++){
+            for(int i=0;i<saved.length();i++){
                 String entry=saved.optString(i,"");
                 Uri uri=Uri.parse(entry);
                 if(!"content".equals(uri.getScheme())||uri.getAuthority()==null)continue;
                 String epoch=p.getString(EPOCH+entry,LEGACY);
                 Long currentGrant=active.get(entry);
                 long recordedGrant=p.getLong(GRANT_TIME+entry,Long.MIN_VALUE);
+                if(!admitted(i,epoch,recordedGrant))continue;
                 if(!liveGrant(epoch,currentGrant,recordedGrant)){
                     if(!REVOKED.equals(epoch)){
                         changes.putString(EPOCH+entry,REVOKED);changed=true;
@@ -76,6 +83,34 @@ public final class NexusSourceRegistry {
     public List<Uri> roots(){return new ArrayList<>(connections().keySet());}
     static boolean sameConnection(String expected,String active){
         return expected!=null&&!expected.isEmpty()&&!REVOKED.equals(expected)&&expected.equals(active);
+    }
+
+    /** Called only after an explicit Android tree choice. Do not churn
+     * persistedTime on an already-connected source or release a grant that
+     * another Nexus workflow owned before this attempt. */
+    public String connectReadOnly(Uri source){
+        if(source==null||!"content".equals(source.getScheme())||source.getAuthority()==null||
+            source.toString().length()>4096||!android.provider.DocumentsContract.isTreeUri(source)||
+            android.provider.DocumentsContract.getTreeDocumentId(source).isBlank())
+            throw new IllegalArgumentException("Invalid SAF folder");
+        synchronized(LOCK){
+            Map<String,Long> existing=granted();
+            String current=connectionsLocked(existing).get(source);
+            if(current!=null)return current;
+            boolean newRead=!existing.containsKey(source.toString());
+            if(newRead)app.getContentResolver().takePersistableUriPermission(source,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try{
+                add(source);
+                String epoch=connectionsLocked().get(source);
+                if(epoch==null)throw new SecurityException("The selected read grant was not retained");
+                return epoch;
+            }catch(RuntimeException failure){
+                if(newRead)try{
+                    app.getContentResolver().releasePersistableUriPermission(source,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                }catch(RuntimeException rollback){failure.addSuppressed(rollback);}
+                throw failure;
+            }
+        }
     }
 
     /** The owner chose this same connected tree again in Android's write
@@ -116,7 +151,8 @@ public final class NexusSourceRegistry {
                 throw new SecurityException("Persistent read grant required");
             Map<Uri,String> current=connectionsLocked(active);
             if(current.containsKey(source))return;
-            if(current.size()>=MAX_SOURCES)throw new IllegalStateException("Maximum 32 connected trees");
+            // A new connection already has a current Android grant. Keep
+            // those exact grants rather than silently truncating the directory.
             Set<String> sources=new LinkedHashSet<>();
             for(Uri existing:current.keySet())sources.add(existing.toString());
             sources.add(id);

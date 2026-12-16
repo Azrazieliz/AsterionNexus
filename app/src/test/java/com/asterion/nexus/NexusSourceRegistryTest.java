@@ -4,6 +4,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class NexusSourceRegistryTest {
+    @Test public void onlyAdmittedAndTimeBoundConnectionsCanExtendTheHistoricDirectory() {
+        assertTrue(NexusSourceRegistry.admitted(31,"legacy",Long.MIN_VALUE));
+        assertFalse(NexusSourceRegistry.admitted(32,"legacy",420L));
+        assertFalse(NexusSourceRegistry.admitted(32,"epoch",Long.MIN_VALUE));
+        assertFalse(NexusSourceRegistry.admitted(33,"revoked",420L));
+        assertTrue(NexusSourceRegistry.admitted(55,"epoch",420L));
+        assertFalse(NexusSourceRegistry.liveGrant("epoch",421L,420L));
+    }
     @Test public void delayedWritePickerCannotAdoptAReconnectedOrRevokedTree(){
         assertTrue(NexusSourceRegistry.sameConnection("epoch-a","epoch-a"));
         assertFalse(NexusSourceRegistry.sameConnection("epoch-a","epoch-b"));

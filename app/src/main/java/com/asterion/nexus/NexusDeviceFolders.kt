@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.app.Activity
 import android.content.ContentResolver
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -74,41 +73,85 @@ internal data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
 private data class DeviceActionIssue(val message:String,val action:String="",val next:(()->Unit)?=null)
 private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE}
 
+internal fun devicePageSize(tree:Uri)=if(tree.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+    NexusDevicePaging.CLOUD_PAGE else NexusDeviceSpan.PAGE
+
+/** Some SAF providers apply LIMIT but neither offset nor EXTRA_HONORED_ARGS.
+ * A later page needs a known cursor origin; don't apply a second offset to an
+ * ambiguous cursor. The Nexus TeraBox provider has a different page contract. */
+private fun deviceCursor(provider:ContentResolver,child:Uri,fields:Array<String>,offset:Int,pageSize:Int,
+                         cloud:Boolean,signal:CancellationSignal?):Pair<android.database.Cursor,Boolean>{
+    val args=Bundle().apply{
+        if(cloud){
+            putInt(FgTeraboxDocumentsProvider.PAGE_OFFSET,offset)
+            putInt(FgTeraboxDocumentsProvider.PAGE_LIMIT,pageSize)
+        }else{
+            putInt(ContentResolver.QUERY_ARG_OFFSET,offset)
+            putInt(ContentResolver.QUERY_ARG_LIMIT,pageSize+1)
+        }
+    }
+    fun unrestricted()=checkNotNull(provider.query(child,fields,null,null,null,signal)){"Folder provider did not respond"}
+    for(attempt in 0..5){
+        signal?.throwIfCanceled()
+        val cursor=try{provider.query(child,fields,args,signal)}
+            catch(e:UnsupportedOperationException){if(cloud)throw e else return unrestricted() to false}
+            catch(e:IllegalArgumentException){if(cloud)throw e else return unrestricted() to false}
+            ?:error("Folder provider did not respond")
+        var accepted=false
+        try{
+            val extras=cursor.extras
+            check(extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Folder provider reported an error"}
+            val loading=extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)
+            if(cloud){
+                val ready=NexusDevicePaging.ready(offset,extras.getInt("asterion.page.number",-1),
+                    extras.getInt("asterion.page.size",-1),extras.getBoolean("asterion.page.ready",false),loading)
+                if(ready){accepted=true;return cursor to true}
+            }else if(!loading){
+                val honoured=extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty()
+                if(offset==0||ContentResolver.QUERY_ARG_OFFSET in honoured){
+                    accepted=true;return cursor to true
+                }
+                break
+            }
+        }finally{if(!accepted)cursor.close()}
+        if(attempt==5)throw java.io.IOException("Folder listing is still being prepared. Retry this page.")
+        // Never hold a cursor while waiting. The caller supplies its signal
+        // and a worker thread; at most 2.5 seconds of cancellation-aware waits.
+        repeat(5){
+            signal?.throwIfCanceled()
+            Thread.sleep(100L)
+        }
+    }
+    signal?.throwIfCanceled()
+    return unrestricted() to false
+}
+
 internal fun deviceChildren(context:Context,tree:Uri,id:String,offset:Int,signal:CancellationSignal?=null):DevicePage{
     val provider=context.contentResolver
     val child=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
     val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,
         DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-    val pageSize=NexusDeviceSpan.PAGE
-    val args=Bundle().apply{
-        putInt(ContentResolver.QUERY_ARG_OFFSET,offset)
-        putInt(ContentResolver.QUERY_ARG_LIMIT,pageSize+1)
-    }
+    val pageSize=devicePageSize(tree)
+    val cloud=tree.authority==FgTeraboxDocumentsProvider.AUTHORITY
+    require(offset>=0&&(!cloud||offset%pageSize==0))
     val rows=ArrayList<DeviceChild>(pageSize)
+    val ids=HashSet<String>()
     var more=false
-    var cursor=provider.query(child,fields,args,signal)?:error("Folder provider did not respond")
-    val initialHonoured=cursor.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
-    if(offset>0&&ContentResolver.QUERY_ARG_OFFSET !in initialHonoured&&ContentResolver.QUERY_ARG_LIMIT in initialHonoured){
-        // A provider that honors limit but not offset needs a fresh unrestricted
-        // cursor; local advancement still returns only one bounded UI page.
-        cursor.close()
-        cursor=provider.query(child,fields,null,null,null,signal)?:error("Folder provider did not respond")
-    }
+    val (cursor,positioned)=deviceCursor(provider,child,fields,offset,pageSize,cloud,signal)
     cursor.use{c->
-        val honoured=c.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
         // Some SAF providers ignore paging arguments. Advance their cursor
         // locally rather than returning the first page repeatedly.
-        if(offset>0&&ContentResolver.QUERY_ARG_OFFSET !in honoured&&!c.moveToPosition(offset-1))
+        if(offset>0&&!positioned&&!c.moveToPosition(offset-1))
             throw java.io.IOException("Folder changed during paging; refresh the folder")
         val index=fields.map{c.getColumnIndex(it)}
         check(index[0]>=0&&index[1]>=0&&index[2]>=0){"Folder metadata unavailable"}
         while(c.moveToNext()){
             signal?.throwIfCanceled()
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder browsing paused")
-            if(rows.size==pageSize){more=true;break}
+            if(rows.size==pageSize){check(!cloud){"Invalid cloud folder page size"};more=true;break}
             val childId=c.getString(index[0])
-            check(!childId.isNullOrBlank()&&childId!=id){"Folder contains an invalid document identity"}
+            check(!childId.isNullOrBlank()&&childId!=id&&ids.add(childId)){"Folder contains an invalid document identity"}
             val name=c.getString(index[1])?:"File"
             val mime=c.getString(index[2])?:"application/octet-stream"
             val size=if(index[3]<0||c.isNull(index[3]))-1L else c.getLong(index[3])
@@ -120,11 +163,15 @@ internal fun deviceChildren(context:Context,tree:Uri,id:String,offset:Int,signal
         check(!extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
             extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Folder provider returned an incomplete page"}
         val total=extras.getInt(ContentResolver.EXTRA_TOTAL_COUNT,-1)
+        if(total>=0)check(offset.toLong()+rows.size<=total){"Folder changed during paging; refresh the folder"}
         if(total>=0&&offset.toLong()+rows.size<total){
             check(rows.size==pageSize){"Folder provider returned a short page; refresh the folder"}
             more=true
         }
-        if(offset>0)check(rows.isNotEmpty()){"Folder changed during paging; refresh the folder"}
+        // A full TeraBox page can be followed by a ready empty page. Unlike
+        // SAF lookahead this provider cannot attest exhaustion one row ahead.
+        if(cloud)more=rows.size==pageSize
+        else if(offset>0)check(rows.isNotEmpty()){"Folder changed during paging; refresh the folder"}
     }
     return DevicePage(rows,more)
 }
@@ -288,11 +335,7 @@ internal fun NexusDeviceFolders(
             try{
                 require(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){"Open TeraBox from Library"}
                 require(DocumentsContract.isTreeUri(uri))
-                val epoch=withContext(Dispatchers.IO){
-                    activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    registry.add(uri)
-                    checkNotNull(registry.connections()[uri])
-                }
+                val epoch=withContext(Dispatchers.IO){registry.connectReadOnly(uri)}
                 select(uri,epoch)
             }catch(cancel:CancellationException){throw cancel}
             catch(_:Exception){error="Could not connect that device folder. Choose a readable folder in Android Files."}

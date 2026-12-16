@@ -2,11 +2,9 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ContentResolver
 import android.database.ContentObserver
 import android.content.Intent
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -2646,7 +2644,7 @@ private fun NexusCloudContentTile(
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
         .background(if(entry.folder)C_CARD else NexusVisual.imageBackdrop)
-        .combinedClickable(onClick=onOpen,onLongClickLabel=if(entry.folder)null else "File details and offline options",
+        .combinedClickable(onClick=onOpen,onLongClickLabel=when{entry.folder->null;entry.path==null->"File details";else->"File details and offline options"},
             onLongClick=if(entry.folder)null else onDetails)){
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),entry.title,
@@ -2708,21 +2706,39 @@ private fun NexusUnifiedCloud(
     var cloudToken by remember{mutableStateOf(Any())}
     val cloudHistory=remember{mutableStateListOf<Triple<String,String,Int>>()}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
-    var sourceRoots by remember{mutableStateOf(registry.roots())}
+    var sourceRoots by remember{mutableStateOf<Map<Uri,String>>(emptyMap())}
+    var sourceRootsState by remember{mutableStateOf("")}
+    LaunchedEffect(showSources){
+        if(!showSources)return@LaunchedEffect
+        sourceRoots=emptyMap()
+        sourceRootsState="Reading authorized folders…"
+        try{
+            sourceRoots=runInterruptible(Dispatchers.IO){registry.connections().toMap()}
+            sourceRootsState=""
+        }catch(stopped:CancellationException){throw stopped}
+        catch(_:Exception){sourceRootsState="Could not read the connected folders. Reopen Sources to try again."}
+    }
     var selected by remember{mutableStateOf<NexusUnifiedEntry?>(null)}
-    var selectedTree by remember{mutableStateOf<Uri?>(null)}
-    var currentDocument by remember{mutableStateOf<String?>(null)}
-    var sourceOffset by remember{mutableIntStateOf(0)}
-    var sourceRows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
-    val treeHistory=remember{mutableStateListOf<String>()}
+    var sourcePage by remember{mutableStateOf<NexusSourceTreePage?>(null)}
+    val selectedTree=sourcePage?.tree
+    var sourceJob by remember{mutableStateOf<Job?>(null)}
+    var sourceSignal by remember{mutableStateOf<android.os.CancellationSignal?>(null)}
+    var sourceRows by remember{mutableStateOf(DevicePage(emptyList(),false))}
+    val treeHistory=remember{mutableStateListOf<NexusSourceTreePage>()}
+    fun cancelSource(){
+        val old=sourceSignal
+        sourceSignal=null
+        sourceJob?.cancel()
+        old?.cancel()
+    }
+    DisposableEffect(Unit){onDispose{sourceSignal?.cancel()}}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
-        if(uri!=null){
-            runCatching{
-                ctx.contentResolver.takePersistableUriPermission(
-                    uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                registry.add(uri);sourceRoots=registry.roots()
+        if(uri!=null)scope.launch{
+            try{
+                withContext(Dispatchers.IO){registry.connectReadOnly(uri)}
                 status="Authorized folder connected"
-            }.onFailure{status="Folder access could not be granted. Select the folder again."}
+            }catch(stopped:CancellationException){throw stopped}
+            catch(_:Exception){status="Folder access could not be granted. Select the folder again."}
         }
     }
     fun refresh(explicit:Boolean=false){
@@ -2732,8 +2748,8 @@ private fun NexusUnifiedCloud(
         cloudToken=token
         listingJob?.cancel()
         rows=emptyList();selected=null;hasNextCloudPage=false
-        if(chosen.isEmpty()||selectedTree!=null)return
-        fun stillSelected()=cloudToken===token&&selectedTree==null&&folder==path&&page==current&&requestedScope==accountScope
+        if(chosen.isEmpty()||sourcePage!=null)return
+        fun stillSelected()=cloudToken===token&&sourcePage==null&&folder==path&&page==current&&requestedScope==accountScope
         listingJob=scope.launch{
             status="Reading "+NexusCloudTreeActions.literal(path)
             try{
@@ -2784,57 +2800,81 @@ private fun NexusUnifiedCloud(
         }
         return uri
     }
-    fun browseTree(tree:Uri,id:String,offset:Int){
-        selectedTree=tree
-        currentDocument=id
-        sourceOffset=offset
-        scope.launch{
-            status="Browsing authorized folder"
-            runCatching{withContext(Dispatchers.IO){
-                val child=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
-                val result=mutableListOf<NexusUnifiedEntry>()
-                val cols=arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE)
-                val nativeCloud=tree.authority==FgTeraboxDocumentsProvider.AUTHORITY
-                val limit=if(nativeCloud)100 else 80
-                val options=Bundle().apply{
-                    putInt(ContentResolver.QUERY_ARG_OFFSET,offset)
-                    putInt(ContentResolver.QUERY_ARG_LIMIT,limit)
-                    // The pinned cloud DocumentsProvider consumes these native page hints.
-                    // Keep standard SAF hints as well for third-party providers.
-                    putInt(FgTeraboxDocumentsProvider.PAGE_OFFSET,offset)
-                    putInt(FgTeraboxDocumentsProvider.PAGE_LIMIT,limit)
-                }
-                val cursor=ctx.contentResolver.query(child,cols,options,null)
-                    ?:throw java.io.IOException("No provider response")
-                cursor.use{
-                    val ci=it.getColumnIndexOrThrow(cols[0])
-                    val cn=it.getColumnIndexOrThrow(cols[1])
-                    val cm=it.getColumnIndexOrThrow(cols[2])
-                    val cs=it.getColumnIndex(cols[3])
-                    while(it.moveToNext()&&result.size<limit){
-                        val childId=it.getString(ci)
-                        val title=it.getString(cn)?:"File"
-                        val mime=it.getString(cm)?:"application/octet-stream"
-                        val length=if(cs<0||it.isNull(cs))-1 else it.getLong(cs)
-                        result.add(NexusUnifiedEntry(
-                            title,if(length>=0)(length/1024).toString()+" KiB" else "Folder / file",
-                            "SAF",DocumentsContract.buildDocumentUriUsingTree(tree,childId),
-                            mime,size=length,
-                            folder=mime==DocumentsContract.Document.MIME_TYPE_DIR))
+    fun browseTree(target:NexusSourceTreePage){
+        cancelSource()
+        sourcePage=target
+        sourceRows=DevicePage(emptyList(),false)
+        val request=android.os.CancellationSignal()
+        sourceSignal=request
+        sourceJob=scope.launch{
+            status="Reading folder · page "+target.number
+            try{
+                val received=target.read(ctx,request)
+                if(sourcePage==target&&sourceSignal===request){
+                    sourceRows=received
+                    status=when{
+                        received.rows.isEmpty()&&target.offset>0->"No more items. Return to the previous page."
+                        received.rows.isEmpty()->"This folder is empty."
+                        !target.canAdvance&&received.more->"This folder may have more items than the provider can show."
+                        else->"Page "+target.number+" · "+received.rows.size+" items"
                     }
                 }
-                result
-            }}.onSuccess{
-                if(selectedTree==tree&&currentDocument==id&&sourceOffset==offset){
-                    sourceRows=it
-                    status=it.size.toString()+" folder entries"
-                }
-            }.onFailure{status="The selected folder could not be read. Retry or renew its access."}
+            }catch(stopped:CancellationException){throw stopped}
+            catch(_:Exception){
+                if(sourcePage==target&&sourceSignal===request)
+                    status="Could not read this folder page. Reload or choose the folder again in Sources."
+            }
         }
+    }
+    fun openSource(target:NexusSourceTreePage,row:DeviceChild,details:Boolean){
+        if(target!=sourcePage||row !in sourceRows.rows)return
+        cancelSource()
+        val request=android.os.CancellationSignal()
+        sourceSignal=request
+        sourceJob=scope.launch{
+            status="Checking the selected file"
+            try{
+                val matches=target.current(ctx,row,request)
+                if(sourcePage!=target||sourceSignal!==request)return@launch
+                check(matches)
+                status=""
+                if(row.folder){
+                    check(row.id!=target.id&&treeHistory.none{it.id==row.id})
+                    treeHistory.add(target)
+                    browseTree(target.copy(id=row.id,offset=0))
+                }else if(details)NexusFileDetails.show(ctx as Activity,row.uri,row.resolved,row.name)
+                else onOpen(row.uri,row.resolved,row.name,-1)
+            }catch(stopped:CancellationException){throw stopped}
+            catch(_:Exception){
+                if(sourcePage==target&&sourceSignal===request)
+                    status="The selection changed or is unavailable. Reload the folder."
+            }
+        }
+    }
+    fun leaveSource(){
+        if(treeHistory.isNotEmpty()){
+            val parent=treeHistory.removeAt(treeHistory.lastIndex)
+            browseTree(parent)
+        }else{
+            cancelSource()
+            sourcePage=null
+            sourceRows=DevicePage(emptyList(),false)
+            status=""
+        }
+    }
+    fun cloudUp(){
+        val parent=folder.substringBeforeLast('/',"/").ifBlank{"/"}
+        val prior=cloudHistory.lastOrNull()?.takeIf{it.second==parent&&
+            (it.first.isEmpty()||it.first==accountScope)}
+        if(prior!=null){
+            cloudHistory.removeAt(cloudHistory.lastIndex)
+            accountScope=prior.first;page=prior.third
+        }else{cloudHistory.clear();page=1}
+        folder=parent;rows=emptyList();selected=null;hasNextCloudPage=false
+    }
+    androidx.activity.compose.BackHandler(enabled=(sourcePage!=null||folder!="/")&&!showSources&&
+        !addingAccount&&selected==null&&confirmStop==null){
+        if(sourcePage!=null)leaveSource() else cloudUp()
     }
     LaunchedEffect(accounts,accountScope,folder,page,selectedTree){refresh()}
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
@@ -2914,11 +2954,16 @@ private fun NexusUnifiedCloud(
                     }
                     UnifiedButton("Authorize device folder"){showSources=false;picker.launch(null)}
                     UnifiedButton("Offline pins"){showSources=false;NexusCloudActions.pins(ctx as Activity)}
-                    sourceRoots.forEach{tree->
-                        UnifiedButton(tree.lastPathSegment?:"Authorized folder"){
+                    if(sourceRootsState.isNotEmpty())Text(sourceRootsState)
+                    sourceRoots.forEach{(tree,epoch)->
+                        val root=runCatching{NexusDeviceRootLabel.of(tree).full}.getOrNull()
+                        UnifiedButton(root?:"Unavailable folder"){
                             showSources=false
                             val doc=runCatching{DocumentsContract.getTreeDocumentId(tree)}.getOrNull()
-                            if(doc!=null){treeHistory.clear();browseTree(tree,doc,0)}
+                            if(!doc.isNullOrBlank()&&root!=null){
+                                treeHistory.clear()
+                                browseTree(NexusSourceTreePage(tree,epoch,doc))
+                            }
                             else status="Folder access expired. Authorize the folder again."
                         }
                     }
@@ -2965,16 +3010,7 @@ private fun NexusUnifiedCloud(
         }
         if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
             Text(NexusCloudTreeActions.literal(folder),color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
-            TextButton(onClick={
-                val parent=folder.substringBeforeLast('/',"/").ifBlank{"/"}
-                val prior=cloudHistory.lastOrNull()?.takeIf{it.second==parent&&
-                    (it.first.isEmpty()||it.first==accountScope)}
-                if(prior!=null){
-                    cloudHistory.removeAt(cloudHistory.lastIndex)
-                    accountScope=prior.first;page=prior.third
-                }else{cloudHistory.clear();page=1}
-                folder=parent;rows=emptyList();selected=null;hasNextCloudPage=false
-            },enabled=folder!="/"){Text("Up")}
+            TextButton(onClick={cloudUp()},enabled=folder!="/"){Text("Up")}
             TextButton(onClick={refresh(true)}){Text("Refresh")}
         }
         if(selectedTree==null&&accounts.isEmpty()){
@@ -3010,47 +3046,25 @@ private fun NexusUnifiedCloud(
         LazyVerticalGrid(columns=GridCells.Fixed(2),
             modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
-            if(selectedTree!=null&&currentDocument!=null){
+            val target=sourcePage
+            if(target!=null){
                 item(span={GridItemSpan(maxLineSpan)}){
                     Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                        UnifiedButton("Back"){
-                            val tree=selectedTree
-                            if(treeHistory.isNotEmpty()&&tree!=null){
-                                val parent=treeHistory.removeAt(treeHistory.lastIndex)
-                                browseTree(tree,parent,0)
-                            }else{
-                                selectedTree=null;currentDocument=null
-                                sourceRows=emptyList()
-                            }
-                        }
-                        UnifiedButton("Reload"){
-                            val tree=selectedTree;val doc=currentDocument
-                            if(tree!=null&&doc!=null)browseTree(tree,doc,sourceOffset)
-                        }
+                        UnifiedButton("Back"){leaveSource()}
+                        UnifiedButton("Reload"){browseTree(target)}
                     }
                 }
-                items(sourceRows){entry->
-                    NexusCloudContentTile(entry,null,"","",0,onDetails={
-                        entry.uri?.let{NexusFileDetails.show(ctx as Activity,it,entry.mime,entry.title)}
-                    },onOpen={
-                        val tree=selectedTree;val uri=entry.uri
-                        if(uri!=null&&tree!=null){
-                            if(entry.folder){
-                                val doc=runCatching{
-                                    DocumentsContract.getDocumentId(uri)}.getOrNull()
-                                if(doc!=null){
-                                    currentDocument?.let{treeHistory.add(it)}
-                                    browseTree(tree,doc,0)
-                                }
-                            }else onOpen(uri,entry.mime,entry.title,-1)
-                        }
-                    })
+                if(target.offset>0)item(span={GridItemSpan(maxLineSpan)}){
+                    UnifiedButton("Previous page · "+(target.number-1)){browseTree(target.previous())}
                 }
-                if(sourceRows.size>=if(selectedTree?.authority==FgTeraboxDocumentsProvider.AUTHORITY)100 else 80)item(span={GridItemSpan(maxLineSpan)}){
-                    UnifiedButton("More folder items"){
-                        val tree=selectedTree;val doc=currentDocument
-                        if(tree!=null&&doc!=null)browseTree(tree,doc,sourceOffset+if(tree.authority==FgTeraboxDocumentsProvider.AUTHORITY)100 else 80)
-                    }
+                items(sourceRows.rows,key={it.uri.toString()}){row->
+                    val entry=NexusUnifiedEntry(row.name,if(row.size>=0)(row.size/1024).toString()+" KiB" else "Folder / file",
+                        "SAF",row.uri,row.resolved,size=row.size,folder=row.folder,modified=row.modified)
+                    NexusCloudContentTile(entry,null,"","",0,
+                        onDetails={openSource(target,row,true)},onOpen={openSource(target,row,false)})
+                }
+                if(sourceRows.more&&target.canAdvance)item(span={GridItemSpan(maxLineSpan)}){
+                    UnifiedButton("Next page · "+(target.number+1)){browseTree(target.next())}
                 }
             }else{
                 if(page>1)item(span={GridItemSpan(maxLineSpan)}){
