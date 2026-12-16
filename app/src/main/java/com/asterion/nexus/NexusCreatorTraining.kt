@@ -1054,6 +1054,7 @@ internal object NexusCreatorTraining {
             }
             if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,intake,
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
+            NexusVisualLessonVault.preflightImport(c,intake,signal)
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
             try {
                 val result=NexusPhoneBudget.exclusive(c,signal){
@@ -1087,6 +1088,7 @@ internal object NexusCreatorTraining {
         require(sha(signed.raw)==parent.getString("requestSha256"))
         val future=Journal(c,intake.job,full=route,signal=signal)
         require(future.head()==null&&future.staged(0)==null&&future.recovery()==null)
+        NexusVisualLessonVault.preflightImport(c,intake,signal)
         val reviewed=intake.prepare(c,signal)
         NexusArchitectureEvolution.adapt(c,"E09",reviewed,signed.json(),null,signal)
         NexusFullAcquisition.admit(reviewed,route,intake.job,false,intake.binding)
@@ -1099,6 +1101,7 @@ internal object NexusCreatorTraining {
     internal fun stageCreator(c:Context,intake:NexusCreatorForeground,voucher:JSONObject,signal:CancellationSignal) {
         val store=NexusIntegratedExecutables
         NexusImprovementCampaign.checkCreatorStart(c,intake,voucher,signal)
+        NexusVisualLessonVault.preflightImport(c,intake,signal)
         store.learning(c,"E09",intake.job,"running","Reopening the approved next Creator lessons")
         try {
             val enrolled=advanceFull(c,intake,signal,null,null,{},voucher)

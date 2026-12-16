@@ -215,14 +215,20 @@ internal object NexusVisualLessonVault {
         }
     }
 
-    /**
-     * Only after the full admission and a fresh, exact signature/byte
-     * recheck. Not called by inspection, projected requests or browsing.
-     * The same index as private lessons closes the reverse-order race.
+    /** Refuse a known conflict before replacing a paused-job pointer,
+     * claiming a campaign job or signing a future request. No enrollment. */
+    internal fun preflightImport(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal) =
+        checkImport(c, intake, signal, commit = false)
+
+    /** Only after full admission and a fresh signature/byte recheck.
+     * Never enroll during inspection, projection or browsing. */
+    internal fun enrollImport(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal) =
+        checkImport(c, intake, signal, commit = true)
+
+    /** The same index as private lessons closes the reverse-order race.
      * An imported row never has `active` or `trusted`: it cannot reopen a
-     * personal lesson or vouch for a previously measured phone reference.
-     */
-    internal fun enrollImport(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal) {
+     * personal lesson or vouch for a previously measured phone reference. */
+    private fun checkImport(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal, commit: Boolean) {
         val pins = when (intake) {
             is NexusVisualForeground -> if (intake.imported)
                 NexusLessonCustody.Imported.visual(intake.profile, intake.binding, intake.approvalScope) else return
@@ -231,12 +237,15 @@ internal object NexusVisualLessonVault {
             else -> return
         }
         signal.throwIfCanceled()
+        // The commit path just performed authorize() in advanceFull.
+        // On preflight verify the input again before consulting custody.
+        if (!commit) intake.recheck(c, signal)
         require(pins.profile == intake.profile && p.uuid.matches(intake.job) && p.sha.matches(intake.binding))
         val row = JSONObject().put("schema", SCHEMA).put("origin", "signed-import")
             .put("profile", intake.profile).put("job", intake.job).put("binding", intake.binding)
             .put("study", JSONArray(pins.study.sorted())).put("reserved", JSONArray(pins.reserved.sorted()))
         try {
-            NexusLessonCustody.enroll(c, signal) {
+            fun inspect() {
                 creator(c, pins.study, pins.reserved, signal)
                 existing(c, pins.study, pins.reserved, signal, imported = pins)
                 locked(c) { dir ->
@@ -244,9 +253,12 @@ internal object NexusVisualLessonVault {
                     val prior = NexusPhoneReview.load(file(dir, intake.job))
                     signal.throwIfCanceled()
                     require(pins.current(System.currentTimeMillis()))
-                    if (prior == null) write(dir, row) else require(p.same(prior, row))
+                    if (prior != null) require(p.same(prior, row))
+                    else if (commit) write(dir, row)
+                    Unit
                 }
             }
+            if (commit) NexusLessonCustody.enroll(c, signal, ::inspect) else inspect()
         } catch (e: Problem) {
             if (intake is NexusCreatorForeground)
                 throw NexusCreatorLessonSet.Problem("These signed lessons could not be separated from protected originals. Check the selection and any active save.")
