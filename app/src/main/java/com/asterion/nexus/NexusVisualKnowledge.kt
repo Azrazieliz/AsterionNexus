@@ -649,18 +649,21 @@ internal object NexusVisualKnowledge {
         }
     }
 
-    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
+    fun create(c:Context,type:String,brief:String,uris:List<Uri>,prior:JSONObject?,reuse:List<JSONObject>,signal:CancellationSignal,fps:Int,artist:String,documents:List<Uri>,shapes:List<Uri>,
+               producer:NexusPrivateReviewSource.Binding,project:String?=null,reviewed:NexusMeasuredProduction.Route?=null,
                motion:NexusMotionAreas?=null,progress:(String)->Unit):JSONObject{
         require(motion==null||type=="K06"&&prior==null&&reviewed==null){"Choose regions only when starting an independent Motion study"}
         NexusKnowledgeIntake.problem(type, brief, prior, uris.size, documents.size, shapes.size, reuse.size, artist, fps)
             ?.let { throw IllegalArgumentException(it) }
         require(type in roles)
+        NexusCreatorStudyRoute.validate(type,producer,reviewed?.certificate)
         val creator=if(reviewed!=null){
+            require(reviewed.pin==producer)
             require(type=="K03"&&prior==null&&reuse.isEmpty()&&documents.isEmpty()&&shapes.isEmpty()&&
                 uris.size>=3&&artist.isBlank()&&fps==0){"This reviewed route only supports a new composition from original images."}
             NexusCreatorReview.check(c,reviewed,signal)
             NexusIntegratedExecutables.retained(c,reviewed.pin)
-        }else checkNotNull(NexusIntegratedExecutables.reconcile(c,"E09",signal)){"File Creator needs a learned revision"}
+        }else NexusCreatorStudyRoute.open(c,producer,signal)
         signal.throwIfCanceled()
         val studyBase=prior?.let{files.requireStudySelection(c,it)}
         reuse.forEach{files.requireStudySelection(c,it)}
@@ -788,6 +791,7 @@ internal object NexusVisualKnowledge {
                 .put("profile","K01").put("namespace",namespace).put("revision",original.getString("revision")))
         }else predecessor?.let{request.put("predecessor",it.rule)}
         NexusPhoneBudget.ready(c,signal)
+        if(reviewed!=null)reviewed.check(c) else NexusIntegratedExecutables.creatorStudyPin(c,producer)
         val raw=read(c,creator.binding,signal){it.request(request.toString())}
         if(type=="K06")NexusMotionCapacity.beforeParse(raw,signal)
         if(scalable)NexusSurveyCapacity.beforeParse(raw,signal)

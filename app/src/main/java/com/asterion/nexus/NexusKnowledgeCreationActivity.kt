@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -51,43 +52,77 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             } }
             return
         }
-        if(requested==null){
-            setContent{NexusSkin{NexusKnowledgeChoices(this,intent.getStringExtra("project")){finish()}}}
+        val selected = intent.data
+        val measured = intent.hasExtra(NexusMeasuredProduction.EXTRA)
+        val permit = intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val incoming = runCatching {
+            require(!intent.hasExtra(TYPE) || requested != null)
+            require(!measured || permit != null)
+            selected?.let { NexusCreatorStudyRoute.parse(this, it) }.also {
+                NexusCreatorStudyRoute.validate(requested, it, permit)
+            }
+        }.getOrElse { finish(); return }
+        val project = intent.getStringExtra("project")
+        if (requested == null) {
+            setContent { NexusSkin { NexusKnowledgeChoices(this, project, incoming) { finish() } } }
             return
         }
-        val type=requested.takeIf{it in NexusAstraExecutables.knowledge&&it!="K07"}?:run{finish();return}
-        setContent{NexusSkin{
-            val project = intent.getStringExtra("project")
-            val reviewed = intent.hasExtra(NexusMeasuredProduction.EXTRA)
-            // Navigation hint only. The actual study still reopens and
-            // authorizes its producer before it may touch any original.
-            var ready by remember(type) { mutableStateOf<Boolean?>(if (reviewed) true else null) }
-            LaunchedEffect(type) {
-                if (!reviewed) {
-                    ready = try {
-                        withContext(Dispatchers.IO) { NexusIntegratedExecutables.firstUse(applicationContext, "E09").edition }
-                    } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                    catch (_: Exception) { false }
-                    catch (_: LinkageError) { false }
-                }
+        val type = requested
+        setContent { NexusSkin {
+            // An untyped home shortcut can have no producer yet. Once the
+            // user has selected a study, keep that exact binding on rotation.
+            var chosen by rememberSaveable(type) { mutableStateOf(selected) }
+            var producer by remember(type) { mutableStateOf<NexusPrivateReviewSource.Binding?>(null) }
+            var checking by remember(type) { mutableStateOf(true) }
+            var unavailable by remember(type) { mutableStateOf(false) }
+            var reload by remember(type) { mutableIntStateOf(0) }
+            LaunchedEffect(type, reload) {
+                checking = true
+                unavailable = false
+                val target = chosen
+                try {
+                    val pin = withContext(Dispatchers.IO) {
+                        val expected = target?.let { NexusCreatorStudyRoute.parse(applicationContext, it) }
+                        require(incoming == null || expected == incoming)
+                        NexusCreatorStudyRoute.selected(applicationContext, type, expected, permit)
+                    }
+                    if (pin != null) chosen = NexusPrivateReviewSource.uri(applicationContext, pin)
+                    producer = pin
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { unavailable = true }
+                catch (_: LinkageError) { unavailable = true }
+                finally { checking = false }
             }
-            if (ready != true) {
+            val exact = producer
+            if (checking || unavailable || exact == null) {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Create " + NexusAstraExecutables.knowledge.getValue(type), style = MaterialTheme.typography.headlineSmall)
-                        if (ready == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
-                            Text("Set up File Creator before choosing study originals.")
-                            NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { ready = true }
+                        when {
+                            checking -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            unavailable || chosen != null -> {
+                                Text(if (measured) "The reviewed composition route is unavailable. Reopen it from File Creator."
+                                    else "This Creator edition could not be reopened. Check again or return to File Creator.")
+                                OutlinedButton(onClick = { reload++ }) { Text("Check again") }
+                            }
+                            else -> {
+                                Text("Set up File Creator before choosing study originals.")
+                                NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
+                                    chosen = NexusPrivateReviewSource.uri(applicationContext, verified.binding)
+                                    checking = true
+                                    reload++
+                                }
+                            }
                         }
                     }
                 }
                 return@NexusSkin
             }
-            var visual by remember{mutableStateOf(type in setOf("K01","K02","K03","K04","K05","K06"))}
-            if(visual){
-                NexusVisualStudyScreen(this@NexusKnowledgeCreationActivity,type){visual=false}
+            var visual by remember(exact) { mutableStateOf(true) }
+            if (visual || measured) {
+                NexusVisualStudyScreen(this@NexusKnowledgeCreationActivity, type, exact, permit) { visual = false }
                 return@NexusSkin
             }
             var message by remember{mutableStateOf("")}
@@ -95,13 +130,11 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             LaunchedEffect(type){
                 val signal=CancellationSignal()
                 try{
-                    val creator=withContext(Dispatchers.IO){NexusIntegratedExecutables.reconcile(applicationContext,"E09",signal)}
-                    if(creator!=null){
-                        startActivity(Intent(this@NexusKnowledgeCreationActivity,NexusNativeAsterionActivity::class.java)
-                            .setData(NexusPrivateReviewSource.uri(applicationContext,creator.binding))
-                            .putExtra(TYPE,type).putExtra("project",intent.getStringExtra("project")).putExtra("title","Create "+NexusAstraExecutables.knowledge.getValue(type)))
-                        finish()
-                    }else message="File Creator is initialized. A usable learned state is required to construct Knowledge."
+                    val creator=withContext(Dispatchers.IO){NexusCreatorStudyRoute.open(applicationContext,exact,signal)}
+                    startActivity(Intent(this@NexusKnowledgeCreationActivity,NexusNativeAsterionActivity::class.java)
+                        .setData(NexusPrivateReviewSource.uri(applicationContext,creator.binding))
+                        .putExtra(TYPE,type).putExtra("project",project).putExtra("title","Create "+NexusAstraExecutables.knowledge.getValue(type)))
+                    finish()
                 }catch(cancel:kotlinx.coroutines.CancellationException){signal.cancel();throw cancel}
                 catch(_:LinkageError){message="The native File Creator runtime is unavailable."}
                 catch(problem:Exception){message=problem.message?:"File Creator is unavailable"}
@@ -113,9 +146,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                     Text("Create "+NexusAstraExecutables.knowledge.getValue(type),style=MaterialTheme.typography.headlineSmall)
                     if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())else{
                         Text(message)
-                        Button(onClick={startActivity(NexusExecutableLearningActivity.intent(this@NexusKnowledgeCreationActivity,"E09").putExtra("project",project))}){
-                            Text("File Creator learning")
-                        }
+                        Button(onClick={visual=true}){Text("Return to this study")}
                     }
                 }
             }

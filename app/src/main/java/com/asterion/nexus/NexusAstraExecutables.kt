@@ -138,22 +138,29 @@ internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
 }
 
 @Composable
-internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null, close: () -> Unit) {
+internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null, producer: Binding? = null,
+                                   close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
-                Text("Choose the Knowledge type for File Creator. The shared Identification Taxonomy has its own review and admission tools.",
+                Text("Choose what to learn. Identification keeps its own review process.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 10.dp))
             }
             items(NexusAstraExecutables.knowledge.entries.toList(), key = { it.key }) { (code, name) ->
                 HorizontalDivider()
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
                 else Row(Modifier.fillMaxWidth().clickable {
+                    val next=NexusKnowledgeCreationActivity.intent(activity, code).putExtra("project",projectId)
+                    if(producer!=null)next.setData(NexusPrivateReviewSource.uri(activity,producer))
+                    activity.startActivity(next)
                     close()
-                    activity.startActivity(NexusKnowledgeCreationActivity.intent(activity, code).putExtra("project",projectId))
-                }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                }.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(code, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
-                    Text(name, Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp)) {
+                        Text(name, style = MaterialTheme.typography.titleMedium)
+                        Text(NexusCreatorStudyRoute.inputs(code), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -166,8 +173,6 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
                                      onChooseProject:(()->Unit)?=null) {
     val activity = LocalContext.current as Activity
     val profile = mode.profile
-    var knowledge by remember(profile) { mutableStateOf(false) }
-    if (knowledge) NexusKnowledgeChoices(activity, projectId) { knowledge = false }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
         Text(mode.title, style = MaterialTheme.typography.headlineSmall)
@@ -176,8 +181,6 @@ internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: Str
             Text("Save in: "+project,maxLines=2)
         }
         NexusFirstUsePanel(profile, projectId, idle, inLearning = false, open = open)
-        if (profile == "E09") OutlinedButton(onClick = { knowledge = true }, enabled = idle,
-            modifier = Modifier.fillMaxWidth()) { Text("Create Knowledge") }
         if (profile == "E08") TextButton(onClick = {
             activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
         }, enabled = idle) { Text("Review reference pairs") }

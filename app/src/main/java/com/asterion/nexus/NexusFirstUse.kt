@@ -29,6 +29,7 @@ internal object NexusFirstUse {
         "E05","E06"->NexusArrangementActivity::class.java
         "E07"->NexusWritingSequenceActivity::class.java
         "E08"->NexusIdentificationEvidenceActivity::class.java
+        "E09"->NexusKnowledgeCreationActivity::class.java
         else->null
     }
 
@@ -111,7 +112,10 @@ internal fun NexusFirstUsePanel(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val guide = NexusFirstUse.guide(profile)
+    // A typed Creator study already has its output choice. Its verified
+    // callback continues in place rather than asking for that choice twice.
     val directTarget=NexusFirstUse.directTarget(profile)
+        .takeUnless { profile=="E09" && activity is NexusKnowledgeCreationActivity }
     var epoch by remember(profile) { mutableIntStateOf(0) }
     var saved by remember(profile) { mutableStateOf<NexusFirstUse.State?>(null) }
     var unavailable by remember(profile) { mutableStateOf(false) }

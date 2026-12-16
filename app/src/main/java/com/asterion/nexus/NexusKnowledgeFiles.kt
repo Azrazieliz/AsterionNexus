@@ -457,7 +457,8 @@ internal object NexusKnowledgeFiles {
                     })
                     signal.throwIfCanceled()
                     require(NexusPhoneBudget.spendable(directory)>=(4L shl 20)){"Free space for the retained Knowledge receipts"}
-                    route?.check(c)
+                    if(route!=null)route.check(c)
+                    else if(parents!=null)NexusIntegratedExecutables.creatorStudyPin(c,producer)
                     delivery.charge(c,producer,bytes)
                     // The native preserved reader checked the SHA, signed
                     // manifest, exact namespace, closure and file extent. Do
