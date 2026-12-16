@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusImageTransformTest {
+    @Test fun zoomCanPanBothOriginalEdgesIntoAClippedContinuousItem() {
+        val band=NexusImageRegion.Slice(false,6000,1000,3000)
+        fun move(dy:Float)=NexusImageTransform.apply(NexusImageTransform.Value(2f,0f,0f),
+            1f,0f,dy,500f,1800f,1000f,6000f,1000f,6000f,8f,band)
+        assertEquals(1000f,3000f+move(30000f).y-6000f,0f)
+        assertEquals(3000f,3000f+move(-30000f).y+6000f,0f)
+        val item=move(30000f)
+        assertEquals(item,NexusImageTransform.apply(item,1f,0f,800f,
+            500f,1800f,1000f,5900f,1000f,5900f,8f,band))
+    }
+    @Test fun clippedLandscapePanUsesPhysicalRtlCoordinatesAndStillResetsToFit() {
+        val band=NexusImageRegion.slice(true,true,0,8000,0,2000)
+        val panned=NexusImageTransform.apply(NexusImageTransform.Value(2f,0f,0f),
+            1f,30000f,0f,7000f,500f,8000f,1000f,8000f,1000f,8f,band)
+        assertEquals(6000f,4000f+panned.x-8000f,0f)
+        assertEquals(NexusImageTransform.Value(1f,0f,0f),NexusImageTransform.apply(panned,.5f,
+            0f,0f,7000f,500f,8000f,1000f,8000f,1000f,8f,band))
+    }
     @Test fun pinchKeepsTheOriginalPointUnderTheMovingFocalPoint() {
         val current=NexusImageTransform.Value(2f,-60f,40f)
         val result=NexusImageTransform.apply(current,1.5f,20f,-10f,650f,700f,

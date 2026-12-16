@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -659,14 +661,14 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
-        LaunchedEffect(viewport,intrinsicW,intrinsicH){
+        LaunchedEffect(viewport,intrinsicW,intrinsicH,visibleSlice){
             val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
-                1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,max(6f,1f/fit))
+                1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,max(6f,1f/fit),visibleSlice)
             scale=next.scale;pan=Offset(next.x,next.y)
         }
         val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset,anchor:Offset->
             val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
-                zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,max(6f,1f/fit))
+                zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,max(6f,1f/fit),visibleSlice)
             scale=next.scale
             pan=Offset(next.x,next.y)
         })
@@ -760,58 +762,80 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     }
                 }
                 val reduced=detail?.let{it.requested==request&&it.reduced}==true
-                if((detailFailure!=null||reduced)&&feedbackVisible)TextButton(
-                    onClick={detail=null;detailFailure=null;retry++},
-                    modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)
-                        .background(NexusVisual.panel,RoundedCornerShape(8.dp))){
-                    Text(if(reduced)"Reduced detail · Retry" else "Original detail unavailable · Retry",color=NexusVisual.text)
+                if((detailFailure!=null||reduced)&&feedbackVisible)VisibleFeedback(viewport,visibleSlice){
+                    TextButton(onClick={detail=null;detailFailure=null;retry++},
+                        modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)
+                            .background(NexusVisual.panel,RoundedCornerShape(8.dp))){
+                        Text(if(reduced)"Reduced detail · Retry" else "Original detail unavailable · Retry",color=NexusVisual.text)
+                    }
                 }
             }
             opened is ImageOpen.Failed->Box(gestures,contentAlignment=Alignment.Center){
                 // Original retrieval failure must not discard an attributable
                 // preview or imply that thumbnail pixels are full resolution.
                 if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
-                if(feedbackVisible)Surface(
-                    modifier=Modifier.align(if(preview!=null)Alignment.BottomCenter else Alignment.Center)
-                        .navigationBarsPadding().padding(8.dp).widthIn(max=440.dp),
-                    color=NexusVisual.panel,shape=RoundedCornerShape(14.dp)
-                ){
-                    Row(Modifier.padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-                        Column(Modifier.weight(1f)){
-                            Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
-                                color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,
-                                overflow=TextOverflow.Ellipsis)
-                            Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp,
-                                maxLines=2,overflow=TextOverflow.Ellipsis)
+                VisibleFeedback(viewport,visibleSlice){
+                    if(feedbackVisible)Surface(
+                        modifier=Modifier.align(if(preview!=null)Alignment.BottomCenter else Alignment.Center)
+                            .navigationBarsPadding().padding(8.dp).widthIn(max=440.dp),
+                        color=NexusVisual.panel,shape=RoundedCornerShape(14.dp)
+                    ){
+                        Row(Modifier.padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){
+                                Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
+                                    color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,maxLines=2,
+                                    overflow=TextOverflow.Ellipsis)
+                                Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=13.sp,
+                                    maxLines=2,overflow=TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick={reload++}){Text("Retry original")}
                         }
-                        TextButton(onClick={reload++}){Text("Retry original")}
+                    }else if(preview!=null&&!NexusFileDetails.sheetOpen(item.uri)){
+                        Text("Preview only",Modifier.align(Alignment.TopStart).background(NexusVisual.panel).padding(6.dp),
+                            color=NexusVisual.text,fontSize=13.sp)
                     }
-                }else if(preview!=null&&!NexusFileDetails.sheetOpen(item.uri)){
-                    Text("Preview only",Modifier.align(Alignment.TopStart).background(NexusVisual.panel).padding(6.dp),
-                        color=NexusVisual.text,fontSize=13.sp)
                 }
             }
             else->Box(gestures,contentAlignment=Alignment.Center){
                 // Opening an animated original must not masquerade as a
                 // successfully opened static PNG. Loading/failure remain distinct.
-                if(preview!=null&&!expectsAnimation){
-                    Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
-                    if(feedbackVisible)Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
-                        color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
-                        Text("Preview shown · loading original",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),
-                            color=NexusVisual.text,fontSize=12.sp)
-                    }
-                }else{
-                    Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                        verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        CircularProgressIndicator(Modifier.size(28.dp),color=NexusVisual.silver,strokeWidth=2.dp)
-                        Text(if(expectsAnimation)"Opening animation" else "Opening original",color=NexusVisual.text,fontSize=14.sp)
-                        Text(item.title,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                if(preview!=null&&!expectsAnimation)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+                VisibleFeedback(viewport,visibleSlice){
+                    if(preview!=null&&!expectsAnimation){
+                        if(feedbackVisible)Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                            color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
+                            Text("Preview shown · loading original",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),
+                                color=NexusVisual.text,fontSize=12.sp)
+                        }
+                    }else{
+                        Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                            verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            CircularProgressIndicator(Modifier.size(28.dp),color=NexusVisual.silver,strokeWidth=2.dp)
+                            Text(if(expectsAnimation)"Opening animation" else "Opening original",color=NexusVisual.text,fontSize=14.sp)
+                            Text(item.title,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/** Controls belong to the part of the continuous image the owner can
+ * actually see. Do not shrink the image or change gesture coordinates. */
+@Composable
+private fun BoxScope.VisibleFeedback(viewport:IntSize,slice:NexusImageRegion.Slice?,content:@Composable BoxScope.()->Unit){
+    if(slice==null){content();return}
+    if(!slice.matches(viewport.width.toFloat(),viewport.height.toFloat()))return
+    Box(Modifier.layout{measurable,_->
+        val width=if(slice.horizontal)slice.pixels else viewport.width
+        val height=if(slice.horizontal)viewport.height else slice.pixels
+        val feedback=measurable.measure(Constraints.fixed(width,height))
+        layout(viewport.width,viewport.height){
+            // The slice already accounts for physical RTL placement.
+            feedback.place(if(slice.horizontal)slice.start else 0,if(slice.horizontal)0 else slice.start)
+        }
+    }.clipToBounds(),contentAlignment=Alignment.Center,content=content)
 }
 
 private sealed interface ImageOpen {

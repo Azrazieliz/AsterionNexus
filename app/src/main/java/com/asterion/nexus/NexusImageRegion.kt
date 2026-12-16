@@ -17,7 +17,12 @@ internal object NexusImageRegion {
     /** A continuous item is often several screens long. Keep its full
      * coordinate system for gestures and drawing but decode just the
      * visible span. Empty means no visible original; null is a full page. */
-    data class Slice(val horizontal:Boolean,val extent:Int,val start:Int,val end:Int)
+    data class Slice(val horizontal:Boolean,val extent:Int,val start:Int,val end:Int){
+        val pixels get()=end-start
+        val centerShift get()=(start.toFloat()+end-extent)/2f
+        fun matches(width:Float,height:Float)=start>=0&&end>start&&end<=extent&&
+            extent.toFloat()==(if(horizontal)width else height)
+    }
     val hidden=Slice(false,0,0,0)
     fun slice(horizontal:Boolean,rtl:Boolean,offset:Int,size:Int,start:Int,end:Int):Slice{
         if(size<=0||start>=end)return hidden
@@ -102,8 +107,7 @@ internal object NexusImageRegion {
                 visible:Slice?=null):Request?{
         if(originalW<=0||originalH<=0||viewW<=0||viewH<=0||imageW<=0||imageH<=0||
             !listOf(viewW,viewH,left,top,imageW,imageH).all{it.isFinite()})return null
-        if(visible!=null&&(visible.start<0||visible.end<=visible.start||visible.end>visible.extent||
-                visible.extent.toFloat()!=(if(visible.horizontal)viewW else viewH)))return null
+        if(visible?.matches(viewW,viewH)==false)return null
         val x=visible?.takeIf{it.horizontal}
         val y=visible?.takeUnless{it.horizontal}
         val minX=(x?.start?:0).toDouble()-left
