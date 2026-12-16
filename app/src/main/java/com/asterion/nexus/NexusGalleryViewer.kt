@@ -11,6 +11,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
@@ -26,6 +27,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenu
@@ -53,6 +56,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
@@ -104,6 +110,10 @@ internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,
  * address stays in the admitting directory; never open by the witness. */
 internal fun galleryWitness(value:String):String=
     if(value.length<=512)value else "gallery-revision:"+NexusOriginalStore.sourceKey(value)
+
+private fun LazyListLayoutInfo.priority(entry:LazyListItemInfo,tapped:String?)=
+    NexusReaderPagePolicy.galleryPriority(entry.key==tapped,entry.offset,entry.size,
+        viewportStartOffset,viewportEndOffset)
 
 /** One original viewer for the Gallery collection and individually opened files.
  * Only the selected image is decoded; neighbouring pages retain their identities
@@ -162,7 +172,7 @@ internal fun NexusGalleryDialog(
     fun witness(item:NexusGalleryItem)=if(checkReceipt==null)galleryWitness(item.uri.toString())
         else NexusOriginalStore.sourceKey(item.uri.toString())
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
-        if(scrolling||admitted(item)?.uri!=item.uri)return
+        if(scrolling||selectedKey!=item.key||current==null||current.key!=item.key||current.uri!=item.uri)return
         selectedKey=item.key;metadataKey=item.key;metadataUri=witness(item)
         pane=section;chrome=false;showLayouts=false
     }
@@ -205,11 +215,14 @@ internal fun NexusGalleryDialog(
             val panelHeight=(maxHeight*(if(wide)0.48f else 0.45f)).coerceAtLeast(136.dp).coerceAtMost(maxHeight)
             val feedbackVisible=metadataItem==null&&!(chrome&&(loading||failed)&&at>=items.lastIndex-1)
             fun Modifier.activeTarget(item:NexusGalleryItem):Modifier=
-                if(metadataItem==null||metadataItem.key!=item.key||metadataItem.uri!=item.uri)this
-                else border(3.dp,NexusVisual.silver).semantics{
-                    selected=true
-                    stateDescription="Showing details for "+item.title
-                }
+                if(metadataItem!=null&&metadataItem.key==item.key&&metadataItem.uri==item.uri)
+                    border(3.dp,NexusVisual.silver).semantics{
+                        selected=true
+                        stateDescription="Showing details for "+item.title
+                    }
+                else if(mode=="Continuous"&&chrome&&!scrolling&&current!=null&&current.key==item.key&&current.uri==item.uri)
+                    border(1.dp,NexusVisual.silver).semantics{selected=true}
+                else this
             // Navigation and metadata are temporary overlays; neither
             // changes the actual image viewport, page or zoom transform.
             Box(Modifier.fillMaxSize().background(Color.Black)
@@ -272,20 +285,25 @@ internal fun NexusGalleryDialog(
                 // exact selected original remains the anchor across axis changes.
                 val list=remember(horizontal){androidx.compose.foundation.lazy.LazyListState(at.coerceIn(items.indices),0)}
                 val rtl=LocalLayoutDirection.current==LayoutDirection.Rtl
+                var tapped by remember(list){mutableStateOf<String?>(target.key)}
+                val releaseTap=remember(list){object:NestedScrollConnection{
+                    override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+                        if((if(horizontal)consumed.x else consumed.y)!=0f)tapped=null
+                        return Offset.Zero
+                    }
+                }}
                 // The first visible item may be a tiny remnant of the
                 // previous image. Track the item occupying the largest
                 // part of the viewport, including the metadata/rating target.
-                LaunchedEffect(list,metadataKey){
+                LaunchedEffect(list,metadataKey,zoomed){
                     // During a rotation keep the explicitly highlighted image;
                     // a taller neighbour is not a new selection. Closing the
                     // sheet resumes live viewport tracking.
-                    if(metadataKey!=null)return@LaunchedEffect
+                    if(metadataKey!=null||zoomed!=null)return@LaunchedEffect
                     snapshotFlow{
                         val info=list.layoutInfo
-                        fun visible(entry:androidx.compose.foundation.lazy.LazyListItemInfo)=
-                            NexusReaderPagePolicy.visibleExtent(-1,entry.index,true,entry.offset,entry.size,
-                                info.viewportStartOffset,info.viewportEndOffset)
-                        info.visibleItemsInfo.maxByOrNull(::visible)?.takeIf{visible(it)>0}?.key as? String
+                        info.visibleItemsInfo.maxByOrNull{info.priority(it,tapped)}
+                            ?.takeIf{info.priority(it,tapped)>0}?.key as? String
                     }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
                 }
                 LaunchedEffect(list.isScrollInProgress){
@@ -302,8 +320,26 @@ internal fun NexusGalleryDialog(
                     loadedKey=items.getOrNull(at)?.key
                 }
                 val itemContent:@Composable (Int)->Unit={index->
-                    val original=admitted(items[index])
-                    val item=original?:items[index]
+                    val slot=items[index]
+                    val original=admitted(slot)
+                    val item=original?:slot
+                    // A preview tap selects that exact visible slot, not
+                    // the largest image. Donor slots still need a separately
+                    // checked URI before any original, actions or rating.
+                    val select:()->Unit=select@{
+                        if(metadataKey!=null){metadataKey=null;return@select}
+                        if(list.isScrollInProgress||zoomed!=null&&zoomed!=slot.key)return@select
+                        val info=list.layoutInfo
+                        val row=info.visibleItemsInfo.firstOrNull{it.key==slot.key&&info.priority(it,null)>0}
+                            ?:return@select
+                        val live=latestItems.getOrNull(row.index)?:return@select
+                        if(live.key!=slot.key||live.uri!=slot.uri)return@select
+                        chrome=selectedKey!=slot.key||!chrome
+                        showLayouts=false
+                        tapped=slot.key
+                        selectedKey=slot.key
+                        loadedKey=slot.key
+                    }
                     val thumbnail=preview(item)
                     // A late thumbnail cannot resize a page under the
                     // owner's finger. Use its already-known revision geometry
@@ -328,18 +364,20 @@ internal fun NexusGalleryDialog(
                         }}
                         NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
                             visibleSlice=if(item.key==target.key)visible else NexusImageRegion.hidden,
-                            onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
+                            onTap=select,
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
-                        Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome})},contentScale=ContentScale.Fit)
+                        Image(thumbnail.asImageBitmap(),item.title,dimensions.clickable(onClickLabel="View original",onClick=select),
+                            contentScale=ContentScale.Fit)
                     }else if(original==null&&item.key==target.key)Box(dimensions.background(NexusVisual.imageBackdrop))
-                    else NexusPendingImage(item,dimensions)
+                    else NexusPendingImage(item,dimensions.clickable(onClickLabel="View original",onClick=select))
                 }
-                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,
+                val scrollingImage=Modifier.fillMaxSize().nestedScroll(releaseTap)
+                if(horizontal)LazyRow(state=list,modifier=scrollingImage,verticalAlignment=Alignment.CenterVertically,
                     userScrollEnabled=zoomed==null&&metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
-                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally,
+                }else LazyColumn(state=list,modifier=scrollingImage,horizontalAlignment=Alignment.CenterHorizontally,
                     userScrollEnabled=zoomed==null&&metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }

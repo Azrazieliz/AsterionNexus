@@ -103,6 +103,12 @@ final class NexusReaderPagePolicy {
     static boolean galleryPagingAllowed(boolean zoomed,boolean metadataOpen){
         return !zoomed&&!metadataOpen;
     }
+    /** A deliberate tap outranks a larger neighbour while the tapped
+     * revision is visible. Real list motion returns to viewport coverage. */
+    static int galleryPriority(boolean tapped,int offset,int size,int start,int end){
+        int visible=visibleExtent(-1,0,true,offset,size,start,end);
+        return tapped&&visible>0?Integer.MAX_VALUE:visible;
+    }
     static boolean transformOwnsMotion(boolean alreadyOwned,int pressed,float scale){
         return alreadyOwned||pressed>=2||(pressed==1&&Float.isFinite(scale)&&scale>1.01f);
     }

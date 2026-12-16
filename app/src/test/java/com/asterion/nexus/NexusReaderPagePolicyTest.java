@@ -4,6 +4,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NexusReaderPagePolicyTest {
+    @Test public void visibleGalleryTapWinsUntilMotionButNeverUsesAnOffscreenSlot(){
+        int large=NexusReaderPagePolicy.galleryPriority(false,200,2000,0,1800);
+        assertTrue(NexusReaderPagePolicy.galleryPriority(true,-500,700,0,1800)>large);
+        assertTrue(NexusReaderPagePolicy.galleryPriority(false,-500,700,0,1800)<large);
+        assertEquals(0,NexusReaderPagePolicy.galleryPriority(true,-700,700,0,1800));
+        assertEquals(0,NexusReaderPagePolicy.galleryPriority(true,1800,Integer.MAX_VALUE,0,1800));
+        assertEquals(0,NexusReaderPagePolicy.galleryPriority(true,0,500,0,0));
+    }
     @Test public void fittedImageTurnsOnlyOnSingleHorizontalRelease(){
         assertEquals(1,NexusReaderPagePolicy.pageSwipe(-90,12,64,false));
         assertEquals(-1,NexusReaderPagePolicy.pageSwipe(90,12,64,false));
