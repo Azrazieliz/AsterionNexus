@@ -59,7 +59,8 @@ object NexusCloudPublication {
     }
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String,firstOnly:Boolean=false):FgTeraboxClient.Account{
-        if(firstOnly)check(FgTeraboxClient.accounts(context).isEmpty()){"Account list changed"}
+        if(firstOnly)check(NexusCloudAccess(context.applicationContext,true).read().uploadChoice()==
+            NexusCloudAccess.UploadChoice.CONNECT_FIRST){"Account list changed"}
         val token=NduSettings.parseNdus(input)
         // A valid reading session must not be rejected by an unrelated upload bootstrap.
         // Reuse an existing account namespace when the encrypted vault has this credential.
@@ -86,9 +87,14 @@ object NexusCloudPublication {
         }
     }
     @Synchronized fun selectAccount(context:Context,browserScope:String,expectedActive:String?=null){
+        selectAccount(context,browserScope,expectedActive,NduSettings.policyEpoch(context))
+    }
+    @Synchronized internal fun selectAccount(context:Context,browserScope:String,expectedActive:String?,
+                                               expectedPolicy:Long){
         val browser=FgTeraboxClient.forScope(context,browserScope)
         val account=NduSettings.uploadAccount(context,browserScope)?:error("Account upload session unavailable")
         fun current(){
+            check(expectedPolicy>0L&&NduSettings.policyEpoch(context)==expectedPolicy){"Saving settings changed"}
             check(expectedActive==null||expectedActive==publicationScope(context)){"Download destination changed"}
             check(NduSettings.stillAuthorized(context,account)&&
                 NduSettings.browserForReceipt(context,account.scope)==browserScope&&
@@ -105,12 +111,18 @@ object NexusCloudPublication {
         val oldUpload=binding.getString("upload",null)
         if(!oldBrowser.isNullOrBlank()&&!oldUpload.isNullOrBlank())
             NexusPublicationFolders.migrateLegacy(context,oldBrowser,oldUpload)
-        val uploadScope=NduSettings.activateAccount(context,browserScope)
-        if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
-            if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
-            error("Account binding failed")
+        // A simultaneous global stop must win against an older confirmation,
+        // including when both screens show no currently active destination.
+        // Do not keep the settings lock during the provider connection.
+        synchronized(NduSettings){
+            current()
+            val uploadScope=NduSettings.activateAccount(context,browserScope)
+            if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
+                if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
+                error("Account binding failed")
+            }
+            NduSettings.setEnabled(context,true)
         }
-        NduSettings.setEnabled(context,true)
         NduUploadEngine.reconsiderUnassigned()
         NduCloudScheduler.requestImmediate(context)
     }
