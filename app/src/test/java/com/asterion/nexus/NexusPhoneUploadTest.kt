@@ -5,6 +5,50 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusPhoneUploadTest {
+    @Test fun onlyConcreteCompleteLocalDocumentLineagesAreInspected(){
+        val storage="com.android.externalstorage.documents"
+        val downloads="com.android.providers.downloads.documents"
+        val media="com.android.providers.media.documents"
+        fun source(provider:String,id:String,flags:Int=0)=NexusPhoneUpload.origin(provider,id,flags)
+        assertEquals(NexusPhoneUpload.Origin.VOLUME,source(storage,"primary:Download/Été.txt"))
+        assertEquals(NexusPhoneUpload.Origin.VOLUME,source(storage,"A52C-19AC:Album/1.mp4"))
+        assertEquals(NexusPhoneUpload.Origin.VOLUME,source(downloads,"raw:/storage/emulated/0/Download/clip.wav"))
+        assertEquals(NexusPhoneUpload.Origin.MEDIA_ROW,source(media,"image:57"))
+        assertEquals(NexusPhoneUpload.Origin.MEDIA_ROW,source(downloads,"msf:251"))
+        assertEquals(NexusPhoneUpload.Origin.DOWNLOAD_ROW,source(downloads,"42"))
+        assertNull(source(storage,"primary:Folder/../Other"))
+        assertNull(source(storage,"cloud:1"))
+        assertNull(source(downloads,"raw:/data/com.other"))
+        assertNull(source(media,"picker:1"))
+        assertNull(source(media,"image:9223372036854775808"))
+        assertNull(source("third.party.documents","primary:word.txt"))
+        assertNull(source(storage,"primary:Album/file",android.provider.DocumentsContract.Document.FLAG_PARTIAL))
+        assertNull(source(media,"image:57",android.provider.DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT))
+    }
+
+    @Test fun pickerMeasuresUnknownLocalPipesOnceAndRejectsChangedOrUnboundedFiles(){
+        val abc="abc".toByteArray()
+        val expected="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val reports=mutableListOf<Pair<Long,Long>>()
+        val measured=NexusPhoneUpload.inspectBytes(abc.inputStream(),null,3L,{false}){bytes,total->reports.add(bytes to total)}
+        assertEquals(3L to expected,measured)
+        assertEquals(3L to -1L,reports.first())
+        assertEquals(3L to 3L,reports.last())
+        assertEquals(measured,NexusPhoneUpload.inspectBytes(abc.inputStream(),3L,5L,{false}))
+        for(extent in listOf(2L,4L))
+            assertTrue(runCatching{NexusPhoneUpload.inspectBytes(abc.inputStream(),extent,5L,{false})}.isFailure)
+        val more=ByteArray(20).inputStream()
+        assertTrue(runCatching{NexusPhoneUpload.inspectBytes(more,null,5L,{false})}.isFailure)
+        assertEquals(14,more.available())
+        val cancelled=abc.inputStream()
+        assertTrue(runCatching{NexusPhoneUpload.inspectBytes(cancelled,null,3L,{true})}.isFailure)
+        assertEquals(3,cancelled.available())
+        val stalled=object:java.io.ByteArrayInputStream(abc){
+            override fun read(b:ByteArray,off:Int,len:Int)=0
+        }
+        assertTrue(runCatching{NexusPhoneUpload.inspectBytes(stalled,null,3L,{false})}.isFailure)
+    }
+
     @Test fun onlyAnExactCleanReleaseMayUseTheComicRouteAndLegacyBooksMustBeUnique(){
         val comic="application/vnd.comicbook+zip"
         val book="application/epub+zip"

@@ -134,15 +134,16 @@ internal fun WatchedSearchesDialog(close:()->Unit){
             }else if(!pending&&rows.isEmpty())Text("No search is scheduled. Choose Watch this search after searching online.")
             LazyColumn(Modifier.heightIn(max=360.dp)){
                 items(rows.take(24),key={it.watchId}){watch->
+                    val eligible=watch.mode in 0..AsterionSearchHub.MODELS&&AsterionSearchHub.watchable(watch.term)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Column(Modifier.weight(1f)){
-                            Text(watch.term,maxLines=3,overflow=TextOverflow.Ellipsis)
-                            Text(NexusOnlineFederationPolicy.label(watch.mode)+
+                            Text(if(eligible)watch.term else "Blocked private search",maxLines=3,overflow=TextOverflow.Ellipsis)
+                            Text(if(!eligible)"Not sent. Stop this watch and enter search text only." else NexusOnlineFederationPolicy.label(watch.mode)+
                                 (if(watch.externalOnly)" · outside sites" else " · all")+
                                 (if(watch.failures>0)" · retry pending" else if(watch.checked==0L)" · waiting for first check" else ""),
                                 fontSize=12.sp)
                         }
-                        TextButton(enabled=!pending,onClick={selected=watch}){Text("Matches")}
+                        if(eligible)TextButton(enabled=!pending,onClick={selected=watch}){Text("Matches")}
                         TextButton(enabled=!pending,onClick={
                             pending=true
                             scope.launch{

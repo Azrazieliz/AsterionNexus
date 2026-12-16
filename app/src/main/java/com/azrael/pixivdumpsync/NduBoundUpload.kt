@@ -16,6 +16,7 @@ import java.util.Locale
  * alone never counts as final publication. No original bytes or login
  * cookies are kept in the journal. */
 internal object NduBoundUpload {
+    internal const val MAX_SOURCE_BYTES=128L*1024*1024*1024
     data class Part(val bytes:Int,val md5:String,val sha256:String)
     data class Plan(val bytes:Long,val md5:String,val sha256:String,val parts:List<Part>){
         init{
@@ -56,7 +57,7 @@ internal object NduBoundUpload {
         // exact byte extent is sufficient because scan verifies every byte,
         // EOF and the supplied digest, not a metadata-only length estimate.
         val size=if(observed>=0)observed else expectedBytes?:-1L
-        require(size in 1..128L*1024*1024*1024&&(expectedBytes==null||expectedBytes==size)){"Invalid or changed source extent"}
+        require(size in 1..MAX_SOURCE_BYTES&&(expectedBytes==null||expectedBytes==size)){"Invalid or changed source extent"}
         return c.contentResolver.openInputStream(uri)?.buffered()?.use{
             scan(it,size,NduTeraboxClient.chunkSizeFor(size),stop,expectedSha){bytes->progress(bytes,size)}
         }

@@ -65,6 +65,7 @@ internal object AcquisitionRecoverySimulation {
             selectedAttemptRecovery(context)
             galleryShortResume(context)
             publicSearchReceipts(context)
+            watchEligibility(context)
             comicSelection(context)
             publicationHistory(context)
             publicationIntake(context)
@@ -479,6 +480,27 @@ internal object AcquisitionRecoverySimulation {
     }
     /** Isolated synthetic provider responses only. No account lookup,
      * provider network activity or background continuation. */
+    private fun watchEligibility(context:IsolatedContext){
+        SourceIndexDb(context).use{db->
+            val blocked="See https%253A%252F%252Fexample.invalid%252Fprivate"
+            val ordinary="public catalogue test"
+            val now=System.currentTimeMillis()
+            check(!AsterionSearchHub.watchable(blocked))
+            db.writableDatabase.execSQL("INSERT INTO discovery_seeds(mode,term,due,watch_id) VALUES(0,?,0,?)",
+                arrayOf(blocked,"legacy-watch"))
+            check(db.watchDelay(now)==null)
+            check(db.dueDiscoverySeeds(listOf(0),1,true).isEmpty())
+            db.watchSearch(ordinary,setOf(0))
+            check(checkNotNull(db.watchDelay(now))>=6L*60*60*1000)
+            db.writableDatabase.execSQL("UPDATE discovery_seeds SET due=1 WHERE term=?",arrayOf(ordinary))
+            check(db.dueDiscoverySeeds(listOf(0),1).single().term==ordinary)
+            check(db.dueDiscoverySeeds(listOf(0),1,true).single().term==ordinary)
+            db.unwatch(listOf(db.watchPage(0).single{it.term==blocked}))
+            check(db.watches(blocked).isEmpty())
+            db.unwatch(db.watches(ordinary))
+        }
+    }
+
     private fun publicSearchReceipts(context:IsolatedContext){
         val query="Public selection"
         val id=NexusPublicSearchJournal.newSession(context,query,0).id

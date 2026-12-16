@@ -108,29 +108,109 @@ internal object NexusPhoneUpload {
             flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0
     }
 
-    private data class Document(val name:String,val bytes:Long,val mime:String)
+    internal enum class Origin { VOLUME, MEDIA_ROW, DOWNLOAD_ROW }
+    private val volume=Regex("(?i)[a-f0-9]{4}-[a-f0-9]{4}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+    private val mediaId=Regex("(image|video|audio|document):[1-9][0-9]*")
+    /** A system picker result can still be a virtual or partial document.
+     * Accept only concrete local document types, never a cloud picker or
+     * another provider's opaque reference. Do not open raw paths ourselves. */
+    internal fun origin(authority:String,id:String,flags:Int):Origin? {
+        val unsafe=DocumentsContract.Document.FLAG_PARTIAL or DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT
+        if(flags<0||(flags and unsafe)!=0||id.isEmpty()||id.any{it.isISOControl()||it=='\\'})return null
+        fun relative(path:String)=path.split('/').all{it.isNotBlank()&&it!="."&&it!=".."}
+        fun number(value:String)=value.isNotEmpty()&&value[0] in '1'..'9'&&value.all{it in '0'..'9'}&&value.toLongOrNull()!=null
+        return when(authority){
+            "com.android.externalstorage.documents"->{
+                val root=id.substringBefore(':')
+                Origin.VOLUME.takeIf{(root=="primary"||root=="home"||volume.matches(root))&&relative(id.substringAfter(':',""))}
+            }
+            "com.android.providers.media.documents"->Origin.MEDIA_ROW.takeIf{mediaId.matches(id)&&number(id.substringAfter(':'))}
+            "com.android.providers.downloads.documents"->when{
+                id.startsWith("msf:")&&number(id.substringAfter(':'))->Origin.MEDIA_ROW
+                number(id)->Origin.DOWNLOAD_ROW
+                id.startsWith("raw:/storage/")->{
+                    val parts=id.removePrefix("raw:/storage/").split('/')
+                    val mounted=volume.matches(parts.first())&&parts.size>1||
+                        parts.first()=="emulated"&&parts.size>2&&parts[1].all{it in '0'..'9'}
+                    Origin.VOLUME.takeIf{mounted&&relative(parts.joinToString("/"))}
+                }
+                else->null
+            }
+            else->null
+        }
+    }
+
+    private data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
     private fun document(c:Context,uri:Uri):Document{
         if(!local(c,uri))throw Refused("Select a local file from Internal storage, Downloads or an SD card.")
         val resolver=c.contentResolver
-        val (name,bytes)=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use{
+        val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_FLAGS)
+        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null)?.use{
             check(it.moveToFirst())
+            val id=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
+            val flags=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
+            val source=origin(checkNotNull(uri.authority),checkNotNull(id),flags?.toIntOrNull()?:-1)
+            if(source==null||id!=DocumentsContract.getDocumentId(uri))
+                throw Refused("Choose a completed local file. Virtual, cloud and unfinished documents cannot be sent here.")
             val display=it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
             val extent=it.getColumnIndex(OpenableColumns.SIZE)
-            val reported=if(extent<0||it.isNull(extent)) -1L else checkNotNull(it.getString(extent).toLongOrNull())
+            val reported=if(extent<0||it.isNull(extent)) -1L else checkNotNull(it.getString(extent)?.toLongOrNull())
             check(reported>=-1L&&!it.moveToNext())
-            display to reported
+            Triple(display,reported,source)
         }?:throw Refused("Cannot read the selected document. Reopen it from device storage.")
         if(name.isNullOrBlank()||!displayable(name))
             throw Refused("A selected name is empty or contains hidden direction or control characters. Rename it on the phone first.")
         if(bytes==0L)throw Refused("Empty files cannot be uploaded through this path.")
-        return Document(name,bytes,resolver.getType(uri)?:"application/octet-stream")
+        val mime=resolver.getType(uri)?:"application/octet-stream"
+        if(mime==DocumentsContract.Document.MIME_TYPE_DIR)throw Refused("Select files, not folders.")
+        return Document(name,bytes,mime,lineage)
+    }
+
+    /** Only the whole SHA and observed length enter the owner review.
+     * The multipart manifest is built later from verified private bytes.
+     * Read at most one byte beyond the allowed extent to prove EOF. */
+    internal fun inspectBytes(input:java.io.InputStream,expected:Long?,available:Long,stopped:()->Boolean,
+                              progress:(Long,Long)->Unit={_,_->}):Pair<Long,String>{
+        val limit=minOf(available,NduBoundUpload.MAX_SOURCE_BYTES)
+        if(expected!=null&&expected !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+            throw Refused("Choose a non-empty file within the TeraBox transfer limit.")
+        if(limit<=0L||expected!=null&&expected>limit)throw Refused("Not enough space above the phone reserve for this file.")
+        val ceiling=expected?:limit
+        val sha=java.security.MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(128*1024)
+        var count=0L
+        var next=0L
+        while(true){
+            active(stopped)
+            val n=input.read(buffer,0,minOf(ceiling-count+1,buffer.size.toLong()).toInt())
+            if(n<0)break
+            if(n==0||n>ceiling-count)throw Refused("The selected file changed or exceeds the available transfer space.")
+            sha.update(buffer,0,n);count+=n
+            if(count>=next){
+                progress(count,expected?:-1L)
+                next=count+(4L shl 20)
+            }
+        }
+        active(stopped)
+        if(count==0L||expected!=null&&count!=expected)throw Refused("The selected file is empty or changed while being checked.")
+        progress(count,count)
+        return count to NduBoundUpload.hex(sha.digest())
     }
 
     fun inspect(c:Context,uri:Uri,stopped:()->Boolean,progress:(Long,Long)->Unit={_,_->}):Original{
         active(stopped)
         val doc=document(c,uri)
-        val plan=NduBoundUpload.scan(c,uri,stopped,expectedBytes=doc.bytes.takeIf{it>0},progress=progress)
-        return Original(uri,doc.name,doc.mime,plan.bytes,plan.sha256,pickedName=doc.name)
+        val fd=checkNotNull(c.contentResolver.openFileDescriptor(uri,"r"))
+        val (bytes,sha)=android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
+            val extent=fd.statSize
+            if(extent<0&&doc.origin==Origin.DOWNLOAD_ROW)
+                throw Refused("Open this download from Internal storage to confirm the local original.")
+            if(extent>=0&&doc.bytes>=0&&extent!=doc.bytes)throw Refused("The selected file size changed. Choose it again.")
+            val expected=extent.takeIf{it>=0}?:doc.bytes.takeIf{it>=0}
+            inspectBytes(input,expected,NexusPhoneBudget.spendable(c.filesDir),stopped,progress)
+        }
+        return Original(uri,doc.name,doc.mime,bytes,sha,pickedName=doc.name).also{requireSelection(c,it)}
     }
 
     private fun requireSelection(c:Context,item:Original){

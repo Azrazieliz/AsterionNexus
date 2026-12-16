@@ -189,10 +189,14 @@ class SourceIndexDb(context:Context):
     }
     internal data class DiscoverySeed(val mode:Int,val term:String,val failures:Int,val watchId:String,
                                       val externalOnly:Boolean,val checked:Long)
-    private fun readWatches(where:String,args:Array<String>):List<DiscoverySeed> =
+    private fun readWatches(where:String,args:Array<String>,eligibleLimit:Int?=null):List<DiscoverySeed> =
         readableDatabase.rawQuery("SELECT mode,term,failures,watch_id,external_only,last_checked FROM discovery_seeds WHERE watch_id IS NOT NULL AND "+where,args)
             .use{c->buildList{
-                while(c.moveToNext())add(DiscoverySeed(c.getInt(0),c.getString(1),c.getInt(2),c.getString(3),c.getInt(4)==1,c.getLong(5)))
+                while(c.moveToNext()){
+                    if(eligibleLimit!=null&&!AsterionSearchHub.watchable(c.getString(1)))continue
+                    add(DiscoverySeed(c.getInt(0),c.getString(1),c.getInt(2),c.getString(3),c.getInt(4)==1,c.getLong(5)))
+                    if(eligibleLimit!=null&&size>=eligibleLimit)break
+                }
             }}
 
     internal fun watches(term:String)=readWatches("term=? ORDER BY mode",arrayOf(term))
@@ -241,18 +245,24 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.catalogChanged(signalContext)
     }
 
+    // Older builds accepted some captions with escaped locators. Keep
+    // them available for Stop, never send them, and do not let one such
+    // row spin a wake every 30 seconds or starve an eligible watch.
     internal fun watchDelay(now:Long):Long?=readableDatabase.rawQuery(
-        "SELECT MIN(due) FROM discovery_seeds WHERE watch_id IS NOT NULL",null).use{c->
-        if(c.moveToFirst()&&!c.isNull(0))(c.getLong(0)-now).coerceAtLeast(30_000L) else null
+        "SELECT term,due FROM discovery_seeds WHERE watch_id IS NOT NULL AND mode BETWEEN 0 AND 6 ORDER BY due",null
+    ).use{c->
+        while(c.moveToNext())if(AsterionSearchHub.watchable(c.getString(0)))
+            return@use (c.getLong(1)-now).coerceAtLeast(30_000L)
+        null
     }
 
     internal fun dueDiscoverySeeds(modes:List<Int>,limit:Int,force:Boolean=false):List<DiscoverySeed>{
         if(modes.isEmpty())return emptyList()
         val now=System.currentTimeMillis()
         val where=if(force)"last_checked<=?" else "due<=?"
-        val args=listOf((if(force)now-60_000L else now).toString())+modes.map{it.toString()}+limit.coerceIn(1,8).toString()
+        val args=listOf((if(force)now-60_000L else now).toString())+modes.map{it.toString()}
         return readWatches(where+" AND mode IN ("+modes.joinToString(","){"?"}+
-            ") ORDER BY due,mode,term LIMIT ?",args.toTypedArray())
+            ") ORDER BY due,mode,term",args.toTypedArray(),limit.coerceIn(1,8))
     }
     internal fun finishDiscoverySeed(seed:DiscoverySeed,successful:Boolean){
         val now=System.currentTimeMillis()

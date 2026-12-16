@@ -95,7 +95,8 @@ internal object NexusPhoneUploadActions {
                 val heading="Checking file ${index+1} of ${uris.size} on this phone"
                 status(heading+"…")
                 NexusPhoneUpload.inspect(a.applicationContext,uri,stop){bytes,total->
-                    status(heading+"\n"+NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(total))
+                    val extent=if(total>0L)" / "+NexusDownloadMeter.size(total) else " checked"
+                    status(heading+"\n"+NexusDownloadMeter.size(bytes)+extent)
                 }
             }
         }){namedFiles(a,folder,it,onEnqueued)}
