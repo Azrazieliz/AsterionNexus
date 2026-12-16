@@ -157,6 +157,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 draft.status = when {
                     signal.isCanceled -> "Stopped. A signed checkpoint, if reached, stays on this phone."
                     e is Problem -> checkNotNull(e.message)
+                    e is NexusLessonCustody.Busy -> checkNotNull(e.message)
                     e is NexusCreatorSpans.StorageUnavailable -> checkNotNull(e.message)
                     e is NexusPhoneBudget.NotReady -> e.reason.explanation
                     e is SecurityException -> "Access is unavailable. Choose the same original in device storage to restore it."

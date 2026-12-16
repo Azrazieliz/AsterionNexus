@@ -357,9 +357,10 @@ object AsterionSmartAdd {
                 }else if(NovelEpubParser.supportedSeries(address)){
                     val series=Uri.parse(address).path.orEmpty().trim('/')
                         .substringAfterLast('/').replace('-', ' ').ifBlank{"Novel"}
-                    NovelEpubService.enqueue(a,address,series)
-                    record(a,kind,address,"Complete EPUB novel queued")
-                    report("Novel chapters queued for EPUB assembly")
+                    val added=NovelEpubService.enqueue(a,address,series)
+                    if(added)record(a,kind,address,"Complete EPUB novel queued")
+                    report(if(added)"Novel chapters queued for EPUB assembly"
+                        else "Already in Downloads · progress retained")
                     done()
                 }else{
                     record(a,kind,address,"Provider indexed · EPUB original required")

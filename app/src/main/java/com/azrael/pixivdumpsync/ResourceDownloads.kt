@@ -249,9 +249,7 @@ object ResourceDownloads {
             val title=URI(raw).path.trimEnd('/').substringAfterLast('/')
                 .replace('-',' ').ifBlank{"Novel"}
             val fresh=NovelEpubService.enqueue(a,raw,title)
-            val archive=if(NovelEpubParser.readableZipSeries(raw))
-                "one readable ZIP (HTML chapters and EPUB)" else "one EPUB"
-            note(a,if(fresh) "Complete novel queued as $archive"
+            note(a,if(fresh) "Complete novel queued as one EPUB"
                 else "Novel already queued or saved; existing progress retained")
             return
         }

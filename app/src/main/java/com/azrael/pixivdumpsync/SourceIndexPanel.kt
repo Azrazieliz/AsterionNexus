@@ -777,7 +777,7 @@ object SourceIndexPanel {
             val created=NovelEpubService.enqueue(a,item.url,item.title)
             Toast.makeText(a,
                 if(created)"EPUB queued in Downloads" else
-                    "Series already followed",Toast.LENGTH_SHORT).show()
+                    "Already in Downloads · progress retained",Toast.LENGTH_SHORT).show()
         }else AuthenticatedItemDownloader.download(a,item)
     }
     private fun reconcileSwitch(a:Activity,registration:String){

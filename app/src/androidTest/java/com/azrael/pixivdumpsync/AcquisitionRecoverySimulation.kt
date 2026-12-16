@@ -97,6 +97,44 @@ internal object AcquisitionRecoverySimulation {
         check(edit(directory).clear().commit())
         check(!current(scope,reassigned)&&reply(open,scope).isEmpty)
     }
+    /** Queue contract only. A marker URI here is not file evidence; the
+     * provider fixture opens and checks the actual original separately. */
+    private fun novelOwnership(context:Context){
+        val url="https://freewebnovel.com/novel/neutral"
+        val marker="content://test-only.invalid/completed"
+        NovelEpubQueue(context).use{db->
+            check(db.enqueue(url,"Neutral")&&!db.list().single().syncEnabled)
+            val paused=checkNotNull(db.claimNext())
+            check(db.pause(url)&&db.resumePaused(url))
+            val replay=checkNotNull(db.claimNext())
+            check(!db.interrupted(paused)&&!db.completed(paused,marker,"stale"))
+            db.failure(paused,"stale")
+            check(db.working(replay))
+            db.recover()
+            val current=checkNotNull(db.claimNext())
+            db.continueLater(replay)
+            check(db.working(current)&&db.interrupted(current))
+            check(db.list().single().let{it.state=="PENDING"&&it.attempts==0&&it.error==null})
+            val first=checkNotNull(db.claimNext())
+            check(db.completed(first,marker,"first"))
+            val due=System.currentTimeMillis()+7L*60*60_000L
+            check(db.refreshDue(due)==0)
+            db.setSync(url,true)
+            check(db.refreshDue(due)==1)
+            val automatic=checkNotNull(db.claimNext())
+            db.setSync(url,false)
+            check(!db.completed(automatic,marker+"/other","other"))
+            check(db.list().single().let{it.state=="DONE"&&it.savedUri==marker&&!it.syncEnabled})
+            check(db.requestedRefresh(url))
+            val manual=checkNotNull(db.claimNext())
+            db.setSync(url,true)
+            db.setSync(url,false)
+            check(db.working(manual)&&db.cancel(url))
+            check(db.enqueue(url,"Replacement")&&!db.list().single().syncEnabled)
+            val replacement=checkNotNull(db.claimNext())
+            check(!db.completed(manual,marker,"stale")&&db.working(replacement))
+        }
+    }
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val books=IsolatedContext(instrumentation.targetContext)
         try{com.asterion.nexus.NexusDirectBookReceiptFixture.run(books)}finally{books.dispose()}
@@ -120,6 +158,7 @@ internal object AcquisitionRecoverySimulation {
             publicSearchReceipts(context)
             watchEligibility(context)
             comicSelection(context)
+            novelOwnership(context)
             publicationHistory(context)
             publicationIntake(context)
             confirmedPhoneOnly(context)

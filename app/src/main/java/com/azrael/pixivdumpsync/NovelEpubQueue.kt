@@ -7,15 +7,15 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.net.URI
 import java.util.Locale
 
-data class NovelEpubTask(val url:String,val title:String,val attempts:Int)
+data class NovelEpubTask(val url:String,val title:String,val attempts:Int,val claim:String="")
 data class NovelArchiveStatus(val url:String,val title:String,val state:String,
     val attempts:Int,val error:String?,val savedUri:String?,val updated:Long,
-    val syncEnabled:Boolean=true,val lastCheck:Long=0L,
+    val syncEnabled:Boolean=false,val lastCheck:Long=0L,
     val retryAfter:Long=0L)
 
 /** Separate EPUB collection queue; no PDF/CBZ and no changes to manga ZIP jobs. */
 class NovelEpubQueue(context:Context):
-    SQLiteOpenHelper(context,"asterion_novel_epub.sqlite",null,2) {
+    SQLiteOpenHelper(context,"asterion_novel_epub.sqlite",null,3) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE novels(
             url TEXT PRIMARY KEY,title TEXT NOT NULL,
@@ -23,16 +23,23 @@ class NovelEpubQueue(context:Context):
             attempts INTEGER NOT NULL DEFAULT 0,retry_after INTEGER NOT NULL DEFAULT 0,
             last_update INTEGER NOT NULL DEFAULT 0,last_error TEXT,
             saved_uri TEXT,
-            sync_enabled INTEGER NOT NULL DEFAULT 1,
+            sync_enabled INTEGER NOT NULL DEFAULT 0,
             last_check INTEGER NOT NULL DEFAULT 0,
-            fingerprint TEXT)""")
+            fingerprint TEXT,claim TEXT,automatic INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX novel_epub_queue ON novels(state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){
         if(old<2){
-            db.execSQL("ALTER TABLE novels ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE novels ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE novels ADD COLUMN last_check INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE novels ADD COLUMN fingerprint TEXT")
+        }
+        if(old<3){
+            // Preserve existing Sync choices, chapter caches and receipts.
+            // New explicit one-off admissions always write sync_enabled=0,
+            // even when this database still has the old DEFAULT 1.
+            db.execSQL("ALTER TABLE novels ADD COLUMN claim TEXT")
+            db.execSQL("ALTER TABLE novels ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0")
         }
     }
     @Synchronized fun enqueue(url:String,title:String):Boolean{
@@ -41,19 +48,21 @@ class NovelEpubQueue(context:Context):
         }
         val v=ContentValues().apply{
             put("url",url);put("title",title.take(180))
+            put("sync_enabled",0);put("automatic",0)
             put("state","PENDING");put("last_update",System.currentTimeMillis())
         }
         val inserted=writableDatabase.insertWithOnConflict("novels",null,v,
             SQLiteDatabase.CONFLICT_IGNORE)>0
         if(inserted)return true
         return writableDatabase.update("novels",ContentValues().apply{
-            put("state","PENDING");put("sync_enabled",1)
+            put("state","PENDING");put("sync_enabled",0);put("automatic",0)
+            put("title",title.take(180));putNull("claim");put("attempts",0)
             put("retry_after",0L);putNull("last_error")
             put("last_update",System.currentTimeMillis())
         },"url=? AND state='DISMISSED'",arrayOf(url))>0
     }
     @Synchronized fun recover(){
-        writableDatabase.execSQL("UPDATE novels SET state='PENDING' WHERE state='WORKING'")
+        writableDatabase.execSQL("UPDATE novels SET state='PENDING',claim=NULL WHERE state='WORKING'")
     }
     /** Atomically reserve one complete-book task. Two EPUB workers must
      * never generate the same series or overwrite each other's saved receipt.
@@ -69,11 +78,11 @@ class NovelEpubQueue(context:Context):
                     "ORDER BY last_update ASC LIMIT 1",
                 arrayOf(now.toString())).use{c->
                 if(c.moveToFirst())NovelEpubTask(
-                    c.getString(0),c.getString(1),c.getInt(2)) else null
+                    c.getString(0),c.getString(1),c.getInt(2),java.util.UUID.randomUUID().toString()) else null
             }
             if(task==null){db.setTransactionSuccessful();return null}
             val fields=ContentValues().apply{
-                put("state","WORKING");put("last_update",now)
+                put("state","WORKING");put("last_update",now);put("claim",task.claim)
             }
             val changed=db.update("novels",fields,
                 "url=? AND state IN ('PENDING','RETRY') AND retry_after<=?",
@@ -109,16 +118,12 @@ class NovelEpubQueue(context:Context):
             counts.getOrDefault("RETRY",0),counts.getOrDefault("WORKING",0),
             counts.getOrDefault("DONE",0),error)
     }
-    /** Stop a queued/blocked book and hide its queue record, without deleting
-     * any cached chapters or the existing EPUB file. Manual re-adding this
-     * exact URL reactivates the subscription.
-     */
     /** Per-book pause and cancel persist across process death. No chapter
      * cache or existing successfully saved book is deleted.
      */
     fun pause(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","PAUSED");put("retry_after",0L)
+            put("state","PAUSED");put("retry_after",0L);putNull("claim")
             put("last_update",System.currentTimeMillis())
         },"url=? AND state IN ('WORKING','PENDING','RETRY','ERROR','WAIT_LOGIN')",
             arrayOf(url))>0
@@ -128,19 +133,24 @@ class NovelEpubQueue(context:Context):
             putNull("last_error")
             put("last_update",System.currentTimeMillis())
         },"url=? AND state='PAUSED'",arrayOf(url))>0
-    fun wasStopped(url:String):Boolean =
-        readableDatabase.rawQuery(
-            "SELECT state FROM novels WHERE url=? LIMIT 1",arrayOf(url))
-            .use{c->c.moveToFirst() &&
-                c.getString(0) in setOf("PAUSED","DISMISSED")}
+    private val ownership="url=? AND state='WORKING' AND claim=?"
+    private fun args(task:NovelEpubTask)=arrayOf(task.url,task.claim.also{require(it.isNotEmpty())})
+    internal fun working(task:NovelEpubTask):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM novels WHERE $ownership",args(task)).use{it.moveToFirst()}
+    /** A system interruption isn't a failed publisher response. A prior
+     * attempt must never complete a later Pause → Resume or re-add. */
+    internal fun interrupted(task:NovelEpubTask)=writableDatabase.update("novels",ContentValues().apply{
+        put("state","PENDING");putNull("claim");put("retry_after",0L)
+        put("last_update",System.currentTimeMillis())
+    },ownership,args(task))==1
     fun cancel(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","DISMISSED");put("retry_after",0L)
+            put("state","DISMISSED");putNull("claim");put("automatic",0);put("retry_after",0L)
             put("sync_enabled",0);put("last_update",System.currentTimeMillis())
         },"url=? AND state NOT IN ('DONE','DISMISSED')",arrayOf(url))>0
     fun dismiss(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","DISMISSED");put("sync_enabled",0)
+            put("state","DISMISSED");putNull("claim");put("automatic",0);put("sync_enabled",0)
             put("retry_after",0L);put("last_update",System.currentTimeMillis())
         },"url=? AND state NOT IN ('WORKING','DISMISSED')",
             arrayOf(url))>0
@@ -168,15 +178,15 @@ class NovelEpubQueue(context:Context):
      * the same series after a bounded JobService time slice, preserving all
      * downloaded chapter caches and its precise saved reader cursor.
      */
-    fun continueLater(url:String,cached:Int){
+    internal fun continueLater(task:NovelEpubTask){
         val now=System.currentTimeMillis()
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","RETRY");put("retry_after",now+20_000L)
+            put("state","RETRY");put("retry_after",now+20_000L);putNull("claim")
             // A scheduled continuation is not a failed book.
             // The live cached count is computed from chapter files.
             putNull("last_error")
             put("last_update",now)
-        },"url=? AND state='WORKING'",arrayOf(url))
+        },ownership,args(task))
     }
 
     /** Schedule future partial books as well as already-due books. */
@@ -201,49 +211,53 @@ class NovelEpubQueue(context:Context):
      */
     @Synchronized fun refreshDue(now:Long=System.currentTimeMillis()):Int =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","PENDING");put("retry_after",0L)
+            put("state","PENDING");put("retry_after",0L);put("automatic",1)
         },"state='DONE' AND sync_enabled=1 AND last_check<=?",
             arrayOf((now-6L*60*60_000L).toString()))
 
     fun setSync(url:String,enabled:Boolean){
-        writableDatabase.update("novels",ContentValues().apply{
-            put("sync_enabled",if(enabled)1 else 0)
-        },"url=?",arrayOf(url))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.update("novels",ContentValues().apply{put("sync_enabled",if(enabled)1 else 0)},
+                "url=? AND state<>'DISMISSED'",arrayOf(url))
+            // Only refreshDue can set this flag. Disabling Sync during an
+            // automatic refresh restores the earlier completed edition;
+            // a manual download or explicit Check new remains independent.
+            if(!enabled)db.update("novels",ContentValues().apply{
+                put("automatic",0);putNull("claim");put("state","DONE")
+                put("retry_after",0L);putNull("last_error");put("last_update",System.currentTimeMillis())
+            },"url=? AND automatic=1 AND state<>'DISMISSED' AND saved_uri IS NOT NULL",arrayOf(url))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     /** Manual retry must clear backoff without deleting cached chapters. */
     @Synchronized fun retryNow(url:String):Boolean=
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","PENDING");put("retry_after",0L)
+            put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
         },"url=? AND state IN ('RETRY','ERROR','DONE')",arrayOf(url))>0
 
     fun requestedRefresh(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","PENDING");put("retry_after",0L)
+            put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
         },"url=? AND state IN ('DONE','RETRY','ERROR')",arrayOf(url))>0
 
-    fun previous(url:String):Pair<String,String>?=readableDatabase.rawQuery(
-        "SELECT saved_uri,fingerprint FROM novels WHERE url=? AND state='WORKING'",
-        arrayOf(url)).use{c->
+    internal fun previous(task:NovelEpubTask):Pair<String,String>?=readableDatabase.rawQuery(
+        "SELECT saved_uri,fingerprint FROM novels WHERE $ownership",args(task)).use{c->
         if(c.moveToFirst() && !c.isNull(0) && !c.isNull(1))
             c.getString(0) to c.getString(1) else null
     }
-    fun started(url:String){
+    internal fun completed(task:NovelEpubTask,uri:String,fingerprint:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
-            put("state","WORKING");put("last_update",System.currentTimeMillis())
-        },"url=?",arrayOf(url))
-    }
-    fun completed(url:String,uri:String,fingerprint:String){
-        writableDatabase.update("novels",ContentValues().apply{
-            put("state","DONE");put("saved_uri",uri)
+            put("state","DONE");put("saved_uri",uri);put("attempts",0);put("automatic",0);putNull("claim")
             put("fingerprint",fingerprint);put("last_check",System.currentTimeMillis())
             put("retry_after",0);putNull("last_error")
             put("last_update",System.currentTimeMillis())
-        },"url=? AND state='WORKING'",arrayOf(url))
-    }
+        },ownership,args(task))==1
     /** Only network-transient failures retry automatically. A broken
      * parser or missing chapter is not a connection failure: hold the job
      * for inspection, without consuming bandwidth or losing chapter cache.
@@ -277,12 +291,12 @@ class NovelEpubQueue(context:Context):
                 retry->"RETRY"
                 else->"ERROR"
             })
-            put("attempts",n)
+            put("attempts",n);putNull("claim")
             put("retry_after",if(retry)maxOf(
                 System.currentTimeMillis()+delay,notBeforeEpochMs) else 0L)
             put("last_error",error.take(200))
             put("last_update",System.currentTimeMillis())
-        },"url=? AND state='WORKING'",arrayOf(item.url))
+        },ownership,args(item))
     }
 
     /** Resume only the blocked novels belonging to the newly connected host. */

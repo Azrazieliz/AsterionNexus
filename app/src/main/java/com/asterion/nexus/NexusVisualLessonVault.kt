@@ -72,7 +72,8 @@ internal object NexusVisualLessonVault {
 
     /** Where a manual import or prior comparison supplies a usable history,
      * enforce its actual boundaries as well as the local declaration. */
-    private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+    private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal,
+                         learningProfile: String? = null) {
         fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
@@ -87,9 +88,27 @@ internal object NexusVisualLessonVault {
                     if (row.getString("sha256") in held || row.getJSONArray("lineage").texts().any { it in held }) deny()
             }
             val suite = store.imageReview(c, mode.code) ?: continue
-            val used = suite.optJSONArray("used")?.texts().orEmpty() +
-                suite.getJSONArray("cases").rows().map { it.getString("sha256") }
-            if (used.any { it in study || it in held }) deny()
+            comparison(suite, study, held, learningProfile == mode.code)
+        }
+    }
+
+    /** An unmeasured *reservation* is not a completed review. The existing
+     * comparison requires the exact prospective references in this profile's
+     * signed held-out list. No pixel, prompt or reviewer decision is returned
+     * to the producer. Never re-label a measured case as a new original. */
+    internal fun comparison(suite: JSONObject, study: Set<String>, held: Set<String>, same: Boolean) {
+        val used = suite.optJSONArray("used")?.texts().orEmpty().toSet()
+        val cases = suite.getJSONArray("cases")
+        val protected = suite.optInt("protectedCases")
+        require(protected in 0..cases.length())
+        if (study.any { it in used } || held.any { it in used })
+            throw Problem("An original has already been measured. Don’t use it as a new example or reserve.")
+        for (i in 0 until cases.length()) {
+            val sha = cases.getJSONObject(i).getString("sha256")
+            if (sha in study || (sha in held && (!same || i < protected)))
+                throw Problem("This picture belongs to an independent review. Choose a separate, unused original.")
+            if (same && suite.optBoolean("automatic") && sha !in held)
+                throw Problem("Include every frozen comparison reference in the reserve for this lesson.")
         }
     }
 
@@ -102,11 +121,18 @@ internal object NexusVisualLessonVault {
         }
     }
 
-    fun allowPreview(c: Context, sha: String, signal: CancellationSignal) {
-        val chosen = setOf(sha)
-        existing(c, chosen, emptySet(), signal)
-        locked(c) { dir -> disjoint(dir, chosen, emptySet(), signal) }
+    /** Shared with other owner-authored lessons. Only commitments enter;
+     * nothing about another lesson's locations, cases or scores leaves. */
+    internal fun enforceBoundaries(c: Context, train: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        signal.throwIfCanceled()
+        require(train.none { it in held } && (train + held).all { p.sha.matches(it) && it.any { ch -> ch != '0' } })
+        existing(c, train, held, signal)
+        locked(c) { dir -> disjoint(dir, train, held, signal) }
+        signal.throwIfCanceled()
     }
+
+    fun allowPreview(c: Context, sha: String, signal: CancellationSignal) =
+        enforceBoundaries(c, setOf(sha), emptySet(), signal)
 
     private fun study(input: NexusVisualRights.Open, recipe: Recipe) =
         input.selection.originals.map { it.provenance.sha256 }.toSet() + recipe.original
@@ -114,7 +140,7 @@ internal object NexusVisualLessonVault {
     fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal) {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
-        existing(c, enrolled, held, signal)
+        existing(c, enrolled, held, signal, recipe.profile.code)
         locked(c) { dir -> disjoint(dir, enrolled, held, signal) }
     }
 
@@ -123,15 +149,17 @@ internal object NexusVisualLessonVault {
         require(input.pin.job == approval.job && input.pin.binding == approval.binding && input.roster == approval.roster)
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
-        existing(c, enrolled, held, signal)
-        locked(c) { dir ->
-            disjoint(dir, enrolled, held, signal)
-            require(NexusPhoneReview.load(file(dir, approval.job)) == null)
-            signal.throwIfCanceled()
-            val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
-                .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
-                .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
-            write(dir, row)
+        NexusLessonCustody.enroll(c, signal) {
+            existing(c, enrolled, held, signal, recipe.profile.code)
+            locked(c) { dir ->
+                disjoint(dir, enrolled, held, signal)
+                require(NexusPhoneReview.load(file(dir, approval.job)) == null)
+                signal.throwIfCanceled()
+                val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
+                    .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
+                    .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
+                write(dir, row)
+            }
         }
     }
 
