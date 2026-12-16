@@ -139,12 +139,7 @@ import kotlinx.coroutines.runInterruptible
                 Button(enabled=!opening,onClick={checkedAction(item){
                     NexusFileOpen.open(activity,uri,item.mime,item.displayName)
                 }}){Text("Open verified MP4")}
-                NexusEpisodeJoinActions(ready.review){source,at->
-                    checkedAction(source){
-                        NexusFileOpen.openAt(activity,NexusLibraryProvider.uriForItem(activity,source),
-                            source.mime,source.displayName,at)
-                    }
-                }
+                NexusEpisodeJoinActions(ready.review){source->ready.recheck(app,source)}
                 if(ready.review.originals.values.any{it==null})
                     Text("Some originals need their exact copy restored or TeraBox reconnected.",style=MaterialTheme.typography.bodySmall)
                 TextButton(enabled=!opening,onClick={checkedAction(item){

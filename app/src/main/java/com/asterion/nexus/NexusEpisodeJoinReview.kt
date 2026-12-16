@@ -26,8 +26,21 @@ internal object NexusEpisodeJoinReview {
     data class Interval(val sha:String,val from:Long,val until:Long?,val start:Long,val end:Long,
                         val track:Int,val firstFrame:Long?,val lastFrame:Long?)
     data class Review(val output:NexusRegistry.Item,val clips:List<Interval>,
-                      val originals:Map<String,NexusRegistry.Item?>,val encoded:Boolean) {
+                      val originals:Map<String,NexusRegistry.Item?>,val encoded:Boolean,
+                      val pins:Map<String,Pair<Long,String>> = emptyMap()) {
         val muted get()=clips.none{it.track>=0}
+    }
+
+    /** A historical SHA alone can identify a sole local copy. It cannot
+     * select between multiple locations or grant a remote account read. */
+    internal fun original(app:Context,registry:NexusRegistry,sha:String,pin:Pair<Long,String>?):NexusRegistry.Item? {
+        if(pin!=null)return NexusSavedEpisodes.present(app,registry,sha,pin)
+        val location=registry.retainedResultIndex().use{helper->
+            helper.readableDatabase.rawQuery("SELECT min(id) FROM locations WHERE sha256=? GROUP BY sha256 HAVING count(*)=1",
+                arrayOf(sha)).use{c->if(c.moveToFirst())c.getLong(0) else null}
+        }?:return null
+        return registry.findLocation(location,sha)?.takeIf{it.sourceKind!="cloud-verified" &&
+            it.mime.startsWith("video/") && registry.localPresent(it)}
     }
 
     fun intervals(row:JSONObject,encoded:Boolean):List<Interval> {
@@ -144,12 +157,18 @@ internal object NexusEpisodeJoinReview {
         val proof=NexusMediaOutputProof.read(row)
         require(item.locationId==issued.locationId && item.sha256==output && proof.sha256()==output &&
             proof.bytes()==item.length && item.length==issued.length)
-        val originals=ids.mapIndexed{index,sha->
-            val location=locations.getOrNull(index)
-            val selected=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
-            sha to selected
-        }.toMap()
-        return Review(item,spans,originals,encoded)
+        val pins=linkedMapOf<String,Pair<Long,String>>()
+        if(locations.isNotEmpty()){
+            val all=row.getJSONArray("source_locations")
+            for(i in ids.indices){
+                val source=all.getJSONObject(i)
+                val pin=source.getLong("location") to NexusCorpusProtocol.canonical(source)
+                require(pins.put(source.getString("sha256"),pin)==null)
+            }
+            require(pins.keys==ids.toSet())
+        }
+        val originals=ids.associateWith{sha->original(app,registry,sha,pins[sha])}
+        return Review(item,spans,originals,encoded,pins)
     }
 }
 
@@ -175,13 +194,11 @@ private fun joinTime(micros:Long):String {
             style=MaterialTheme.typography.bodySmall)
         return
     }
-    NexusEpisodeJoinActions(review){item,at->
-        NexusFileOpen.openAt(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName,at)
-    }
+    NexusEpisodeJoinActions(review)
 }
 
 @Composable internal fun NexusEpisodeJoinActions(review:NexusEpisodeJoinReview.Review,
-        play:(NexusRegistry.Item,Long)->Unit) {
+        recheck:(NexusRegistry.Item)->Unit={}) {
     var open by rememberSaveable(review.output.locationId,review.output.sha256){mutableStateOf(false)}
     var position by rememberSaveable(review.output.locationId,review.output.sha256){mutableIntStateOf(1)}
     val audio=when{
@@ -195,7 +212,8 @@ private fun joinTime(micros:Long):String {
     if(!open)return
     val index=position.coerceIn(1,last)
     val before=review.clips[index-1];val after=review.clips[index]
-    fun preview(item:NexusRegistry.Item,at:Long)=play(item,at.coerceAtLeast(0L)/1000L)
+    var preview by remember(review,index){mutableStateOf<NexusJoinClip?>(null)}
+    preview?.let{clip->NexusReviewJoinClip(review,clip,recheck){preview=null}}
     AlertDialog(onDismissRequest={open=false},title={Text("Join "+index+" of "+last)},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Text(if(review.encoded)"Output interval edges decoded. Compare the edit with both originals."
@@ -203,18 +221,19 @@ private fun joinTime(micros:Long):String {
             Text("MP4 · "+joinTime(after.start),style=MaterialTheme.typography.titleMedium)
             if(review.encoded)Text("Frame timestamps: "+joinTime(requireNotNull(before.lastFrame))+
                 " → "+joinTime(requireNotNull(after.firstFrame)),style=MaterialTheme.typography.bodySmall)
-            Button(onClick={preview(review.output,maxOf(before.start,after.start-2_000_000L))}){
-                Text("Play across this join")
+            Text("Preview up to four seconds on each side without changing Continue or your play queue.",
+                style=MaterialTheme.typography.bodySmall)
+            Button(onClick={preview=NexusJoinClip.output(review,before,after)}){
+                Text("Preview across this join")
             }
             val left=review.originals[before.sha]
             val right=review.originals[after.sha]
             Text("Before · "+(left?.displayName?:"Original unavailable"))
-            TextButton(enabled=left!=null,onClick={
-                val end=before.until?:Math.addExact(before.from,before.end-before.start)
-                preview(requireNotNull(left),maxOf(before.from,end-2_000_000L))
-            }) { Text("Check outgoing original") }
+            TextButton(enabled=left!=null,onClick={preview=NexusJoinClip.outgoing(requireNotNull(left),before)}){
+                Text("Check outgoing original")
+            }
             Text("After · "+(right?.displayName?:"Original unavailable"))
-            TextButton(enabled=right!=null,onClick={preview(requireNotNull(right),after.from)}){
+            TextButton(enabled=right!=null,onClick={preview=NexusJoinClip.incoming(requireNotNull(right),after)}){
                 Text("Check incoming original · "+joinTime(after.from))
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,

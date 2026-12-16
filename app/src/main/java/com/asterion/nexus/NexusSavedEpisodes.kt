@@ -109,7 +109,7 @@ internal object NexusSavedEpisodes {
         return Details(spans,pins)
     }
 
-    private fun present(app:Context,registry:NexusRegistry,sha:String,pin:Pair<Long,String>):NexusRegistry.Item?{
+    internal fun present(app:Context,registry:NexusRegistry,sha:String,pin:Pair<Long,String>):NexusRegistry.Item?{
         val item=registry.findLocation(pin.first,sha)?:return null
         if(!item.mime.startsWith("video/"))return null
         val remote=registry.exactVerifiedCloudLocation(item)
@@ -186,7 +186,7 @@ internal object NexusSavedEpisodes {
             cancelled()
             present(app,registry,sha,pin)
         }
-        val review=NexusEpisodeJoinReview.Review(saved.item,parsed.spans,sources,saved.encoded)
+        val review=NexusEpisodeJoinReview.Review(saved.item,parsed.spans,sources,saved.encoded,parsed.pins)
         return Checked(saved,review,parsed.pins,file,NexusAssemblyRequest.digest(raw),stamp).also{
             it.recheck(app,saved.item,justVerified=true)
         }
