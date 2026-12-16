@@ -21,10 +21,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** This is an authoring tool, not another acquisition strategy. Each saved
- * document belongs to the owner; no draft text is put in saved instance
- * state, and access is not retained here. The ordinary inspection step will
- * re-open all four actual documents and check these exact digests. */
+/** Authoring is separate from permission to learn. Private teaching originals
+ * stay outside searchable user content; optional export still writes only
+ * new local documents. Inspection reopens the exact saved digests. */
 internal data class NexusWrittenOriginal(val uri: Uri, val sha: String)
 
 private val writingFields = listOf(
@@ -43,6 +42,8 @@ internal class NexusWritingDraft : androidx.lifecycle.ViewModel() {
     val documents = mutableStateOf(List<Uri?>(Role.entries.size) { null })
     val editor = mutableStateOf<Editor?>(null)
     val authored = mutableStateOf<Map<Role, NexusWrittenOriginal>>(emptyMap())
+    val pinned = mutableStateOf<Map<Role, String>>(emptyMap())
+    val restored = mutableStateOf(false)
     val limits = mutableStateOf("")
     val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
     val picking = mutableStateOf<Role?>(null)
@@ -73,6 +74,7 @@ internal fun NexusWritingComposer(
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember { mutableStateOf("") }
     var confirmExit by remember { mutableStateOf(false) }
+    var exportOptions by remember { mutableStateOf(false) }
     val complete = saved.size == Role.entries.size
     val free = active == null && picking == null
 
@@ -116,6 +118,31 @@ internal fun NexusWritingComposer(
         }
     }
 
+    fun saveHere(files: List<String>) {
+        if (!free || reviewed !== files || complete) return
+        val task = CancellationSignal()
+        active = task
+        problem = ""
+        scope.launch {
+            try {
+                for (role in Role.entries.drop(saved.size)) {
+                    val document = withContext(Dispatchers.IO) {
+                        val original = NexusAuthoredLearningOriginals.saveText(app, "E07",
+                            role.name.lowercase(), files[role.ordinal], task)
+                        NexusWrittenOriginal(original.uri, original.sha)
+                    }
+                    task.throwIfCanceled()
+                    if (reviewed !== files || active !== task) return@launch
+                    saved = saved + document
+                }
+            } catch (cancel: CancellationException) { task.cancel(); throw cancel }
+            catch (_: Exception) {
+                problem = if (task.isCanceled) "Saving stopped. Already verified originals remain in Nexus."
+                    else "Could not save all four originals. Verified originals remain; retry saving to continue."
+            } finally { if (active === task) active = null }
+        }
+    }
+
     fun back() {
         when {
             !free -> active?.cancel()
@@ -141,7 +168,7 @@ internal fun NexusWritingComposer(
             Text("Write your own examples", style = MaterialTheme.typography.headlineSmall)
             val files = reviewed
             if (files == null) {
-                Text("Use your own writing, never sealed evaluation material. Keep each example about the same passage. Nothing is saved until you choose a file.")
+                Text("Use writing you may retain and learn from, never independent evaluation material. Keep each example about the same passage. Nothing is saved until you approve saving below.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     examples.indices.forEach { index ->
                         TextButton(enabled = index != page, onClick = { page = index }) { Text((index + 1).toString()) }
@@ -198,20 +225,24 @@ internal fun NexusWritingComposer(
                     } catch (invalid: NexusCreatorWriting.Invalid) {
                         problem = invalid.message ?: "Check the examples."
                     }
-                }) { Text("Review the four originals") }
+                }) { Text("Review examples") }
             } else {
-                Text("Nexus separates the aligned examples into four plain text documents. Save each in a local folder you control. Those files remain outside Nexus. This does not start learning.")
+                Text("Nexus keeps these aligned examples as four private teaching originals. They stay outside Library search, Suggestions and upload queues. Saving does not start learning or establish independent qualification.")
                 val next = Role.entries.getOrNull(saved.size)
                 if (next != null) {
                     Text(saved.size.toString() + " of 4 verified", style = MaterialTheme.typography.titleMedium)
-                    Button(enabled = free, onClick = {
+                    Button(enabled = free, onClick = { saveHere(files) }) { Text("Save originals in Nexus") }
+                    TextButton(enabled = free, onClick = { exportOptions = !exportOptions }) {
+                        Text(if (exportOptions) "Hide export option" else "Save to Device files instead")
+                    }
+                    if (exportOptions) OutlinedButton(enabled = free, onClick = {
                         picking = next
                         try { save.launch("Writing-" + next.title + ".txt") }
                         catch (_: Exception) { picking = null; problem = "The system document picker is unavailable." }
                     }) { Text("Save " + next.title + " as a new text file") }
                 } else {
-                    Text("All four documents reopened with the exact text. Next, enter limits and approve inspection separately.")
-                    Button(onClick = { exit(saved) }) { Text("Select these originals") }
+                    Text("All four originals reopened with the exact text. Next, review them and approve learning separately.")
+                    Button(enabled = free, onClick = { exit(saved) }) { Text("Use these originals") }
                 }
                 if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)

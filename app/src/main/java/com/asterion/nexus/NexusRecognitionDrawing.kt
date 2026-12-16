@@ -82,7 +82,13 @@ internal object NexusRecognitionDrawing {
     /** The construction readout matches bootstrap_recognition.json: local
      * query addresses (not names), identity adjacency, 4 box edges, 4 edge
      * variances, knownness, and seven reserved positions per query. */
-    fun encode(source: String, draft: Draft): String {
+    fun encode(source: String, draft: Draft): String = encode(source, draft, scoped2d = false)
+
+    /** A 2D lesson has no measured depth or uncertainty. Those fields are
+     * explicitly unobserved, never defaulted to apparently valid labels. */
+    fun encode2d(source: String, draft: Draft): String = encode(source, draft, scoped2d = true)
+
+    private fun encode(source: String, draft: Draft, scoped2d: Boolean): String {
         require(NexusCorpusProtocol.sha.matches(source))
         val r = draft.regions
         require(r.size == 2 && draft.text.size == questions.size)
@@ -91,10 +97,10 @@ internal object NexusRecognitionDrawing {
         require(points.distinct().size == 2) { "Mark a different visible point in each region." }
         val known = r.map { if (it.known == true) 1 else 0 }
         val variances = r.mapIndexed { i, region ->
-            List(4) { measured(region.variance, "box variance for region " + (i + 1)) }
+            List(4) { if (scoped2d) 0.0 else measured(region.variance, "box variance for region " + (i + 1)) }
         }
-        val depths = r.mapIndexed { i, region -> measured(region.depth, "inverse depth for point " + (i + 1)) }
-        val spread = r.mapIndexed { i, region -> measured(region.depthVariance, "depth variance for point " + (i + 1)) }
+        val depths = r.mapIndexed { i, region -> if (scoped2d) 0.0 else measured(region.depth, "inverse depth for point " + (i + 1)) }
+        val spread = r.mapIndexed { i, region -> if (scoped2d) 0.0 else measured(region.depthVariance, "depth variance for point " + (i + 1)) }
         val t = draft.text
         for ((i, field) in t.withIndex()) {
             val (label, bytes) = questions[i]
@@ -118,7 +124,7 @@ internal object NexusRecognitionDrawing {
             .put("positions_valid", JSONArray(listOf(1, 1, 0, 0, 1, 1, 0, 0)))
             .put("visibility", JSONArray(listOf(1, 0, 1, 0)))
             .put("visibility_valid", JSONArray(listOf(1, 0, 1, 0)))
-            .put("depth_valid", JSONArray(List(64) { if (it in points) 1 else 0 }))
+            .put("depth_valid", JSONArray(List(64) { if (!scoped2d && it in points) 1 else 0 }))
             .put("inverse_depth", JSONArray(List(64) { depths.getOrNull(points.indexOf(it)) ?: 0.0 }))
             .put("depth_variance", JSONArray(List(64) { spread.getOrNull(points.indexOf(it)) ?: 0.0 }))
         val construction = JSONObject().put("labels", JSONArray(listOf("0", "1")))
@@ -127,11 +133,12 @@ internal object NexusRecognitionDrawing {
                 r[i].box() + variances[i] + known[i].toDouble() + List(7) { 0.0 }
             }))
         fun answer(question: Int, response: Int) = JSONObject().put("brief", t[question]).put("response", t[response])
-        val document = JSONObject().put("schema", "nexus.initial-recognition-observations/1")
+        val document = JSONObject().put("schema", if (scoped2d) "nexus.initial-recognition-observations/2" else "nexus.initial-recognition-observations/1")
             .put("source", source).put("perception", perception).put("construction", construction)
             .put("native-observation", answer(1, 2))
             .put("native-conditioning", answer(3, 5).put("condition", t[4]))
             .put("observation-correction", answer(6, 8).put("prior", t[7]))
+        if (scoped2d) document.put("supervision", "observed-2d-regions/1")
         // Android org.json may escape a slash. Emit precisely the wire
         // representation the strict observation reader will reopen.
         val encoded = Json.parseToJsonElement(document.toString()).toString()

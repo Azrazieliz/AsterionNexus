@@ -16,11 +16,13 @@ internal object NexusRecognitionIntake {
     const val TEMPLATE_SIZE = 225481
     const val IMAGE_LIMIT = 480 * 1024
     const val LABEL_LIMIT = 32 * 1024
+    const val OBSERVED_2D = "observed-2d-regions/1"
     private val p = NexusCorpusProtocol
     private val roles = listOf("perception", "native-observation", "native-conditioning", "observation-correction")
     data class Pin(val job: String, val binding: String, val original: String, val labels: String, val codec: String,
-                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES)
-    private data class Study(val pin: Pin, val fields: List<JSONObject>)
+                   val maximumStorageBytes:Long=NexusCreatorSpans.LEGACY_BYTES,
+                   val supervision: String? = null)
+    private data class Study(val pin: Pin, val fields: List<JSONObject>, val observed2d: Boolean)
 
     private fun hash(bytes: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     private fun plain(value: String, limit: Int): ByteArray = p.utf8(value).also {
@@ -94,7 +96,7 @@ internal object NexusRecognitionIntake {
     private fun tokens(text: String, extent: Int) =
         tensor(listOf(1, extent), pad(encode(text, extent), extent), true)
 
-    private fun fields(sheet: JSONObject): List<JSONObject> {
+    private fun fields(sheet: JSONObject, observed2d: Boolean): List<JSONObject> {
         val measurements = sheet.getJSONObject(roles[0])
         val first = JSONObject().put("brief_tokens", tokens(measurements.get("brief") as String, 32))
         fun measured(vararg names: String, dims: IntArray) {
@@ -102,16 +104,34 @@ internal object NexusRecognitionIntake {
         }
         measured("masks", "mask_valid", dims = intArrayOf(2, 8, 8))
         measured("knownness", "knownness_valid", "classes", dims = intArrayOf(2))
-        measured("boxes", "boxes_valid", "box_variance", dims = intArrayOf(2, 4))
+        measured("boxes", "boxes_valid", dims = intArrayOf(2, 4))
+        if (!observed2d) measured("box_variance", dims = intArrayOf(2, 4))
         measured("positions", "positions_valid", dims = intArrayOf(2, 2, 2))
         measured("visibility", "visibility_valid", dims = intArrayOf(2, 2, 1))
-        measured("inverse_depth", "depth_valid", "depth_variance", dims = intArrayOf(1, 8, 8))
-        measurements.exact(first.keys().asSequence().toSet() - "brief_tokens" + "brief")
+        val unmeasured = mapOf("box_variance" to 8, "inverse_depth" to 64, "depth_valid" to 64, "depth_variance" to 64)
+        if (observed2d) {
+            // These are only reserved sheet placeholders. They are never
+            // emitted as tensor targets, masks or learned output fields.
+            for ((name, size) in unmeasured) {
+                val values = measurements.getJSONArray(name)
+                require(values.length() == size && (0 until size).all {
+                    (values.get(it) as? Number)?.toDouble() == 0.0
+                }) { "A 2D observation cannot supply unmeasured depth or uncertainty." }
+            }
+        } else measured("inverse_depth", "depth_valid", "depth_variance", dims = intArrayOf(1, 8, 8))
+        measurements.exact(first.keys().asSequence().toSet() - "brief_tokens" + "brief" +
+            if (observed2d) unmeasured.keys else emptySet())
         val construction = sheet.getJSONObject("construction").exact(setOf("labels", "fields", "valid", "adjacency"))
         val labels = construction.getJSONArray("labels")
         require(labels.length() == 2)
         val rows = tensor(listOf(1, 2, 16), (0..1).flatMap { pad(encode(labels.get(it) as String, 16), 16) }, true)
         val features = observation(construction, "fields", 2, 16)
+        if (observed2d) {
+            val values = features.getJSONArray("values")
+            require((0..1).all { row -> (4..7).all { values.getDouble(row * 16 + it) == 0.0 } }) {
+                "A 2D study must keep uncertainty feature coordinates unobserved."
+            }
+        }
         val adjacency = observation(construction, "adjacency", 2, 2)
         val valid = observation(construction, "valid", 2)
         return listOf(first) + roles.drop(1).mapIndexed { i, role ->
@@ -129,12 +149,24 @@ internal object NexusRecognitionIntake {
         }
     }
 
-    internal fun observations(image: String, raw: ByteArray): List<JSONObject> {
+    private fun observed(image: String, raw: ByteArray): Pair<List<JSONObject>, Boolean> {
         require(raw.size in 1..LABEL_LIMIT && p.sha.matches(image))
-        val sheet = document(raw).exact(setOf("schema", "source", "construction") + roles)
-        require(sheet.get("schema") == "nexus.initial-recognition-observations/1" && sheet.get("source") == image)
-        return fields(sheet)
+        val sheet = document(raw)
+        val observed2d = when (sheet.getString("schema")) {
+            "nexus.initial-recognition-observations/1" -> false
+            "nexus.initial-recognition-observations/2" -> {
+                require(sheet.getString("supervision") == OBSERVED_2D)
+                true
+            }
+            else -> error("Unsupported recognition observation sheet.")
+        }
+        sheet.exact(setOf("schema", "source", "construction") + roles +
+            if (observed2d) setOf("supervision") else emptySet())
+        require(sheet.get("source") == image)
+        return fields(sheet, observed2d) to observed2d
     }
+
+    internal fun observations(image: String, raw: ByteArray): List<JSONObject> = observed(image, raw).first
 
     private fun study(refs: List<String>, raw: List<ByteArray>, limits: String, maximum:Long): Study {
         NexusCreatorSpans.range(maximum)
@@ -145,16 +177,19 @@ internal object NexusRecognitionIntake {
         val codec = codec(raw[0])
         val image = hash(raw[0])
         val labels = hash(raw[1])
-        val observed = observations(image, raw[1])
-        val binding = p.digest(JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
+        val (observations, observed2d) = observed(image, raw[1])
+        val statement = JSONObject().put("protocol", "nexus.recognition.local-evidence/1").put("profile", "E08")
             .put("source", image).put("annotation", labels).put("references", JSONArray(refs.map { p.digest(it) }))
             .put("template", TEMPLATE).put("boundaries", limits).put("steps", 16).put("checkpoint", 4)
             .put("maximumStorageBytes", maximum)
-            .put("scope", "unsealed-private-construction-and-study-retention"))
+            .put("scope", "unsealed-private-construction-and-study-retention")
+        if (observed2d) statement.put("supervision", OBSERVED_2D)
+        val binding = p.digest(statement)
         val id = ByteArray(16) { i -> binding.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
         id[6] = ((id[6].toInt() and 15) or 64).toByte()
         id[8] = ((id[8].toInt() and 63) or 128).toByte()
-        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum), observed)
+        return Study(Pin(ByteBuffer.wrap(id).run { UUID(long, long) }.toString(), binding, image, labels, codec,maximum,
+            if (observed2d) OBSERVED_2D else null), observations, observed2d)
     }
 
     fun inspect(refs: List<String>, raw: List<ByteArray>, limits: String,
@@ -166,6 +201,7 @@ internal object NexusRecognitionIntake {
         require(checked.pin == approved)
         val template = JSONObject(asset.toString(Charsets.UTF_8))
         val architecture = template.getJSONObject("architecture")
+        if (checked.observed2d) scoped2d(architecture, template.getJSONArray("stages"))
         val assets = JSONObject().put("tokenizer", JSONObject().put("merges", JSONArray()))
             .put("initialRecognition", JSONObject().put(approved.original, approved.codec))
         architecture.getJSONObject("source").put("approvalBinding", approved.binding).put("ownedAssets", assets)
@@ -188,5 +224,60 @@ internal object NexusRecognitionIntake {
         return JSONObject().put("schema", "asterion.initial-native-acquisition/1")
             .put("job", approved.job).put("profile", "E08").put("authority", authority)
             .put("proposal", JSONObject().put("architecture", architecture).put("acquisition", plan)).put("samples", rows)
+    }
+
+    /** Remove unsupported heads from the actual executable graph and owned
+     * parameter catalog, not just its teaching loss. Re-index the remaining
+     * DAG so native cut/lineage checks retain their canonical edge identities. */
+    private fun scoped2d(architecture: JSONObject, stages: JSONArray) {
+        val unavailable = setOf("variance", "relative_inverse_depth", "depth_variance")
+        val graph = architecture.getJSONObject("programs").getJSONObject("perception")
+        val outputs = graph.getJSONObject("outputs")
+        require(unavailable.all { outputs.has(it) })
+        unavailable.forEach { outputs.remove(it) }
+        val needed = outputs.keys().asSequence().map { outputs.getString(it) }.toMutableSet()
+        val old = graph.getJSONArray("nodes")
+        val retained = ArrayList<JSONObject>()
+        for (i in old.length() - 1 downTo 0) {
+            val row = old.getJSONObject(i)
+            if (row.getString("id") in needed) {
+                retained.add(JSONObject(row.toString()))
+                val inputs = row.getJSONArray("inputs")
+                for (j in 0 until inputs.length()) needed.add(inputs.getString(j))
+            }
+        }
+        retained.reverse()
+        val aliases = retained.mapIndexed { i, row ->
+            row.getString("id") to "value/" + i.toString().padStart(8, '0')
+        }.toMap()
+        for (row in retained) {
+            row.put("id", aliases.getValue(row.getString("id")))
+            val inputs = row.getJSONArray("inputs")
+            for (i in 0 until inputs.length()) {
+                val oldInput = inputs.getString(i)
+                if (oldInput.startsWith("value/")) inputs.put(i, aliases.getValue(oldInput))
+            }
+        }
+        graph.put("nodes", JSONArray(retained))
+        outputs.keys().asSequence().toList().forEach { outputs.put(it, aliases.getValue(outputs.getString(it))) }
+        val parameters = graph.getJSONObject("parameters")
+        val removed = parameters.keys().asSequence().filter { it !in needed }.toList()
+        require(removed.toSet() == setOf("parameter/variance.weight", "parameter/variance.bias",
+            "parameter/depth.weight", "parameter/depth.bias"))
+        val catalog = architecture.getJSONObject("parameters")
+        val names = architecture.getJSONObject("source").getJSONObject("parameterNames")
+        for (name in removed) { parameters.remove(name); catalog.remove(name); names.remove(name) }
+        require((0 until stages.length()).count { stages.getJSONObject(it).getString("entry") == "perception" } == 1)
+        for (i in 0 until stages.length()) {
+            val stage = stages.getJSONObject(i)
+            if (stage.getString("entry") == "perception") {
+                val objectives = stage.getJSONArray("objectives")
+                val selected = (0 until objectives.length()).map { objectives.getJSONObject(it) }
+                    .filter { it.getString("output") !in unavailable }
+                require(objectives.length() == 9 && selected.size == 6)
+                stage.put("objectives", JSONArray(selected))
+            }
+        }
+        architecture.getJSONObject("source").put("recognitionSupervision", OBSERVED_2D)
     }
 }

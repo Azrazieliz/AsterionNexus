@@ -31,6 +31,15 @@ class NexusIdentificationStudyTest {
         assertNull(api.plane(JSONObject(),0))
     }
 
+    @Test fun limited2dOutputKeepsItsActualMaskAndReportsUnmeasuredDepth(){
+        val body=JSONObject(logits.toString()).put("supervision",NexusRecognitionIntake.OBSERVED_2D)
+            .put("unobservedFields",JSONArray(listOf("variance","relative_inverse_depth","depth_variance")))
+        assertNotNull(api.plane(body,0))
+        assertEquals("2D region observations · depth and uncertainty remain unobserved",api.summary(body).first())
+        assertFalse(body.getJSONObject("observations").has("relative_inverse_depth"))
+        assertFalse(body.getJSONObject("observations").has("variance"))
+    }
+
     @Test fun longComparisonPagesPreserveTheFinalRegionWithoutMutatingTaxonomy(){
         val row=JSONObject("""{"candidate":"ref","preservedContacts":1,"disruptedContacts":0,"missing":[]}""")
         val regions=JSONArray()

@@ -48,6 +48,30 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     var review by remember { mutableStateOf<NexusRecognitionForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf(false) }
+
+    LaunchedEffect(draft) {
+        if (draft.restored.value) return@LaunchedEffect
+        draft.restored.value = true
+        if (image != null || sheet != null) return@LaunchedEffect
+        val signal = CancellationSignal()
+        active = signal
+        try {
+            val saved = withContext(Dispatchers.IO) { NexusLearningInputSelection.load(app, "E08", signal) }
+            signal.throwIfCanceled()
+            if (saved != null && saved.references.size == 2) {
+                image = saved.references[0]
+                sheet = saved.references[1]
+                saved.references.forEach(protect)
+                expected = saved.hashes[0] to saved.hashes[1]
+                limits = saved.restrictions
+                storageMiB = (saved.maximum / (1L shl 20)).toString()
+                message = "Restored this exact saved lesson selection. Review its original and observations again to learn or resume."
+            }
+        } catch (cancelled: CancellationException) { signal.cancel(); throw cancelled }
+        catch (_: Exception) { message = "The saved selection could not be opened. Existing originals and learning checkpoints remain unchanged." }
+        finally { if (active === signal) active = null }
+    }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -124,6 +148,11 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                         message = "The marked picture or saved sheet changed. Reopen the original and mark it again, or explicitly select the new sheet."
                         return@launch
                     }
+                    withContext(Dispatchers.IO) {
+                        NexusLearningInputSelection.save(app, "E08", NexusLearningInputSelection.Saved(
+                            listOf(original, annotations), listOf(checked.pin.original, checked.pin.labels), boundary, maximum), signal)
+                    }
+                    signal.throwIfCanceled()
                     review = checked
                     message = ""
                 } else {
@@ -139,7 +168,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                         result.get("approvalBinding") == approved.pin.binding && result.get("packageCreated") == false &&
                         result.get("qualityVerified") == false && result.get("accepted") == false)
                     if (result.get("complete") == true) {
-                        message = "16 steps retained. This is a private checkpoint, not a signed Executable."
+                        message = "Learning checkpoint retained. Open tool preparation and output below. Independent qualification is separate."
                         onAcquired()
                     } else {
                         message = "Paused at step " + result.getInt("step") + " of 16. Review the same inputs to resume."
@@ -153,7 +182,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 message = when {
                     signal.isCanceled -> "Stopped. Review the same pair to resume from a verified checkpoint."
                     failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
-                    approved == null -> "Check local access, image hash, observation shapes and permission scope."
+                    approved == null -> "Could not recheck this exact image and its observations. Reopen the picture to review marks, or explicitly select a different original."
                     else -> "Could not verify or advance this pair. Recheck both originals before resuming."
                 }
             } finally {
@@ -173,15 +202,30 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 protect(document)
                 drawing = null
                 message = "Saved observations verified. Review the picture, labels and permission before learning."
+                val maximum = NexusCreatorSpans.fromMiB(storageMiB)
+                if (maximum != null) {
+                    val task = CancellationSignal()
+                    active = task
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                NexusLearningInputSelection.save(app, "E08", NexusLearningInputSelection.Saved(
+                                    listOf(editor.original, document), listOf(editor.source, digest), boundary, maximum), task)
+                            }
+                        } catch (cancelled: CancellationException) { task.cancel(); throw cancelled }
+                        catch (_: Exception) { message = "Observations saved. The reopen shortcut could not be retained; keep this selection to review it." }
+                        finally { if (active === task) active = null }
+                    }
+                }
             }
         }
     }
     Column {
-        Text("Identification · One original and its measured observations")
+        Text("Identification · Learn from your observations")
         if (active != null) {
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
-            Text("Choose a local PNG, JPEG or WebP up to 480 KiB and mark two regions. Use a picture you can retain and train on, not a held-out test.")
+            Text("Choose a local PNG, JPEG or WebP up to 480 KiB and mark two regions. Use a picture you may retain and learn from, outside independent test material.")
             OutlinedButton(enabled = free, onClick = {
                 choosing = "image"
                 try { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
@@ -189,7 +233,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             }) { Text(if (image == null) "Choose original" else "Change original") }
             if (image != null) {
                 OutlinedButton(enabled = free, onClick = ::mark) { Text("Open picture and mark regions") }
-                Text("Use recorded depth and uncertainty values. This opens a local preview only; it does not start learning.")
+                Text("Mark the picture and enter your own observed answers. Ordinary 2D lessons leave depth and uncertainty unobserved. Previewing does not start learning.")
             }
             if(sheet!=null)Text(if(expected!=null)"Observations saved from your marked image." else "Observation sheet selected.")
             Button(enabled=free&&image!=null&&sheet!=null&&NexusCreatorSpans.fromMiB(storageMiB)!=null,
@@ -211,12 +255,19 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 NexusLearningStorageUi(storageMiB,{storageMiB=it},free)
             }
         } else {
-            Text("Original SHA-256: " + current.pin.original)
-            Text("Observation sheet SHA-256: " + current.pin.labels)
+            Text("The exact selected picture and saved observations were reopened and checked.")
+            Text(if (current.pin.supervision == NexusRecognitionIntake.OBSERVED_2D)
+                "2D lesson: your masks, boxes, visible points, groups and answers are included. Depth and uncertainty stay unobserved."
+                else "Measured lesson: recorded depth and uncertainty are included with your picture observations.")
+            TextButton(onClick = { details = !details }) { Text(if (details) "Hide technical details" else "Technical details") }
+            if (details) {
+                Text("Original SHA-256: " + current.pin.original)
+                Text("Observation sheet SHA-256: " + current.pin.labels)
+            }
             Text("Your limits: " + current.limits)
             Text("Private learning storage: "+NexusCreatorSpans.label(current.pin.maximumStorageBytes))
-            Text("Approve local learning and private retention for 16 steps, including masks, shape, cue and correction labels. No identity assignment or publication.")
-            Button(onClick = { run(current) }) { Text("Approve and acquire E08") }
+            Text("Approve on-phone learning and private retention for 16 steps from your marks and answers. This does not assign an identity, authorize sharing or establish independent qualification.")
+            Button(onClick = { run(current) }) { Text("Approve and learn or resume") }
             OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
         }
         if (message.isNotBlank()) Text(message)

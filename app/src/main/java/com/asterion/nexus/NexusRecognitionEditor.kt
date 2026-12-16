@@ -49,11 +49,13 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
     val limits = mutableStateOf("")
     val storageMiB = mutableStateOf((NexusCreatorSpans.LEGACY_BYTES / (1L shl 20)).toString())
     val drawing = mutableStateOf<Drawing?>(null)
+    val restored = mutableStateOf(false)
 
     class Drawing(val original: Uri, val source: String, val preview: Bitmap) {
         val observations = mutableStateOf(NexusRecognitionDrawing.Draft())
         val page = mutableIntStateOf(0)
         val choosingOutput = mutableStateOf<String?>(null)
+        val measuredDepth = mutableStateOf(false)
     }
 
     companion object {
@@ -92,6 +94,17 @@ internal class NexusRecognitionForm : androidx.lifecycle.ViewModel() {
             NexusBaselineDocuments.export(c, uri, listOfNotNull(drawing.original, previous), text, signal)
             require(original(c, drawing.original, signal, null) == drawing.source)
             return NexusCorpusProtocol.digest(text)
+        }
+
+        fun savePrivate(c: Context, drawing: Drawing, text: String, signal: CancellationSignal): NexusAuthoredLearningOriginals.Saved {
+            require(original(c, drawing.original, signal, null) == drawing.source)
+            NexusRecognitionIntake.observations(drawing.source, NexusCorpusProtocol.utf8(text))
+            // Explicit Save keeps read access to this selected original;
+            // no picker result, annotation or locator is learning consent.
+            NexusRetainedRead.retain(c, drawing.original)
+            val saved = NexusAuthoredLearningOriginals.saveText(c, "E08", "observations", text, signal)
+            require(original(c, drawing.original, signal, null) == drawing.source)
+            return saved
         }
     }
 }
@@ -137,25 +150,27 @@ private fun RegionGrid(bitmap: Bitmap, region: Region, update: (Region) -> Unit)
 }
 
 @Composable
-private fun RegionControls(bitmap: Bitmap, region: Region, update: (Region) -> Unit) {
+private fun RegionControls(bitmap: Bitmap, region: Region, measuredDepth: Boolean, update: (Region) -> Unit) {
     RegionGrid(bitmap, region, update)
-    Text("Mark at least one inside and one outside cell. Mark a visible point inside the region for its position and depth. The extreme marked inside cells set the box edges.")
-    Text("Use the same class numbers across your studies. These are local classes, not identities.")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (i in 0..3) FilterChip(selected = region.category == i, onClick = { update(region.copy(category = i)) },
-            label = { Text(i.toString()) })
+    Text("Mark at least one inside and one outside cell, then one visible point inside the region. The outside edge of your inside marks forms its box.")
+    Text("Put similar regions in the same group across your lessons. These local groups do not assign an identity.")
+    for (groups in (0..3).chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (i in groups) FilterChip(selected = region.category == i, onClick = { update(region.copy(category = i)) },
+            label = { Text("Group " + (i + 1)) })
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (known in listOf(true, false)) FilterChip(selected = region.known == known,
             onClick = { update(region.copy(known = known)) }, label = { Text(if (known) "Known" else "Unknown") })
     }
-    Text("Use recorded values, not guesses. Supply the common variance of your normalized box edges, then relative inverse depth and its variance at the marked cell. A new measurement is needed when a mark changes.")
-    OutlinedTextField(region.variance, { update(region.copy(variance = it.take(32))) }, singleLine = true,
-        label = { Text("Box edge variance") }, enabled = region.box().isNotEmpty())
-    OutlinedTextField(region.depth, { update(region.copy(depth = it.take(32))) }, singleLine = true,
-        label = { Text("Inverse depth") }, enabled = region.point != null)
-    OutlinedTextField(region.depthVariance, { update(region.copy(depthVariance = it.take(32))) }, singleLine = true,
-        label = { Text("Depth variance") }, enabled = region.point != null)
+    if (measuredDepth) {
+        Text("Use recorded values, not guesses. A new measurement is needed when a mark changes. Leave this option off for an ordinary 2D lesson.")
+        OutlinedTextField(region.variance, { update(region.copy(variance = it.take(32))) }, singleLine = true,
+            label = { Text("Box edge variance") }, enabled = region.box().isNotEmpty())
+        OutlinedTextField(region.depth, { update(region.copy(depth = it.take(32))) }, singleLine = true,
+            label = { Text("Inverse depth") }, enabled = region.point != null)
+        OutlinedTextField(region.depthVariance, { update(region.copy(depthVariance = it.take(32))) }, singleLine = true,
+            label = { Text("Depth variance") }, enabled = region.point != null)
+    }
 }
 
 @Composable
@@ -172,6 +187,8 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
     var problem by remember { mutableStateOf("") }
     var discarding by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<String?>(null) }
+    var measuredDepth by drawing.measuredDepth
+    var exportOptions by remember { mutableStateOf(false) }
     val idle = pending == null && signal == null
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) signal?.cancel() }
@@ -202,6 +219,22 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
             }
         }
     }
+    fun saveHere(text: String) {
+        if (!idle || review != text || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val task = CancellationSignal()
+        signal = task
+        problem = ""
+        scope.launch {
+            try {
+                val document = withContext(Dispatchers.IO) { NexusRecognitionForm.savePrivate(app, drawing, text, task) }
+                task.throwIfCanceled()
+                if (signal === task && review == text) saved(document.uri, document.sha)
+            } catch (cancelled: CancellationException) { task.cancel(); throw cancelled }
+            catch (_: Exception) {
+                problem = "Could not recheck the selected original and save its observations. Existing originals and saved observations remain unchanged."
+            } finally { if (signal === task) signal = null }
+        }
+    }
     fun close() {
         when {
             !idle -> signal?.cancel()
@@ -219,13 +252,17 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                 Text("Identification · observations", style = MaterialTheme.typography.titleLarge)
                 val frozen = review
                 if (frozen == null && idle) {
+                    Text(if (measuredDepth) "Measured 3D observations" else "2D observations · depth and uncertainty stay unobserved")
+                    TextButton(onClick = { measuredDepth = !measuredDepth; problem = "" }) {
+                        Text(if (measuredDepth) "Use ordinary 2D observations" else "Include recorded depth measurements")
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Region 1", "Region 2", "Answers").forEachIndexed { index, title ->
                             FilterChip(selected = page == index, onClick = { page = index; problem = "" }, label = { Text(title) })
                         }
                     }
                     if (page < 2) key(page) {
-                        RegionControls(drawing.preview, observations.regions[page]) { next ->
+                        RegionControls(drawing.preview, observations.regions[page], measuredDepth) { next ->
                             observations = observations.copy(regions = observations.regions.toMutableList().apply { set(page, next) })
                         }
                         Button(onClick = { page++ }) { Text(if (page == 0) "Second region" else "Record answers") }
@@ -243,7 +280,8 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                         }
                         Button(onClick = {
                             try {
-                                review = NexusRecognitionDrawing.encode(drawing.source, observations)
+                                review = if (measuredDepth) NexusRecognitionDrawing.encode(drawing.source, observations)
+                                    else NexusRecognitionDrawing.encode2d(drawing.source, observations)
                                 problem = ""
                             } catch (failure: IllegalArgumentException) {
                                 problem = failure.message?.takeIf { it.startsWith("Region ") || it.startsWith("Check ") ||
@@ -254,16 +292,25 @@ internal fun NexusRecognitionEditor(drawing: NexusRecognitionForm.Drawing, previ
                     }
                 } else if (frozen != null) {
                     observations.regions.forEachIndexed { i, region ->
-                        Text("Region " + (i + 1) + " · class " + region.category + (if (region.known == true) " · known" else " · unknown"))
-                        Text("Box " + region.box().joinToString() + " · variance " + region.variance)
-                        Text("Inverse depth " + region.depth + " · variance " + region.depthVariance)
+                        Text("Region " + (i + 1) + " · group " + (checkNotNull(region.category) + 1) + (if (region.known == true) " · known" else " · unknown"))
+                        Text("Observed box and visible point retained from your marks.")
+                        if (measuredDepth) {
+                            Text("Box variance " + region.variance)
+                            Text("Inverse depth " + region.depth + " · variance " + region.depthVariance)
+                        }
                     }
-                    Text("The inside marks must span each visible box. Only marked cells and one visible point per region are supervised. Saving your observations creates a separate local document. Inspection and learning require separate approval.")
-                    Button(enabled = idle, onClick = {
+                    Text("The inside marks must span each visible box. Only marked cells and one visible point per region are supervised." +
+                        if (measuredDepth) " Recorded depth and variance are included." else " Depth and uncertainty are not supplied or learned in this lesson.")
+                    Text("Saving retains read access to this exact selected picture and keeps your observations privately in Nexus, outside Library search, Suggestions and upload queues. Learning requires separate approval.")
+                    Button(enabled = idle, onClick = { saveHere(frozen) }) { Text("Save observations in Nexus") }
+                    TextButton(enabled = idle, onClick = { exportOptions = !exportOptions }) {
+                        Text(if (exportOptions) "Hide export option" else "Export an observation sheet instead")
+                    }
+                    if (exportOptions) OutlinedButton(enabled = idle, onClick = {
                         pending = frozen
                         try { save.launch("Identification-observations.json") }
                         catch (_: Exception) { pending = null; problem = "The document picker is unavailable." }
-                    }) { Text("Confirm measurements and save") }
+                    }) { Text("Save as a new Device file") }
                 }
                 if (!idle) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)

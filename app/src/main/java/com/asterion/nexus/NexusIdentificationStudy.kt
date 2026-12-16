@@ -46,6 +46,8 @@ internal object NexusIdentificationStudy {
     }
 
     fun summary(body:JSONObject):List<String> = buildList{
+        if(body.optString("supervision")==NexusRecognitionIntake.OBSERVED_2D)
+            add("2D region observations · depth and uncertainty remain unobserved")
         when(body.opt("interpretationState")){
             "grounded-interpretation"->add("One grounded reading · not independently confirmed")
             "ambiguous-interpretation"->add("Multiple possible readings · unresolved")

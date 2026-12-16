@@ -51,9 +51,13 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     var documents by draft.documents
     var composing by draft.editor
     var authored by draft.authored
+    var pinned by draft.pinned
     var limits by draft.limits
     var storageMiB by draft.storageMiB
     var limitsVisible by remember{mutableStateOf(false)}
+    var importsVisible by remember { mutableStateOf(!integrated) }
+    var advanced by remember { mutableStateOf(false) }
+    var details by remember { mutableStateOf(false) }
     val scopeLimits=limits.trim().ifBlank{
         if(integrated)"Use these four exact examples for private on-phone learning only. This consent does not allow evaluation, sharing or publication." else ""
     }
@@ -63,6 +67,31 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+
+    LaunchedEffect(draft) {
+        if (draft.restored.value) return@LaunchedEffect
+        draft.restored.value = true
+        if (!integrated || documents.any { it != null }) return@LaunchedEffect
+        val signal = CancellationSignal()
+        active = signal
+        status = "Checking the saved lesson selection…"
+        try {
+            val saved = withContext(Dispatchers.IO) { NexusLearningInputSelection.load(app, "E07", signal) }
+            signal.throwIfCanceled()
+            if (saved != null && saved.references.size == Role.entries.size) {
+                documents = saved.references
+                saved.references.forEach(protect)
+                pinned = Role.entries.associateWith { saved.hashes[it.ordinal] }
+                limits = saved.restrictions
+                storageMiB = (saved.maximum / (1L shl 20)).toString()
+                status = ""
+                notice = "Restored the exact saved lesson selection. Review its originals again before learning or resuming."
+            }
+        } catch (cancelled: CancellationException) { signal.cancel(); throw cancelled }
+        catch (_: Exception) { error = "The saved selection could not be opened. Existing originals and learning checkpoints remain unchanged." }
+        finally { if (active === signal) { active = null; status = "" } }
+    }
 
     fun stop() {
         consent = null
@@ -86,6 +115,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 else -> {
                     documents = documents.toMutableList().apply { set(role.ordinal, uri) }
                     authored = authored - role
+                    pinned = pinned - role
                     protect(uri)
                     error = ""
                 }
@@ -99,8 +129,24 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
             if (saved.size == Role.entries.size) {
                 documents = saved.map { it.uri }
                 authored = Role.entries.associateWith { saved[it.ordinal] }
+                pinned = Role.entries.associateWith { saved[it.ordinal].sha }
                 saved.forEach { protect(it.uri) }
                 error = ""
+                val maximum = NexusCreatorSpans.fromMiB(storageMiB)
+                if (maximum != null && NexusFirstWriting.validLimits(scopeLimits)) {
+                    val task = CancellationSignal()
+                    active = task
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                NexusLearningInputSelection.save(app, "E07", NexusLearningInputSelection.Saved(
+                                    saved.map { it.uri }, saved.map { it.sha }, scopeLimits, maximum), task)
+                            }
+                        } catch (cancelled: CancellationException) { task.cancel(); throw cancelled }
+                        catch (_: Exception) { error = "Originals saved. The reopen shortcut could not be retained; keep this selection to review it." }
+                        finally { if (active === task) active = null }
+                    }
+                }
             }
             composing = null
         }
@@ -122,6 +168,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 reviewed.selection.maximumStorageBytes != choice.maximum)) return
         val originals = documents.filterNotNull()
         val written = authored
+        val selectedPins = pinned
         val boundaries = scopeLimits
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
@@ -149,7 +196,12 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                                 throw NexusCreatorWriting.Invalid("The authored " + role.title +
                                     " file changed. Reselect it explicitly to inspect the new text.")
                         }
+                        for ((role, sha) in selectedPins) if (selection.hashes[role.ordinal] != sha)
+                            throw NexusCreatorWriting.Invalid("The saved " + role.title +
+                                " original changed. Select that exact document explicitly to review a new revision.")
                         val source = Source(selection.job, selection.hashes.toList(), selection.records, selection.binding)
+                        NexusLearningInputSelection.save(app, "E07", NexusLearningInputSelection.Saved(
+                            originals, selection.hashes, boundaries, maximum), signal)
                         WritingReview(selection, source, statusOf(source, signal))
                     } else {
                         val selection = reviewed.selection
@@ -217,7 +269,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
             Text(when {
                 progress?.complete == true -> "Writing run retained"
                 viewed != null -> "Review writing run"
-                else -> "Full writing acquisition"
+                else -> "Learn Writing"
             }, style = type.headlineSmall)
             if (active != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -225,6 +277,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
             }
             LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (notice.isNotBlank()) item { Text(notice, style = type.bodyMedium) }
                 if (error.isNotBlank()) item {
                     Text(error, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                 }
@@ -233,15 +286,18 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         OutlinedButton(enabled = idle && consent == null, onClick = { composing = NexusWritingDraft.Editor() }) {
                             Text("Write examples here")
                         }
-                        Text("Create four local originals, or choose existing files below. Saving documents is separate from permission to learn.",
+                        Text("Enter your own examples in Nexus. The app creates the four teaching originals; review them before approving learning. Existing aligned text files are also supported.",
                             style = type.bodySmall)
+                        TextButton(enabled = idle && consent == null, onClick = { importsVisible = !importsVisible }) {
+                            Text(if (importsVisible) "Hide existing-file selection" else "Choose existing teaching originals")
+                        }
                     }
-                    item {
+                    if (importsVisible) item {
                         Text("Use four different local UTF-8 text files, not a component study. Put 1 to 4 examples in each file, in the same order.", style = type.bodyMedium)
                         Text("Each bullet separates lines. Use 1–254 UTF-8 bytes per line. No headings, blank lines, byte-order mark or extra fields. Keep answers distinct from inputs.",
                             Modifier.padding(top = 6.dp), style = type.bodySmall)
                     }
-                    items(Role.entries, key = { it.name }) { role ->
+                    if (importsVisible || documents.any { it != null }) items(Role.entries, key = { it.name }) { role ->
                         val uri = documents[role.ordinal]
                         HorizontalDivider()
                         Text("0" + (role.ordinal + 1) + "   " + role.title, Modifier.padding(top = 10.dp), style = type.titleMedium)
@@ -250,12 +306,13 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                             // A label from the picker only. Do not query or open
                             // the original before explicit inspection consent.
                             val leaf = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
-                            Text(leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96)
-                                ?: "Document selected", style = type.bodySmall)
-                            if (role in authored) Text("Saved from the editor · exact text checked again on inspection",
+                            Text(if (NexusAuthoredLearningOriginals.belongs(app, uri)) "Saved privately in Nexus"
+                                else leaf?.takeIf(NexusFirstWriting::validLimits)?.take(96)
+                                    ?: "Document selected", style = type.bodySmall)
+                            if (role in authored || role in pinned) Text("Saved original · exact text checked again on review",
                                 style = type.bodySmall)
                         }
-                        OutlinedButton(enabled = idle, onClick = {
+                        if (importsVisible) OutlinedButton(enabled = idle, onClick = {
                             picking = role
                             try { picker.launch(arrayOf("text/*", "application/octet-stream")) }
                             catch (_: Exception) { picking = null; error = "The local document picker is unavailable." }
@@ -277,11 +334,18 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                     }
                     item {
                         Button(enabled = idle && allowed, onClick = { consent = WritingConsent.INSPECT }) {
-                            Text("Review inspection")
+                            Text("Review originals and saved progress")
                         }
                     }
-                    item { Column { NexusEntailmentUi() } }
-                    item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
+                    item {
+                        TextButton(enabled = idle, onClick = { advanced = !advanced }) {
+                            Text(if (advanced) "Hide advanced options" else "Advanced options")
+                        }
+                    }
+                    if (advanced) {
+                        item { Column { NexusEntailmentUi() } }
+                        item { Column { NexusComponentFocus("E07");NexusWritingCapacity();NexusArchitectureGrowthUi("E07");NexusEditionBudgetUi("E07");NexusLearningExperimentUi("E07");NexusPortableLearningUi("E07");NexusProbeUi("E07") } }
+                    }
                 } else {
                     item {
                         Text(if (progress == null) "No enrolled training step yet." else "Saved step " + progress.step + " of 28",
@@ -300,14 +364,17 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         Text("Aligned examples per task · " + viewed.source.records, style = type.titleMedium)
                         Text(viewed.selection.boundaries, style = type.bodyMedium)
                         Text("Private learning storage · "+NexusCreatorSpans.label(viewed.selection.maximumStorageBytes),style=type.bodyMedium)
-                        Text("Run · " + viewed.source.job, style = type.bodySmall)
-                        CreatorPin("Selection", viewed.source.binding)
-                        if (progress != null) {
-                            CreatorPin("Signed request", progress.request)
-                            CreatorPin("Retained checkpoint", progress.checkpoint)
+                        TextButton(onClick = { details = !details }) { Text(if (details) "Hide technical details" else "Technical details") }
+                        if (details) {
+                            Text("Run · " + viewed.source.job, style = type.bodySmall)
+                            CreatorPin("Selection", viewed.source.binding)
+                            if (progress != null) {
+                                CreatorPin("Signed request", progress.request)
+                                CreatorPin("Retained checkpoint", progress.checkpoint)
+                            }
                         }
                     }
-                    items(Role.entries, key = { it.name }) { role ->
+                    if (details) items(Role.entries, key = { it.name }) { role ->
                         CreatorPin(role.title + " · original SHA-256", viewed.source.hashes[role.ordinal])
                     }
                     if (progress?.complete != true) item {
@@ -344,7 +411,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         Text("Nexus retains the original texts, stated limits and signed learning records privately. A later authorized first edition includes these originals. Private learning storage limit: "+
                             NexusCreatorSpans.label(checkNotNull(viewed).selection.maximumStorageBytes)+".")
                         Text("This consent covers only this run. Any independent review and activation need separate approval.")
-                        CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
+                        if (details) CreatorPin("Exact selection", checkNotNull(viewed).source.binding)
                         choice?.let { selected ->
                             if (!advanced) {
                                 TextButton(onClick = { advanced = true }) { Text("One-run computation options") }
