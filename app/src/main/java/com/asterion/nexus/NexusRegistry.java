@@ -1681,13 +1681,52 @@ public final class NexusRegistry {
         return accounts;
     }
     public List<Item> related(String sha,int limit){
+        return relatedWindow(sha,0L,false,limit,null);
+    }
+
+    /** Page after choosing the same representative location for every
+     * related digest. Moving the bound into the grouped subquery would
+     * resurrect a second alias when walking in the opposite direction. */
+    List<Item> relatedWindow(String sha,long anchor,boolean previous,int limit,android.os.CancellationSignal stop){
         requireRatingIdentity(sha);
-        if(limit<1||limit>100)throw new IllegalArgumentException("Invalid related page");
+        if(limit<1||limit>100||anchor<0||(anchor==0&&previous))
+            throw new IllegalArgumentException("Invalid related page");
+        String comparison=anchor==0?"":previous?" AND l.id>?":" AND l.id<?";
+        String[] args=anchor==0?new String[]{sha,sha,Integer.toString(limit)}:
+            new String[]{sha,sha,Long.toString(anchor),Integer.toString(limit)};
+        String sql="SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id IN "+
+            "(SELECT MIN(l2.id) FROM locations l2 WHERE l2.sha256 IN "+
+            "(SELECT output_sha FROM content_relations WHERE source_sha=? UNION "+
+            "SELECT source_sha FROM content_relations WHERE output_sha=?) GROUP BY l2.sha256)"+
+            comparison+" ORDER BY l.id "+(previous?"ASC":"DESC")+" LIMIT ?";
         Database helper=new Database(app);ArrayList<Item> rows=new ArrayList<>();
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id IN (SELECT MIN(l2.id) FROM locations l2 WHERE l2.sha256 IN (SELECT output_sha FROM content_relations WHERE source_sha=? UNION SELECT source_sha FROM content_relations WHERE output_sha=?) GROUP BY l2.sha256) ORDER BY l.id DESC LIMIT ?",new String[]{sha,sha,Integer.toString(limit)})){
-            while(c.moveToNext())rows.add(item(c));
+        try(Cursor c=helper.getReadableDatabase().rawQuery(sql,args,stop)){
+            while(c.moveToNext()){
+                if(stop!=null)stop.throwIfCanceled();
+                rows.add(item(c));
+            }
         }finally{helper.close();}
         return rows;
+    }
+
+    /** A displayed name or an equal digest elsewhere is never a selection.
+     * Rejoin this edge and this representative in a single read. */
+    Item relatedSelection(String sha,Item shown,android.os.CancellationSignal stop){
+        requireRatingIdentity(sha);
+        requireRatingIdentity(shown.sha256);
+        String sql="SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=? "+
+            "AND l.id=(SELECT MIN(loc.id) FROM locations loc WHERE loc.sha256=l.sha256) "+
+            "AND EXISTS(SELECT 1 FROM content_relations c WHERE "+
+            "(c.source_sha=? AND c.output_sha=l.sha256) OR (c.output_sha=? AND c.source_sha=l.sha256))";
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(sql,
+                new String[]{Long.toString(shown.locationId),shown.sha256,sha,sha},stop)){
+            if(!c.moveToFirst())return null;
+            Item fresh=item(c);
+            return shown.registeredSelectionKey().equals(fresh.registeredSelectionKey())?fresh:null;
+        }finally{helper.close();}
     }
 
     public boolean localPresent(Item item){

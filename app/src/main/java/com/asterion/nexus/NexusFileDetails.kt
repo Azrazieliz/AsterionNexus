@@ -361,6 +361,8 @@ object NexusFileDetails {
         fun visible()=panel?.visible?:dialog.isShowing
         fun closeSheet(){if(panel!=null)panel.close() else dialog.dismiss()}
         var target:Target?=null
+        var relatedButton:android.widget.Button?=null
+        var relatedSheet:AlertDialog?=null
         val body=LinearLayout(activity).apply{
             orientation=LinearLayout.VERTICAL
             val pad=design.px(activity,if(panel==null)20 else 10)
@@ -502,27 +504,10 @@ object NexusFileDetails {
                 text="Local storage and cloud copy"
                 setOnClickListener{NexusRetentionActions.show(activity,uri)}
             })
-            body.addView(android.widget.Button(activity).apply{
+            relatedButton=android.widget.Button(activity).apply{
                 text="Related editions and outputs"
-                setOnClickListener{
-                    worker.execute{
-                        val result=runCatching{NexusRegistry(activity).related(uri.lastPathSegment,80)}
-                        activity.runOnUiThread{
-                            if(!activity.isFinishing&&!activity.isDestroyed){
-                                result.onSuccess{rows->
-                                    val dialog=AlertDialog.Builder(activity).setTitle("Related files").setPositiveButton("Close",null)
-                                    if(rows.isEmpty())dialog.setMessage("No recorded related files")
-                                    else dialog.setItems(rows.map{it.displayName}.toTypedArray()){_,which->
-                                        val item=rows[which]
-                                        NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,item.sha256),item.mime,item.displayName)
-                                    }
-                                    dialog.show()
-                                }.onFailure{status.text="Related files unavailable"}
-                            }
-                        }
-                    }
-                }
-            })
+                body.addView(this)
+            }
             body.addView(android.widget.Button(activity).apply{
                 text="Verify or recover original"
                 setOnClickListener{
@@ -834,12 +819,18 @@ object NexusFileDetails {
         fun stopWatching(){
             if(cancelled.getAndSet(true))return
             reads.cancel()
+            relatedSheet?.dismiss()
+            relatedSheet=null
             if(panel==null){
                 val left=(openSheets[uri]?:1)-1
                 if(left>0)openSheets[uri]=left else openSheets.remove(uri)
             }
         }
         fun startWatching(save:android.widget.Button,neutral:android.widget.Button){
+            relatedButton?.setOnClickListener{
+                if(visible()&&relatedSheet?.isShowing!=true)
+                    relatedSheet=NexusRelatedEditions(activity,uri,reads,::visible).show()
+            }
             uploadButton?.let{bindUpload(activity,uri,it,reads,::visible,::closeSheet)}
             if(panel==null&&!ratingOnly)reads.launch{
                 try{info.text=NexusMetadataRead.read{describe(activity,uri,type)}}
