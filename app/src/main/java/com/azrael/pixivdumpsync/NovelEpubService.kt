@@ -32,6 +32,10 @@ object NovelEpubService {
     private const val JOB=49874
     private const val PERIODIC=49875
     private val busy=AtomicBoolean(false)
+    // Queue claims protect database mutations. A re-admitted URL also
+    // shares the previous writer's chapter caches and .part file.
+    private val cacheLocks=Array(32){Any()}
+    private val scheduleEpoch=java.util.concurrent.atomic.AtomicLong()
     // Live selected FreeWebNovel pages return HTTP 200 to a real browser
     // but 403 to the app's Jsoup/JVM transport. After the FIRST successful
     // authorized browser fallback, do not make 1,147 redundant denied Java
@@ -71,8 +75,14 @@ object NovelEpubService {
                 .setPeriodic(15*60_000L).build())
         }
     }
-    fun schedule(context:Context,delayMs:Long=1000L){
-        if(!AppPower.enabled(context))return
+    internal fun scheduleTicket()=scheduleEpoch.get()
+    @Synchronized fun schedule(context:Context,delayMs:Long=1000L,ticket:Long?=null){
+        // Replacing the running JobScheduler id cancels its worker. It
+        // checks for more due work again after dropping ownership. Don't
+        // let a delayed tail wake replace an intervening immediate enqueue.
+        if(busy.get() || !AppPower.enabled(context) ||
+            (ticket!=null && ticket!=scheduleEpoch.get()))return
+        scheduleEpoch.incrementAndGet()
         val delay=delayMs.coerceIn(1000L,6L*60*60_000L)
         context.getSystemService(JobScheduler::class.java).schedule(
             JobInfo.Builder(JOB,ComponentName(context,NovelEpubJob::class.java))
@@ -525,7 +535,7 @@ object NovelEpubService {
         val scan=discover(context,task.url,stop)
         val (title,chapters)=scan
         val signature=fingerprint(chapters)
-        val cached=db.previous(task.url)
+        val cached=db.previous(task)
         if(cached!=null && cached.second==signature &&
             Uri.parse(cached.first).authority==context.packageName+".library"){
             // Only treat this as an existing successful EPUB when Android can
@@ -557,74 +567,102 @@ object NovelEpubService {
         }finally{part.delete()}
     }
     fun run(context:Context,stop:()->Boolean={false}){
-        if(!AppPower.enabled(context)||!busy.compareAndSet(false,true))return
-        BackfillPerformance.backgroundWorker()
-        val pool=java.util.concurrent.Executors.newFixedThreadPool(2){r->
-            Thread(r,"asterion-books-original-agent").apply{isDaemon=true}
-        }
+        val power=AppPower.ticket(context)
+        fun stopped()=stop()||Thread.currentThread().isInterrupted||!AppPower.current(context,power)
+        if(stopped()||!busy.compareAndSet(false,true))return
         try{
-            NovelEpubQueue(context).use{db->
-                db.recover()
-                db.refreshDue()
+            BackfillPerformance.backgroundWorker()
+            val pool=java.util.concurrent.Executors.newFixedThreadPool(2){r->
+                Thread(r,"asterion-books-original-agent").apply{isDaemon=true}
             }
-            // Two true parallel EPUB download/generator lanes. Each has a
-            // separate DB connection with a single transactional series claim.
-            val jobs=(0 until 2).map{
-                pool.submit {
-                    NovelEpubQueue(context).use{db->
-                        repeat(2){
-                            if(stop()||!AppPower.enabled(context))return@use
-                            val task=db.claimNext()?:return@use
-                            // An active book may be paused or cancelled from
-                            // its own module without stopping unrelated books.
-                            // Check SQLite between every chapter, including
-                            // across process restarts.
-                            val stopTask={
-                                stop() || !AppPower.enabled(context) ||
-                                    db.wasStopped(task.url)
-                            }
-                            try{
-                                val (saved,signature)=generate(context,task,stopTask,db)
-                                if(!stopTask())db.completed(task.url,saved,signature)
-                            }catch(t:ContinueNovel){
-                                db.continueLater(task.url,t.cached)
-                            }catch(t:NovelRateLimited){
-                                db.failure(task,t.message?:"Novel source HTTP 429",
-                                    t.retryAtEpochMs)
-                            }catch(t:Exception){
-                                db.failure(task,t.message?:t.javaClass.simpleName)
+            try{
+                NovelEpubQueue(context).use{db->
+                    db.recover()
+                    db.refreshDue()
+                }
+                // Two true parallel EPUB download/generator lanes. Each has a
+                // separate DB connection with a single transactional series claim.
+                val jobs=(0 until 2).map{
+                    pool.submit {
+                        NovelEpubQueue(context).use{db->
+                            repeat(2){
+                                if(stopped())return@use
+                                val task=db.claimNext()?:return@use
+                                // An active book may be paused or cancelled from
+                                // its own module without stopping unrelated books.
+                                // Check SQLite between every chapter, including
+                                // across process restarts.
+                                val stopTask={stopped()||!db.working(task)}
+                                try{
+                                    val lock=cacheLocks[task.url.hashCode() and (cacheLocks.size-1)]
+                                    synchronized(lock){
+                                        if(!stopTask()){
+                                            val (saved,signature)=generate(context,task,stopTask,db)
+                                            if(!stopTask())db.completed(task,saved,signature)
+                                        }
+                                    }
+                                }catch(t:ContinueNovel){
+                                    if(!stopTask())db.continueLater(task)
+                                }catch(t:NovelRateLimited){
+                                    if(!stopTask())db.failure(task,t.message?:"Novel source HTTP 429",
+                                        t.retryAtEpochMs)
+                                }catch(t:Exception){
+                                    if(!stopTask())db.failure(task,t.message?:t.javaClass.simpleName)
+                                }finally{
+                                    // Compare-and-set only if still WORKING. No charge
+                                    // for a stopped job and no overwrite after Resume.
+                                    db.interrupted(task)
+                                }
                             }
                         }
                     }
                 }
+                for(job in jobs){
+                    try{job.get()}
+                    catch(interrupted:InterruptedException){
+                        Thread.currentThread().interrupt()
+                        break
+                    }catch(_:java.util.concurrent.ExecutionException){
+                        // Unfinished claims are reclaimed by the next service run.
+                    }
+                }
+            }finally{
+                pool.shutdownNow()
             }
-            for(job in jobs)runCatching{job.get()}
         }finally{
-            pool.shutdownNow()
             busy.set(false)
         }
     }
 }
 class NovelEpubJob:JobService(){
-    private val stopped=AtomicBoolean(false)
+    // Periodic and one-off jobs share a service, not a cancellation bit.
+    // Keep ownership of each invocation until its own main-thread finish.
+    private val runs=mutableMapOf<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
-        stopped.set(false)
+        val stopped=AtomicBoolean(false)
+        runs.put(params.jobId,stopped)?.set(true)
         thread(name="asterion-novel-epub"){
             try{NovelEpubService.run(applicationContext){stopped.get()}}
             finally{
-                jobFinished(params,false)
-                if(!stopped.get() && AppPower.enabled(applicationContext)){
-                    val next=NovelEpubQueue(applicationContext).use{
-                        it.nextDueDelayMs()
+                val ticket=NovelEpubService.scheduleTicket()
+                val next=runCatching{NovelEpubQueue(applicationContext).use{
+                    it.nextDueDelayMs()
+                }}.getOrNull()
+                android.os.Handler(mainLooper).post{
+                    if(runs[params.jobId]===stopped){
+                        runs.remove(params.jobId)
+                        jobFinished(params,false)
                     }
-                    if(next!=null)NovelEpubService.schedule(applicationContext,next)
+                    // AppPower may have gone OFF and back ON as the previous
+                    // run released its claim. Recheck power, not that old job.
+                    if(next!=null)NovelEpubService.schedule(applicationContext,next,ticket)
                 }
             }
         }
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{
-        stopped.set(true)
+        runs.remove(params.jobId)?.set(true)
         return true
     }
 }

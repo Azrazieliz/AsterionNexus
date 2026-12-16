@@ -160,6 +160,17 @@ internal object NexusIntegratedExecutables {
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
+    /** A phone-authored foreground lesson cannot be attached to a different
+     * producer or silently become a conditional improvement trial. */
+    internal fun creatorPersonalOrigin(c:Context):String=locked(c,"E09"){dir->
+        val row=state(dir,"E09")
+        if((row.optJSONArray("candidates")?.length() ?: 0)>0)
+            throw NexusCreatorLessonSet.Problem("Finish the pending Creator comparison before teaching a new personal lesson.")
+        val editions=row.getJSONArray("revisions")
+        val previous=if(editions.length()==0)"" else editions.getString(editions.length()-1)
+        p.digest(JSONObject().put("identity",row.getString("identity")).put("profile","E09")
+            .put("producer",previous).put("source",row.optJSONObject("acquisition")?.let{p.digest(it)}.orEmpty()))
+    }
     internal fun creatorSelection(c: Context, running: Boolean): NexusCreatorResume.Address? =
         locked(c, "E09") { NexusCreatorResume.address(state(it, "E09"), running) }
 

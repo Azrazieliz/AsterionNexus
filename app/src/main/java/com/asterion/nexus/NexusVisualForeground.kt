@@ -107,6 +107,9 @@ internal class NexusVisualForeground private constructor(
             check(NexusCreatorTraining.fullAvailable(permit.profile))
             val saved = NexusVisualLessonVault.load(c, permit.locator())
             val verified = saved.reopen(c, signal).first
+            // Recheck current exclusion metadata once on entry to a run.
+            // No raw holdout, scores, or opaque cross-vault lock per slice.
+            NexusVisualLessonVault.admit(c, verified, saved.recipe, signal)
             val selection = verified.selection
             val review = Review(selection.profile, listOf(saved.uri), saved.trusted, verified.roster, verified.pin,
                 selection.boundaries, selection.notBefore, selection.expires)

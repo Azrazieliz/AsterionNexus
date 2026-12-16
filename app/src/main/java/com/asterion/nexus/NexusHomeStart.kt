@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -168,13 +169,19 @@ private fun HomeStartFileRow(name: String, kind: String, detail: String?, enable
  * remain available with TalkBack, large text and no discovery gesture. */
 @Composable
 internal fun NexusHomeDock(library: () -> Unit, organising: () -> Unit,
-                           downloads: () -> Unit, astra: () -> Unit) {
+                           downloads: () -> Unit, astra: () -> Unit,
+                           libraryMenu: @Composable () -> Unit) {
     Surface(color = NexusVisual.panel, contentColor = NexusVisual.text) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wrapped = maxWidth < 300.dp * LocalDensity.current.fontScale
             Column(Modifier.selectableGroup()) {
                 HorizontalDivider(color = NexusVisual.border)
-                @Composable fun RowScope.Library() = HomeDestination("Library", "Folder", true, Modifier.weight(1f), library)
+                @Composable fun RowScope.Library() {
+                    Box(Modifier.weight(1f)) {
+                        HomeDestination("Library", "Folder", true, Modifier.fillMaxWidth(), library)
+                        libraryMenu()
+                    }
+                }
                 @Composable fun RowScope.Organising() = HomeDestination("Organising", "Organise", false, Modifier.weight(1f), organising)
                 @Composable fun RowScope.Downloads() = HomeDestination("Downloads", "Download", false, Modifier.weight(1f), downloads)
                 @Composable fun RowScope.Astra() = HomeDestination("Astra", "Astra", false, Modifier.weight(1f), astra)
@@ -192,7 +199,9 @@ internal fun NexusHomeDock(library: () -> Unit, organising: () -> Unit,
 @Composable
 private fun HomeDestination(label: String, icon: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val tint = if (active) NexusVisual.accent else NexusVisual.silver
-    Column(modifier.heightIn(min = 50.dp).selectable(selected = active, onClick = onClick, role = Role.Tab)
+    Column(modifier.heightIn(min = 50.dp).semantics {
+        if (active) stateDescription = "Selected · open sections"
+    }.selectable(selected = active, onClick = onClick, role = Role.Tab)
         .padding(horizontal = 2.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         NexusActionMark(icon, tint, 19)

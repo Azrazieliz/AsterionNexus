@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -107,6 +108,35 @@ class NexusVisualLessonTest {
         reject { recipe.copy(line = trace.copy(to = pixels.size)).inspect(pixels, owner) }
         reject { NexusVisualLesson.Recipe.read(recipe.wire().put("role", "evaluator")) }
         reject { NexusVisualLesson.Recipe.read(JSONObject(recipe.wire().toString()).put("profile", "E02")) }
+    }
+
+    @Test fun onlyAnUnusedProspectiveSameProfileCaseMayBeEnrolledAsNewReserve() {
+        val sha = recipe.reserved.single()
+        val suite = JSONObject().put("automatic", true)
+            .put("cases", JSONArray().put(JSONObject().put("sha256", sha).put("purpose", "novel")))
+        val held = setOf(sha)
+        val original = setOf(recipe.original)
+        fun check(study: Set<String> = original, reserve: Set<String> = held, same: Boolean = true) =
+            NexusVisualLessonVault.comparison(suite, study, reserve, same)
+        check()
+        reject { check(study = held) }
+        reject { check(reserve = emptySet()) }
+        reject { check(same = false) }
+        suite.put("protectedCases", 1)
+        reject { check() }
+        suite.put("protectedCases", 0).put("used", JSONArray().put(sha))
+        reject { check() }
+        suite.put("automatic", false)
+        reject { check(study = held, reserve = emptySet()) }
+        check(reserve = emptySet())
+    }
+
+    @Test fun pausedLessonsWithTheSameTimestampHaveDistinctStablePositions() {
+        val a = NexusVisualLessonVault.Cursor(10, "aaa")
+        val b = NexusVisualLessonVault.Cursor(10, "bbb")
+        val c = NexusVisualLessonVault.Cursor(11, "aaa")
+        assertTrue(a < b && b < c && c > a)
+        assertEquals(0, a.copy().compareTo(a))
     }
 
     @Test fun digitalPanelCoordinatesAndPhotometryMatchTheActualSixRoleRequest() {

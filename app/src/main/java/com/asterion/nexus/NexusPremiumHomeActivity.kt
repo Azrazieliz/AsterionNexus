@@ -129,6 +129,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         androidx.lifecycle.ViewModelProvider(this)["search-link",NexusLinkDraft::class.java]
     }
     private fun closeLinkDraft(){linkDraft.discard();directDialog=false}
+    // Explicit navigation only. No setup, approval or automatic retry.
+    internal fun manageUploadSources(){navigate("Cloud")}
     internal fun inspectNativeAdmission(marker:String){
         when(marker){
             "PIXIV"->navigate(AcquisitionModule.Pixiv.route)
@@ -1197,6 +1199,32 @@ private fun NexusHome(
             }
         }
     }
+    @Composable fun SectionMenu(target:String){
+        DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
+            contexts.getValue(target).forEach{choice->
+                val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
+                val label=when(choice){"Folders"->"TeraBox folders";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
+                    trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                    onClick={showMore=false;select(target,choice)})
+            }
+            if(target=="Library"){
+                HorizontalDivider()
+                // The active Library button opens the same sections on Home
+                // and in an immersive folder. Auxiliary screens are shortcuts
+                // in this context, not new top-level destinations.
+                if(!registeredVisible)DropdownMenuItem(text={Text("On this phone")},onClick={
+                    showMore=false;openPhoneRoot()
+                })
+                listOf("Collections" to "Collections","EpisodeAssembly" to "Assemble episodes",
+                    "Library:Search" to "Search Library","Cloud" to "TeraBox account").forEach{(route,label)->
+                    if(route!=section)DropdownMenuItem(text={Text(label)},onClick={
+                        showMore=false;focus.clearFocus();onRoute(route)
+                    })
+                }
+            }
+        }
+    }
     @Composable fun DestinationNavigation(){
         NexusFloatingPill{
             Row(Modifier.horizontalScroll(rememberScrollState())){
@@ -1221,15 +1249,7 @@ private fun NexusHome(
                         NexusActionMark(mark,if(target==destination)NexusVisual.accent else NexusVisual.muted,23,
                             if(target=="Downloading")"Downloads" else target)
                     }
-                    if(target==destination)DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
-                        contexts.getValue(target).forEach{choice->
-                            val current=if(target=="Library")choice==NexusNavigationFrame.libraryChoice(section) else choice==context
-                            val label=when(choice){"Folders"->"TeraBox folders";"Search"->"External search";"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
-                            DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
-                                trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                onClick={showMore=false;select(target,choice)})
-                        }
-                    }
+                    if(target==destination)SectionMenu(target)
                 }
             }
             }
@@ -1583,10 +1603,11 @@ private fun NexusHome(
             }
             }
             if(compactHome)NexusHomeDock(
-                library={select("Library","Folders")},
+                library={showTools=false;toolGroup="";showMore=!showMore},
                 organising={select("Organising","Activity")},
                 downloads={select("Downloading","Transfers")},
-                astra={select("Astra",astraContext,resume=true)})
+                astra={select("Astra",astraContext,resume=true)},
+                libraryMenu={SectionMenu("Library")})
         }
         AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),

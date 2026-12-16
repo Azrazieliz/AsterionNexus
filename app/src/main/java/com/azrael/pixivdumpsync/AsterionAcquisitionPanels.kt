@@ -109,7 +109,7 @@ internal class AsterionAcquisitionPanels(
                         .substringAfterLast('/').replace('-',' ').ifBlank{"Novel"}
                     val added=NovelEpubService.enqueue(this,raw,title)
                     toast(if(added)"Novel EPUB queued" else
-                        "Series already followed; use its existing Sync controls")
+                        "Already in Downloads · Sync is optional")
                     refresh()
                 },9)
                 val snapshot=NovelEpubQueue(this).use{it.snapshot()}

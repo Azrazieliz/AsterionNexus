@@ -12,6 +12,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Signed local pointers for the existing immutable training journal. Not
@@ -21,6 +22,7 @@ import java.nio.file.LinkOption
 internal object NexusVisualLessonVault {
     private const val SCHEMA = "nexus.owned-visual-exclusions/1"
     private val p = NexusCorpusProtocol
+    private val busy = AtomicBoolean(false)
     private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "owned-visual-lessons-v1").also {
         require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
     }
@@ -35,11 +37,14 @@ internal object NexusVisualLessonVault {
         val dir = root(c)
         val lock = File(dir, "evidence.lock")
         require(lock.canonicalFile == lock)
-        return RandomAccessFile(lock, "rw").use { handle ->
-            val lease = try { handle.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
-            if (lease == null) throw Problem("Another lesson is updating its permissions. Try again when it finishes.")
-            lease.use { use(dir) }
-        }
+        if (!busy.compareAndSet(false, true)) throw NexusLessonCustody.Busy()
+        try {
+            return RandomAccessFile(lock, "rw").use { handle ->
+                val lease = try { handle.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
+                if (lease == null) throw NexusLessonCustody.Busy()
+                lease.use { use(dir) }
+            }
+        } finally { busy.set(false) }
     }
 
     private fun read(dir: File, job: String): JSONObject {
@@ -72,7 +77,8 @@ internal object NexusVisualLessonVault {
 
     /** Where a manual import or prior comparison supplies a usable history,
      * enforce its actual boundaries as well as the local declaration. */
-    private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+    private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal,
+                         learningProfile: String? = null) {
         fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
@@ -87,9 +93,27 @@ internal object NexusVisualLessonVault {
                     if (row.getString("sha256") in held || row.getJSONArray("lineage").texts().any { it in held }) deny()
             }
             val suite = store.imageReview(c, mode.code) ?: continue
-            val used = suite.optJSONArray("used")?.texts().orEmpty() +
-                suite.getJSONArray("cases").rows().map { it.getString("sha256") }
-            if (used.any { it in study || it in held }) deny()
+            comparison(suite, study, held, learningProfile == mode.code)
+        }
+    }
+
+    /** An unmeasured *reservation* is not a completed review. The existing
+     * comparison requires the exact prospective references in this profile's
+     * signed held-out list. No pixel, prompt or reviewer decision is returned
+     * to the producer. Never re-label a measured case as a new original. */
+    internal fun comparison(suite: JSONObject, study: Set<String>, held: Set<String>, same: Boolean) {
+        val used = suite.optJSONArray("used")?.texts().orEmpty().toSet()
+        val cases = suite.getJSONArray("cases")
+        val protected = suite.optInt("protectedCases")
+        require(protected in 0..cases.length())
+        if (study.any { it in used } || held.any { it in used })
+            throw Problem("An original has already been measured. Don’t use it as a new example or reserve.")
+        for (i in 0 until cases.length()) {
+            val sha = cases.getJSONObject(i).getString("sha256")
+            if (sha in study || (sha in held && (!same || i < protected)))
+                throw Problem("This picture belongs to an independent review. Choose a separate, unused original.")
+            if (same && suite.optBoolean("automatic") && sha !in held)
+                throw Problem("Include every frozen comparison reference in the reserve for this lesson.")
         }
     }
 
@@ -102,10 +126,28 @@ internal object NexusVisualLessonVault {
         }
     }
 
+    /** Shared with other owner-authored lessons. Only commitments enter;
+     * nothing about another lesson's locations, cases or scores leaves. */
+    internal fun enforceBoundaries(c: Context, train: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        signal.throwIfCanceled()
+        require(train.none { it in held } && (train + held).all { p.sha.matches(it) && it.any { ch -> ch != '0' } })
+        existing(c, train, held, signal)
+        locked(c) { dir -> disjoint(dir, train, held, signal) }
+        signal.throwIfCanceled()
+    }
+
+    private fun creator(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        try {
+            NexusCreatorPersonalVault.enforceBoundaries(c, study, held, signal)
+        } catch (_: NexusCreatorLessonSet.Problem) {
+            throw Problem("Creator couldn’t confirm these originals are separate. Check for a reserved work or an active save.")
+        }
+    }
+
     fun allowPreview(c: Context, sha: String, signal: CancellationSignal) {
         val chosen = setOf(sha)
-        existing(c, chosen, emptySet(), signal)
-        locked(c) { dir -> disjoint(dir, chosen, emptySet(), signal) }
+        creator(c, chosen, emptySet(), signal)
+        enforceBoundaries(c, chosen, emptySet(), signal)
     }
 
     private fun study(input: NexusVisualRights.Open, recipe: Recipe) =
@@ -114,7 +156,8 @@ internal object NexusVisualLessonVault {
     fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal) {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
-        existing(c, enrolled, held, signal)
+        creator(c, enrolled, held, signal)
+        existing(c, enrolled, held, signal, recipe.profile.code)
         locked(c) { dir -> disjoint(dir, enrolled, held, signal) }
     }
 
@@ -123,15 +166,19 @@ internal object NexusVisualLessonVault {
         require(input.pin.job == approval.job && input.pin.binding == approval.binding && input.roster == approval.roster)
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
-        existing(c, enrolled, held, signal)
-        locked(c) { dir ->
-            disjoint(dir, enrolled, held, signal)
-            require(NexusPhoneReview.load(file(dir, approval.job)) == null)
-            signal.throwIfCanceled()
-            val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
-                .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
-                .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
-            write(dir, row)
+        NexusLessonCustody.enroll(c, signal) {
+            // The Creator vault is always released before opening ours.
+            creator(c, enrolled, held, signal)
+            existing(c, enrolled, held, signal, recipe.profile.code)
+            locked(c) { dir ->
+                disjoint(dir, enrolled, held, signal)
+                require(NexusPhoneReview.load(file(dir, approval.job)) == null)
+                signal.throwIfCanceled()
+                val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
+                    .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
+                    .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
+                write(dir, row)
+            }
         }
     }
 
@@ -142,23 +189,43 @@ internal object NexusVisualLessonVault {
         saved
     }
 
-    /** Show the latest unfinished lesson only. Never open its image in the
-     * background. A completed charging run can retire its pointer here too. */
-    fun latest(c: Context, profile: String, signal: CancellationSignal): Approved? {
+    data class Cursor(val start: Long, val job: String) : Comparable<Cursor> {
+        override fun compareTo(other: Cursor) = compareValuesBy(this, other, Cursor::start, Cursor::job)
+    }
+    class Page(val saved: Approved, val older: Boolean) {
+        val cursor = Cursor(saved.recipe.start, saved.job)
+    }
+
+    /** Return one pending lesson at a time, never an unbounded roster.
+     * The exact job breaks timestamp ties and prevents one paused job from
+     * hiding another. Browsing never opens original images or trains. */
+    fun page(c: Context, profile: String, signal: CancellationSignal, before: Cursor?): Page? {
         val now = System.currentTimeMillis()
         val completed = NexusIntegratedExecutables.acquisition(c, profile)
         return locked(c) { dir ->
-            var last: Approved? = null
+            var last: Page? = null
             each(dir, signal) { row ->
                 if (row.getString("profile") == profile && row.has("active")) {
                     val saved = Approved.read(row.getJSONObject("active"))
+                    require(saved.profile == profile && saved.binding == row.getString("binding") &&
+                        saved.job == row.getString("job"))
                     if (saved.recipe.expires <= now || (completed != null && completed.optString("job") == saved.job &&
                             completed.optString("approvalBinding") == saved.binding && completed.optBoolean("complete"))) {
+                        signal.throwIfCanceled()
                         row.remove("active")
                         write(dir, row)
-                    } else if (saved.recipe.start > (last?.recipe?.start ?: 0L)) last = saved
+                    } else {
+                        val cursor = Cursor(saved.recipe.start, saved.job)
+                        val prior = last
+                        if (before == null || cursor < before) {
+                            if (prior == null) last = Page(saved, false)
+                            else if (cursor > prior.cursor) last = Page(saved, true)
+                            else if (cursor < prior.cursor && !prior.older) last = Page(prior.saved, true)
+                        }
+                    }
                 }
             }
+            signal.throwIfCanceled()
             last
         }
     }

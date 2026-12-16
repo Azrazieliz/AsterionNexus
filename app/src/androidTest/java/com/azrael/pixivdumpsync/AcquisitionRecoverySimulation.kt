@@ -21,7 +21,7 @@ import java.util.UUID
 /** Real durable state transitions in isolated databases/preferences. This
  * never starts libtorrent, reboots a device or changes owner safety state. */
 internal object AcquisitionRecoverySimulation {
-    private class IsolatedContext(base:Context):ContextWrapper(base){
+    internal class IsolatedContext(base:Context):ContextWrapper(base){
         private val prefix="acquisition-recovery-test-"+UUID.randomUUID()+"-"
         private val root=File(base.cacheDir,prefix).apply{check(mkdirs())}
         private val preferences=linkedSetOf<String>()
@@ -50,9 +50,98 @@ internal object AcquisitionRecoverySimulation {
             check(root.deleteRecursively())
         }
     }
+    /** Exercise serialized, same-UID reader responses with synthetic sealed
+     * values only. No Binder/Keystore/network operation or owner preference. */
+    private fun readerGeneration(context:IsolatedContext){
+        val primary="fg_terabox_secure"
+        val directory="fg_terabox_account_slots"
+        val scope="270ba1b0-70ec-4d19-8fd5-d64262ee0461"
+        val other="c31934dd-1a17-4cb0-a305-452024ab11b9"
+        val named=primary+"_"+scope
+        val open="open-scoped-reader-v1"
+        fun edit(name:String)=context.getSharedPreferences(name,Context.MODE_PRIVATE).edit()
+        fun set(name:String,generation:String){
+            check(edit(name).putString("preview_scope",scope).putString("iv","fixture-"+generation)
+                .putString("ndus","synthetic-noncredential-"+generation).commit())
+        }
+        fun reply(method:String,account:String,args:android.os.Bundle?=null):android.os.Bundle{
+            val parcel=android.os.Parcel.obtain()
+            try{
+                parcel.writeBundle(com.openlocal.office.core.FgCloudReaderAuthority.answer(context,method,account,args))
+                parcel.setDataPosition(0)
+                return checkNotNull(parcel.readBundle())
+            }finally{parcel.recycle()}
+        }
+        fun permit(isPrimary:Boolean):String{
+            val out=reply(open,scope)
+            check(out.size()==4&&out.getString("scope")==scope&&out.getBoolean("primary")==isPrimary)
+            val fields=listOf("asterion-cloud-reader-v1",scope,checkNotNull(out.getString("sealed")),
+                checkNotNull(out.getString("iv")),isPrimary.toString())
+            return java.security.MessageDigest.getInstance("SHA-256").digest(fields.joinToString("\n").toByteArray())
+                .joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
+        }
+        fun current(account:String,value:String)=reply("check-scoped-reader-v1",account,
+            android.os.Bundle().apply{putString("permit",value)}).getBoolean("current")
+        set(primary,"before")
+        val before=permit(true)
+        check(current(scope,before)&&!current(other,before)&&reply(open,other).isEmpty)
+        set(primary,"renewed")
+        val after=permit(true)
+        check(before!=after&&!current(scope,before)&&current(scope,after))
+        set(named,"renewed")
+        check(edit(directory).putString(scope,"fixture").commit())
+        check(!current(scope,after)&&reply(open,scope).isEmpty)
+        check(edit(primary).clear().commit())
+        val reassigned=permit(false)
+        check(!current(scope,after)&&current(scope,reassigned))
+        check(edit(directory).clear().commit())
+        check(!current(scope,reassigned)&&reply(open,scope).isEmpty)
+    }
+    /** Queue contract only. A marker URI here is not file evidence; the
+     * provider fixture opens and checks the actual original separately. */
+    private fun novelOwnership(context:Context){
+        val url="https://freewebnovel.com/novel/neutral"
+        val marker="content://test-only.invalid/completed"
+        NovelEpubQueue(context).use{db->
+            check(db.enqueue(url,"Neutral")&&!db.list().single().syncEnabled)
+            val paused=checkNotNull(db.claimNext())
+            check(db.pause(url)&&db.resumePaused(url))
+            val replay=checkNotNull(db.claimNext())
+            check(!db.interrupted(paused)&&!db.completed(paused,marker,"stale"))
+            db.failure(paused,"stale")
+            check(db.working(replay))
+            db.recover()
+            val current=checkNotNull(db.claimNext())
+            db.continueLater(replay)
+            check(db.working(current)&&db.interrupted(current))
+            check(db.list().single().let{it.state=="PENDING"&&it.attempts==0&&it.error==null})
+            val first=checkNotNull(db.claimNext())
+            check(db.completed(first,marker,"first"))
+            val due=System.currentTimeMillis()+7L*60*60_000L
+            check(db.refreshDue(due)==0)
+            db.setSync(url,true)
+            check(db.refreshDue(due)==1)
+            val automatic=checkNotNull(db.claimNext())
+            db.setSync(url,false)
+            check(!db.completed(automatic,marker+"/other","other"))
+            check(db.list().single().let{it.state=="DONE"&&it.savedUri==marker&&!it.syncEnabled})
+            check(db.requestedRefresh(url))
+            val manual=checkNotNull(db.claimNext())
+            db.setSync(url,true)
+            db.setSync(url,false)
+            check(db.working(manual)&&db.cancel(url))
+            check(db.enqueue(url,"Replacement")&&!db.list().single().syncEnabled)
+            val replacement=checkNotNull(db.claimNext())
+            check(!db.completed(manual,marker,"stale")&&db.working(replacement))
+        }
+    }
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         val books=IsolatedContext(instrumentation.targetContext)
         try{com.asterion.nexus.NexusDirectBookReceiptFixture.run(books)}finally{books.dispose()}
+        val reader=IsolatedContext(instrumentation.targetContext)
+        try{readerGeneration(reader)}finally{reader.dispose()}
+        val upgrade=IsolatedContext(instrumentation.targetContext)
+        try{SavedOwnerUpgradeSimulation.run(upgrade)}finally{upgrade.dispose()}
         val context=IsolatedContext(instrumentation.targetContext)
         try{
             batteryAndIncidentHold(context)
@@ -71,6 +160,7 @@ internal object AcquisitionRecoverySimulation {
             publicSearchReceipts(context)
             watchEligibility(context)
             comicSelection(context)
+            novelOwnership(context)
             publicationHistory(context)
             publicationIntake(context)
             confirmedPhoneOnly(context)

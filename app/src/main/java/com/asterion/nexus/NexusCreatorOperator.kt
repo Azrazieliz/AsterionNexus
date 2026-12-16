@@ -42,6 +42,10 @@ internal object NexusCreatorOperator {
         "contraction" to listOf("batch_matmul"), "join" to listOf("concat"))
     private val classIndex = families.values.flatMapIndexed { index, ops -> ops.map { it to index } }.toMap()
 
+    /** The owner-recorded digital-motion lesson demonstrates a real,
+     * parameter-free subtraction, using the same operator inventory. */
+    internal fun observedSubtractionFamily() = classIndex.getValue("sub")
+
     // Keep every previous signed trace's operator inventory unchanged.
     // These are layout transformations in the owned multiscale mask path.
     private fun classes(graph: JSONObject): Map<String,Int> =
