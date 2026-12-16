@@ -287,15 +287,8 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             val (signed, restored) = withContext(Dispatchers.IO) {
                 val pinned = NexusVisualLessonVault.load(app, saved.locator())
                 val image = pinned.uri
-                val recipe = pinned.recipe
                 pinned.requireCurrentWindow(System.currentTimeMillis())
-                if (selected != null) {
-                    if (selected != image || !NexusCreatorWriting.local(app, image))
-                        throw Problem("Choose the original at its saved location, not another copy.")
-                    NexusVisualLessonSource.detail(app, image, recipe.original, recipe.crop, signal, retained = false)
-                    signal.throwIfCanceled()
-                    NexusRetainedRead.retain(app, image)
-                }
+                if (selected != null) pinned.restoreRead(app, selected, signal)
                 var pixels: IntArray? = null
                 if (NexusRetainedRead.has(app, image)) pinned.reopen(app, signal) { pixels = it }
                 pinned to pixels

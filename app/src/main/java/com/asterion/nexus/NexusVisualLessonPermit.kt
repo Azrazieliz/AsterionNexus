@@ -125,15 +125,36 @@ internal object NexusVisualLessonPermit {
                 throw Problem("This phone approval is no longer current. Close it and review a new lesson.")
         }
 
+        fun reopen(c: Context, signal: CancellationSignal,
+                   showVerified: ((IntArray) -> Unit)? = null): Pair<NexusVisualRights.Open, ByteArray> =
+            verify(c, signal, retained = true, showVerified = showVerified)
+
+        /** The repair picker gives temporary access, not permission to keep
+         * a changed or unapproved document. A byte match alone is insufficient.
+         * The caller still reopens under the retained grant before display. */
+        fun restoreRead(c: Context, selected: Uri, signal: CancellationSignal) {
+            signal.throwIfCanceled()
+            if (selected != uri || !NexusCreatorWriting.local(c, selected))
+                throw Problem("Choose the original at its saved location, not another copy.")
+            val input = verify(c, signal, retained = false, showVerified = null).first
+            NexusVisualLessonVault.admit(c, input, recipe, signal)
+            blocked(c, profile)?.let { throw Problem(it) }
+            val latest = NexusVisualLessonVault.load(c, locator())
+            require(p.same(latest.record(), record()))
+            requireCurrentWindow(System.currentTimeMillis())
+            signal.throwIfCanceled()
+            NexusRetainedRead.retain(c, selected)
+        }
+
         /** Rebuild from the currently readable selected original, not from
          * a retained thumbnail or caller-supplied teaching documents. */
-        fun reopen(c: Context, signal: CancellationSignal,
-                   showVerified: ((IntArray) -> Unit)? = null): Pair<NexusVisualRights.Open, ByteArray> {
+        private fun verify(c: Context, signal: CancellationSignal, retained: Boolean,
+                           showVerified: ((IntArray) -> Unit)?): Pair<NexusVisualRights.Open, ByteArray> {
             signal.throwIfCanceled()
             requireCurrentWindow(System.currentTimeMillis())
             val owner = key(false)
             require(NexusVisualRights.hash(owner) == trusted && uri.toString() == recipe.reference)
-            val pixels = NexusVisualLessonSource.detail(c, uri, recipe.original, recipe.crop, signal, retained = true)
+            val pixels = NexusVisualLessonSource.detail(c, uri, recipe.original, recipe.crop, signal, retained = retained)
             val opened = recipe.inspect(pixels, owner)
             val signature = decode()
             require(opened.roster == roster && opened.pin.job == job && opened.pin.binding == binding &&
