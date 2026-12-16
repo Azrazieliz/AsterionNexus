@@ -136,8 +136,19 @@ internal object NexusVisualLessonVault {
         signal.throwIfCanceled()
     }
 
-    fun allowPreview(c: Context, sha: String, signal: CancellationSignal) =
-        enforceBoundaries(c, setOf(sha), emptySet(), signal)
+    private fun creator(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        try {
+            NexusCreatorPersonalVault.enforceBoundaries(c, study, held, signal)
+        } catch (_: NexusCreatorLessonSet.Problem) {
+            throw Problem("Creator couldn’t confirm these originals are separate. Check for a reserved work or an active save.")
+        }
+    }
+
+    fun allowPreview(c: Context, sha: String, signal: CancellationSignal) {
+        val chosen = setOf(sha)
+        creator(c, chosen, emptySet(), signal)
+        enforceBoundaries(c, chosen, emptySet(), signal)
+    }
 
     private fun study(input: NexusVisualRights.Open, recipe: Recipe) =
         input.selection.originals.map { it.provenance.sha256 }.toSet() + recipe.original
@@ -145,6 +156,7 @@ internal object NexusVisualLessonVault {
     fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal) {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
+        creator(c, enrolled, held, signal)
         existing(c, enrolled, held, signal, recipe.profile.code)
         locked(c) { dir -> disjoint(dir, enrolled, held, signal) }
     }
@@ -155,6 +167,8 @@ internal object NexusVisualLessonVault {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
         NexusLessonCustody.enroll(c, signal) {
+            // The Creator vault is always released before opening ours.
+            creator(c, enrolled, held, signal)
             existing(c, enrolled, held, signal, recipe.profile.code)
             locked(c) { dir ->
                 disjoint(dir, enrolled, held, signal)
