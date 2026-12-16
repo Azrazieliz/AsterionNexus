@@ -24,6 +24,10 @@ internal object NexusCreatorIntake {
     private fun size(shape: List<Int>) = shape.fold(1) { n, d -> n * d }
     fun bytes(i: Int) = 4 * size(shapes[i])
     fun hash(raw: ByteArray) = p.hex(MessageDigest.getInstance("SHA-256").digest(raw))
+    internal fun mediaDescription(index:Int,raw:ByteArray):JSONObject {
+        require(bytes(index)==raw.size)
+        return JSONObject().put("dtype","f32le").put("shape",JSONArray(shapes[index])).put("sha256",hash(raw))
+    }
     data class Source(val reference: String, val raw: ByteArray)
 
     /** Resolve an explicitly unordered selection by the signed content, never
