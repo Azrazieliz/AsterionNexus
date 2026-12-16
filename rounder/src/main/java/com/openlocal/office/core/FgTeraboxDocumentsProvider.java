@@ -332,6 +332,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(!FgTeraboxClient.image(cloud))
                 throw new IOException("Not an image with a cloud thumbnail");
             FgTeraboxClient selected=clientForDocument(documentId);
+            String selectedScope=selected.metadataScope();
+            selected.requireScope(selectedScope);
+            if(signal!=null)signal.throwIfCanceled();
             long length=hintedLength(documentId);
             JSONObject known;
             synchronized(foldersLock){known=knownItems.get(selected.metadataScope()+"|"+cloud);}
@@ -356,7 +359,11 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                     throw new IOException("Thumbnail was not file backed");
                 ParcelFileDescriptor fd=ParcelFileDescriptor.dup(
                     ((java.io.FileInputStream)source).getFD());
-                return new AssetFileDescriptor(fd,0,AssetFileDescriptor.UNKNOWN_LENGTH);
+                try{
+                    if(signal!=null)signal.throwIfCanceled();
+                    selected.requireScope(selectedScope);
+                    return new AssetFileDescriptor(fd,0,AssetFileDescriptor.UNKNOWN_LENGTH);
+                }catch(Exception stale){fd.close();throw stale;}
             }
         }catch(Exception error){throw unavailable(error);}
     }

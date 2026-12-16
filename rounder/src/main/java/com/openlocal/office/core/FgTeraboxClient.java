@@ -956,6 +956,9 @@ public final class FgTeraboxClient {
 
     /** Invalidate only the modified folders, preserving huge account caches. */
     private void invalidateCloudFolder(String folder){
+        // Even a rejected mutation used to run this finally path. Never
+        // let a stale isolated preference snapshot overwrite renewed access.
+        if(readerLease!=null||FgCloudReaderAuthority.separated(app))return;
         String scope=metadataScope();
         if(scope.isEmpty())return;
         String prefix=scope+"|"+folder+"|";
@@ -1661,7 +1664,7 @@ public final class FgTeraboxClient {
             String url=details.optString("dlink","");
             if(!url.startsWith("https://"))throw new IOException("Indexed stream unavailable");
             URL resolved=new URL(url);
-            if(lease==null)lease=windows.join(id);
+            if(lease==null)lease=windows.join(id,readerLease==null?null:readerLease.permit);
             current=new Link(url,now);
             return resolved;
         }

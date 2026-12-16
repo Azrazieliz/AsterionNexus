@@ -39,7 +39,14 @@ final class FgIndexedWindows {
         Window(Snapshot owner,byte[] bytes){this.owner=owner;this.bytes=bytes;}
     }
     Lease join(FgIndexedDocument document)throws IOException{
-        String identity=document.boundRevision();
+        return join(document,null);
+    }
+    /** An open descriptor may outlive a same-account renewal. Its old
+     * validators, in-flight reads and invalidation must not poison a fresh
+     * reader for that exact revision. This fence lives in RAM only. */
+    Lease join(FgIndexedDocument document,String permit)throws IOException{
+        if(permit!=null&&!permit.matches("[0-9a-f]{64}"))throw new IOException("Invalid reader generation");
+        String identity=document.boundRevision()+(permit==null?"":"\n"+permit);
         synchronized(lock){
             Snapshot snapshot=active.get(identity);
             if(snapshot==null){

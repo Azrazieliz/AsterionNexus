@@ -20,6 +20,34 @@ public final class FgIndexedWindowsTest {
     }
     private static final FgIndexedWindows.Range UNEXPECTED=(p,n)->{throw new AssertionError("Unexpected fetch");};
 
+    @Test public void oldOpenReaderCannotPoisonRenewedAccountWindow()throws Exception{
+        FgIndexedWindows pool=new FgIndexedWindows(128);
+        String before=FgCloudReaderAuthority.witness(ACCOUNT,"first-synthetic-seal","iv-1",true);
+        String after=FgCloudReaderAuthority.witness(ACCOUNT,"second-synthetic-seal","iv-2",true);
+        byte[] out=new byte[1];
+        try(FgIndexedWindows.Lease old=pool.join(selected(ACCOUNT,"80","999"),before)){
+            old.acceptValidator("one:443","\"old\"");
+            old.copy(0,16,out,0,1,()->{},(p,n)->{byte[] bytes=new byte[n];bytes[0]=42;return bytes;});
+            assertEquals(42,out[0]);
+            try(FgIndexedWindows.Lease renewed=pool.join(selected(ACCOUNT,"80","999"),after)){
+                assertNull(renewed.condition("one:443"));
+                renewed.copy(0,16,out,0,1,()->{},(p,n)->new byte[n]);
+                assertEquals(0,out[0]);
+                old.invalidate();
+                try{old.copy(0,16,out,0,1,()->{},UNEXPECTED);fail();}catch(IOException expected){}
+                try(FgIndexedWindows.Lease same=pool.join(selected(ACCOUNT,"80","999"),after)){
+                    assertEquals(1,same.copy(0,16,out,0,1,()->{},UNEXPECTED));
+                    try{same.copy(0,16,out,0,1,()->{throw new IOException("Revoked");},UNEXPECTED);fail();}
+                    catch(IOException expected){}
+                }
+            }
+            try(FgIndexedWindows.Lease reopened=pool.join(selected(ACCOUNT,"80","999"),after)){
+                assertNull(reopened.condition("one:443"));
+            }
+            try{pool.join(selected(ACCOUNT,"80","999")," ");fail();}catch(IOException expected){}
+        }
+    }
+
     @Test public void onlyActiveMatchingAccountObjectAndMtimeShareBytes()throws Exception{
         FgIndexedWindows pool=new FgIndexedWindows(128);
         try{pool.join(selected(null,"80","999"));fail();}catch(IOException expected){}
