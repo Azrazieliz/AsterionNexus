@@ -23,7 +23,7 @@ internal object NexusPhoneUpload {
     const val CATEGORY="phone-upload"
     const val KIND="downloader/phone-upload"
     internal const val INTAKE_PAGE=32
-    class Refused(val reason:String):Exception(reason)
+    class Refused(val reason:String,val canReduce:Boolean=false):Exception(reason)
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
@@ -278,6 +278,11 @@ internal object NexusPhoneUpload {
             throw Refused("The selected document changed. Reopen it from device storage.")
     }
 
+    /** A display hint only: a device-direct original still requires the
+     * exact successful index receipt and every item needs a fresh grant. */
+    internal fun libraryCandidate(item:NexusRegistry.Item)=item.locationId>0&&item.accountKey=="device"&&
+        when(item.sourceKind){"document","torrent-local","device-direct"->true;else->false}
+
     fun library(c:Context,uri:Uri):Original{
         // A receipt cannot silently switch to a remote copy. Resolve the
         // exact local URI first, then use the existing registered-source
@@ -347,7 +352,7 @@ internal object NexusPhoneUpload {
         val registry=NexusRegistry(c)
         var total=0L
         for(item in originals){
-            active(stop)
+            guard()
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
             requireEditionRoute(registry,item)
             if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder)
@@ -358,7 +363,8 @@ internal object NexusPhoneUpload {
             if(item.libraryId==null)total=Math.addExact(total,item.bytes)
         }
         if(total>NexusPhoneBudget.spendable(c.filesDir))
-            throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.")
+            throw Refused("Not enough private space above the phone reserve. Choose fewer files or free space first.",
+                canReduce=originals.size>1)
         guard()
         return Request(folder,originals.toList())
     }

@@ -94,6 +94,13 @@ internal fun NexusRegisteredSelectionBar(
         options=buildList{
             if(lookup==null&&!indexFailure){
                 if(exact&&chosen.size==1)add(collection)
+                if(exact&&chosen.any(NexusPhoneUpload::libraryCandidate))
+                    add(NexusSelectionAction("Upload to TeraBox",!loading){
+                        if(selected==expected){
+                            handoff.cancel()
+                            NexusPhoneUploadActions.offerLibraryBatch(activity,chosen)
+                        }
+                    })
                 if(loadedVersions.isNotEmpty())add(NexusSelectionAction("Select all loaded files"){
                     if(selected==expected)selected=(expected+loadedVersions.keys).distinct()
                 })
