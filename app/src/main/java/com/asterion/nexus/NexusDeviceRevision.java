@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.UriPermission;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.provider.DocumentsContract;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 
@@ -21,7 +22,10 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
     }
 
     public static NexusDeviceRevision read(Context context,Uri uri){
-        Observation observation=observe(context,uri);
+        return read(context,uri,null);
+    }
+    static NexusDeviceRevision read(Context context,Uri uri,CancellationSignal signal){
+        Observation observation=observe(context,uri,signal);
         return observation==null?null:observation.revision(uri);
     }
 
@@ -61,6 +65,10 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
     }
 
     static Observation observe(Context context,Uri uri){
+        return observe(context,uri,null);
+    }
+    private static Observation observe(Context context,Uri uri,CancellationSignal signal){
+        if(signal!=null)signal.throwIfCanceled();
         if(uri==null||!"content".equals(uri.getScheme())||
             FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
             (context.getPackageName()+".library").equals(uri.getAuthority()))return null;
@@ -72,13 +80,26 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
                 if(covers(permission.getUri(),uri)){retained=true;break;}
             }
             if(!retained)return null;
+            if(signal!=null)signal.throwIfCanceled();
             try(Cursor c=context.getContentResolver().query(uri,
                 new String[]{DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED},
-                null,null,null)){
+                null,null,null,signal)){
+                if(signal!=null){
+                    signal.throwIfCanceled();
+                    if(c==null)throw new IllegalStateException("Document provider unavailable");
+                }
                 if(c==null||!c.moveToFirst())return null;
                 return new Observation(field(c,DocumentsContract.Document.COLUMN_SIZE,0),
                     field(c,DocumentsContract.Document.COLUMN_LAST_MODIFIED,1));
             }
-        }catch(RuntimeException unavailable){return null;}
+        }catch(RuntimeException unavailable){
+            // A revoked grant is ineligible. A cancelled or broken provider
+            // query cannot certify a complete, empty history instead.
+            if(signal!=null){
+                signal.throwIfCanceled();
+                if(!(unavailable instanceof SecurityException))throw unavailable;
+            }
+            return null;
+        }
     }
 }

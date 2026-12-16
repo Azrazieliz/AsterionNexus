@@ -2284,15 +2284,25 @@ public final class NexusRegistry {
     /** Bounded keyset paging across registered originals and every connected cloud account.
      * A direct-cloud original need not have been downloaded or hashed to appear here. */
     public ContinuationPage continuationPage(boolean watching,long afterUpdatedAt,String afterKey,int limit){
+        return continuationPage(watching,afterUpdatedAt,afterKey,limit,false,null);
+    }
+    private ContinuationPage continuationPage(boolean watching,long afterUpdatedAt,String afterKey,int limit,
+                                               boolean libraryOnly,android.os.CancellationSignal signal){
         if(limit<1||limit>100||afterUpdatedAt<0||afterKey==null||afterKey.length()>8192)
             throw new IllegalArgumentException("Invalid continuation cursor");
+        if(signal!=null)signal.throwIfCanceled();
         ArrayList<Continuation> result=new ArrayList<>();
         String table=watching?"playback_progress":"reading_progress";
         String position=watching?"position_ms":"position";
         String total=watching?"duration_ms":"total";
         String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"(p.position<p.total-1 OR p.remaining_scroll=1)";
+        // A fast Home projection must not borrow another alias for a
+        // legacy digest, switch a remote selection to a viewing pin, or
+        // expose private staging. The full view retains its existing rules.
+        if(libraryOnly)filter+=" AND p.selected_location=l.id AND (l.source_kind<>'cloud-verified' OR p.local_pin=1)"+
+            " AND NOT EXISTS (SELECT 1 FROM publication_staging staged WHERE staged.sha256=o.sha256)";
         String time=Long.toString(afterUpdatedAt),size=Integer.toString(limit+1);
-        List<String> scopes=connectedHistoryScopes();
+        List<String> scopes=libraryOnly?Collections.emptyList():connectedHistoryScopes();
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
@@ -2306,22 +2316,30 @@ public final class NexusRegistry {
                 NexusCollectionAlias.retainedPin()+" FROM "+table+
                 " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.sha256=p.sha256 AND "+selected+
                 " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
-                " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",args.toArray(new String[0]))){
+                " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",args.toArray(new String[0]),signal)){
                 while(c.moveToNext()){
+                    if(signal!=null)signal.throwIfCanceled();
                     Uri uri=NexusLibraryProvider.uriForCollection(app,c.getString(0),c.getLong(7),c.getInt(8)==1);
                     result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5),c.getLong(6),0));
                 }
             }
-            // No new provider scan: inspect the small retained continuation
-            // list, and omit revoked grants or changed device originals.
+            // Never wait on an Android documents provider or an account
+            // directory for the first independently usable Library rows.
             String deviceFilter=watching?"mime LIKE 'video/%' AND position>0":"(position<total-1 OR remaining_scroll=1)";
-            try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at,total FROM device_progress WHERE kind=? AND "+
+            // Once registered originals already cover this page and its
+            // continuation witness, strictly older direct files cannot enter
+            // it. A tied clock may still outrank the last registered row.
+            long oldestNeeded=result.size()>limit?result.get(limit).updatedAt():Long.MIN_VALUE;
+            if(!libraryOnly)try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at,total FROM device_progress WHERE kind=? AND "+
                 deviceFilter+" AND (updated_at<? OR (updated_at=? AND ('device:'||uri)>?))"+
-                " ORDER BY updated_at DESC,uri ASC",new String[]{watching?"watch":"read",time,time,afterKey})){
+                " ORDER BY updated_at DESC,uri ASC",new String[]{watching?"watch":"read",time,time,afterKey},signal)){
                 int admitted=0;
                 while(admitted<=limit&&c.moveToNext()){
+                    if(signal!=null)signal.throwIfCanceled();
+                    if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+                    if(c.getLong(5)<oldestNeeded)break;
                     Uri uri=Uri.parse(c.getString(0));
-                    NexusDeviceRevision revision=NexusDeviceRevision.read(app,uri);
+                    NexusDeviceRevision revision=NexusDeviceRevision.read(app,uri,signal);
                     if(revision==null||!revision.identity().equals(c.getString(3)))continue;
                     result.add(new Continuation(uri,c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6),revision.size(),revision.modified()));
                     admitted++;
@@ -2341,8 +2359,9 @@ public final class NexusRegistry {
                         " AND substr(newer.identity,1,length(newer.scope)+1)=newer.scope||':'"+
                         " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
                         " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
-                        new String[]{watching?"watch":"read",scope,scanTime,scanTime,scanKey,size})){
+                        new String[]{watching?"watch":"read",scope,scanTime,scanTime,scanKey,size},signal)){
                         while(admitted<=limit&&c.moveToNext()){
+                            if(signal!=null)signal.throwIfCanceled();
                             if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
                             seen++;
                             Uri uri=Uri.parse(c.getString(0));
@@ -2355,7 +2374,8 @@ public final class NexusRegistry {
                     if(seen<limit+1)break;
                 }
             }
-            if(!historyStamp.equals(NexusCollectionRevision.stamp(db))||!scopes.equals(connectedHistoryScopes()))
+            if(signal!=null)signal.throwIfCanceled();
+            if(!historyStamp.equals(NexusCollectionRevision.stamp(db))||(!libraryOnly&&!scopes.equals(connectedHistoryScopes())))
                 throw new IllegalStateException("History sources changed; refresh the collection");
         }finally{helper.close();}
         result.sort(Comparator.comparingLong(Continuation::updatedAt).reversed().thenComparing(NexusRegistry::continuationKey));
@@ -2373,6 +2393,12 @@ public final class NexusRegistry {
     /** Display recent originals without scanning or fetching media. */
     public List<Continuation> recentContinuation(boolean watching,int limit){
         return continuationPage(watching,Long.MAX_VALUE,"",limit).items();
+    }
+    List<Continuation> recentContinuation(boolean watching,int limit,android.os.CancellationSignal signal){
+        return continuationPage(watching,Long.MAX_VALUE,"",limit,false,signal).items();
+    }
+    List<Continuation> recentLibraryContinuation(boolean watching,int limit,android.os.CancellationSignal signal){
+        return continuationPage(watching,Long.MAX_VALUE,"",limit,true,signal).items();
     }
     public static final class Bookmark{
         public final int chapter;public final double fraction;

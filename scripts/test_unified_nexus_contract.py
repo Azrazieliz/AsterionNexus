@@ -389,7 +389,8 @@ def check():
     assert 'if(state.failed)"Failed" else "Unavailable"' in recovery
     history=home.split("private fun homeHistory(",1)[1].split("private fun homeShelf(",1)[0]
     assert 'if(!enabled||!refresh)return HomeHistory()' in history and 'key(registry,watching,resume,retry)' in history
-    assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(failed=true)' in history
+    assert 'HomeHistory(loading=true)' in history and 'if(rows==null)HomeHistory(local().orEmpty(),failed=true)' in history
+    assert 'if(!first.isNullOrEmpty())value=HomeHistory(first,loading=true)' in history
     assert 'readingState.loading||watchingState.loading' in home and '!readingState.failed&&!watchingState.failed' in home
     assert 'if(!checking)TextButton(onClick={readingRetry++;watchingRetry++})' in home
     assert 'TextButton(onClick=onCustomize)' in home and 'onCustomize={customizeHome=true}' in shell
@@ -416,8 +417,12 @@ def check():
     assert 'if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))' in home
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     # Back can race an asynchronous reader/player save. Observe before taking the snapshot.
-    assert history.index("registerContentObserver(registry.historyChanges(watching)") < history.index("registry.recentContinuation(watching,4)")
-    assert "Channel.CONFLATED" in history and "for(update in updates)" in history
+    assert history.index("registerContentObserver(registry.historyChanges(watching)") < history.index("registry.recentLibraryContinuation(watching,4,signal)") < history.index("registry.recentContinuation(watching,4,signal)")
+    assert "Channel.CONFLATED" in history and "updates.receiveAsFlow().collectLatest{refreshRows()}" in history
+    assert "result.invokeOnCancellation{signal.cancel()}" in home
+    assert "scopes=libraryOnly?Collections.emptyList():connectedHistoryScopes()" in registry
+    assert "if(libraryOnly)filter+=" in registry and "p.selected_location=l.id" in registry
+    assert "NexusDeviceRevision.read(app,uri,signal)" in registry
     assert "updates.close()" in history and "resolver.unregisterContentObserver(observer)" in history
     assert "notifyChange(historyChanges(watching),null,false)" in registry
     for method,kind in (("Playback","true"),("Reading","false"),("Cloud","video"),("Device","video")):

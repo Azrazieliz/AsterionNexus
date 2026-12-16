@@ -86,6 +86,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
 
 private data class HomeRegistryEntry(val item:NexusRegistry.Item,val remoteKey:String?)
@@ -113,6 +115,21 @@ internal fun HomeFolderPinAction(target:NexusFolderTarget,pinned:Boolean,close:(
 private data class HomeHistory(val entries:List<NexusRegistry.Continuation> = emptyList(),
                                val failed:Boolean=false,val loading:Boolean=false)
 
+private suspend fun historyRows(
+    query:(android.os.CancellationSignal)->List<NexusRegistry.Continuation>
+):List<NexusRegistry.Continuation>?=try{
+    kotlinx.coroutines.withTimeoutOrNull(12_000L){
+        withContext(Dispatchers.IO){
+            kotlinx.coroutines.suspendCancellableCoroutine<List<NexusRegistry.Continuation>>{result->
+                val signal=android.os.CancellationSignal()
+                result.invokeOnCancellation{signal.cancel()}
+                result.resumeWith(runCatching{query(signal)})
+            }
+        }
+    }
+}catch(cancelled:CancellationException){throw cancelled}
+catch(_:Exception){null}
+
 @Composable
 private fun homeHistory(registry:NexusRegistry,watching:Boolean,enabled:Boolean,refresh:Boolean,
                         resume:Int,retry:Int):HomeHistory{
@@ -131,24 +148,25 @@ private fun homeHistory(registry:NexusRegistry,watching:Boolean,enabled:Boolean,
             val registered=runCatching{
                 resolver.registerContentObserver(registry.historyChanges(watching),false,observer)
             }.isSuccess
+            suspend fun refreshRows(){
+                value=HomeHistory(loading=true)
+                suspend fun local()=historyRows{signal->registry.recentLibraryContinuation(watching,4,signal)}
+                val first=local()
+                if(!first.isNullOrEmpty())value=HomeHistory(first,loading=true)
+                val rows=historyRows{signal->registry.recentContinuation(watching,4,signal)}
+                // A timeout can outlive an eviction or location change. Do
+                // not restore either the old cloud rows or a stale local pin.
+                value=if(rows==null)HomeHistory(local().orEmpty(),failed=true) else HomeHistory(rows)
+            }
             try{
-                updates.trySend(Unit)
-                var fallback=!registered
-                for(update in updates){
-                    value=try{
-                        val rows=kotlinx.coroutines.withTimeoutOrNull(12_000L){
-                            kotlinx.coroutines.runInterruptible(Dispatchers.IO){registry.recentContinuation(watching,4)}
-                        }
-                        if(rows==null)HomeHistory(failed=true) else HomeHistory(rows)
-                    }catch(cancelled:CancellationException){throw cancelled}
-                    catch(_:Exception){HomeHistory(failed=true)}
-                    if(!registered){
-                        // One bounded catch-up if the observer was refused. Never poll.
-                        if(!fallback)break
-                        fallback=false
-                        kotlinx.coroutines.delay(1000L)
-                        updates.trySend(Unit)
-                    }
+                if(registered){
+                    updates.trySend(Unit)
+                    updates.receiveAsFlow().collectLatest{refreshRows()}
+                }else{
+                    // One bounded catch-up if the observer was refused. Never poll.
+                    refreshRows()
+                    kotlinx.coroutines.delay(1000L)
+                    refreshRows()
                 }
             }finally{
                 updates.close()
@@ -955,7 +973,11 @@ internal fun NexusLibraryHome(
         if(continuation&&(readingState.failed||watchingState.failed))item(key="history-unavailable"){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text(when{
+                    readingState.failed&&watchingState.failed&&(reading.isNotEmpty()||watching.isNotEmpty())->
+                        "Showing local history only. Some sources couldn’t be checked."
                     readingState.failed&&watchingState.failed->"Reading and playback history unavailable"
+                    readingState.failed&&reading.isNotEmpty()->"Showing local reading history only."
+                    watchingState.failed&&watching.isNotEmpty()->"Showing local playback history only."
                     readingState.failed->"Reading history unavailable"
                     else->"Playback history unavailable"
                 },Modifier.weight(1f),color=NexusVisual.muted,fontSize=12.sp)
@@ -977,6 +999,9 @@ internal fun NexusLibraryHome(
                         else->"Continue watching"
                     }
                     HomeShelfHeader(heading,"Collections"){onRoute("Collections")}
+                    if(readingState.loading||watchingState.loading)
+                        Text("Checking other sources…",Modifier.padding(horizontal=6.dp),
+                            color=NexusVisual.muted,fontSize=12.sp)
                     if(mixed)HomeHistoryChoices(visibleFilter){historyFilter=it}
                     if(opening){
                         Text("Checking original…",color=NexusVisual.silver,fontSize=12.sp)
