@@ -40,7 +40,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,16) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,17) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -151,6 +151,12 @@ class SourceIndexDb(context:Context):
         }
         // Earlier upgrades create the current table via createWatchMatches.
         if(a in 14..15)db.execSQL("ALTER TABLE discovery_matches ADD COLUMN watch_route TEXT")
+        if(a in 8..16){
+            // We cannot reconstruct past page membership from today's
+            // merged catalogue. Retain exact old cursor evidence as-is.
+            db.execSQL("ALTER TABLE adaptive_history_pages ADD COLUMN membership TEXT")
+            createAdaptiveHistory(db)
+        }
     }
     private fun createDispatchIndexes(db:SQLiteDatabase){
         db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_detail ON entries(source,detail_retry_after,discovered_at,url)
@@ -170,7 +176,29 @@ class SourceIndexDb(context:Context):
 
     private fun createAdaptiveHistory(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS adaptive_history_pages(
-            source TEXT NOT NULL,page TEXT NOT NULL,PRIMARY KEY(source,page))""")
+            source TEXT NOT NULL,page TEXT NOT NULL,membership TEXT,PRIMARY KEY(source,page))""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS history_membership ON adaptive_history_pages(source,membership)
+            WHERE membership IS NOT NULL""")
+    }
+
+    /** A generated cursor may keep changing while the publisher returns
+     * the same set of items, even reordered or retitled. Only a consumed
+     * history page is a witness: live refreshes and blocked pages must
+     * not suppress a later successful retry. The caller owns the same
+     * transaction as the source cursor and accepted catalogue entries. */
+    private fun rememberPage(db:SQLiteDatabase,source:String,page:String,items:List<IndexedItem>,
+                             step:AdaptiveHistoryStep?){
+        // Specialist APIs supply their own typed cursor and raw item count.
+        // Their filtered subset can legitimately match a different page.
+        val membership=if(items.isEmpty()||step?.verifiedJson==true)null
+            else GalleryListing.membership(items.asSequence().map{it.url})
+        if(membership!=null&&step?.explicitEnd!=true)check(!db.rawQuery("""SELECT 1 FROM adaptive_history_pages
+            WHERE source=? AND membership=? LIMIT 1""",arrayOf(source,membership)).use{it.moveToFirst()}){
+            "Provider pagination repeated an earlier page. Previous coverage retained."
+        }
+        db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
+            put("source",source);put("page",page);membership?.let{put("membership",it)}
+        })
     }
 
     private fun createDiscoverySeeds(db:SQLiteDatabase){
@@ -619,7 +647,10 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.catalogChanged(signalContext)
     }
 
-    internal data class AdaptiveHistoryStep(val epoch:Long,val current:String,val next:String?)
+    internal data class AdaptiveHistoryStep(val epoch:Long,val current:String,val next:String?,
+                                           val explicitEnd:Boolean=false,val verifiedJson:Boolean=false){
+        init{require(!explicitEnd||next==null)}
+    }
 
     /** All accepted rows, the durable visited-page ledger and the cursor
      * commit together. A killed worker cannot advance over unsaved entries;
@@ -635,6 +666,7 @@ class SourceIndexDb(context:Context):
         expected:IndexedSource?=null,active:()->Boolean={true}
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
+        require(history?.verifiedJson!=true)
         val byUrl=items.associateBy{it.url}
         require(verifiedRoutes.all{(address,recipe)->byUrl[address]?.let{item->
             AdaptiveProviderRouting.accepts(item.area,recipe.kind,recipe.fileArea)&&
@@ -790,9 +822,7 @@ class SourceIndexDb(context:Context):
             if(initial||reopened||history!=null){
                 val page=history?.current?:url
                 val next=if(history!=null)history.next else firstNext
-                if(!continuationBlocked)db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
-                    put("source",url);put("page",page)
-                })
+                if(!continuationBlocked)rememberPage(db,url,page,items,history)
                 db.update("sources",ContentValues().apply{
                     when{
                         continuationBlocked->put("cursor",page)
@@ -1150,9 +1180,7 @@ class SourceIndexDb(context:Context):
                 db.execSQL("UPDATE sources SET error=? WHERE url=?",
                     arrayOf(SourceIndexParser.UNVERIFIED_CONTINUATION,source.url))
             }else if(step!=null){
-                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
-                    put("source",source.url);put("page",step.current)
-                })
+                rememberPage(db,source.url,step.current,items,step)
                 db.update("sources",ContentValues().apply{
                     if(step.next==null)putNull("cursor")else put("cursor",step.next)
                     put("history_complete",if(step.next==null)1 else 0);putNull("error")
@@ -2734,7 +2762,7 @@ object SourceIndex {
         }
     }
     private data class Listing(val records:List<IndexedItem>,val next:String?,val verifiedJson:Boolean=false,
-                               val blocked:Boolean=false)
+                               val blocked:Boolean=false,val explicitEnd:Boolean=false)
     private fun listing(context:Context,source:IndexedSource,address:String,active:()->Boolean,history:Boolean):Listing{
         val specialist=VerifiedSiteCatalogApi.supports(source)
         if(specialist&&(address==source.url||VerifiedSiteCatalogApi.isContinuation(source,address))){
@@ -2800,7 +2828,8 @@ object SourceIndex {
         if(!history)return Listing(records,null)
         val cursor=SourceIndexParser.catalogueContinuation(doc,source.url,address)
         val repeated=cursor.address?.let{next->SourceIndexDb(context).use{it.visitedListing(source.url,next)}}==true
-        return Listing(records,if(repeated)null else cursor.address,blocked=cursor.blocked||repeated)
+        return Listing(records,if(repeated)null else cursor.address,blocked=cursor.blocked||repeated,
+            explicitEnd=cursor.explicitEnd&&!repeated)
     }
     private fun scanOne(context:Context,source:IndexedSource,
                         stop:()->Boolean={false},manual:Boolean=false,previewOnly:Boolean=false){
@@ -2862,7 +2891,8 @@ object SourceIndex {
             }
             val page=listing(context,source,address,::active,true)
             if(repairEmpty(page))return
-            commit(page,SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,address,page.next))
+            commit(page,SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,address,page.next,
+                explicitEnd=page.explicitEnd,verifiedJson=page.verifiedJson))
             address=page.next?:return
         }
     }

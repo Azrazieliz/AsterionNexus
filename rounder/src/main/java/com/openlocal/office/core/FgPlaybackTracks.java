@@ -33,24 +33,29 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
     private AlertDialog popup;
     private boolean closed;
 
-    FgPlaybackTracks(Activity host, Player player, Uri original) {
+    FgPlaybackTracks(Activity host, Player player, Uri original, String deviceTracks) {
         this.host = host;
         this.player = player;
         preferences = host.getSharedPreferences("nexus_video_tracks", Context.MODE_PRIVATE);
-        sourceKey = sourceKey(host.getPackageName(), original);
+        sourceKey = sourceKey(host.getPackageName(), original, deviceTracks);
         audioChoice = read(C.TRACK_TYPE_AUDIO);
         textChoice = read(C.TRACK_TYPE_TEXT);
         player.addListener(this);
     }
 
-    private static String sourceKey(String packageName, Uri original) {
+    private static String sourceKey(String packageName, Uri original, String deviceTracks) {
         if (!"content".equals(original.getScheme())) return null;
         List<String> path = original.getPathSegments();
         // Keep the existing key for immutable Nexus Library originals.
         if ((packageName + ".library").equals(original.getAuthority()) &&
             path.size() == 2 && "original".equals(path.get(0)) &&
             path.get(1).matches("[a-f0-9]{64}")) return path.get(1);
-        if (!FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority())) return null;
+        if (!FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority())) {
+            if ((packageName + ".library").equals(original.getAuthority())) return null;
+            // Only the off-main revision + read-grant check can supply
+            // this digest. Never persist choices for a bare provider URI.
+            return deviceSourceKey(original.toString(), deviceTracks);
+        }
         try {
             var file = FgTeraboxDocumentsProvider.scopedFile(original);
             return cloudSourceKey(file.scope, file.path, file.size,
@@ -58,6 +63,12 @@ final class FgPlaybackTracks implements Player.Listener, AutoCloseable {
         } catch (java.io.IOException | IllegalArgumentException unpinned) {
             return null;
         }
+    }
+
+    static String deviceSourceKey(String uri, String grantAndRevision) {
+        if (uri == null || !uri.startsWith("content://") || grantAndRevision == null ||
+            !grantAndRevision.matches("[a-f0-9]{64}")) return null;
+        return "device-v1:" + digestFields(uri, grantAndRevision);
     }
 
     /** No filename/layout reuse: preserve a dub and subtitle only for the

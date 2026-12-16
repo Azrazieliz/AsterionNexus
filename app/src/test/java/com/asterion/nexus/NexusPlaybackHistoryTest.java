@@ -4,6 +4,27 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NexusPlaybackHistoryTest {
+    @Test public void deviceTrackChoiceRequiresTheSameDocumentRevisionAndGrantEpoch() {
+        String revision="device-revision:"+"b".repeat(64),other="device-revision:"+"c".repeat(64);
+        var binding=new NexusPlaybackHistory.Binding("device",revision);
+        var first=new NexusDeviceRevision.Grant("a".repeat(64),1700000000000L);
+        var again=new NexusDeviceRevision.Grant(first.digest(),first.since());
+        var renewed=new NexusDeviceRevision.Grant(first.digest(),first.since()+1000L);
+        var document=new NexusDeviceRevision.Grant("d".repeat(64),first.since());
+        String key=NexusPlaybackHistory.deviceTracks(revision,binding,first,again);
+        assertNotNull(key);
+        assertTrue(key.matches("[a-f0-9]{64}"));
+        assertEquals(key,NexusPlaybackHistory.deviceTracks(revision,binding,again,again));
+        assertNotEquals(key,NexusPlaybackHistory.deviceTracks(revision,binding,renewed,renewed));
+        assertNotEquals(key,NexusPlaybackHistory.deviceTracks(revision,binding,document,document));
+        assertNotEquals(key,NexusPlaybackHistory.deviceTracks(other,new NexusPlaybackHistory.Binding("device",other),first,first));
+        assertNull(NexusPlaybackHistory.deviceTracks(revision,binding,first,renewed));
+        assertNull(NexusPlaybackHistory.deviceTracks(revision,binding,first,null));
+        assertNull(NexusPlaybackHistory.deviceTracks(other,binding,first,first));
+        assertNull(NexusPlaybackHistory.deviceTracks("content://provider/document/movie",binding,first,first));
+        assertNull(NexusPlaybackHistory.deviceTracks(revision,new NexusPlaybackHistory.Binding("cloud",revision),first,first));
+    }
+
     @Test public void stableCloudIdentityRequiresExtentAndRevision() {
         assertEquals("scope:7:400:1700000000000",NexusPlaybackHistory.cloudIdentity("scope","7",400,1700000000L));
         assertNull(NexusPlaybackHistory.cloudIdentity("scope","",400,1700000000L));

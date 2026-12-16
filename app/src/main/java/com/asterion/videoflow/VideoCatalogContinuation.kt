@@ -117,6 +117,6 @@ internal object VideoCatalogContinuation {
         }catch(_:AdapterException){return blocked()}
         val next=result.address
         if(result.blocked||next!=null&&!advances(root,current,next))return blocked()
-        return VideoPage(hits,next)
+        return VideoPage(hits,next,explicitEnd=result.explicitEnd)
     }
 }

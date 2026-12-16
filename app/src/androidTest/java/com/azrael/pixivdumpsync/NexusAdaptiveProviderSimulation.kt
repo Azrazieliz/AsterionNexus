@@ -402,6 +402,13 @@ internal object NexusAdaptiveProviderSimulation {
                         history=step(saved.historyEpoch,second,seed))
                 }
                 check(repeated.isFailure)
+                // The next URL is valid, but the actual membership repeats
+                // a previously committed page, even with a changed caption.
+                check(runCatching{
+                    db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1).copy(title="New caption")),
+                        history=step(saved.historyEpoch,second,null))
+                }.isFailure)
+                check(state().cursor==second&&!state().historyComplete)
                 var checks=0
                 check(!db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
                     history=step(saved.historyEpoch,second,third),active={++checks<2}))
