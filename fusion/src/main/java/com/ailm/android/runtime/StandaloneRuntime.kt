@@ -5167,9 +5167,15 @@ object StandaloneRuntime {
     fun nexusVisualPageCurrent(page:NexusVisualPage):Boolean=page.stamp==artworkViewStamp()
 
     fun nexusVisualPage(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
-                        expected:NexusRatingSource?):NexusVisualPage {
+                        expected:NexusRatingSource?):NexusVisualPage =
+        nexusVisualPage(imageId,filename,cursor,expected,NexusVisualFilters(),null)
+
+    fun nexusVisualPage(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
+                        expected:NexusRatingSource?,filters:NexusVisualFilters,
+                        signal:android.os.CancellationSignal?):NexusVisualPage {
+        signal?.throwIfCanceled()
         ensureInitialized()
-        return FusionVisualSearchIndex(database.writableDatabase).page(imageId,filename,cursor,expected)
+        return FusionVisualSearchIndex(database.writableDatabase).page(imageId,filename,cursor,expected,filters,signal)
     }
 
     fun nexusVisualSimilar(imageId: Int, limit: Int = 40): Map<String, Any> {

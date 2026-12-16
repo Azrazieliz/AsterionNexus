@@ -1,6 +1,8 @@
 package com.ailm.android.runtime
 
 import android.database.sqlite.SQLiteDatabase
+import android.os.CancellationSignal
+import androidx.core.database.sqlite.transaction
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.PriorityQueue
@@ -69,7 +71,8 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     private val eligible="""FROM fusion_visual_search_index s
             JOIN fusion_image_fingerprints f ON f.image_id=s.image_id AND f.sha256=s.source_hash
             JOIN images i ON i.image_id=s.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
+            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND substr(i.uri,1,10)='content://'
+              AND f.sha256 NOT GLOB '*[^0-9a-f]*' AND ${FusionArtworkOrder.currentFingerprint}
               AND length(s.feature)=${FusionVisualLinearMath.FEATURE_WIDTH} AND length(s.source_hash)=64
               AND length(s.encoder_hash)>0 AND ${NexusArtworkCatalogStore.VISUAL_BINDING}
               AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""".trimIndent()
@@ -84,75 +87,126 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             arrayOf(encoder, feature, System.currentTimeMillis(), imageId, source))
     }
 
+    private fun current(signal:CancellationSignal?) {
+        signal?.throwIfCanceled()
+        if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+    }
+
     /** Recover still-valid whole-image vectors from the old training cache,
      * without requesting additional inference or changing its eviction policy. */
-    fun recoverCached() {
+    fun recoverCached(signal:CancellationSignal?=null) {
         var after=0
-        while(!Thread.currentThread().isInterrupted){
-            val next=recoverCachedPage(after) ?: break
+        while(true){
+            current(signal)
+            val next=recoverCachedPage(after,signal) ?: break
             if(next<=after)break
             after=next
         }
     }
-    private fun recoverCachedPage(after:Int):Int? {
-        val rows = mutableListOf<Triple<Int, Pair<String,String>, ByteArray>>()
-        db.rawQuery("""SELECT c.image_id,c.source_hash,c.encoder_hash,c.feature
-            FROM fusion_visual_feature_cache c
-            JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
-            LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
-            JOIN images i ON i.image_id=c.image_id
-            WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
-              AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
-              AND c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
-            ORDER BY c.image_id LIMIT 2048""".trimIndent(),arrayOf(after.toString())).use { cur ->
-            while(cur.moveToNext()) rows += Triple(cur.getInt(0),
-                cur.getString(1) to cur.getString(2),cur.getBlob(3))
-        }
-        if(rows.isEmpty())return null
-        db.beginTransactionNonExclusive()
-        try {
+
+    private fun recoverCachedPage(after:Int,signal:CancellationSignal?):Int? {
+        // Read the missing cache rows and fill them under one short writer
+        // transaction. Never replace a newer descriptor between read and store.
+        var next:Int?=null
+        db.transaction(exclusive=false) {
+            val rows=mutableListOf<Triple<Int,Pair<String,String>,ByteArray>>()
+            rawQuery("""SELECT c.image_id,c.source_hash,c.encoder_hash,c.feature
+                FROM fusion_visual_feature_cache c
+                JOIN fusion_image_fingerprints f ON f.image_id=c.image_id AND f.sha256=c.source_hash
+                LEFT JOIN fusion_visual_search_index s ON s.image_id=c.image_id
+                JOIN images i ON i.image_id=c.image_id
+                WHERE i.active=1 AND i.filename NOT LIKE '.%' AND ${FusionArtworkOrder.currentFingerprint}
+                  AND ${NexusArtworkCatalogStore.VISUAL_BINDING} AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}
+                  AND c.subject_index=-1 AND s.image_id IS NULL AND c.image_id>?
+                  AND length(c.feature)=${FusionVisualLinearMath.FEATURE_WIDTH*4} AND length(c.encoder_hash)>0
+                ORDER BY c.image_id LIMIT 128""".trimIndent(),arrayOf(after.toString()),signal).use { cur ->
+                while(cur.moveToNext()){
+                    current(signal)
+                    rows+=Triple(cur.getInt(0),cur.getString(1) to cur.getString(2),cur.getBlob(3))
+                }
+            }
             for ((id, hashes, bytes) in rows) {
+                current(signal)
                 if(bytes.size != FusionVisualLinearMath.FEATURE_WIDTH*4)continue
                 val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                 val raw=FloatArray(FusionVisualLinearMath.FEATURE_WIDTH){buffer.float}
                 store(id, hashes.first, hashes.second, raw)
             }
-            db.setTransactionSuccessful()
-        } finally {db.endTransaction()}
-        return rows.last().first
+            next=rows.lastOrNull()?.first
+        }
+        return next
     }
 
-    /** Stream only same-encoder, active, fingerprint-consistent records.
-     * Memory is bounded by the requested result count; no fake fallback. */
-    fun similar(imageId:Int, limit:Int, cursor:NexusVisualCursor?=null):Result {
-        var encoder:String?=null
-        var query:ByteArray?=null
-        val join=eligible
-        db.rawQuery("SELECT s.encoder_hash,s.feature "+join+" AND s.image_id=?",arrayOf(imageId.toString())).use {
-            if(it.moveToFirst()){encoder=it.getString(0);query=it.getBlob(1)}
-        }
-        val model=encoder?:return Result(false,0,emptyList())
-        val vector=query?:return Result(false,0,emptyList())
+    private companion object {
+        const val DESCRIPTORS_PER_READ=256
+    }
+
+    private data class Reference(val encoder:String,val vector:ByteArray,val sha:String,val bytes:Long)
+
+    /** Rank *all* eligible results, not a filtered prefix of the nearest
+     * neighbours. A single Android cursor over all blobs can repeatedly
+     * replay the preceding rows on CursorWindow refill. Page by the existing
+     * (encoder_hash,image_id) index, independent of the cosine frontier. */
+    fun similar(imageId:Int,limit:Int,cursor:NexusVisualCursor?=null,
+                filters:NexusVisualFilters=NexusVisualFilters(),signal:CancellationSignal?=null):Result {
+        current(signal)
+        val stamp=FusionCollectionRevision.stamp(db)
+        val changed="Artwork, analysis or access changed. Refresh this search."
+        require(cursor==null || cursor.stamp==stamp && cursor.key==filters.key(imageId)){changed}
+        val reference=db.rawQuery("SELECT s.encoder_hash,s.feature,s.source_hash,f.source_size_bytes "+
+            eligible+" AND s.image_id=?",arrayOf(imageId.toString()),signal).use {
+            if(it.moveToFirst())Reference(it.getString(0),it.getBlob(1),it.getString(2),it.getLong(3)) else null
+        } ?:return Result(false,0,emptyList())
+        val vector=reference.vector
         val norm=FusionVisualSimilarity.normSquared(vector)
         if(vector.size!=FusionVisualLinearMath.FEATURE_WIDTH||norm==0)return Result(false,0,emptyList())
+        val match=filters.criteria()
+        if(filters.oneSubject && cursor==null)FusionSubjectTraits.refresh(db,signal)
         val window=Window(limit,cursor)
-        var compared=0
-        db.rawQuery("SELECT s.image_id,s.feature "+join+" AND s.encoder_hash=? AND s.image_id<>?",
-            arrayOf(model,imageId.toString())).use {cur->
-            while(cur.moveToNext()){
-                if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
-                val score=FusionVisualSimilarity.score(vector,cur.getBlob(1),norm)?:continue
-                compared++
-                window.offer(Match(cur.getInt(0),score))
+        val args=mutableListOf(reference.encoder,imageId.toString())
+        val sql=buildString{
+            append("SELECT s.image_id,s.feature ").append(eligible)
+            append(" AND s.encoder_hash=? AND s.image_id<>?")
+            if(filters.hideCopies){
+                // Even perfect cosine does not imply byte equality.
+                append(" AND NOT (s.source_hash=? AND f.source_size_bytes=?)")
+                args+=reference.sha
+                args+=reference.bytes.toString()
             }
+            if(match!=null){
+                append(" AND (").append(match.sql).append(")")
+                args+=match.args
+            }
+            append(" AND s.image_id>? ORDER BY s.image_id LIMIT $DESCRIPTORS_PER_READ")
         }
+        var after=0
+        var compared=0
+        do {
+            current(signal)
+            check(stamp==FusionCollectionRevision.stamp(db)){changed}
+            var count=0
+            db.rawQuery(sql,(args+after.toString()).toTypedArray(),signal).use{cur->
+                while(cur.moveToNext()){
+                    current(signal)
+                    val id=cur.getInt(0)
+                    check(id>after){changed}
+                    after=id
+                    count++
+                    val score=FusionVisualSimilarity.score(vector,cur.getBlob(1),norm)?:continue
+                    compared++
+                    window.offer(Match(id,score))
+                }
+            }
+        }while(count==DESCRIPTORS_PER_READ)
+        current(signal)
+        check(stamp==FusionCollectionRevision.stamp(db)){changed}
         return Result(true,compared,window.rows())
     }
 
     /** SQLite lower() is ASCII only. Scan bounded keyset chunks from the
      * selected edge, folding actual eligible filenames before the page cut.
      * No OFFSET, wildcard interpretation, or all-catalogue list. */
-    internal fun filenameIds(filename:String,edge:Int,backwards:Boolean,count:Int):List<Int>{
+    internal fun filenameIds(filename:String,edge:Int,backwards:Boolean,count:Int,signal:CancellationSignal?=null):List<Int>{
         require(count in 1..101)
         val needle=FusionSmartCollections.foldOption(filename)
         val direction=if(backwards)"<" else ">"
@@ -161,11 +215,11 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         val result=ArrayList<Int>(count)
         var after=edge
         while(result.size<count){
-            if(Thread.currentThread().isInterrupted)throw InterruptedException("Visual search interrupted")
+            current(signal)
             var seen=0
             db.rawQuery("SELECT s.image_id,i.filename "+eligible+
                 " AND s.image_id $direction ? ORDER BY s.image_id $sort LIMIT ?",
-                arrayOf(after.toString(),batch.toString())).use{row->
+                arrayOf(after.toString(),batch.toString()),signal).use{row->
                 while(result.size<count && row.moveToNext()){
                     after=row.getInt(0)
                     seen++
@@ -179,20 +233,24 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     }
 
     fun page(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
-             expected:StandaloneRuntime.NexusRatingSource?):NexusVisualPage {
+             expected:StandaloneRuntime.NexusRatingSource?,filters:NexusVisualFilters=NexusVisualFilters(),
+             signal:CancellationSignal?=null):NexusVisualPage {
+        current(signal)
+        require(imageId!=null || !filters.active)
         require(filename.length<=180 && (imageId==null || filename.isEmpty()))
-        val key=if(imageId==null)"filename:"+filename else "image:"+imageId
-        if(cursor==null)recoverCached()
-        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+        val key=if(imageId==null)"filename:"+filename else filters.key(imageId)
+        if(cursor==null)recoverCached(signal)
+        current(signal)
         val stamp=FusionCollectionRevision.stamp(db)
         val changed="Artwork, analysis or access changed. Refresh this search."
         require(cursor==null || cursor.stamp==stamp && cursor.key==key) { changed }
         val limit=30
         val first=cursor?.start?:0
         fun item(id:Int,score:Double?):NexusVisualItem {
+            current(signal)
             val source=checkNotNull(StandaloneRuntime.nexusRatingSource(id)){changed}
             return db.rawQuery("SELECT i.filename,i.mime_type,s.source_hash "+eligible+
-                " AND i.image_id=?",arrayOf(id.toString())).use { c ->
+                " AND i.image_id=?",arrayOf(id.toString()),signal).use { c ->
                 check(c.moveToFirst() && source.sha256==c.getString(2)){changed}
                 NexusVisualItem(id,c.getString(0),c.getString(1).orEmpty().ifBlank{"image/*"},source,score)
             }
@@ -200,7 +258,7 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         val reference=imageId?.let { id ->
             val current=StandaloneRuntime.nexusRatingSource(id)
             check(current!=null && (expected==null || current==expected)){changed}
-            check(db.rawQuery("SELECT 1 "+eligible+" AND i.image_id=?",arrayOf(id.toString())).use {
+            check(db.rawQuery("SELECT 1 "+eligible+" AND i.image_id=?",arrayOf(id.toString()),signal).use {
                 it.moveToFirst()
             }){"Analyse this image first to create a compatible whole-image descriptor."}
             item(id,null)
@@ -209,17 +267,18 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
         val items:List<NexusVisualItem>
         val more:Boolean
         if(imageId!=null){
-            val result=similar(imageId,limit,cursor)
+            val result=similar(imageId,limit,cursor,filters,signal)
             check(result.indexed){"No usable whole-image descriptor. Analyse this image again."}
             compared=result.compared
             items=result.matches.map { item(it.imageId,it.score) }
             more=first+items.size<result.compared
         } else {
             val backwards=cursor?.reverse==true
-            val ids=filenameIds(filename,cursor?.id?:0,backwards,limit+1)
+            val ids=filenameIds(filename,cursor?.id?:0,backwards,limit+1,signal)
             more=backwards||ids.size>limit
             items=ids.take(limit).let{if(backwards)it.reversed() else it}.map{item(it,null)}
         }
+        current(signal)
         check(stamp==FusionCollectionRevision.stamp(db)){changed}
         fun anchor(row:NexusVisualItem,reverse:Boolean)=NexusVisualCursor(stamp,key,row.id,row.score,reverse,
             if(reverse)(first-limit).coerceAtLeast(0) else Math.addExact(first,items.size))

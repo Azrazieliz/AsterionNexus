@@ -548,14 +548,20 @@ private fun NexusPrivateSearch(
     var submitted by rememberSaveable{mutableStateOf("")}
     var request by rememberSaveable{mutableIntStateOf(0)}
     var invalid by remember{mutableStateOf(false)}
+    var rejected by rememberSaveable{mutableStateOf<String?>(null)}
     val focus=LocalFocusManager.current
     fun edit(value:String){
-        if(value==draft)return
+        if(value==draft && rejected==null)return
         panels.removeState("artwork")
         panels.removeState("text")
-        draft=value;submitted="";invalid=false
+        submitted="";invalid=false
+        // Both visual pickers take the entire term, never a document prefix
+        // or a persisted address copied from the provider.
+        rejected=NexusCatalogScope.queryProblem(value)
+        if(rejected==null)draft=value
     }
     fun submit(){
+        if(rejected!=null)return
         val query=draft.trim()
         invalid=query.length !in 2..180
         if(invalid)return
@@ -574,25 +580,31 @@ private fun NexusPrivateSearch(
                 Text("Open a saved Identification observation to compare the learned visual responses of compatible originals.",
                     color=C_MUTED,modifier=Modifier.padding(10.dp))
                 NexusRetainedWorkShelf(NexusResultIndex.Filter(profile="E08",mediaOnly=true,mime="application/json",
-                    query=draft.trim().take(180)),"Choose an observed image")
+                    query=draft.trim()),"Choose an observed image")
                 if(draft.isNotBlank())TextButton(onClick={edit("")}){Text("Clear name filter")}
             }else panels.SaveableStateProvider("artwork"){
-                NexusVisualComparison(initialName=draft.trim().take(180))
+                NexusVisualComparison(initialName=draft.trim())
             }
             return@Column
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=6.dp),
             horizontalArrangement=Arrangement.spacedBy(8.dp)){
             AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:AdvancedSearch")},label={Text("Tags & subjects")})
-            AssistChip(onClick={focus.clearFocus();visual=true},label={Text("By image")})
+            AssistChip(enabled=rejected==null,onClick={focus.clearFocus();visual=true},label={Text("By image")})
             AssistChip(onClick={focus.clearFocus();onCoreRoute("Core:SemanticSearch")},label={Text("Descriptions")})
         }
         OutlinedTextField(value=draft,onValueChange={edit(it)},
-            placeholder={Text("File names and book text")},singleLine=true,isError=invalid,
+            placeholder={Text("File names and book text")},singleLine=true,isError=invalid || rejected!=null,
             modifier=Modifier.fillMaxWidth().padding(horizontal=6.dp,vertical=2.dp),
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={submit()}),
             trailingIcon={NexusFloatingAction("Search","Search Library"){submit()}})
+        rejected?.let { message ->
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(message,Modifier.weight(1f),color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={edit("")}){Text("Clear")}
+            }
+        }
         if(submitted.isBlank()){
             NexusPrivateSearchSources(searchGroup,searchScope,::chooseSource)
             if(invalid)Text("Enter 2–180 characters",modifier=Modifier.padding(10.dp),color=C_MUTED)

@@ -6,11 +6,15 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.view.ViewGroup
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -38,6 +42,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ailm.android.runtime.NexusVisualCursor
+import com.ailm.android.runtime.NexusVisualFilters
 import com.ailm.android.runtime.NexusVisualItem
 import com.ailm.android.runtime.NexusVisualPage
 import com.ailm.android.runtime.StandaloneRuntime
@@ -133,6 +138,65 @@ private val visualCursorSaver=Saver<NexusVisualCursor?,Bundle>(
             return@restore null
         NexusVisualCursor(stamp,key,id,score,b.getBoolean("reverse"),start)
     })
+
+private val visualFilterSaver=Saver<NexusVisualFilters,Bundle>(
+    save={f->Bundle().apply{
+        putString("all",f.required);putString("any",f.alternatives);putString("none",f.excluded)
+        putBoolean("one",f.oneSubject);putBoolean("copies",f.hideCopies)
+    }},
+    restore={b->NexusVisualFilters(b.getString("all").orEmpty(),b.getString("any").orEmpty(),
+        b.getString("none").orEmpty(),b.getBoolean("one"),b.getBoolean("copies"))}
+)
+
+@Composable private fun VisualResultFilters(
+    current:NexusVisualFilters,close:()->Unit,apply:(NexusVisualFilters)->Unit
+){
+    var draft by rememberSaveable(current,stateSaver=visualFilterSaver){mutableStateOf(current)}
+    var rejected by rememberSaveable{mutableStateOf(listOf<String>())}
+    val problem=draft.problem()
+    @Composable fun field(label:String,value:String,edit:(String)->Unit) {
+        OutlinedTextField(value,{text->
+            if(text.length>240 || !NexusNavigationFrame.validQuery(text) ||
+                !com.azrael.pixivdumpsync.AsterionSearchHub.publicText(text)){
+                if(label !in rejected)rejected=rejected+label
+            }else{
+                rejected=rejected-label
+                edit(text)
+            }
+        },Modifier.fillMaxWidth(),singleLine=true,label={Text(label)},isError=label in rejected)
+    }
+    AlertDialog(onDismissRequest=close,title={Text("Filter similar artwork")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Filter other images before ranking. Separate exact names, aliases or tag IDs with commas.",
+                style=MaterialTheme.typography.bodySmall)
+            field("Require all",draft.required){draft=draft.copy(required=it)}
+            field("Require at least one",draft.alternatives){draft=draft.copy(alternatives=it)}
+            field("Exclude recorded matches",draft.excluded){draft=draft.copy(excluded=it)}
+            Row(Modifier.fillMaxWidth().clickable{draft=draft.copy(oneSubject=!draft.oneSubject)},
+                verticalAlignment=Alignment.CenterVertically){
+                Checkbox(checked=draft.oneSubject,onCheckedChange=null,modifier=Modifier.padding(10.dp))
+                Text("Match one observed subject")
+            }
+            Text(if(draft.oneSubject)"Every group applies to the same person. Other people’s tags do not count."
+                else "Tags can appear anywhere in the artwork. An unrecorded trait may still be visible.",
+                style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth().clickable{draft=draft.copy(hideCopies=!draft.hideCopies)},
+                verticalAlignment=Alignment.CenterVertically){
+                Checkbox(checked=draft.hideCopies,onCheckedChange=null,modifier=Modifier.padding(10.dp))
+                Text("Hide exact copies of this image")
+            }
+            Text("Uses the saved fingerprint and file size, not the similarity score. No copies are changed.",
+                style=MaterialTheme.typography.bodySmall)
+            if(rejected.isNotEmpty())Text("Use up to 240 plain-text characters per group. No link or shortened text was kept.",
+                color=MaterialTheme.colorScheme.error)
+            else if(problem!=null)Text(problem,color=MaterialTheme.colorScheme.error)
+        }
+    },confirmButton={TextButton(enabled=problem==null && rejected.isEmpty(),onClick={apply(draft)}){Text("Apply")}},
+        dismissButton={Row{
+            TextButton(onClick={draft=NexusVisualFilters();rejected=emptyList()}){Text("Reset")}
+            TextButton(onClick=close){Text("Cancel")}
+        }})
+}
 
 private data class VisualOriginal(val uri:Uri,val device:NexusObservedDeviceImage?=null){
     fun open(activity:Activity,item:NexusVisualItem){
@@ -247,6 +311,9 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     var started by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))}
     var foreground by remember(lifecycle){mutableIntStateOf(0)}
     var typed by rememberSaveable{mutableStateOf(initialName)}
+    var invalidName by rememberSaveable{mutableStateOf(false)}
+    var filters by rememberSaveable(stateSaver=visualFilterSaver){mutableStateOf(NexusVisualFilters())}
+    var showFilters by rememberSaveable{mutableStateOf(false)}
     var filename by rememberSaveable{mutableStateOf(initialName)}
     var reference by rememberSaveable{mutableStateOf(original)}
     var expected by rememberSaveable{mutableStateOf(
@@ -256,12 +323,16 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     // Keep both scroll positions even while one pane, or its loading state,
     // is not composed. A different page or reference starts at its own edge.
     val pickerGrid=key("picker",filename,pickerCursor?.start){rememberLazyGridState()}
-    val rankedGrid=key("ranked",reference,rankingCursor?.start){rememberLazyGridState()}
+    val rankedGrid=key("ranked",reference,filters,rankingCursor?.start){rememberLazyGridState()}
     var retry by remember{mutableIntStateOf(0)}
     val cursor=if(reference==null)pickerCursor else rankingCursor
-    var cached by remember(reference,expected,filename,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
-    var page by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<NexusVisualPage?>(null)}
-    var problem by remember(reference,expected,filename,cursor,retry,started,foreground){mutableStateOf<String?>(null)}
+    val applied=if(reference==null)NexusVisualFilters() else filters
+    var stopped by rememberSaveable(reference,filename,applied,cursor,retry){mutableStateOf(false)}
+    val signal=remember(reference,expected,filename,applied,cursor,retry,started,foreground,stopped){CancellationSignal()}
+    DisposableEffect(signal){onDispose{signal.cancel()}}
+    var cached by remember(reference,expected,filename,applied,cursor,retry){mutableStateOf<NexusVisualPage?>(null)}
+    var page by remember(signal){mutableStateOf<NexusVisualPage?>(null)}
+    var problem by remember(signal){mutableStateOf<String?>(null)}
     var opening by remember{mutableStateOf<Int?>(null)}
     var openWork by remember{mutableStateOf<Job?>(null)}
     fun cancelOpening(){
@@ -286,11 +357,16 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     BackHandler(original==null && reference!=null) { backToPicker() }
     BackHandler(opening!=null){cancelOpening()}
     fun submit(){
+        if(invalidName || opening!=null)return
         focus.clearFocus()
         filename=typed.trim();pickerCursor=null;retry++
     }
-    LaunchedEffect(reference,expected,filename,cursor,retry,started,foreground) {
-        if(!started)return@LaunchedEffect
+    if(showFilters && reference!=null)VisualResultFilters(filters,{showFilters=false}){chosen->
+        showFilters=false
+        if(filters!=chosen){rankingCursor=null;filters=chosen}
+    }
+    LaunchedEffect(signal) {
+        if(!started || stopped)return@LaunchedEffect
         val generation=foreground
         val id=reference
         val search=if(id==null)filename else ""
@@ -309,12 +385,13 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                 // A short trip to the viewer should not rerank the entire
                 // catalogue, but a permission or analysis change must do so.
                 previous?.takeIf{it.reference?.source==selected && StandaloneRuntime.nexusVisualPageCurrent(it)}
-                    ?: StandaloneRuntime.nexusVisualPage(id,search,cursor,selected)
+                    ?: StandaloneRuntime.nexusVisualPage(id,search,cursor,selected,applied,signal)
             }
-            if(started && foreground==generation){cached=result;page=result}
+            if(!signal.isCanceled && started && foreground==generation){cached=result;page=result}
         }catch(e:CancellationException){throw e}
-        catch(_:InterruptedException){throw CancellationException("Visual search cancelled")}
-        catch(e:Exception){problem=e.message?.take(150)?:"The visual index is unavailable."}
+        catch(_:InterruptedException){if(!signal.isCanceled)problem="Visual search interrupted. Refresh to retry."}
+        catch(_:android.database.SQLException){if(!signal.isCanceled)problem="The artwork index is unavailable. Refresh to retry."}
+        catch(e:Exception){if(!signal.isCanceled)problem=e.message?.take(150)?:"The visual index is unavailable."}
     }
     fun choose(item:NexusVisualItem,result:NexusVisualPage){
         if(!started||opening!=null)return
@@ -343,21 +420,43 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
     }
     Column(Modifier.fillMaxSize().padding(horizontal=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         if(reference==null){
-            OutlinedTextField(value=typed,onValueChange={typed=it.take(180)},singleLine=true,enabled=opening==null,
+            OutlinedTextField(value=typed,onValueChange={
+                invalidName=NexusCatalogScope.queryProblem(it)!=null
+                if(!invalidName)typed=it
+            },isError=invalidName,singleLine=true,enabled=opening==null,
                 modifier=Modifier.fillMaxWidth(),label={Text("Find an analysed image by name")},
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={submit()}),
-                trailingIcon={TextButton(onClick={submit()},enabled=opening==null){Text("Find")}})
+                trailingIcon={TextButton(onClick={submit()},enabled=opening==null&&!invalidName){Text("Find")}})
+            if(invalidName)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Use a plain filename of up to 180 characters. Nothing was shortened.",Modifier.weight(1f),
+                    color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={typed="";invalidName=false;submit()}){Text("Clear")}
+            }
             Text("Choose an image to compare whole-image features, not descriptions or exact duplicates.",
                 style=MaterialTheme.typography.bodySmall)
-        } else if(original==null)TextButton(onClick={backToPicker()},enabled=opening==null){Text("Choose another image")}
+        } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+            if(original==null)TextButton(onClick={backToPicker()},enabled=opening==null){Text("Choose another image")}
+            FilterChip(selected=filters.active,enabled=opening==null,onClick={showFilters=true},
+                label={Text(if(filters.active)"Edit result filters" else "Filter results")})
+            if(filters.active)TextButton(enabled=opening==null,onClick={filters=NexusVisualFilters();rankingCursor=null}){Text("Clear filters")}
+            val selected=page?.reference
+            if(selected!=null && activity!=null)TextButton(enabled=opening==null,onClick={
+                showNexusExactComparison(activity,selected.id,selected.source)
+            }){Text("Review exact copies")}
+        }
         val result=page
         if(problem!=null){
             Text(problem.orEmpty(),color=MaterialTheme.colorScheme.error)
             TextButton(onClick={pickerCursor=null;rankingCursor=null;retry++}) { Text("Refresh index") }
         }
         if(result==null){
-            if(problem==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(stopped)TextButton(onClick={stopped=false}){Text("Restart search")}
+            else if(problem==null)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                LinearProgressIndicator(Modifier.weight(1f))
+                TextButton(onClick={stopped=true}){Text("Stop")}
+            }
             return@Column
         }
         result.reference?.let { chosen ->
@@ -365,13 +464,14 @@ private fun verifiedVisualUri(context:Context,item:NexusVisualItem,open:Boolean)
                 VisualArt(chosen,Modifier.size(64.dp))
                 Column(Modifier.weight(1f)){
                     Text(chosen.name,maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(result.compared.toString()+" compatible images · cosine score",
+                    Text(result.compared.toString()+(if(filters.active)" filtered matches" else " compatible images")+" · cosine score",
                         style=MaterialTheme.typography.bodySmall)
                 }
             }
         }
         if(result.items.isEmpty()){
             Text(when {
+                result.reference!=null && filters.active->"No compatible image matched these filters. Clear filters to compare all."
                 result.reference!=null->"No other authorised image has a descriptor from the same encoder."
                 filename.isNotBlank()->"No analysed filename matches. Clear the name to browse."
                 else->"No eligible descriptors yet. Open an image and choose Analyse artwork first."

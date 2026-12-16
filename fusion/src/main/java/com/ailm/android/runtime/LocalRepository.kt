@@ -417,9 +417,7 @@ class LocalRepository(
                 repeat(2) { args += term }
             }
         }
-        val current="""EXISTS (SELECT 1 FROM fusion_automation_state a WHERE a.image_id=i.image_id
-            AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
-            AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed')"""
+        val current=TagEvidence.current
         val evidence="""(t.source='manual' OR (t.confidence>=0.65 AND $current))"""
         options.query?.trim()?.takeIf{it.isNotEmpty()}?.let{query->
             require('\u0000' !in query) { "Invalid artwork search" }
@@ -483,6 +481,14 @@ class LocalRepository(
 
         val where = if (whereClauses.isEmpty()) "" else "WHERE ${whereClauses.joinToString(" AND ")}"
         return ImageCriteria(where,args,joinFts)
+    }
+
+    /** One freshness predicate for both artwork metadata search and
+     * pre-ranking constraints on whole-image comparisons. Alias: i → images. */
+    internal object TagEvidence {
+        const val current="""EXISTS (SELECT 1 FROM fusion_automation_state a WHERE a.image_id=i.image_id
+            AND a.source_modified_at_ms=COALESCE(i.modified_at_ms,i.last_modified_ms,0)
+            AND a.pipeline_complete=1 AND a.needs_review=0 AND a.state!='failed')"""
     }
 
     fun artworkSearchCoverage(includeInactive:Boolean,signal:android.os.CancellationSignal?=null):Map<String,Int>{
