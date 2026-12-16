@@ -271,18 +271,148 @@ internal object NexusPhoneUploadActions {
         }
     }
 
+    private data class Prepared(val request:NexusPhoneUpload.Request?=null,
+        val names:NexusUploadBatchNames.Plan?=null,val reduce:String?=null)
+
     private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,onEnqueued:(()->Unit)?=null){
-        task<Pair<Int,NexusPhoneUpload.Request?>>(a,"Upload to TeraBox","Checking filenames, access and storage…",
+        task<Prepared>(a,"Upload to TeraBox","Checking filenames, access and storage…",
             "Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
-            val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
-            if(index>=0)index to null else index to NexusPhoneUpload.review(a.applicationContext,folder,items,stop)
-        }){(index,request)->
-            if(request!=null)review(a,request,onEnqueued)
-            else{
-                val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
-                editAt(a,folder,items,index,title+" · "+(index+1)+" of "+items.size,onEnqueued)
+            val guard=NexusPhoneUpload.batchGuard(a.applicationContext,folder,stop)
+            guard()
+            val names=NexusUploadBatchNames.propose(items.map{it.name},stop)
+            guard()
+            if(names.issue>=0)Prepared(names=names)
+            else try{
+                Prepared(request=NexusPhoneUpload.review(a.applicationContext,folder,items,stop))
+            }catch(refused:NexusPhoneUpload.Refused){
+                if(!refused.canReduce)throw refused
+                Prepared(reduce=refused.reason)
+            }
+        }){prepared->
+            when{
+                prepared.request!=null->review(a,prepared.request,onEnqueued)
+                prepared.reduce!=null->AlertDialog.Builder(a).setTitle("Choose a smaller upload")
+                    .setMessage(prepared.reduce+"\n\nNothing was queued.")
+                    .setPositiveButton("Choose files"){_,_->editBatch(a,folder,items,onEnqueued)}
+                    .setNegativeButton("Cancel",null).show()
+                else->reviewNames(a,folder,items,checkNotNull(prepared.names),onEnqueued)
             }
         }
+    }
+
+    private fun reviewNames(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,
+                            names:NexusUploadBatchNames.Plan,onEnqueued:(()->Unit)?){
+        val index=names.issue
+        val changes=names.changes.entries.toList()
+        if(changes.isEmpty()){
+            val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
+            if(items.size==1)editAt(a,folder,items,index,title,onEnqueued)
+            else AlertDialog.Builder(a).setTitle(title).setMessage(describe(items[index],index,items.size)+
+                "\n\nRename this remote copy or leave it out. Nothing was queued.")
+                .setPositiveButton("Rename"){_,_->editAt(a,folder,items,index,title,onEnqueued){
+                    reviewNames(a,folder,items,names,onEnqueued)
+                }}.setNeutralButton("Choose files"){_,_->editBatch(a,folder,items,onEnqueued,index)}
+                .setNegativeButton("Cancel",null).show()
+            return
+        }
+        AlertDialog.Builder(a).setTitle("Matching filenames")
+            .fileList("Keep each first name and number these remote copies? Local files stay unchanged. Review the full upload next.",
+                changes.size){i->
+                val (position,replacement)=changes[i]
+                describe(items[position].copy(name=replacement),position,items.size)
+            }
+            .setPositiveButton("Use for review"){_,_->
+                namedFiles(a,folder,items.mapIndexed{i,item->
+                    names.changes[i]?.let{item.copy(name=it)}?:item
+                },onEnqueued)
+            }.setNeutralButton("Edit files"){_,_->editBatch(a,folder,items,onEnqueued,index)}
+            .setNegativeButton("Cancel",null).show()
+    }
+
+    private fun describe(file:NexusPhoneUpload.Original,index:Int,count:Int)=buildString{
+        if(count>1)append(index+1).append(" · ")
+        file.registered?.let{append("Library #").append(it.locationId).append(" · ")}
+        if(count>1||file.registered!=null)append(file.sha.take(10)).append("… · ")
+        (file.pickedName?:file.registered?.displayName)?.takeIf{it!=file.name}?.let{
+            append(NexusCloudTreeActions.literal(it)).append(" → ")
+        }
+        append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes))
+    }
+
+    /** Keep all edits private to this dialog. Its only forward action
+     * repeats the account, folder, grant, name and space checks. */
+    private fun editBatch(a:Activity,folder:NexusPhoneUpload.Folder,files:List<NexusPhoneUpload.Original>,
+                          onEnqueued:(()->Unit)?,focus:Int=0,back:(()->Unit)?=null){
+        if(!active(a))return
+        val edited=files.toMutableList()
+        val included=BooleanArray(files.size){true}
+        var selectedCount=files.size
+        var bytes=files.sumOf{it.bytes}
+        lateinit var dialog:AlertDialog
+        fun refresh(){
+            dialog.setTitle("Selected "+selectedCount+" / "+files.size+" · "+NexusDownloadMeter.size(bytes))
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=selectedCount>0
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text=if(selectedCount>0)"Clear" else "Select all"
+        }
+        val rows=object:android.widget.BaseAdapter(){
+            override fun getCount()=edited.size
+            override fun getItem(position:Int)=edited[position]
+            override fun getItemId(position:Int)=position.toLong()
+            override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+                val row=convertView as? android.widget.LinearLayout?:android.widget.LinearLayout(a).apply{
+                    orientation=android.widget.LinearLayout.HORIZONTAL
+                    gravity=android.view.Gravity.CENTER_VERTICAL
+                    val pad=com.azrael.pixivdumpsync.NocturneDesign.px(a,8)
+                    setPaddingRelative(pad,pad,pad,pad)
+                    addView(android.widget.CheckBox(a).apply{setSingleLine(false)},
+                        android.widget.LinearLayout.LayoutParams(0,-2,1f))
+                    addView(android.widget.Button(a).apply{text="Rename"})
+                }
+                val file=getItem(position)
+                val include=row.getChildAt(0) as android.widget.CheckBox
+                include.setOnCheckedChangeListener(null)
+                include.text=describe(file,position,edited.size)
+                include.isChecked=included[position]
+                include.setOnCheckedChangeListener{_,selected->
+                    if(included[position]!=selected){
+                        included[position]=selected
+                        selectedCount+=if(selected)1 else -1
+                        bytes+=if(selected)file.bytes else -file.bytes
+                        refresh()
+                    }
+                }
+                val rename=row.getChildAt(1)
+                rename.contentDescription="Rename remote copy "+(position+1)+" of "+edited.size
+                rename.setOnClickListener{
+                    edit(a,file,"Remote filename · "+(position+1)+" of "+edited.size,"Done"){next->
+                        edited[position]=next
+                        notifyDataSetChanged()
+                    }
+                }
+                return row
+            }
+        }
+        dialog=AlertDialog.Builder(a).setTitle("Choose files and names").setAdapter(rows,null)
+            .setNeutralButton("Clear",null)
+            .setPositiveButton("Review",null)
+            .setNegativeButton(if(back==null)"Cancel" else "Back"){_,_->back?.invoke()}
+            .setOnCancelListener{back?.invoke()}.show()
+        dialog.listView.setSelection(focus)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener{
+            val all=selectedCount==0
+            included.fill(all)
+            selectedCount=if(all)edited.size else 0
+            bytes=if(all)edited.sumOf{it.bytes} else 0L
+            rows.notifyDataSetChanged()
+            refresh()
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            if(selectedCount>0){
+                dialog.dismiss()
+                namedFiles(a,folder,edited.filterIndexed{i,_->included[i]},onEnqueued)
+            }
+        }
+        refresh()
     }
 
     private fun review(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
@@ -303,23 +433,11 @@ internal object NexusPhoneUploadActions {
             append("Only these files may be sent and retried in the background. Automatic saving settings stay unchanged. ")
             append("No overwrites. Saved means the remote bytes were verified.")
         }
-        fun describe(index:Int)=buildString{
-            val file=files[index]
-            if(files.size>1)append(index+1).append(" · ")
-            file.registered?.let{append("Library #").append(it.locationId).append(" · ").append(file.sha.take(10)).append("… · ")}
-            (file.pickedName?:file.registered?.displayName)?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
-            append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes))
-        }
-        AlertDialog.Builder(a).setTitle("Upload "+files.size+" · $total?").fileList(detail,files.size,::describe)
-            .setNeutralButton(if(files.size==1)"Edit name" else "Edit names"){_,_->
+        AlertDialog.Builder(a).setTitle("Upload "+files.size+" · $total?").fileList(detail,files.size){index->
+            describe(files[index],index,files.size)
+        }.setNeutralButton(if(files.size==1)"Edit name" else "Edit files"){_,_->
                 if(files.size==1)editAt(a,folder,files,0,"TeraBox filename",onEnqueued){review(a,request,onEnqueued)}
-                else AlertDialog.Builder(a).setTitle("Choose a remote filename to edit")
-                    .setAdapter(Lines(files.size,::describe)){_,index->
-                        editAt(a,folder,files,index,"TeraBox filename · "+(index+1)+" of "+files.size,onEnqueued){
-                            review(a,request,onEnqueued)
-                        }
-                    }.setOnCancelListener{review(a,request,onEnqueued)}
-                    .setNegativeButton("Back"){_,_->review(a,request,onEnqueued)}.show()
+                else editBatch(a,folder,files,onEnqueued){review(a,request,onEnqueued)}
             }
             .setNegativeButton("Cancel",null).setPositiveButton("Queue upload"){_,_->enqueue(a,request,onEnqueued)}.show()
     }

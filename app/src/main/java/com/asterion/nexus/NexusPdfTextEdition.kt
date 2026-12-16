@@ -161,11 +161,8 @@ internal object NexusPdfTextEdition {
                     review.readWording("PDF page",i){nextWord->NexusPdfReflow.readback(html,proof,nextWord,stop)}
                 }
             }
-            if(item.sourceKind=="cloud-verified"||!NexusRegistry(context).localPresent(item)){
-                check(context.contentResolver.openInputStream(uri)?.use{NexusTranslationCheckpoint.sha(it,stop)}==item.sha256){
-                    "The PDF source changed during translation."
-                }
-            }
+            // The queue now performs one exact final source readback on
+            // both this draft and a resumed pre-registration handoff.
             return out
         }
     }

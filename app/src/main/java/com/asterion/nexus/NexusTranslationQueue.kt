@@ -656,9 +656,7 @@ class NexusTranslationQueue(context:Context){
             }
             val expected=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(out.inputStream().use{ NexusTranslationCheckpoint.sha(it,stop) }==expected){"Reopened text draft changed."}
-            if(item.sourceKind=="cloud-verified"||!registry.localPresent(item)){
-                check(open().use{ NexusTranslationCheckpoint.sha(it,stop) }==p.sha){"The text original changed."}
-            }
+            // Final source readback is shared by new and recovered handoffs.
             return out
         }
     }
@@ -1050,13 +1048,7 @@ class NexusTranslationQueue(context:Context){
                 val seal=retained ?: NexusDraftHandoff.seal(work,checkNotNull(output),source,revision,job.language,parts,shouldStop)
                 // Rejoining a previous handoff skips generation, not the
                 // original authority, terminology, corrections or byte checks.
-                NexusCloudRetention.requireProcessingSource(app,source)
-                if(retained!=null && (source.sourceKind=="cloud-verified" || !registry.localPresent(source))){
-                    val uri=NexusLibraryProvider.uriForItem(app,source)
-                    check(app.contentResolver.openInputStream(uri)?.use{NexusTranslationCheckpoint.sha(it,shouldStop)}==job.sha){
-                        "The original no longer matches this draft."
-                    }
-                }
+                NexusTranslationInput.verifyFinal(app,registry,source,shouldStop)
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(comic==null || dialogueEpoch()==epoch){"Dialogue order changed. Retry using the reviewed page sequence."}
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}

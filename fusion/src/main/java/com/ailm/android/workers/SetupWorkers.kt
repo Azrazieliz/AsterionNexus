@@ -616,30 +616,9 @@ class LibraryAutomationWorker(
                     "ai_queue_busy_retry attempt=$runAttemptCount; keeping image cursor")
                 return Result.retry()
             }
-            if (checkpoint["probed"] != true) {
-                if (nativeResourcePressure()) return deferForResources(firstBatch.first().imageId)
-                status("running", "Checking image access before processing the first artwork.")
-                var probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
-                if (probe["ready"] != true && probe["recoverable"] == true) {
-                    // Never restart a retained folder because an initial
-                    // sample is unavailable. Per-original checks and the
-                    // incremental catalogue own recovery.
-                    probe=probe+mapOf("message" to
-                        "Initial source sample unavailable; retained catalogue and per-original recovery continue.")
-                }
-                if (probe["ready"] == true) {
-                    if (!StandaloneRuntime.markAutomationProbeComplete(generation)) return Result.success()
-                } else if (probe["recoverable"] == true) {
-                    // A small inaccessible source sample cannot establish that
-                    // every later image is unavailable. The real per-image
-                    // workflow validates source access and records each failure.
-                    status("running", "Initial source sample unavailable; checking eligible originals individually.")
-                } else {
-                    status("failed", probe["message"]?.toString().orEmpty().ifBlank { "Automation preflight failed." },
-                        (probe["image_id"] as? Number)?.toInt() ?: 0)
-                    return Result.failure()
-                }
-            }
+            // The ordinary per-image admission below checks memory, thermal
+            // pressure, generation, access, integrity and actual pixel decode.
+            // A separate “probe” used to download the same cloud original twice.
 
             val startedAt = SystemClock.elapsedRealtime()
             var lastNotification = 0L
@@ -682,6 +661,11 @@ class LibraryAutomationWorker(
                     if (isStopped ||
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
+                    }
+                    if (result["status"] == "storage_pressure") {
+                        StandaloneRuntime.releaseAutomationModelMemory()
+                        status("queued", "Waiting for free storage. This image is still pending.", imageId)
+                        return Result.retry()
                     }
                     val organization = result["organization"] as? Map<*, *>
                     val outcome = AutomationStartPolicy.imageOutcome(result)

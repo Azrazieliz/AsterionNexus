@@ -1422,7 +1422,13 @@ class LocalAiManager(
         )
     }
 
-    fun runBatchPipeline(payload: Map<String, Any>): Map<String, Any> {
+    fun runBatchPipeline(payload: Map<String, Any>): Map<String, Any> =
+        runBatchPipeline(payload, ::runPipeline)
+
+    internal fun runBatchPipeline(
+        payload: Map<String, Any>,
+        runItem: (Map<String, Any>) -> Map<String, Any>,
+    ): Map<String, Any> {
         ensureInitialized()
         val rawItems = (payload["items"] as? List<*>)
             ?.mapNotNull { (it as? Map<*, *>)?.toStringKeyMap() }
@@ -1453,7 +1459,8 @@ class LocalAiManager(
                 }
             }
 
-            val itemResult = runPipeline(merged)
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Batch interrupted")
+            val itemResult = runItem(merged)
             results += mapOf(
                 "index" to index,
                 "ok" to (itemResult["ok"] as? Boolean ?: false),

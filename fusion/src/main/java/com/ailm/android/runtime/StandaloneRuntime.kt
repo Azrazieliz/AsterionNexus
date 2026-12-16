@@ -2056,57 +2056,27 @@ object StandaloneRuntime {
 
     fun runAiPipeline(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        val prepared = prepareAiPipelinePayload(payload)
-        try {
+        if (payload["items"] is List<*>) return runAiBatchPipeline(payload)
+        return withPreparedImage(payload) { prepared ->
             val response = localAiManager.runPipeline(prepared)
             applyPipelineSideEffects(prepared, response)
-            return response
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
+            response
         }
     }
 
     fun runAiBatchPipeline(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        val rawItems = (payload["items"] as? List<*>)
-            ?.mapNotNull { (it as? Map<*, *>)?.toStringAnyMap() }
-            ?: emptyList()
-        if (rawItems.isEmpty()) {
-            return mapOf("ok" to false, "status" to "invalid", "message" to "items are required")
-        }
-
-        val preparedItems = mutableListOf<Map<String, Any>>()
-        try {
-            // Clean already staged files even if a later item fails preparation.
-            rawItems.forEach { preparedItems += prepareAiPipelinePayload(it) }
-            val batchPayload = linkedMapOf<String, Any>()
-            batchPayload.putAll(payload)
-            batchPayload["items"] = preparedItems
-
-            val response = localAiManager.runBatchPipeline(batchPayload)
-            val responseItems = (response["items"] as? List<*>)
-                ?.mapNotNull { (it as? Map<*, *>)?.toStringAnyMap() }
-                ?: emptyList()
-            preparedItems.forEachIndexed { index, prepared ->
-                val item = responseItems.getOrNull(index) ?: return@forEachIndexed
-                val itemResult = (item["result"] as? Map<*, *>)?.toStringAnyMap() ?: return@forEachIndexed
-                applyPipelineSideEffects(prepared, itemResult)
-            }
-            return response
-        } finally {
-            preparedItems.forEach(::cleanupPreparedRemoteImage)
-        }
+        // LocalAiManager validates and dispatches the batch sequentially.
+        // Materialize only its current member, never the entire selection.
+        return localAiManager.runBatchPipeline(payload, ::runAiPipeline)
     }
 
     fun runMultiStageAiPipeline(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        val prepared = prepareAiPipelinePayload(payload)
-        try {
+        return withPreparedImage(payload) { prepared ->
             val response = localAiManager.runMultiStagePipeline(prepared)
             applyPipelineSideEffects(prepared, response)
-            return response
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
+            response
         }
     }
 
@@ -2208,19 +2178,19 @@ object StandaloneRuntime {
         val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
         if(pinned!=null && (source?.uri!=pinned.uri || !runCurrent()))return interruptedAutomationResult()
         val admission=nexusRatingSource(imageId)
-        if(admission==null||source?.uri!=admission.uri)return automationFingerprintSourceChanged()
+        if(admission==null||source==null||source.uri!=admission.uri||source.sizeBytes!=admission.bytes)
+            return automationFingerprintSourceChanged()
         stage("Opening source and validating fingerprint for image #$imageId")
         // Every SAF/content image must be opened once and passed as a verified
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
         // not prove that the catalog's original content:// URI was usable.
-        val sourceStage = source?.takeIf { requiresAiStaging(it.uri) }?.let { record ->
-            stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
-        }
+        val sourceStage = if (requiresAiStaging(source.uri))
+            stageAiImageSource(imageId, admission, source.filename, ::runCurrent) else null
+        try {
         val stagedRemote = sourceStage?.file
         val digestMismatch=pinned?.sha256!=null && stagedRemote!=null && sourceStage?.sha256!=pinned.sha256
+        if (!admission.matchesRevision(nexusRatingSource(imageId))) return automationFingerprintSourceChanged()
         if (!runCurrent() || digestMismatch) {
-            if (stagedRemote != null) cleanupPreparedRemoteImage(
-                mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
             if(digestMismatch)return mapOf("ok" to false,"status" to "source_identity_conflict",
                 "message" to "Original fingerprint changed. Reopen metadata before analysing.")
             return interruptedAutomationResult()
@@ -2228,7 +2198,11 @@ object StandaloneRuntime {
         if (sourceStage != null && stagedRemote == null) {
             val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
             val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
-            val message = "Image source unavailable (provider=$provider, code=$errorCode). " +
+            if (errorCode == "storage_pressure") return mapOf("ok" to false,
+                "status" to "storage_pressure", "message" to "Free phone storage before analysing this original.")
+            val message = if (errorCode == "source_needs_free_space")
+                "This original needs more free storage. Free space, then retry. No original was changed."
+            else "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
             commitAutomationResult(generation) {
                 if(!admission.matchesRevision(nexusRatingSource(imageId)))return@commitAutomationResult null
@@ -2249,19 +2223,19 @@ object StandaloneRuntime {
             )
         }
         val sourceReadyAt = SystemClock.elapsedRealtime()
-        val stagedPayload = if (stagedRemote != null) {
-            mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath)
-        } else emptyMap()
-
-        try {
-        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation,pinned?.sha256)?.let { terminalResult ->
+        automationImagePreflight(imageId, admission, stagedRemote, sourceStage?.sha256, generation,pinned?.sha256)?.let { terminalResult ->
             if(stagedRemote!=null&&runCurrent()&&terminalResult["automation_state"]=="review_pending"){
                 retainStagedReviewPreview(source?.uri.orEmpty(),stagedRemote)
             }
-            cleanupPreparedRemoteImage(stagedPayload)
             return terminalResult
         }
         if (!runCurrent()) return interruptedAutomationResult()
+
+        // Set the durable readiness flag only after this run actually
+        // fingerprinted and decoded a current, admitted original.
+        if (generation != null && !appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(AUTOMATION_PROBED_KEY, false) && !markAutomationProbeComplete(generation))
+            return interruptedAutomationResult()
 
         // Query the bounded local staging copy, not the cloud provider again.
         // A textured, decodable photo must never become "broken", "blank",
@@ -2281,6 +2255,8 @@ object StandaloneRuntime {
         } ?: false
 
         val input=nexusRatingSource(imageId)?:return automationFingerprintSourceChanged()
+        if (!admission.copy(sha256=null).matchesRevision(input) ||
+            (sourceStage!=null && input.sha256!=null && sourceStage.sha256!=input.sha256)) return automationFingerprintSourceChanged()
         fun blocked(stageName:String,reason:String){
             if(!runCurrent()||!input.matchesRevision(nexusRatingSource(imageId)))return
             commitAutomationResult(generation){
@@ -2311,7 +2287,8 @@ object StandaloneRuntime {
         }
         val preparedBase = prepareAiPipelinePayload(
             payload + mapOf("task_type" to "autonomous_image_workflow") +
-                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload,
+                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()),
+            input, sourceStage,
         )
 
         // TAXONOMY FIRST. Build/reuse the live Fusion family catalog before
@@ -2320,7 +2297,6 @@ object StandaloneRuntime {
         val installedTaxonomy = fusionTaxonomy.allTags()
         if (installedTaxonomy.isEmpty()) {
             blocked("taxonomy","Fusion taxonomy is unavailable. Restore its local data before retrying.")
-            cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to false, "status" to "missing_fusion_taxonomy",
                 "message" to "Native Fusion taxonomy has no candidate tags; original preserved.",
@@ -2331,7 +2307,6 @@ object StandaloneRuntime {
         // to the native Fusion taxonomy. No generative fallback exists.
         val nativeTagger = resolvedNativeTaggerModel() ?: run {
             blocked("native_visual_tagger","The visual classifier is unavailable. Check Models before retrying.")
-            cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to false, "status" to "incompatible",
                 "message" to "Native visual classifier unavailable; source remains unchanged.",
@@ -2531,7 +2506,6 @@ object StandaloneRuntime {
                 "image=$imageId source_ms=${sourceReadyAt-startedAt} early_ai_ms=${earlyStageReadyAt-sourceReadyAt} " +
                     "fusion_and_organization_ms=${completedAt-earlyStageReadyAt} total_ms=$elapsed " +
                     "state=${if (organized) "complete" else "review_pending"} fastpath=paid_preview_ocr")
-            cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to true, "status" to "paid_preview_processed",
                 "workflow" to (fastWorkflow + ("queued_for_review" to !organized)),
@@ -2843,16 +2817,16 @@ object StandaloneRuntime {
             "automation_state" to state,
         )
         if (!pipelineFailed && !organizationFailed) checkpoint?.finish()
-        cleanupPreparedRemoteImage(preparedBase)
         return result
         } finally {
             // Also executes for cancellation or exceptions during inference.
-            cleanupPreparedRemoteImage(stagedPayload)
+            sourceStage?.close()
         }
     }
 
     private fun automationImagePreflight(
         imageId: Int,
+        admitted: NexusRatingSource,
         stagedRemote: File? = null,
         stagedSha256: String? = null,
         generation: Long? = null,
@@ -2867,7 +2841,7 @@ object StandaloneRuntime {
             )
 
         val selected = nexusRatingSource(imageId)
-            ?.takeIf { it.uri == record.uri && it.bytes == record.sizeBytes }
+            ?.takeIf { admitted.matchesRevision(it) && it.uri == record.uri && it.bytes == record.sizeBytes }
             ?: return automationFingerprintSourceChanged()
         val parsed = Uri.parse(record.uri)
         val localFile = stagedRemote ?: parsed.takeIf { it.scheme.equals("file", true) }
@@ -3943,87 +3917,8 @@ object StandaloneRuntime {
         }
     }
 
-    fun probeAutomationExecution(imageIds: List<Int>): Map<String, Any> {
-        ensureInitialized()
-        if (imageIds.isEmpty()) {
-            return mapOf(
-                "ready" to true,
-                "image_id" to 0,
-                "message" to "No images require automation.",
-            )
-        }
-
-        var probeImageId = 0
-        var probeStagedPath = ""
-        var lastProbeStatus = "no_candidate"
-        var checkedCandidates = 0
-        val probeCandidates = buildList {
-            // Prefer the newest scanned rows: old database rows are the most
-            // likely to contain stale SAF document URIs after app upgrades.
-            addAll(imageIds.asReversed().take(512))
-            addAll(imageIds.take(64))
-        }.distinct()
-        for (imageId in probeCandidates) {
-            val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-            if (record == null) {
-                lastProbeStatus = "missing_record"
-                continue
-            }
-            checkedCandidates += 1
-
-            // This is deliberately a lightweight readability probe. The old
-            // preflight hashed and decoded every candidate before AI could
-            // even start, so stale rows could block an otherwise healthy
-            // library. The full integrity fingerprint still runs per image in
-            // the real workflow.
-            val staging = if (requiresAiStaging(record.uri)) {
-                stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
-            } else null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            val readable = runCatching {
-                val stream = staging?.file?.inputStream() ?: if (staging == null) {
-                    storageProvider.openInputStream(record.uri)
-                } else null
-                stream?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                bounds.outWidth > 0 && bounds.outHeight > 0
-            }.getOrDefault(false)
-            if (readable) {
-                probeImageId = imageId
-                probeStagedPath = staging?.file?.absolutePath.orEmpty()
-                lastProbeStatus = "ready"
-                break
-            }
-            staging?.file?.delete()
-            lastProbeStatus = staging?.errorCode?.ifBlank { "unreadable" } ?: "unreadable"
-        }
-        if (probeImageId <= 0) {
-            return mapOf(
-                "ready" to false,
-                "recoverable" to true,
-                "image_id" to 0,
-                "stage" to "image_input",
-                "status" to lastProbeStatus,
-                "checked_candidates" to checkedCandidates,
-                "message" to "No readable current image URI was found in the automation sample. Asterion will refresh the enabled library folders once and retry automatically.",
-            )
-        }
-
-        // Full Qwen inference in the preflight took 13+ minutes and was then
-        // performed again for the SAME image without advancing the checkpoint.
-        // The readiness check above has already checked model availability,
-        // and this preflight has verified real source readability. Run the
-        // expensive models ONCE in the checkpointed image workflow below.
-        if (probeStagedPath.isNotBlank()) {
-            runCatching { java.io.File(probeStagedPath).delete() }
-        }
-        return mapOf(
-            "ready" to true,
-            "image_id" to probeImageId,
-            "stage" to "image_input",
-            "status" to "readable",
-            "message" to "Image source verified. Running AI on the first queued image.",
-        )
-    }
+    // The first successful fingerprint in runAutonomousImageWorkflowLocked
+    // records readiness. Never fetch a separate sample of originals first.
 
     fun automationGeneration(): Long {
         ensureInitialized()
@@ -4213,10 +4108,11 @@ object StandaloneRuntime {
 
     fun runKnowledgePackExecution(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        val prepared = prepareAiPipelinePayload(payload + mapOf("task_type" to "knowledge_pack_execution"))
-        val response = localAiManager.executeKnowledgePack(prepared)
-        applyPipelineSideEffects(prepared, response)
-        return response
+        return withPreparedImage(payload + mapOf("task_type" to "knowledge_pack_execution")) { prepared ->
+            val response = localAiManager.executeKnowledgePack(prepared)
+            applyPipelineSideEffects(prepared, response)
+            response
+        }
     }
 
     fun ensureBundledBookOcr(): Boolean {
@@ -4240,10 +4136,18 @@ object StandaloneRuntime {
      */
     fun runCharacterRecognitionPipeline(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
-        val tagInference = runTagPredictionPipeline(payload)
-        if (tagInference["ok"] != true) return tagInference
         val tagger = resolvedNativeTaggerModel()
             ?: return mapOf("ok" to false, "status" to "native_tagger_unavailable")
+        return withPreparedImage(payload + mapOf("task_type" to "character_recognition")) { prepared ->
+            // Classify all subjects and the whole image from the same original.
+            val tags = predictPreparedTags(prepared, tagger)
+            if (tags["ok"] != true) tags else recognizePrepared(prepared, tagger, tags)
+        }
+    }
+
+    private fun recognizePrepared(
+        prepared: Map<String, Any>, tagger: NativeTaggerModel, tagInference: Map<String, Any>,
+    ): Map<String, Any> {
         val fusionEvidence = (tagInference["result"] as? Map<*, *>)
             ?.entries?.mapNotNull { (key, value) ->
                 key?.toString()?.let { text -> value?.let { text to it } }
@@ -4252,11 +4156,8 @@ object StandaloneRuntime {
         val imageWideCandidates = FusionImageWideTagEvidence.reviewCandidateFeatures(observed) {
             fusionKnowledge.observationDescriptor(it)
         }
-        val prepared = prepareAiPipelinePayload(
-            payload + mapOf("task_type" to "character_recognition"),
-        )
-        try {
-            val id = payload["image_id"].toIntOrNullValue()
+        return run {
+            val id = prepared["image_id"].toIntOrNullValue()
             val detection = classifyDetectedSubjects(prepared, id, tagger)
             val subjects = (detection["subjects"] as? List<*>).orEmpty()
             val resolved = CharacterResolver(fusionKnowledge, resolutionStore).resolve(
@@ -4298,7 +4199,7 @@ object StandaloneRuntime {
                     "verified_identity" to false,
                 )
             }
-            return mapOf(
+            mapOf(
                 "ok" to true,
                 "status" to if (personResults.isEmpty() && imageWideSuggestions.isEmpty())
                     "insufficient_identity_evidence" else "review_required",
@@ -4322,8 +4223,6 @@ object StandaloneRuntime {
                 "message" to "Pixel-detected subject crops ranked against Fusion. " +
                     "No unverified character identity or image tags were changed.",
             )
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
         }
     }
 
@@ -4346,7 +4245,11 @@ object StandaloneRuntime {
             "status" to "native_tagger_unavailable",
             "message" to "No installed visual classifier has verified label overlap with Fusion.",
         )
-        val prepared = prepareAiPipelinePayload(
+        return withPreparedImage(payload + mapOf("task_type" to "tag_prediction")) { predictPreparedTags(it, model) }
+    }
+
+    private fun predictPreparedTags(payload: Map<String, Any>, model: NativeTaggerModel): Map<String, Any> {
+        val prepared =
             (payload - "illustration_taxonomy_context" - "character_taxonomy_context") + mapOf(
                 "task_type" to "tag_prediction",
                 "stages" to listOf("tag_prediction"),
@@ -4356,9 +4259,8 @@ object StandaloneRuntime {
                 "version" to model.version,
                 "direct_automation_dispatch" to true,
                 "max_retries" to 0,
-            ),
-        )
-        try {
+            )
+        return run {
             val response = localAiManager.runPipeline(prepared)
             if (response["ok"] != true) return response
             val verifiedSpecies = payload["image_id"].toIntOrNullValue()
@@ -4368,15 +4270,13 @@ object StandaloneRuntime {
                 imageId = payload["image_id"].toIntOrNullValue(),
             )
             val count = (fusionEvidence["accepted_count"] as? Number)?.toInt() ?: 0
-            return response + mapOf(
+            response + mapOf(
                 "result" to fusionEvidence,
                 "status" to if (count > 0) "review_required" else "no_supported_fusion_tags",
                 "message" to if (count > 0)
                     "Native Fusion predictions are ready for review; no tags were changed."
                 else "No supported Fusion tags reached the evidence threshold; original tags were preserved.",
             )
-        } finally {
-            cleanupPreparedRemoteImage(prepared)
         }
     }
 
@@ -7742,148 +7642,120 @@ object StandaloneRuntime {
     }
 
     private data class AiSourceStage(
-        val file: File? = null,
+        val lease: ArtworkAnalysisStage? = null,
         val errorCode: String = "",
-        val sha256: String = "",
-    )
+    ) : java.io.Closeable {
+        val file get() = lease?.file
+        val sha256 get() = lease?.sha256
+        override fun close() { lease?.close() }
+    }
 
     private fun stageAiImageSource(
-        imageId: Int,
-        sourceUri: String,
-        filename: String,
-        expectedBytes:Long=0L,
+        imageId: Int, source: NexusRatingSource, filename: String,
+        allowed: () -> Boolean = { true },
     ): AiSourceStage {
-        val extension = filename.substringAfterLast('.', "").lowercase().take(10)
-            .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
-        val directory = File(appContext.cacheDir, "remote_ai").apply { mkdirs() }
-        val target = File(directory, "image_${imageId}_${SystemClock.elapsedRealtimeNanos()}" +
-            if (extension.isBlank()) "" else ".$extension")
-        val provider = Uri.parse(sourceUri).authority.orEmpty().ifBlank { "local_file" }
-        fun failed(code: String, cause: Throwable? = null): AiSourceStage {
-            target.delete()
-            // Never log source URIs, artwork paths, tokens or decoded content.
-            Log.w("AsterionImageSource",
-                "source_stage_failed provider=$provider code=$code cause=${cause?.javaClass?.simpleName.orEmpty()}")
+        val uri = Uri.parse(source.uri)
+        fun failed(code: String, cause: Throwable): AiSourceStage {
+            // No source URI, filename, private scratch path or decoded data.
+            Log.w("AsterionImageSource", "source_stage_failed code=$code cause=${cause.javaClass.simpleName}")
             return AiSourceStage(errorCode = code)
         }
+        fun current() = allowed() && source.matchesRevision(nexusRatingSource(imageId)) &&
+            !nexusArtworkCatalogStore().hasSourceConflict(imageId)
         return try {
-            val parsed = Uri.parse(sourceUri)
-            val digest = MessageDigest.getInstance("SHA-256")
-            val sourceStream = if (parsed.scheme.isNullOrBlank()) {
-                File(sourceUri).inputStream()
-            } else {
-                nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
-            } ?: return failed("provider_returned_no_stream")
-            sourceStream.use { input ->
-                target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var bytes = 0L
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        if (n == 0) throw java.io.IOException("provider_zero_length_read")
-                        bytes += n.toLong()
-                        if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
-                        if (bytes > 256L * 1024L * 1024L) {
-                            throw java.io.IOException("source_exceeds_safe_stage_limit")
-                        }
-                        // Hash the same exact bytes already being copied to
-                        // the staging file. The old separate SHA re-open
-                        // could fail and lose the underlying error class.
-                        digest.update(buffer, 0, n)
-                        output.write(buffer, 0, n)
-                    }
+            AiSourceStage(ArtworkAnalysisStage.copy(appContext.cacheDir, filename, source.bytes ?: 0L, ::current) {
+                if (uri.scheme.isNullOrBlank()) File(source.uri).inputStream()
+                else {
+                    val scoped = nexusOriginalReader?.invoke(imageId, uri)
+                    if (source.account != null || isRemoteAiSource(source.uri))
+                        scoped ?: throw SecurityException("A current cloud account and exact source are required")
+                    else scoped ?: storageProvider.openInputStream(source.uri)
                 }
-            }
-            if (!target.isFile || target.length() == 0L) failed("empty_source_stream")
-            else if(expectedBytes>0L&&target.length()!=expectedBytes)failed("source_size_mismatch")
-            else AiSourceStage(
-                file = target,
-                sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
-            )
+            })
         } catch (error: InterruptedException) {
-            target.delete()
             Thread.currentThread().interrupt()
             throw error
+        } catch (error: ArtworkAnalysisStage.Refused) {
+            failed(error.code, error)
         } catch (error: SecurityException) {
             failed("permission_denied", error)
         } catch (error: java.io.FileNotFoundException) {
             failed("stale_or_missing_document", error)
         } catch (error: java.io.IOException) {
-            failed(when {
-                Thread.currentThread().isInterrupted -> "interrupted"
-                error.message == "source_exceeds_safe_stage_limit" -> "source_exceeds_256mib_staging_cap"
-                error.message == "provider_zero_length_read" -> "provider_zero_length_read"
-                else -> "provider_io_failure"
-            }, error)
+            failed(if (Thread.currentThread().isInterrupted) "interrupted" else "provider_io_failure", error)
         } catch (error: Exception) {
             failed("provider_open_or_copy_failure", error)
         }
     }
 
-    private fun materializeRemoteImageForAi(
-        imageId: Int,
-        sourceUri: String,
-        filename: String,
-    ): File? = if (requiresAiStaging(sourceUri)) {
-        stageAiImageSource(imageId, sourceUri, filename).file
-    } else null
-
-    private fun cleanupPreparedRemoteImage(payload: Map<String, Any>) {
-        val staged = payload["_asterion_staged_remote_path"]?.toString()?.trim().orEmpty()
-        if (staged.isBlank()) return
-        runCatching {
-            val file = File(staged)
-            if (file.exists() && file.parentFile?.name == "remote_ai") {
-                file.delete()
-            }
+    /** A selected image is admitted before any read, then checked again
+     * before dispatch and return. Only this call owns its temporary input. */
+    private fun withPreparedImage(
+        payload: Map<String, Any>, run: (Map<String, Any>) -> Map<String, Any>,
+    ): Map<String, Any> {
+        val id = payload["image_id"].toIntOrNullValue()
+            ?: return run(prepareAiPipelinePayload(payload, null, null))
+        val selected = nexusRatingSource(id) ?: return automationFingerprintSourceChanged()
+        val record = repository.getImageRecordsByIds(listOf(id)).firstOrNull()
+            ?: return automationFingerprintSourceChanged()
+        if (record.uri != selected.uri || record.sizeBytes != selected.bytes ||
+            nexusArtworkCatalogStore().hasSourceConflict(id)) return automationFingerprintSourceChanged()
+        val staged = if (requiresAiStaging(selected.uri)) stageAiImageSource(id, selected, record.filename) else null
+        staged.use {
+            if (Thread.currentThread().isInterrupted) return interruptedAutomationResult()
+            if (staged != null && staged.file == null) return mapOf(
+                "ok" to false, "status" to "source_unavailable", "source_failure_code" to staged.errorCode,
+                "message" to if (staged.errorCode in setOf("storage_pressure", "source_needs_free_space"))
+                    "Free phone storage before analysing this original."
+                else "Original unavailable. Check its folder or cloud connection and retry.",
+            )
+            fun admitted() = selected.matchesRevision(nexusRatingSource(id)) &&
+                !nexusArtworkCatalogStore().hasSourceConflict(id) &&
+                (staged == null || selected.sha256 == null || staged.sha256 == selected.sha256)
+            if (!admitted()) return automationFingerprintSourceChanged()
+            val prepared = prepareAiPipelinePayload(payload, selected, staged)
+            if (!admitted()) return automationFingerprintSourceChanged()
+            val response = run(prepared)
+            return if (admitted()) response else automationFingerprintSourceChanged()
         }
     }
 
-    private fun prepareAiPipelinePayload(payload: Map<String, Any>): Map<String, Any> {
+    private fun prepareAiPipelinePayload(
+        payload: Map<String, Any>, selected: NexusRatingSource?, stage: AiSourceStage?,
+    ): Map<String, Any> {
         val prepared = linkedMapOf<String, Any>()
         prepared.putAll(payload)
-
+        // Older callers used a path field for stage reuse. It is not a lease.
+        prepared.remove("_asterion_staged_remote_path")
         val imageId = prepared["image_id"].toIntOrNullValue()
         if (imageId != null) {
             val image = repository.searchByImageId(imageId)
-            if (image != null) {
-                prepared.putIfAbsent("image_id", imageId)
-                prepared.putIfAbsent("filename", image["filename"]?.toString().orEmpty())
-                prepared.putIfAbsent("path", image["path"]?.toString().orEmpty())
-                prepared.putIfAbsent("uri", image["uri"]?.toString().orEmpty())
+            if (selected == null || image == null || image["uri"] != selected.uri)
+                throw java.io.IOException("The selected original changed. Reopen the artwork.")
+            prepared["image_id"] = imageId
+            prepared["filename"] = image["filename"]?.toString().orEmpty()
+            val originalUri = selected.uri
+            val location = if (requiresAiStaging(originalUri)) {
+                val lease = stage?.lease ?: throw java.io.IOException("The selected original is unavailable")
+                if (!lease.file.isFile || lease.file.length() != lease.bytes)
+                    throw java.io.IOException("Temporary analysis input changed")
+                prepared["original_uri"] = originalUri
+                prepared["remote_source_uri"] = originalUri
+                lease.file.absolutePath
+            } else {
+                val parsed = Uri.parse(originalUri)
+                if (parsed.scheme.equals("file", true)) parsed.path ?: throw java.io.IOException("Unavailable artwork path")
+                else originalUri
+            }
+            for (field in listOf("image_uri", "uri", "path", "source_path", "image_path", "file_path"))
+                prepared[field] = location
 
-                val originalUri = image["uri"]?.toString().orEmpty()
-                if (requiresAiStaging(originalUri)) {
-                    val previouslyStaged = prepared["_asterion_staged_remote_path"]
-                        ?.toString()?.takeIf(String::isNotBlank)
-                        ?.let { path -> File(path).takeIf { it.isFile && it.length() > 0L } }
-                    val staged = previouslyStaged ?: materializeRemoteImageForAi(
-                        imageId = imageId,
-                        sourceUri = originalUri,
-                        filename = image["filename"]?.toString().orEmpty(),
-                    )
-                    if (staged != null) {
-                        prepared["original_uri"] = originalUri
-                        prepared["remote_source_uri"] = originalUri
-                        prepared["image_uri"] = staged.absolutePath
-                        prepared["uri"] = staged.absolutePath
-                        prepared["path"] = staged.absolutePath
-                        prepared["source_path"] = staged.absolutePath
-                        prepared["image_path"] = staged.absolutePath
-                        prepared["file_path"] = staged.absolutePath
-                        prepared["_asterion_staged_remote_path"] = staged.absolutePath
-                    }
-                }
-
-                val metadata = (image["metadata"] as? Map<*, *>)?.toStringAnyMap() ?: emptyMap()
-                if (metadata.isNotEmpty() && (prepared["metadata"] as? Map<*, *>) == null) {
-                    prepared["metadata"] = metadata
-                }
-                if (prepared["tags"] !is List<*> && metadata["tags"] != null) {
-                    prepared["tags"] = metadata["tags"].toStringList()
-                }
+            val metadata = (image["metadata"] as? Map<*, *>)?.toStringAnyMap() ?: emptyMap()
+            if (metadata.isNotEmpty() && (prepared["metadata"] as? Map<*, *>) == null) {
+                prepared["metadata"] = metadata
+            }
+            if (prepared["tags"] !is List<*> && metadata["tags"] != null) {
+                prepared["tags"] = metadata["tags"].toStringList()
             }
         }
 

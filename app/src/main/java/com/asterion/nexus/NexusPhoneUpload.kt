@@ -23,7 +23,7 @@ internal object NexusPhoneUpload {
     const val CATEGORY="phone-upload"
     const val KIND="downloader/phone-upload"
     internal const val INTAKE_PAGE=32
-    class Refused(val reason:String):Exception(reason)
+    class Refused(val reason:String,val canReduce:Boolean=false):Exception(reason)
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
@@ -337,7 +337,8 @@ internal object NexusPhoneUpload {
             if(item.libraryId==null)total=Math.addExact(total,item.bytes)
         }
         if(total>NexusPhoneBudget.spendable(c.filesDir))
-            throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.")
+            throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.",
+                canReduce=originals.size>1)
         guard()
         return Request(folder,originals.toList())
     }

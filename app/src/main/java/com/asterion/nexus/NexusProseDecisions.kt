@@ -562,24 +562,26 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 internal object NexusEditionReadback {
     /** No materialized duplicate of a cloud book is needed for acceptance. */
     fun verify(app:Context,item: NexusRegistry.Item, stop: () -> Boolean) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var bytes = 0L
         val uri = NexusLibraryProvider.uriForItem(app,item)
         val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
-        input.use {
-            val buffer = ByteArray(128*1024)
-            while (true) {
-                if (stop()) throw InterruptedException()
-                val n = it.read(buffer)
-                if (n<0) break
-                check(n>0 && n<=item.length-bytes) { "Edition size changed." }
-                digest.update(buffer,0,n)
-                bytes+=n
-            }
+        input.use{requireBytes(it,item,stop)}
+    }
+
+    fun requireBytes(input:java.io.InputStream,item:NexusRegistry.Item,stop:()->Boolean){
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        val buffer = ByteArray(128*1024)
+        while (true) {
+            if (stop() || Thread.currentThread().isInterrupted) throw InterruptedException()
+            val n = input.read(buffer)
+            if (n<0) break
+            check(n>0 && n<=item.length-bytes) { "Edition size changed." }
+            digest.update(buffer,0,n)
+            bytes+=n
         }
         check(bytes>0 && bytes==item.length &&
             digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==item.sha256) {
-            "Edition verification failed. No approval recorded."
+            "Edition verification failed. Check the selected original."
         }
     }
 }
