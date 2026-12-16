@@ -18,6 +18,8 @@ internal class NexusGuidedSpatialForeground private constructor(private val body
     override val binding: String = p.digest(body)
     override val job: String = NexusGuidedSpatialTeaching.job(binding)
     override val maximumStorageBytes: Long = body.getLong("maximum")
+    val title: String get() = body.getJSONObject("annotations").getString("instruction")
+    val limitations: String get() = body.getString("limitations")
     val documents: List<Uri> = body.getJSONArray("sources").let { rows ->
         List(rows.length()) { Uri.parse(rows.getJSONObject(it).getString("uri")) }
     }

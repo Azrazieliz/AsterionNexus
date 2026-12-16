@@ -338,7 +338,12 @@ internal fun NexusGuidedSpatialLessonUi(profile: String, protect: (Uri) -> Unit,
             Button(enabled = editableForm && available == true && roles.all { docs[it.role] != null } &&
                 (if (profile == "E03") model != null else media != null), onClick = ::inspect) { Text("Review this lesson") }
         } else {
+            Text(approved?.title ?: review?.body?.getJSONObject("annotations")?.getString("instruction").orEmpty(),
+                style = MaterialTheme.typography.titleSmall)
             Text("These exact originals and your authored notes form one private construction lesson. Nexus will retain learned state and optimizer progress on this phone. It will not publish an edition, qualify the result or turn learning examples into test evidence.")
+            Text("Up to 16 updates in checkpoints of four · private learning storage allowance: " +
+                NexusCreatorSpans.label(approved?.maximumStorageBytes ?: NexusCreatorSpans.LEGACY_BYTES),
+                style = MaterialTheme.typography.bodySmall)
             if (!complete) Button(enabled = idle && available == true, onClick = { rights = false; asking = true }) {
                 Text(if (approved == null) "Approve and learn" else "Resume this lesson")
             }
@@ -357,7 +362,7 @@ internal fun NexusGuidedSpatialLessonUi(profile: String, protect: (Uri) -> Unit,
             saved.forEachIndexed { index, lesson ->
                 OutlinedButton(enabled = idle && available == true, onClick = {
                     review = null; approved = lesson; rights = false; complete = false; asking = true
-                }, modifier = Modifier.fillMaxWidth()) { Text("Reopen lesson ${index + 1} · ${lesson.job.take(8)}") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Reopen lesson ${index + 1} · ${lesson.title}") }
             }
         }
     }

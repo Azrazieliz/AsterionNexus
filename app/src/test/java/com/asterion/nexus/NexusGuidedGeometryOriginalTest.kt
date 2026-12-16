@@ -25,7 +25,7 @@ class NexusGuidedGeometryOriginalTest {
             return id
         }
         fun floats(values: List<Float>) = ByteBuffer.allocate(values.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
-            values.forEach(::putFloat)
+            values.forEach { putFloat(it) }
         }.array()
         val vertices = (0 until 8).map { i -> listOf(if (i and 1 == 0) -.5f else .5f,
             if (i and 2 == 0) -.5f else .5f, if (i and 4 == 0) -.5f else .5f) }
