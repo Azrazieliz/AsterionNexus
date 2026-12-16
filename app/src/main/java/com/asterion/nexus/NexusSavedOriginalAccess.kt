@@ -22,7 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
 /** A completed receipt has a read/reconnect path, not a transfer retry.
- * Used from both Downloads and the paged Video history. */
+ * Shared by Downloads, paged Video history and the Gallery archive. */
 internal object NexusSavedOriginalAccess {
     fun show(owner:Activity,title:String,mime:String,openLocalWith:((Uri)->Unit)?=null,
              current:()->NexusSavedOriginal.Evidence){
@@ -30,7 +30,16 @@ internal object NexusSavedOriginalAccess {
         val sheet=ComponentDialog(owner).apply{setOwnerActivity(owner)}
         sheet.setContentView(ComposeView(owner).apply{
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent{NexusSkin{Review(owner,sheet,title,mime,openLocalWith,current)}}
+            setContent{
+                NexusSkin{
+                    Review(owner,title,openLocalWith!=null,current,{sheet.dismiss()}){uri->
+                        if(sheet.isShowing){
+                            if(openLocalWith==null)NexusFileOpen.openSaved(owner,uri,mime,title) else openLocalWith(uri)
+                            sheet.dismiss()
+                        }
+                    }
+                }
+            }
         })
         sheet.show()
         val metrics=owner.resources.displayMetrics
@@ -38,8 +47,16 @@ internal object NexusSavedOriginalAccess {
             ViewGroup.LayoutParams.WRAP_CONTENT)
     }
 
-    @Composable private fun Review(owner:Activity,sheet:ComponentDialog,title:String,mime:String,
-                                    openLocalWith:((Uri)->Unit)?,current:()->NexusSavedOriginal.Evidence){
+    /** Inline checks belong to just the settled gallery page. A quick
+     * local open should not flash a reconnect sheet between every swipe. */
+    @Composable fun GallerySelection(owner:Activity,title:String,current:()->NexusSavedOriginal.Evidence,
+                                     close:()->Unit,accept:(Uri)->Unit){
+        Review(owner,title,false,current,close,inlineReview=true,accept=accept)
+    }
+
+    @Composable private fun Review(owner:Activity,title:String,localOnly:Boolean,
+                                    current:()->NexusSavedOriginal.Evidence,close:()->Unit,
+                                    inlineReview:Boolean=false,accept:(Uri)->Unit){
         val app=owner.applicationContext
         var check by remember{mutableIntStateOf(1)}
         var busy by remember{mutableStateOf(true)}
@@ -48,13 +65,15 @@ internal object NexusSavedOriginalAccess {
         var renewal by remember{mutableStateOf<NexusSavedOriginal.Binding?>(null)}
         var reconnect by remember{mutableStateOf(false)}
         val signal=remember(check){CancellationSignal()}
+        var explain by remember(check){mutableStateOf(!inlineReview)}
+        LaunchedEffect(check){if(inlineReview){kotlinx.coroutines.delay(240L);explain=true}}
         DisposableEffect(signal){onDispose{signal.cancel()}}
         LaunchedEffect(check){
             try{
                 val evidence=runInterruptible(Dispatchers.IO){current()}
                 // An existing explicit local Open with… is not permission
                 // to send a cloud document URI or a file path to another app.
-                if(openLocalWith!=null&&(evidence.state!=NexusSavedOriginal.State.ON_DEVICE||
+                if(localOnly&&(evidence.state!=NexusSavedOriginal.State.ON_DEVICE||
                     evidence.local?.uri?.scheme!="content"))throw NexusSavedOriginal.Changed()
                 val slot=evidence.binding
                 account=if(slot==null)null else runInterruptible(Dispatchers.IO){
@@ -64,10 +83,7 @@ internal object NexusSavedOriginalAccess {
                 message=evidence.detail
                 if(evidence.openable){
                     val uri=runInterruptible(Dispatchers.IO){NexusSavedOriginal.checkedUri(app,evidence,signal,current)}
-                    if(!owner.isFinishing&&!owner.isDestroyed&&sheet.isShowing&&!signal.isCanceled){
-                        if(openLocalWith==null)NexusFileOpen.openSaved(owner,uri,mime,title) else openLocalWith(uri)
-                        sheet.dismiss()
-                    }
+                    if(!owner.isFinishing&&!owner.isDestroyed&&!signal.isCanceled)accept(uri)
                 }
             }catch(cancel:CancellationException){throw cancel}
             catch(_:NexusSavedOriginal.Changed){
@@ -83,6 +99,7 @@ internal object NexusSavedOriginalAccess {
                     else "Could not read the exact saved original. No other copy was opened. Receipt kept."
             }finally{busy=false}
         }
+        if(busy&&!explain)return
         Surface(shape=MaterialTheme.shapes.large){
             Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -93,7 +110,7 @@ internal object NexusSavedOriginalAccess {
                 if(!busy)Text("Checking access does not download the publisher original again.",
                     style=MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                    TextButton(onClick={sheet.dismiss()}){Text(if(busy)"Cancel" else "Close")}
+                    TextButton(onClick=close){Text(if(busy)"Cancel" else "Close")}
                     if(!busy)TextButton(onClick={busy=true;message="Checking the selected original…";check++}){Text("Check again")}
                 }
                 if(!busy&&account!=null&&renewal!=null)OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}

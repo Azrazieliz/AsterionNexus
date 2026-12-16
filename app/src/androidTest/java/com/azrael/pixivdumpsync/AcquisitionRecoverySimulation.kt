@@ -64,6 +64,7 @@ internal object AcquisitionRecoverySimulation {
             episodeQueue(context)
             missingVideoEvidence(context)
             savedReceiptRecovery(context)
+            galleryReceiptRecovery(context)
             directProjection(context)
             selectedAttemptRecovery(context)
             galleryShortResume(context)
@@ -682,6 +683,47 @@ internal object AcquisitionRecoverySimulation {
             }
             check(!db.retryMissingSaved(row)&&!db.acknowledgeMissingSaved(row.id,row))
             check(db.listVideos().single{it.url==source}.status=="done")
+        }
+    }
+    /** Synthetic app-private originals only. An inaccessible owner with
+     * the same SHA as a readable neighbour remains a separate held tile. */
+    private fun galleryReceiptRecovery(context:IsolatedContext){
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        val publisher=com.azrael.galleryflow.SourceId.COSPLAYTELE
+        val album="image-archive-review"
+        val data="synthetic gallery bytes".toByteArray()
+        val item=registry.ingestForPublication(data.inputStream(),"art.png","image/png",
+            "downloader/kyora","device",publisher.wireName+":"+album+":first",data.size.toLong(),null)
+        val oldUri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
+        fun page()=com.azrael.galleryflow.GalleryArchive.page(context,publisher,album,null)
+        com.azrael.galleryflow.GalleryDb(context).use{db->
+            for(media in listOf("first","second","cancelled")){
+                val state=when(media){"first"->"retrying";"second"->"complete";else->"cancelled"}
+                db.writableDatabase.execSQL("INSERT INTO media(source,gallery_id,media_id,entity_id,media_index,url,"+
+                    "content_uri,filename,mime_type,bytes,sha256,state,updated_at) "+
+                    "VALUES(?,?,?,'archive',1,'https://example.org/archived',?,?,'image/png',?,?,?,121)",
+                    arrayOf(publisher.wireName,album,media,oldUri.toString(),if(media=="first")"art.png" else "copy.png",
+                        data.size.toLong(),item.sha256,state))
+            }
+        }
+        val shown=page().rows
+        check(shown.size==2&&shown.map{it.key}.distinct().size==2)
+        check(shown.all{it.image().uri==android.net.Uri.EMPTY&&!it.key.contains("content:")})
+        val accepted=shown.first()
+        val held=shown.last()
+        check(accepted.current(context).local?.uri?.getQueryParameter("localReceipt")=="1")
+        check(!held.current(context).openable&&!held.localChooser)
+        check(page().rows.map{it.key}==shown.map{it.key})
+        // A route that later appears must not authorize an earlier click.
+        val sibling=registry.ingestForPublication(data.inputStream(),"copy.png","image/png",
+            "downloader/kyora","device",publisher.wireName+":"+album+":second",data.size.toLong(),null)
+        check(runCatching{held.current(context)}.exceptionOrNull() is com.asterion.nexus.NexusSavedOriginal.Changed)
+        val fresh=page().rows
+        check(fresh.first().key==accepted.key&&fresh.last().key!=held.key)
+        check(fresh.last().current(context).local?.uri?.getQueryParameter("location")==sibling.locationId.toString())
+        com.azrael.galleryflow.GalleryDb(context).use{db->
+            db.readableDatabase.rawQuery("SELECT state,content_uri FROM media WHERE gallery_id=? AND media_id='first'",
+                arrayOf(album)).use{c->check(c.moveToFirst()&&c.getString(0)=="retrying"&&c.getString(1)==oldUri.toString())}
         }
     }
     private fun episodeQueue(context:IsolatedContext){

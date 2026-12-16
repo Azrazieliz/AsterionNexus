@@ -52,7 +52,7 @@ class GalleryDetailActivity : ComponentActivity() {
         val scope=remember(source,id){GalleryArchive.key(source,id,"","","")}
         var refresh by remember{mutableIntStateOf(0)}
         val records=remember(refresh){mutableStateListOf<NexusGalleryItem>()}
-        val identities=remember(refresh){hashSetOf<String>()}
+        val receipts=remember(refresh){hashMapOf<String,GalleryArchive.Saved>()}
         val images=records.toList()
         var after by remember(refresh){mutableStateOf<GalleryArchive.After?>(null)}
         var unreadable by remember(refresh){mutableIntStateOf(0)}
@@ -73,7 +73,9 @@ class GalleryDetailActivity : ComponentActivity() {
         LaunchedEffect(scope,refresh,request){
             try{
                 val page=runInterruptible(Dispatchers.IO){GalleryArchive.page(applicationContext,source,id,after)}
-                records.addAll(page.images.filter{identities.add(it.key)})
+                records.addAll(page.rows.mapNotNull{row->
+                    if(receipts.putIfAbsent(row.key,row)==null)row.image() else null
+                })
                 unreadable+=page.unavailable
                 after=page.next;next=page.next!=null
                 error=false
@@ -115,9 +117,11 @@ class GalleryDetailActivity : ComponentActivity() {
                 NexusAdaptiveGallery(images,density,{density=it},viewport,
                     keyOf={it.key},anchorScope=scope,contentPadding=bars,onVisible={last=it},
                     entriesComplete=!busy&&!next&&!error,restoreCanPage=!busy&&next&&!error,
-                    onMissingAnchor={more()},footer=footer,animationCandidate={NexusAnimatedTile.isGif(it.mime,it.title)},
+                    onMissingAnchor={more()},footer=footer,animationCandidate={
+                        receipts[it.key]?.localChooser==true&&NexusAnimatedTile.isGif(it.mime,it.title)
+                    },
                     allowAnimation=selected==null&&detail==null&&!summary){image,size,ratio->
-                    Preview(image,size,ratio,{selected=image.key},{detail=image.key})
+                    Preview(image,receipts.getValue(image.key),size,ratio,{selected=image.key},{detail=image.key})
                 }
             }else LazyColumn(viewport,contentPadding=bars){
                 items(images.size,key={images[it].key}){i->
@@ -183,12 +187,24 @@ class GalleryDetailActivity : ComponentActivity() {
                 dismissButton={TextButton(onClick={finish()}){Text("Back to source")}})
         }
         if(inspected!=null)images.firstOrNull{it.key==inspected}?.let { item ->
+            val record=receipts.getValue(item.key)
             AlertDialog(onDismissRequest={detail=null},title={Text(item.title,maxLines=3,overflow=TextOverflow.Ellipsis)},
-                confirmButton={TextButton(onClick={detail=null;selected=item.key}){Text("View original")}},
-                dismissButton={TextButton(onClick={detail=null;external(item.uri,item.mime)}){Text("Open with…")}})
+                text={Text(record.observed.detail)},
+                confirmButton={TextButton(onClick={detail=null;selected=item.key}){
+                    Text(if(record.observed.openable)"View original" else "Check access")
+                }},
+                dismissButton={
+                    if(record.localChooser)TextButton(onClick={detail=null;openSaved(record,item.mime,true)}){Text("Open with…")}
+                    else TextButton(onClick={detail=null}){Text("Close")}
+                })
         }
         if(opened!=null&&images.any{it.key==opened}){
-            NexusGalleryDialog(images,opened,next,busy,error,{more()},{more(true)},{selected=null})
+            NexusGalleryDialog(images,opened,next,busy,error,{more()},{more(true)},{selected=null},
+                pageProgress=after,checkReceipt={slot,accept->
+                    val receipt=receipts.getValue(slot.key)
+                    NexusSavedOriginalAccess.GallerySelection(this@GalleryDetailActivity,receipt.title,
+                        {receipt.current(applicationContext)},{selected=null},accept)
+                })
         }
     }
 
@@ -233,16 +249,23 @@ class GalleryDetailActivity : ComponentActivity() {
     }
 
     @OptIn(ExperimentalFoundationApi::class)
-    @Composable private fun Preview(image:NexusGalleryItem,size:Modifier,ratio:(Float)->Unit,
+    @Composable private fun Preview(image:NexusGalleryItem,receipt:GalleryArchive.Saved,size:Modifier,ratio:(Float)->Unit,
                                     open:()->Unit,actions:()->Unit){
         Box(size.background(NexusVisual.imageBackdrop)
-            .combinedClickable(onClick=open,onLongClick=actions,onLongClickLabel="Open with another app")
+            .combinedClickable(onClick=open,onLongClick=actions,onLongClickLabel="Saved image options")
             .semantics{contentDescription=image.title},contentAlignment=Alignment.Center){
-            if(LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(image.mime,image.title)){
-                NexusAnimatedTile.Render(image.uri,image.title,Modifier.fillMaxSize(),ratio)
+            val local=receipt.observed.local?.uri?.takeIf{receipt.localChooser}
+            if(local==null){
+                Column(Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(image.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelMedium)
+                    Text(if(receipt.observed.openable)"Open from TeraBox" else "Check access",
+                        style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
+                }
+            }else if(LocalNexusAnimatedTile.current&&NexusAnimatedTile.isGif(image.mime,image.title)){
+                NexusAnimatedTile.Render(local,image.title,Modifier.fillMaxSize(),ratio)
             }else{
                 val preview=homePreview(image.key,null){loaded,failed->
-                    NexusMediaPreviews.observePreview(applicationContext,image.uri,image.key,-1L,0L,
+                    NexusMediaPreviews.observePreview(applicationContext,local,image.key,-1L,0L,
                         null,-1,"",null,true,failed,loaded)
                 }
                 val frame=preview.image
