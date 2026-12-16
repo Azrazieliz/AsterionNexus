@@ -34,7 +34,7 @@ internal object NexusFirstUse {
 
     /** A local learning path is not a request-driven production session.
      * Each optional production command uses the same verified general pin. */
-    fun phoneIntake(profile:String):Boolean=profile in setOf("E03","E04","E05","E06","E07","E08")
+    fun phoneIntake(profile:String):Boolean=profile in setOf("E03","E04","E05","E06","E07","E08","E09")
 
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
@@ -52,6 +52,7 @@ internal object NexusFirstUse {
         "E06"->"Choose speech and singing studies"
         "E07"->"Write or choose learning examples"
         "E08"->"Choose an image and mark observations"
+        "E09"->"Choose Creator lessons"
         else->"Learn from approved originals"
     }
 
