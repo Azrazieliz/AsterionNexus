@@ -56,6 +56,20 @@ public final class NexusIndexedPhraseFixture {
             }
             var ref=NexusPlainBoundary.resolve(db,"x",0,"𠮷本");
             check(ref!=null&&ref.crossesSection()&&ref.splitUnits()==2&&ref.byteLength()==7);
+            var item=new NexusRegistry.Item(834,"x","A.txt","text/plain","document","device",237);
+            var signal=new android.os.CancellationSignal();
+            var current=NexusBookIndex.inside(db,item,"barley tea",0,2,false,4,signal);
+            check(current.size()==2 && current.get(0).chapter==0 && current.get(1).chapter==1);
+            check(current.stream().allMatch(hit->hit.location==834 && hit.sha256.equals("x")));
+            var earlier=NexusBookIndex.inside(db,item,"barley tea",0,2,true,1,signal);
+            check(earlier.size()==1 && earlier.get(0).chapter==1);
+            var boundary=NexusBookIndex.inside(db,item,"𠮷本",0,2,false,3,signal);
+            check(boundary.size()==1 && NexusReaderFind.same(boundary.get(0),ref,2));
+            check(!NexusReaderFind.same(boundary.get(0),ref,1));
+            check(NexusBookIndex.inside(db,item,"𠮷本",1,2,false,3,signal).isEmpty());
+            signal.cancel();
+            try{NexusBookIndex.inside(db,item,"tea",0,2,false,4,signal);throw new AssertionError();}
+            catch(android.os.OperationCanceledException stopped){}
             check(ref.byteOffset()=="barley tea earlier. 🪶日".getBytes(StandardCharsets.UTF_8).length);
             try{
                 String first=NexusReaderActivity.plainReadingHtml("barley tea earlier. 🪶日𠮷",ref,false,true);

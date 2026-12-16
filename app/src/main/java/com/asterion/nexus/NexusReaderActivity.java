@@ -597,6 +597,22 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private android.app.AlertDialog contentsDialog;
+    private android.app.AlertDialog findDialog;
+    private void findInBook(){
+        if(!ready||readerClosed||canonicalSha==null||count<1||findDialog!=null&&findDialog.isShowing())return;
+        final Uri opened=source;
+        final int total=count;
+        if(prefetchTask!=null)prefetchTask.cancel(true);
+        findDialog=new NexusReaderFind(this,opened,canonicalSha,total,prefetch,(chapter,anchor)->{
+            if(readerClosed||!ready||isDestroyed()||!opened.equals(source)||total!=count||
+                chapter<0||chapter>=count||anchor.crossesSection()&&(mode!=4||chapter+1>=count))return;
+            indexedChapter=chapter;indexedMatch=anchor;
+            restoreChapter=-1;restoreFraction=-1;wordFocus=-1;
+            matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();
+            display(chapter);
+            if(rasterMode()||!matchFocusPending)showIndexedMatch();
+        }).show();
+    }
     private void showContents(){
         if(!ready||count<=0){showReaderMenu();return;}
         if(mode!=0||book==null){showJump();return;}
@@ -654,6 +670,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         if(ready){
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
+            if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&NexusBookIndex.supported(getIntent().getType()))
+                menu.getMenu().add("Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
             if(supportsContinuous()){
                 final int continuousLayout=NexusReaderPagePolicy.restoreLayout(1,landscape());
                 menu.getMenu().add("Pages"+(layoutMode==0?" (current)":""))
@@ -1742,6 +1760,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onPause(){
         progressPaused=true;
+        if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         captureReadingViewport();
@@ -1751,6 +1770,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     @Override protected void onDestroy(){
         readerClosed=true;
         if(contentsDialog!=null){contentsDialog.dismiss();contentsDialog=null;}
+        if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;

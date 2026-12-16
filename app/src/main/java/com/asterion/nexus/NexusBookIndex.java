@@ -900,7 +900,8 @@ public final class NexusBookIndex {
         return "\n"+previous+" OCR section(s) used a different or unconfirmed language. "+
             "Earlier results stay searchable. Retry the private index after this run to apply "+name+".";
     }
-    public String status(String sha){
+    public String status(String sha){return status(sha,null);}
+    String status(String sha,android.os.CancellationSignal signal){
         String language=new NexusTranslationQueue(app).ownerOcrLanguage(sha);
         DB helper=new DB(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT b.state,b.next_chapter,b.chapter_count,b.error,"+
@@ -911,7 +912,7 @@ public final class NexusBookIndex {
             "AND c.ocr_language IS NOT ? AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)),"+
             "EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count "+
             "AND c.coverage<>'native_text'),EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.cjk_ready=0) "+
-            "FROM books b WHERE b.sha=?",new String[]{language==null?"":language,sha})){
+            "FROM books b WHERE b.sha=?",new String[]{language==null?"":language,sha},signal)){
             if(!c.moveToFirst())return "This original has not been queued for private indexing.";
             String state=c.getString(0);
             if("complete".equals(state)&&c.getInt(7)!=0)state="partial";
@@ -1089,8 +1090,14 @@ public final class NexusBookIndex {
      * Compute a preferred column per chapter before offset/limit, keeping
      * a single hit when both the heading and passage match. */
     static String matchedColumns(boolean oneChapter){
+        return matchedColumns(oneChapter,false);
+    }
+    private static final String READING_SCOPE="reader_scope(entry) AS (SELECT rowid FROM chapters WHERE sha=? "+
+        "AND chapter>=CAST(? AS INTEGER) AND chapter<CAST(? AS INTEGER))";
+    private static String matchedColumns(boolean oneChapter,boolean scoped){
         String section=oneChapter?" AND docid=(SELECT rowid FROM chapters WHERE sha=? AND chapter=?)":"";
-        return "WITH text_hits AS (SELECT docid AS chapter_row,2 AS field FROM book_text WHERE body MATCH ?"+section+
+        if(scoped)section+=" AND docid IN (SELECT entry FROM reader_scope)";
+        return "WITH "+(scoped?READING_SCOPE+", ":"")+"text_hits AS (SELECT docid AS chapter_row,2 AS field FROM book_text WHERE body MATCH ?"+section+
             " UNION ALL SELECT docid AS chapter_row,1 AS field FROM book_text WHERE title MATCH ?"+section+"), "+
             "preferred AS (SELECT chapter_row,max(field) AS field FROM text_hits GROUP BY chapter_row) ";
     }
@@ -1179,15 +1186,23 @@ public final class NexusBookIndex {
      * before the shared sort and page boundary. Priority is one real body
      * match per section, then an adjacent literal stored at its start. */
     static String passageQuery(String query,boolean cjk,List<String> args){
-        return (cjk?"WITH ":matchedColumns(false)+", ")+"reader_passages AS ("+
+        return passageQuery(query,cjk,args,false);
+    }
+    private static String passageQuery(String query,boolean cjk,List<String> args,boolean scoped){
+        String edge=NexusPlainBoundary.union(query,cjk,args);
+        if(scoped&&!edge.isEmpty())edge+=" AND e.left_id IN (SELECT entry FROM reader_scope)";
+        String scope=scoped?" AND c.rowid IN (SELECT entry FROM reader_scope)":"";
+        String prefix=cjk?("WITH "+(scoped?READING_SCOPE+", ":"")):matchedColumns(false,scoped)+", ";
+        return prefix+"reader_passages AS ("+
             "SELECT c.rowid AS chapter_row,"+
             (cjk?literalExcerpt():"substr(snippet(book_text,'','','…',preferred.field,36),1,512)")+
             " AS passage,0 AS boundary FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha"+
             (cjk?"":" JOIN preferred ON preferred.chapter_row=c.rowid")+
-            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) "+
+            (cjk?" WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?"+
+                (scoped?" AND docid IN (SELECT entry FROM reader_scope)":"")+") OR c.cjk_ready=0 OR c.cjk_full=0) "+
                 "AND (instr(book_text.body,?)>0 OR ("+READER_TITLE+" AND instr(c.title,?)>0))":
                 " WHERE book_text MATCH ?"+READER_FIELD)+
-            NexusPlainBoundary.union(query,cjk,args)+") ";
+            scope+edge+") ";
     }
     public List<Hit> searchPage(String phrase,int offset,int limit,String order,String literalName,Long minimum,Long maximum){
         if(!order.equals("Relevance")&&(!com.openlocal.office.core.FgDirectoryOrder.ORDERS.contains(order)||order.equals("Folder order")))
@@ -1240,5 +1255,38 @@ public final class NexusBookIndex {
             }finally{db.close();}
         }finally{helper.close();}
         return found;
+    }
+    /** Same body/title precedence, phrase, CJK and cross-page semantics
+     * as Library. Bind the *open* original and section range before paging
+     * instead of filtering the first page of a whole-Library search. */
+    List<Hit> inside(NexusRegistry.Item selected,String query,int first,int until,boolean reverse,
+                     int limit,android.os.CancellationSignal signal){
+        signal.throwIfCanceled();
+        DB helper=new DB(app);
+        try{return inside(helper.getReadableDatabase(),selected,query,first,until,reverse,limit,signal);}
+        finally{helper.close();}
+    }
+    static List<Hit> inside(SQLiteDatabase db,NexusRegistry.Item selected,String query,int first,int until,
+                            boolean reverse,int limit,android.os.CancellationSignal signal){
+        if(selected.locationId<1||!supported(selected.mime)||query==null||query.isBlank()||
+                query.length()>NexusPlainBoundary.LIMIT||query.indexOf(0)>=0||
+                first<0||until<=first||limit<1||limit>100)throw new IllegalArgumentException("Invalid reader search");
+        signal.throwIfCanceled();
+        boolean cjk=NexusCjkTerms.contains(query);
+        String quoted="\""+query.replace("\"","\"\"")+"\"";
+        ArrayList<String> args=new ArrayList<>(Arrays.asList(selected.sha256,Integer.toString(first),Integer.toString(until)));
+        args.addAll(cjk?Arrays.asList(query,query,NexusCjkTerms.query(query),query,query):Arrays.asList(quoted,quoted,quoted));
+        String sql=passageQuery(query,cjk,args,true)+"SELECT c.chapter,m.passage,m.boundary FROM reader_passages m "+
+            "JOIN chapters c ON c.rowid=m.chapter_row JOIN books b ON c.sha=b.sha WHERE c.sha=? "+
+            "AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) ORDER BY c.chapter "+(reverse?"DESC":"ASC")+" LIMIT ?";
+        args.add(selected.sha256);args.add(Integer.toString(limit));
+        ArrayList<Hit> rows=new ArrayList<>();
+        try(Cursor c=db.rawQuery(sql,args.toArray(new String[0]),signal)){
+            while(c.moveToNext()){
+                signal.throwIfCanceled();
+                rows.add(new Hit(selected.sha256,selected.displayName,c.getString(1),c.getInt(0),c.getInt(2)!=0,selected.locationId));
+            }
+        }
+        return rows;
     }
 }
