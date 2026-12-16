@@ -119,6 +119,25 @@ internal object UnifiedVideoFlowFeatures {
         p.addView(card,ui.lp(a,10))
     }
 
+    private fun editSchedule(a:Activity,app:Context,done:()->Unit){
+        thread(name="nexus-video-wake-recovery"){
+            val result=runCatching{
+                Scheduling.ensure(app)
+                Scheduling.monitorState(app)
+            }
+            a.runOnUiThread{
+                if(a.isFinishing||a.isDestroyed)return@runOnUiThread
+                notice(a,when{
+                    !AppPower.enabled(app)->"Nexus is paused. Existing page settings were kept."
+                    !app.getSharedPreferences("video_options",0).getBoolean("auto",true)->"The automatic schedule is off. Existing page settings were kept."
+                    result.getOrNull()?.scheduled==true->"Scheduled checks restored. Android decides when they run."
+                    else->"The schedule could not be restored. Existing page settings were kept."
+                })
+                done()
+            }
+        }
+    }
+
     fun sources(a:Activity,p:LinearLayout,refresh:()->Unit) {
         val card=ui.card(a,12)
         card.addView(ui.text(a,"Video pages",
@@ -135,16 +154,48 @@ internal object UnifiedVideoFlowFeatures {
         val app=a.applicationContext
         fun readSummary(db:VideoDb)=VideoMonitorSummary.read(
             {after->db.watchPage(after,VideoMonitorSummary.WINDOW,videoPanel=true)},
-            {watch->VideoCatalogScan.eligible(app,watch,null)})
+            {watch->VideoCatalogScan.eligible(app,watch,null)},
+            {watch->VideoWatchCommands.active(app,watch)})
+        var summaryTimer:Runnable?=null
         fun refreshSummary(){
+            summaryTimer?.let(summary::removeCallbacks)
+            summaryTimer=null
             summary.removeAllViews()
             val text=ui.text(a,"Checking enabled pages…",13f,ui.secondary)
             summary.addView(text)
-            AsterionAccountPanels.readWhileAttached(text,{VideoDb(app).use{readSummary(it)}}){result->
-                if(!a.isFinishing&&!a.isDestroyed)text.text=result.getOrNull()?.describe(AppPower.enabled(app),auto.isChecked)
+            AsterionAccountPanels.readWhileAttached(text,{
+                VideoDb(app).use{readSummary(it)} to Scheduling.monitorState(app)
+            }){result->
+                if(a.isFinishing||a.isDestroyed)return@readWhileAttached
+                val state=result.getOrNull()
+                text.text=state?.let{(pages,wake)->pages.describe(AppPower.enabled(app),auto.isChecked,wake.scheduled,wake.running)}
                     ?:"Could not check which pages are enabled."
+                if(state!=null&&AppPower.enabled(app)&&auto.isChecked&&state.first.eligible>0&&state.second.scheduled==false){
+                    summary.addView(ui.action(a,"Recover scheduled checks",false){
+                        editSchedule(a,app,::refreshSummary)
+                    },ui.lp(a,4))
+                }
+                // A request accepted by Android can start after this first
+                // snapshot. Re-read local state while the panel is visible;
+                // never start a provider scan just to update its status.
+                val next=object:Runnable{
+                    override fun run(){
+                        if(!summary.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
+                        if(summary.windowVisibility==View.VISIBLE&&summary.isShown)refreshSummary()
+                        else summary.postDelayed(this,5_000L)
+                    }
+                }
+                summaryTimer=next
+                summary.postDelayed(next,5_000L)
             }
         }
+        summary.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:View){refreshSummary()}
+            override fun onViewDetachedFromWindow(view:View){
+                summaryTimer?.let(summary::removeCallbacks)
+                summaryTimer=null
+            }
+        })
         auto.setOnCheckedChangeListener{_,on->
             Scheduling.configure(a,on)
             refreshSummary()

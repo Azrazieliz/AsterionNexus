@@ -76,24 +76,28 @@ object Scheduling {
         val secondary=if(parallel)requestSecondaryImmediate(context) else true
         return primary && secondary
     }
+    private fun periodic(context:Context,jobs:JobScheduler):Boolean =
+        jobs.schedule(JobInfo.Builder(ID,
+            ComponentName(context,PollJobService::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true).setPeriodic(15*60*1000L)
+            .setBackoffCriteria(60*1000L,
+                JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())==JobScheduler.RESULT_SUCCESS
+
+    /** Presence of an Android wake is separate from enabled source grants
+     * and from an OS-held signal emitted by an actual catalogue scanner. */
+    internal data class MonitorState(val scheduled:Boolean?,val running:Boolean?)
+    internal fun monitorState(context:Context):MonitorState=MonitorState(
+        runCatching{context.getSystemService(JobScheduler::class.java).getPendingJob(ID)!=null}.getOrNull(),
+        runCatching{VideoScanStatus.running(context)}.getOrNull())
+
     fun configure(context:Context,enabled:Boolean){
         context.getSharedPreferences("video_options",Context.MODE_PRIVATE)
             .edit().putBoolean("auto",enabled).apply()
         val jobs=context.getSystemService(JobScheduler::class.java)
         jobs.cancel(ID)
         jobs.cancel(SECONDARY_PERIODIC)
-        if(enabled && com.azrael.pixivdumpsync.AppPower.enabled(context)){
-            jobs.schedule(JobInfo.Builder(ID,
-                ComponentName(context,PollJobService::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true).setPeriodic(15*60*1000L)
-                .setBackoffCriteria(60*1000L,
-                    JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())
-            // The primary periodic scan discovers items. A second idle
-            // periodic process serves no purpose and competes with torrents
-            // and GalleryFlow for Android's native memory budget.
-            jobs.cancel(SECONDARY_PERIODIC)
-        }
+        if(enabled && com.azrael.pixivdumpsync.AppPower.enabled(context))periodic(context,jobs)
     }
     fun cancel(context:Context){
         val jobs=context.getSystemService(JobScheduler::class.java)
@@ -101,21 +105,18 @@ object Scheduling {
         jobs.cancel(SECONDARY_PERIODIC)
     }
     fun ensure(context:Context){
-        // Remove an obsolete periodic SECONDARY job installed by older
-        // releases even if the primary periodic schedule already exists.
-        // Never cancel active downloads; only the idle periodic wakeup.
-        context.getSystemService(JobScheduler::class.java)
-            .cancel(SECONDARY_PERIODIC)
-        if(!com.azrael.pixivdumpsync.AppPower.enabled(context)){
-            cancel(context);return
+        val jobs=context.getSystemService(JobScheduler::class.java)
+        // Remove the obsolete idle secondary wake without disturbing either
+        // active transfer. Restoration never rewrites the user's schedule.
+        jobs.cancel(SECONDARY_PERIODIC)
+        if(!com.azrael.pixivdumpsync.AppPower.enabled(context)||
+            !context.getSharedPreferences("video_options",Context.MODE_PRIVATE).getBoolean("auto",true)){
+            cancel(context)
+            return
         }
-        if(context.getSharedPreferences("video_options",Context.MODE_PRIVATE)
-                .getBoolean("auto",true)){
-            val ids=context.getSystemService(JobScheduler::class.java)
-                .allPendingJobs.map{it.id}.toSet()
-            if(ID !in ids)configure(context,true)
-        }
+        if(jobs.getPendingJob(ID)==null)periodic(context,jobs)
     }
+
 }
 class PollJobService: JobService() {
     private val exec=Executors.newSingleThreadExecutor()
@@ -159,6 +160,15 @@ class PollJobService: JobService() {
         }
         return true
     }
+    override fun onDestroy(){
+        // Retire delivery tokens before interrupting work, so a stopped
+        // service cannot later finish a replacement Android invocation.
+        tokens.clear()
+        tasks.values.forEach{it.cancel(true)}
+        tasks.clear()
+        exec.shutdownNow()
+        super.onDestroy()
+    }
 }
 // Runs in :videoflow_secondary, independently of the primary process.
 // Both agents rely on VideoDb.claimNext() leases; a queued original is owned
@@ -200,6 +210,13 @@ class SecondaryPollJobService:JobService(){
             tasks.remove(id)?.cancel(true)
         }
         return true
+    }
+    override fun onDestroy(){
+        tokens.clear()
+        tasks.values.forEach{it.cancel(true)}
+        tasks.clear()
+        executor.shutdownNow()
+        super.onDestroy()
     }
 }
 

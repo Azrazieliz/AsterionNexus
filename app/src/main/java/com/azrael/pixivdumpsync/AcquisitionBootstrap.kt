@@ -41,6 +41,13 @@ internal object AcquisitionBootstrap {
             runCatching{ChapterRecovery.ensure(applicationContext)}
             runCatching{CreatorArchiveScheduler.ensure(applicationContext)}
             runCatching{XPhotoScheduler.ensure(applicationContext)}
+            // Android can discard a periodic job after force-stop/update or
+            // scheduler failure. Restore the already configured wake on an
+            // ordinary reopen; each scanner still checks its exact grants.
+            // ensure() never enables a paused source or changes autoSync.
+            runCatching{Scheduler.ensure(applicationContext)}
+            runCatching{com.azrael.galleryflow.Scheduler.ensure(applicationContext)}
+            runCatching{com.asterion.videoflow.Scheduling.ensure(applicationContext)}
         }
     }
 }

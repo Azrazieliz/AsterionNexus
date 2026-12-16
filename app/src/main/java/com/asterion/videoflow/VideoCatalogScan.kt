@@ -96,7 +96,12 @@ internal object VideoCatalogScan {
     }
 
     private fun scan(context:Context,db:VideoDb,initial:Watch,address:String,area:String,
-                     manual:Boolean,stop:()->Boolean){
+                     manual:Boolean,stop:()->Boolean)=VideoScanStatus.during(context){
+        scanActive(context,db,initial,address,area,manual,stop)
+    }
+
+    private fun scanActive(context:Context,db:VideoDb,initial:Watch,address:String,area:String,
+                           manual:Boolean,stop:()->Boolean){
         var watch=initial
         var history=false
         fun active():Boolean {

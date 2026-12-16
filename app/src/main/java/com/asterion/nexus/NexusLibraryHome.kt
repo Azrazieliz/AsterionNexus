@@ -1092,7 +1092,7 @@ internal fun NexusLibraryHome(
                                     tasks.launch{
                                         try{
                                             status=withContext(Dispatchers.IO){
-                                                NexusOriginalAdmission.acquireSuggestion(activity,"ALL",entry)
+                                                NexusOriginalAdmission.acquireSuggestion(activity,pick)
                                             }
                                             onLibraryRefresh()
                                         }catch(cancelled:CancellationException){throw cancelled}

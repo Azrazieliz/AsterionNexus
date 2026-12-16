@@ -140,7 +140,8 @@ data class NexusUnifiedEntry(
     val sources:List<String> = listOf(source),
     val modified:Long=0,
     val objectId:String="",
-    val listingPage:Int=-1
+    val listingPage:Int=-1,
+    val sourceRegistration:String?=null
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,modifier:Modifier=Modifier){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
@@ -1232,7 +1233,7 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
     preview=preview,area=area,kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
-    filename=filename,creators=creators)
+    filename=filename,creators=creators,sourceRegistration=source)
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */

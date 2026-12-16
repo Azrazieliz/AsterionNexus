@@ -4,18 +4,17 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.widget.*
 import android.view.View
 import com.azrael.galleryflow.GalleryDb
 import com.asterion.videoflow.VideoDb
-import com.asterion.videoflow.VideoEngine
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.nexusEntry
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
-import kotlin.concurrent.thread
 
 /** Local, explainable recommendations across every indexed module and saved video query. */
 object AsterionContentSuggestions {
@@ -27,13 +26,13 @@ object AsterionContentSuggestions {
     data class Pick(val title:String,val url:String,val preview:String?,val area:String,
         val kind:String,val source:String,val reason:String,val relevance:Int,
         val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList(),
-        val requestArea:String=area)
+        val requestArea:String=area,val registration:String=origin)
 
     // A presentation group is not the permission scope. Adaptive resolvers
     // need the precise registration, not the page which supplied the image.
     private fun IndexedItem.pick(reason:String,score:Int)=Pick(
         title,url,preview,suggestionArea(area),kind,providerName?:source,reason,score,
-        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area)
+        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area,source)
     private val noise=setOf("the","and","for","with","from","video","videos",
         "games","game","artist","model","comics","book","books","adult","all","pixiv")
     internal fun suggestionArea(sourceArea:String):String=when(sourceArea){
@@ -388,6 +387,15 @@ object AsterionContentSuggestions {
         return available(a,mode,listOf(row)).singleOrNull()
     }
 
+    /** A cached title or thumbnail is not authority for a changed resolver.
+     * Home and compatibility shelves use the same exact check as Suggestions.
+     * requestArea is the resolver recipe, not its movable display module. */
+    internal fun currentOriginal(a:Activity,pick:Pick):IndexedItem? =
+        currentOriginal(a,"ALL",pick.url)?.takeIf{matchesOriginal(pick,it)}
+
+    internal fun matchesOriginal(pick:Pick,original:IndexedItem):Boolean =
+        !original.queued&&original.pick(pick.reason,pick.relevance)==pick
+
     /** Balanced, bounded evidence for catalogue-wide ordering. Private
      * preference terms remain local; external requests use approved topics. */
     internal fun catalogueTerms(core:List<String>,follows:List<String>,library:List<String>,
@@ -417,108 +425,14 @@ object AsterionContentSuggestions {
 
     /** Home and Discover use the same globally ordered candidate ledger. */
     fun homeRecommendations(a:Activity):List<Pick> =
-        discoveryPage(a,"ALL","",null,12).picks
+        discoveryPage(a,"ALL","",null,12,includeConnected=true).picks
 
-    fun picks(a:Activity,mode:String="ALL"):List<Pick>{
-        val terms=following(a)
-        if(terms.isEmpty())return emptyList()
-        val stored=SourceIndex.items(a,null,250)
-        val sources=stored.mapNotNull{x->
-            val area=suggestionArea(x.area)
-            if(mode!="ALL"&&area!=mode)return@mapNotNull null
-            val (score,reason)=relevance(terms,(listOf(x.title)+x.creators).joinToString(" "))
-            if(score<=0)return@mapNotNull null
-            x.pick(reason,score)
-        }
-        val saved=if(mode=="ALL"||mode=="VIDEOS")
-            SearchResultsDb(a).use{it.list(250)}.asSequence().filter{!it.queued}
-                .mapNotNull{x->
-                    val (score,reason)=relevance(terms,x.title+" "+x.query)
-                    if(score<=0)return@mapNotNull null
-                    Pick(x.title,x.url,x.thumbnail,"VIDEOS","video",x.source,reason,
-                        score+x.score.coerceIn(0,20))
-                }.toList()
-            else emptyList()
-        val native=ArrayList<Pick>()
-        // Reuse Kuroha's already downloaded artist previews. Do not scrape
-        // Pixiv again or substitute lower-quality image variants.
-        if(mode in setOf("ALL","ARTWORK")){
-            AppDb(a).use{db->
-                for(artist in db.listSelectedArtists().take(150)){
-                    val alias=artist.label?.takeIf{it.isNotBlank()}
-                        ?:artist.userId
-                    for(work in ArtworkPreviewCodec.decode(artist.previewJson).take(12)){
-                        val preview=work.thumbnailUrl?.takeIf{
-                            SearchRanking.validUrl(it)
-                        } ?:continue
-                        val (score,reason)=relevance(terms,alias+" "+work.title)
-                        if(score==0)continue
-                        native+=Pick(work.title.ifBlank{"Pixiv work "+work.id},
-                            "https://www.pixiv.net/artworks/"+work.id,preview,
-                            "ARTWORK","pixiv","https://www.pixiv.net/users/"+
-                            artist.userId,reason,score+14)
-                    }
-                }
-            }
-        }
-        if(mode in setOf("ALL","X")){
-            val photos=XPhotoQueue(a).use{it.recent(260)}
-            val handles=XPhotoQueue(a).use{it.allSources().map{v->
-                v.handle.lowercase() to v
-            }.toMap()}
-            for(photo in photos.take(180)){
-                val handle=runCatching{Uri.parse(photo.source).pathSegments
-                    .firstOrNull().orEmpty().lowercase()}.getOrDefault("")
-                if(handle !in handles)continue
-                val (score,reason)=relevance(terms,handle)
-                if(score==0)continue
-                native+=Pick("@"+handle+" · latest X photo",photo.photo,photo.photo,
-                    "X","xphoto",photo.source,reason,score+12)
-            }
-        }
-        if(mode in setOf("ALL","COSPLAY")){
-            val entityMap=GalleryDb(a).use{it.listEntities()
-                .associateBy{entity->entity.displayName}}
-            val gallery=GalleryDb(a).use{it.latestSelectedGalleries(90)}
-            for((creator,item) in gallery){
-                val origin=entityMap[creator]?.canonicalUrl?:continue
-                val image=item.firstUrl?.takeIf{SearchRanking.validUrl(it)}?:continue
-                val (score,reason)=relevance(terms,creator+" "+item.title)
-                if(score==0)continue
-                native+=Pick(creator+" · "+item.title,origin,image,"COSPLAY",
-                    "gallery",origin,reason,score+8)
-            }
-        }
-        if(mode in setOf("ALL","KOIKATSU")){
-            KoikatsuFollowDb(a).use{db->
-                for(follow in db.follows().filter{it.enabled}.take(60)){
-                    for(card in db.cards(follow.name,12)){
-                        val (score,reason)=relevance(terms,follow.name+" "+card.name+
-                            " "+card.author)
-                        if(score==0)continue
-                        val preview=card.preview?:card.download
-                            .takeIf{card.source=="BepisDB"}
-                        native+=Pick(card.name,card.page,preview,"KOIKATSU",
-                            "koikatsu",card.source,reason,score+10)
-                    }
-                }
-            }
-        }
-        val dedup=(sources+saved+native).distinctBy{SearchRanking.discoveryKey(it.url)}
-            .sortedWith(compareByDescending<Pick>{it.relevance}
-                .thenByDescending{it.preview!=null}.thenBy{it.title})
-        val dismissed=choices(a).asSequence().filter{!it.accepted}.map{it.identity}.toSet()
-        // Diversify sources: no single source may overwhelm the recommendations.
-        val seen=HashMap<String,Int>()
-        return dedup.filter{item->
-            if(isDismissed(dismissed,item.url))return@filter false
-            val host=runCatching{Uri.parse(item.source).host.orEmpty()}
-                .getOrDefault("").ifBlank{item.source}
-            val key=host+"|"+item.area
-            val n=seen.getOrDefault(key,0)
-            if(n>=8)false else {seen[key]=n+1;true}
-        }.take(60)
-    }
+    /** Compatibility shelves share the current eligibility and ranking path.
+     * A stale preview in a donor queue is not an acquisition candidate, and
+     * disabled sources must not consume the bounded recommendation quota. */
+    fun picks(a:Activity,mode:String="ALL"):List<Pick> =
+        discoveryPage(a,mode,"",null,60,includeConnected=true).picks
+
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         val pref=a.getSharedPreferences("asterion_recommendations",0)
         val selected=pref.getString("content_filter","ALL").orEmpty().takeIf{it in areas}?:"ALL"
@@ -567,7 +481,7 @@ object AsterionContentSuggestions {
                 }
                 tile.addView(cover,LinearLayout.LayoutParams(-1,ui.px(a,130)))
                 if(item.preview!=null)
-                    RemoteImageLoader.load(a,cover,item.preview,item.source)
+                    RemoteImageLoader.load(a,cover,item.preview,item.origin)
                 tile.addView(ui.text(a,item.title.take(50),12f,ui.white,true),ui.lp(a,7))
                 tile.addView(ui.text(a,item.reason,11f,ui.secondary),ui.lp(a,4))
                 track.addView(tile,LinearLayout.LayoutParams(ui.px(a,156),-2)
@@ -590,65 +504,57 @@ object AsterionContentSuggestions {
         }
     }
     internal fun show(a:Activity,item:Pick){
-        AlertDialog.Builder(a).setTitle(item.title)
-            .setMessage(item.reason+"\n"+item.area+" · "+item.kind)
-            .setItems(arrayOf("Download accessible original","Open item page")){_,which->
-                if(which==1){
-                    a.startActivity(Intent(a,
-                        com.azrael.galleryflow.ProviderWebActivity::class.java)
-                        .putExtra(com.azrael.galleryflow.ProviderWebActivity.EXTRA_URL,
-                            if(item.kind=="xphoto")item.source else item.url))
-                }else when(item.kind){
-                    "xphoto"->{
-                        val handle=Uri.parse(item.source).pathSegments.firstOrNull()
-                        a.startActivity(Intent(a,XMediaCaptureActivity::class.java)
-                            .putExtra(XMediaCaptureActivity.EXTRA_HANDLE,handle))
+        val message=TextView(a).apply{
+            text=item.reason+"\n"+item.area+" · "+item.kind
+            setPadding(ui.px(a,20),ui.px(a,12),ui.px(a,20),ui.px(a,8))
+        }
+        val work=LatestSuggestionWork()
+        var submitted=false
+        val dialog=AlertDialog.Builder(a).setTitle(item.title).setView(message)
+            .setPositiveButton("Acquire original",null)
+            .setNeutralButton("Open item page"){_,_->
+                runCatching{a.startActivity(Intent(a,
+                    com.azrael.galleryflow.ProviderWebActivity::class.java)
+                    .putExtra(com.azrael.galleryflow.ProviderWebActivity.EXTRA_URL,item.url))}
+                    .onFailure{Toast.makeText(a,"The item page could not open.",Toast.LENGTH_LONG).show()}
+            }.setNegativeButton("Close",null).create()
+        dialog.setOnDismissListener{work.close()}
+        message.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:View){}
+            override fun onViewDetachedFromWindow(view:View){work.close()}
+        })
+        dialog.setOnShowListener{
+            val acquire=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            acquire.setOnClickListener{
+                if(submitted)return@setOnClickListener
+                submitted=true
+                acquire.isEnabled=false
+                message.text="Checking this exact original…"
+                work.submit({
+                    val original=checkNotNull(currentOriginal(a,item)){"Suggestion changed"}
+                    if(Thread.currentThread().isInterrupted||a.isFinishing||a.isDestroyed)throw InterruptedException()
+                    runBlocking{
+                        com.asterion.nexus.acquireNexusEntry(a,original.nexusEntry().copy(detail=item.reason))
                     }
-                    "pixiv"->{
-                        if(!SessionStore.isLoggedIn(a)){
-                            Toast.makeText(a,"Connect Pixiv in Kuroha first",
-                                Toast.LENGTH_LONG).show()
-                        }else{
-                            val userId=item.source.substringAfterLast('/')
-                            val workId=item.url.substringAfterLast('/')
-                            a.startForegroundService(Intent(a,
-                                SyncForegroundService::class.java)
-                                .setAction(SyncForegroundService.ACTION_START)
-                                .putExtra(SyncForegroundService.EXTRA_MODE,
-                                    SyncMode.DIRECT.name)
-                                .putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,
-                                    userId)
-                                .putExtra(SyncForegroundService.EXTRA_TARGET_ARTWORK_ID,
-                                    workId))
-                        }
+                }){token,result->a.runOnUiThread{
+                    if(!work.isCurrent(token)||!dialog.isShowing||a.isFinishing||a.isDestroyed)return@runOnUiThread
+                    message.text=result.fold(
+                        {com.asterion.nexus.NexusOriginalAdmission.response(it).detail},
+                        {if(it.message=="Suggestion changed")
+                            "This suggestion changed or was already queued. Refresh before choosing again."
+                        else "Couldn’t confirm submission. Check Downloads before trying again."})
+                    // A failed or interrupted receipt is not permission to
+                    // submit twice from this stale dialog. Reopen current work.
+                    acquire.text="Check Downloads"
+                    acquire.isEnabled=true
+                    acquire.setOnClickListener{
+                        dialog.dismiss()
+                        runCatching{com.asterion.nexus.NexusDownloadNotice.open(a).send()}
+                            .onFailure{Toast.makeText(a,"Open Downloads to check this request.",Toast.LENGTH_LONG).show()}
                     }
-                    "koikatsu"->{
-                        a.startActivity(Intent(a,KoikatsuCardActivity::class.java))
-                    }
-                    "gallery"->{
-                        a.startActivity(Intent(a,
-                            com.azrael.galleryflow.ProviderWebActivity::class.java)
-                            .putExtra(com.azrael.galleryflow.ProviderWebActivity.EXTRA_URL,
-                                item.url))
-                    }
-                    "video"->{
-                        val added=VideoDb(a).use{it.addVideo(item.url,item.title)}
-                        if(added)VideoEngine.launch(a,false)
-                    }
-                    "epub"->ResourceDownloads.downloadFile(a,item.url,"Books",
-                        item.url.substringBefore('?').substringAfterLast('/'))
-                    "model","archive","apk","image","torrent"->
-                        ResourceDownloads.route(a,item.url,
-                            when{
-                                item.area=="COMICS"->"Comics"
-                                item.area=="GAMES" || item.kind in setOf("torrent","apk")->"Games"
-                                item.area=="ASSETS" || item.kind=="model"->"Assets"
-                                else->"Images"
-                            })
-                    else->Toast.makeText(a,
-                        "This result is metadata. Open the item to select its original file.",
-                        Toast.LENGTH_LONG).show()
-                }
-            }.setNegativeButton("Close",null).show()
+                }}
+            }
+        }
+        dialog.show()
     }
 }

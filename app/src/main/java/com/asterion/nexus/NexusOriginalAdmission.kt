@@ -67,6 +67,13 @@ internal class NexusOriginalAdmission:ViewModel(){
     }
 
     companion object{
+        internal suspend fun acquireSuggestion(owner:Activity,
+            pick:com.azrael.pixivdumpsync.AsterionContentSuggestions.Pick):String{
+            val current=com.azrael.pixivdumpsync.AsterionContentSuggestions.currentOriginal(owner,pick)
+            check(current!=null){"Suggestion changed"}
+            currentCoroutineContext().ensureActive()
+            return acquireNexusEntry(owner,current.nexusEntry())
+        }
         /** The rendered tile is a selection, never durable acquisition
          * authority. Recheck exact identity and current source eligibility
          * immediately before dispatch, including Home's optional shelf. */

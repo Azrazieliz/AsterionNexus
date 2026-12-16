@@ -188,4 +188,21 @@ class AsterionContentSuggestionsTest {
         assertTrue(result.any{it.first=="accepted work"})
         assertTrue(result.any{it.first=="character 1"})
     }
+    @Test fun staleHomeRecommendationMustMatchTheWholeCurrentResolver(){
+        val original=IndexedItem("https://publisher.example/book.epub","Moon study",null,
+            "https://publisher.example/books","BOOKS","epub",1L,false,
+            "Moon.epub","https://publisher.example/catalogue","Publisher", "Moon",listOf("Author"))
+        val pick=AsterionContentSuggestions.rankDiscovery(listOf(original),listOf("Moon"),emptyList()).single()
+        assertTrue(AsterionContentSuggestions.matchesOriginal(pick,original))
+        // A later index timestamp is metadata, but replacing the exact source
+        // or any resolver field requires a new owner selection.
+        assertTrue(AsterionContentSuggestions.matchesOriginal(pick,original.copy(discoveredAt=2L)))
+        for(changed in listOf(original.copy(title="Other study"),original.copy(source="https://publisher.example/other"),
+            original.copy(filename="Other.epub"),original.copy(kind="image"),original.copy(area="ARTWORK"),
+            original.copy(preview="https://publisher.example/other.jpg"),original.copy(creators=listOf("Other")),
+            original.copy(referer="https://publisher.example/other"))){
+            assertFalse(AsterionContentSuggestions.matchesOriginal(pick,changed))
+        }
+    }
+
 }

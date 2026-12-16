@@ -45,12 +45,13 @@ class NexusPhoneRecoveryPolicyTest {
     @Test fun suggestionRecoveryCannotChooseAChangedResolverOrAlias() {
         val selected=NexusUnifiedEntry("Fixture item","local reason","Fixture source",
             web="https://fixture.invalid/exact",area="GALLERY",kind="image",origin="https://fixture.invalid/",
-            filename="original.png")
+            filename="original.png",sourceRegistration="fixture-registration")
         assertTrue(NexusOriginalAdmission.sameSuggestion(selected,selected.copy(detail="fresh local score")))
         assertFalse(NexusOriginalAdmission.sameSuggestion(selected,null))
         for(changed in listOf(selected.copy(web="https://fixture.invalid/alias"),
                 selected.copy(origin="https://other.invalid/"),selected.copy(queued=true),
-                selected.copy(kind="video"),selected.copy(filename="replacement.png"))) {
+                selected.copy(kind="video"),selected.copy(filename="replacement.png"),
+                selected.copy(sourceRegistration="different-registration"))) {
             assertFalse(NexusOriginalAdmission.sameSuggestion(selected,changed))
         }
     }
