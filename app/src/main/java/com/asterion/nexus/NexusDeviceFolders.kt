@@ -364,6 +364,17 @@ internal fun NexusDeviceFolders(
             reload()
         }
     }
+    fun requestOrganizationAccess(root:Uri){
+        val epoch=grants[root]?:return
+        android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
+            .setMessage(rootLabels.getValue(root).full+"\n\nSelect this connected root in Android Files. Organization applies to it and its subfolders, not just the current view. Move, rename, copy, delete and folder creation still require explicit actions. Granting access does not change any files.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->
+                writeRequested=root.toString();writeEpoch=epoch
+                try{writePicker.launch(root)}catch(_:Exception){
+                    writeRequested="";writeEpoch="";error="Android’s folder picker is unavailable."
+                }
+            }.show()
+    }
     val requestChrome=LocalNexusRequestChrome.current
     val atRoots=tree==null||history.isEmpty()
     @Composable fun BoxScope.DevicePath(){
@@ -385,15 +396,7 @@ internal fun NexusDeviceFolders(
                             DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
                         }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
                             menu=false
-                            val epoch=grants[tree].orEmpty()
-                            android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
-                                .setMessage(rootLabels.getValue(tree).full+"\n\nSelect this connected root in Android Files. Organization applies to it and its subfolders, not just the current view. Move, rename, copy, delete and folder creation still require explicit actions. Granting access does not change any files.")
-                                .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->
-                                    writeRequested=tree.toString();writeEpoch=epoch
-                                    try{writePicker.launch(tree)}catch(_:Exception){
-                                        writeRequested="";writeEpoch="";error="Android’s folder picker is unavailable."
-                                    }
-                                }.show()
+                            requestOrganizationAccess(tree)
                         })
                         DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                         DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
@@ -510,8 +513,17 @@ internal fun NexusDeviceFolders(
             }
             BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
             val physicalPath=remember(names){names.joinToString("/",prefix="/")}
+            val folderGrant=grants.getValue(tree)
             val spool=remember(tree,id,refresh,folderStateKey){
-                NexusDeviceFolderSpool(activity.applicationContext,tree,id,physicalPath,grants.getValue(tree))
+                NexusDeviceFolderSpool(activity.applicationContext,tree,id,physicalPath,folderGrant)
+            }
+            fun pick(row:DeviceChild)=NexusDeviceOrganization.Pick(row.id,row.name,row.mime,row.size,row.modified)
+            fun retained(row:DeviceChild)=NexusDeviceOrganization.RetainedDocument(tree,id,pick(row),folderGrant)
+            fun details(row:DeviceChild){
+                val expected=selected
+                NexusFileDetails.showDevice(activity,row.uri,row.resolved,row.name,retained(row),refresh={refresh++}){
+                    if(selected==expected)selected=emptyList()
+                }
             }
             DisposableEffect(spool){onDispose{spool.retire()}}
             val spec=NexusDeviceFolderSpool.View(query,metadataFilter,viewOrder)
@@ -577,7 +589,7 @@ internal fun NexusDeviceFolders(
             }
             fun toggle(row:DeviceChild){handoff.cancel();requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
             gallerySelection?.let{chosen->
-                DeviceGallery(spool,spec,chosen){gallerySelection=null}
+                DeviceGallery(spool,spec,chosen,::retained,{refresh++},{gallerySelection=null})
             }
             val openingScope=rememberCoroutineScope()
             val currentSpec by rememberUpdatedState(spec)
@@ -641,13 +653,12 @@ internal fun NexusDeviceFolders(
                             recoverChoice(expected,chosen.map{it.version})
                         }else if(action==DeviceSelectionRead.DETAILS){
                             val item=chosen.single()
-                            if(!item.folder)NexusFileDetails.show(activity,item.uri,item.mime,item.name)
+                            if(!item.folder)details(item)
                             else issue=DeviceActionIssue("Use Organize to manage a selected folder.","Organize"){
                                 if(selected==expected)reading=DeviceSelectionRead.ORGANIZE
                             }
-                        }else NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
-                            NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
-                        },expectedEpoch=grants.getValue(tree),refresh={refresh++}){
+                        }else NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map(::pick),
+                            expectedEpoch=folderGrant,refresh={refresh++}){
                             if(selected==expected)selected=emptyList()
                         }
                     }
@@ -710,6 +721,7 @@ internal fun NexusDeviceFolders(
                         selectedAction(file)
                     },options=buildList{
                         if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
+                        if(tree !in writable)add(NexusSelectionAction("Enable organization access",!opening){requestOrganizationAccess(tree)})
                         add(NexusSelectionAction("Select all in view",shown.isNotEmpty()&&!opening){
                             selected=(selected+shown.map(::version)).distinct()
                         })
@@ -774,7 +786,7 @@ internal fun NexusDeviceFolders(
                                     NexusObservedAudio.device(row.uri,row.size,row.modified)
                                 }else null,
                                 selected=row.version in selectionLookup,onOpen={open(row)},onSelect={toggle(row)},
-                                onDetails=if(row.folder)null else ({NexusFileDetails.show(activity,row.uri,row.resolved,row.name)}))
+                                onDetails=if(row.folder)null else ({details(row)}))
                         }
                         item{footer()}
                     }
@@ -832,7 +844,9 @@ internal fun NexusDeviceFolders(
 }
 
 @Composable
-private fun DeviceGallery(spool:NexusDeviceFolderSpool,spec:NexusDeviceFolderSpool.View,chosen:String,onClose:()->Unit){
+private fun DeviceGallery(spool:NexusDeviceFolderSpool,spec:NexusDeviceFolderSpool.View,chosen:String,
+                          retained:(DeviceChild)->NexusDeviceOrganization.RetainedDocument,
+                          refresh:()->Unit,onClose:()->Unit){
     var current by rememberSaveable(chosen){mutableStateOf(chosen)}
     var result by remember(spool,spec,chosen){mutableStateOf<NexusDeviceFolderSpool.Images?>(null)}
     var failed by remember(spool,spec,chosen){mutableStateOf(false)}
@@ -853,9 +867,10 @@ private fun DeviceGallery(spool:NexusDeviceFolderSpool,spec:NexusDeviceFolderSpo
         finally{loading=false}
     }
     val source=remember(result){result?.rows.orEmpty().associateBy{requireNotNull(it.imageKey)}}
-    val images=remember(source){
+    val refreshFolder by rememberUpdatedState(refresh)
+    val images=remember(source,spool){
         source.map{(key,row)->NexusGalleryItem(key,row.uri,row.resolved,row.name,row.version,
-            NexusObservedDeviceImage(row.size,row.modified))}
+            NexusObservedDeviceImage(row.size,row.modified),retained(row),{refreshFolder()})}
     }
     NexusGalleryDialog(images,chosen,result?.more?:true,loading,failed,
         onMore={if(!failed)retry++},onRetry={retry++},onClose=onClose,

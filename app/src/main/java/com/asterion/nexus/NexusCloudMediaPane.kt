@@ -639,7 +639,14 @@ internal fun NexusCloudMediaPane(
             }
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
-    fun details(item: CloudMedia) { handoff.cancel();NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
+    fun details(item: CloudMedia) {
+        handoff.cancel()
+        val expected=listOf(item.version)
+        NexusFileDetails.showCloud(activity,item.uri,item.mime,item.name){
+            if(selectedKeys==expected)selectedKeys=emptyList()
+            requestMore(refresh=true)
+        }
+    }
 
     BackHandler(enabled=selectedKeys.isNotEmpty()){selectedKeys=emptyList()}
 
@@ -649,8 +656,10 @@ internal fun NexusCloudMediaPane(
         val sources=remember(rows){
             rows.asSequence().filter{it.mime.startsWith("image/")}.associateBy{galleryWitness(it.version)}
         }
+        val cloudChanged by rememberUpdatedState { requestMore(refresh=true) }
         val images=remember(sources){
-            sources.map{(key,entry)->NexusGalleryItem(key,entry.uri,entry.mime,entry.name,entry.version)}
+            sources.map{(key,entry)->NexusGalleryItem(key,entry.uri,entry.mime,entry.name,entry.version,
+                cloudChanged={cloudChanged()})}
         }
         NexusGalleryDialog(images,chosen,hasMore,busy,failed,
             onMore=::more,onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},

@@ -138,7 +138,7 @@ object NexusCloudActions {
         }
     }
 
-    fun move(a:Activity,uri:Uri){
+    fun move(a:Activity,uri:Uri,changed:()->Unit={}){
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.bytes!=file.size){error(a,"The selected file changed; reload Library");return@run}
@@ -162,6 +162,7 @@ object NexusCloudActions {
                         .setMessage(literal(remote.path)+"\n→ "+literal(target)+"\n\nNo overwrite. Nexus records a rollback receipt.")
                         .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
                             run(a,"Move verified file",{NexusCloudOperations.move(a.applicationContext,remote,folder,label)}){receipt->
+                                if(receipt.state=="MOVED")changed()
                                 showMove(a,receipt)
                             }
                         }.show()
@@ -170,7 +171,7 @@ object NexusCloudActions {
             dialog.show()
         }
     }
-    fun delete(a:Activity,uri:Uri){
+    fun delete(a:Activity,uri:Uri,changed:()->Unit={}){
         if(FgTeraboxDocumentsProvider.revisionForUri(uri)==null){error(a,"Reopen the versioned cloud folder before deleting");return}
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.md5.isEmpty()){error(a,"Provider did not expose a verifiable checksum");return@run}
@@ -178,7 +179,10 @@ object NexusCloudActions {
                 .setMessage(literal(remote.path)+"\n"+android.text.format.Formatter.formatFileSize(a,remote.bytes)+
                     "\n\nOnly this exact object in its authorized account is submitted. Recovery depends on the provider. Other originals and ratings are retained.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                    run(a,"Delete selected cloud original",{NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)}){showMove(a,it)}
+                    run(a,"Delete selected cloud original",{NexusCloudOperations.deleteSelected(a.applicationContext,uri,remote)}){receipt->
+                        if(receipt.state=="DELETED")changed()
+                        showMove(a,receipt)
+                    }
                 }.show()
         }
     }

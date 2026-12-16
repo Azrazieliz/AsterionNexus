@@ -25,6 +25,13 @@ internal object NexusDeviceOrganization {
     data class Doc(val pick:Pick,val flags:Int){
         val folder get()=pick.mime==Document.MIME_TYPE_DIR
     }
+    /** Exact directory-listing witness, not a persisted access grant. */
+    data class RetainedDocument(val tree:Uri,val parent:String,val pick:Pick,val epoch:String){
+        fun matches(document:Uri)=document==NexusDeviceOrganization.uri(tree,pick.id)
+    }
+    fun canDelete(doc:Doc)=!doc.folder&&doc.pick.size>=0&&doc.pick.modified>0&&
+        doc.flags and Document.FLAG_SUPPORTS_DELETE!=0
+
     internal data class Proof(val hash:String,val ids:Set<String>)
     private val fields=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_FLAGS)
@@ -50,10 +57,13 @@ internal object NexusDeviceOrganization {
     fun locate(c:Context,tree:Uri,document:Uri):Pair<String,Pick>{
         readAccess(c,tree)
         val id=DocumentsContract.getDocumentId(document)
-        val path=DocumentsContract.findDocumentPath(c.contentResolver,uri(tree,id))
-            ?.path?:error("Open the containing device folder to organize this item")
-        check(path.size>=2&&path.first()==DocumentsContract.getTreeDocumentId(tree)&&path.last()==id){
-            "Open the containing device folder to organize this item"
+        val guidance="Open this file’s connected device folder in Library, then select the file and choose File actions."
+        val path=try{DocumentsContract.findDocumentPath(c.contentResolver,uri(tree,id))?.path}
+            catch(_:UnsupportedOperationException){null}
+            catch(_:IllegalArgumentException){null}
+            catch(_:java.io.FileNotFoundException){null}
+        check(path!=null&&path.size>=2&&path.first()==DocumentsContract.getTreeDocumentId(tree)&&path.last()==id){
+            guidance
         }
         val parent=path[path.lastIndex-1]
         return parent to (readChildren(c,tree,parent).singleOrNull{it.pick.id==id}
@@ -63,14 +73,17 @@ internal object NexusDeviceOrganization {
     internal fun checkpoint(cancel:AtomicBoolean){
         if(cancel.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Operation cancelled")
     }
-    private fun rows(c:Context,uri:Uri):List<Doc>{
+    private fun rows(c:Context,uri:Uri,only:Set<String>?=null,cancel:AtomicBoolean?=null):List<Doc>{
         val out=ArrayList<Doc>()
         c.contentResolver.query(uri,fields,null,null,null)?.use{cur->
-            check(!cur.extras.getBoolean("loading",false)){"Provider has not finished listing documents"}
+            check(!cur.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)){"Provider has not finished listing documents"}
+            check(cur.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Provider reported a folder read error"}
             val cols=fields.map{cur.getColumnIndexOrThrow(it)}
             val seen=HashSet<String>()
             while(cur.moveToNext()){
+                cancel?.let(::checkpoint)
                 val id=cur.getString(cols[0])?:error("Missing document identity")
+                if(only!=null&&id !in only)continue
                 check(seen.add(id)){"Ambiguous document identity"}
                 out.add(Doc(Pick(id,cur.getString(cols[1])?:error("Missing name"),
                     cur.getString(cols[2])?:error("Missing type"),
@@ -80,6 +93,21 @@ internal object NexusDeviceOrganization {
             }
         }?:error("Document provider unavailable")
         return out
+    }
+    /** Keep only the selected rows. A partial response, changed revision or
+     * duplicate selected document cannot supply an organization menu. */
+    internal fun selectedDocs(c:Context,tree:Uri,parent:String,picks:List<Pick>,stop:AtomicBoolean):List<Doc>{
+        checkpoint(stop)
+        val ids=picks.map{it.id}.toSet()
+        check(ids.isNotEmpty()&&ids.size==picks.size){"Selected documents are ambiguous"}
+        check(document(c,tree,parent).folder){"Selected location is not a folder"}
+        val found=rows(c,DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent),ids,stop)
+            .associateBy{it.pick.id}
+        return picks.map{pick->
+            val row=found[pick.id]?:error("A selected original is no longer in this folder. Refresh and select again.")
+            check(row.pick==pick){"A selected original changed. Refresh and select again."}
+            row
+        }
     }
     fun children(c:Context,tree:Uri,parent:String):List<Doc>{
         access(c,tree)
@@ -345,7 +373,7 @@ internal object NexusDeviceOrganization {
         require(picks.isNotEmpty()&&picks.size<=256&&picks.map{it.id}.distinct().size==picks.size)
         val admitted=picks.map{pick->
             val doc=exact(c,tree,parent,pick)
-            check(!doc.folder&&pick.size>=0&&pick.modified>0&&doc.flags and Document.FLAG_SUPPORTS_DELETE!=0){
+            check(canDelete(doc)){
                 "The provider does not expose a stable deletable file identity"
             }
             pending(c,tree,parent,parent,pick.id)
@@ -469,35 +497,47 @@ internal object NexusDeviceOrganizationActions{
             }
         }
     }
-    fun showDocument(a:Activity,tree:Uri,document:Uri){
-        task(a,"Locate original",{_->NexusDeviceOrganization.locate(a,tree,document)}){(parent,pick)->
-            show(a,tree,parent,listOf(pick)){}
-        }
+    fun showDocument(a:Activity,tree:Uri,document:Uri,changed:()->Unit){
+        task(a,"Locate original",{_->
+            val epoch=checkNotNull(NexusSourceRegistry(a).connections()[tree]){"Reconnect the selected folder."}
+            val (parent,pick)=NexusDeviceOrganization.locate(a,tree,document)
+            NexusDeviceOrganization.RetainedDocument(tree,parent,pick,epoch)
+        }){selected->show(a,selected.tree,selected.parent,listOf(selected.pick),expectedEpoch=selected.epoch,changed=changed)}
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,
              expectedEpoch:String?=null,refresh:()->Unit={},changed:()->Unit){
         if(picks.isEmpty())return
-        // A persisted grant read can block. Freeze the same exact source
-        // connection for the choice and the subsequent explicit operation.
-        task(a,"Check selected folder",{_->
+        // Every offered action reflects a live exact document and the
+        // existing provider/grant capabilities. The mutation path still
+        // independently verifies the same selection and destination.
+        task(a,"Check selected folder",{stop->
             val epoch=checkNotNull(NexusSourceRegistry(a).connections()[tree]){"Reconnect the selected folder."}
             check(expectedEpoch==null||epoch==expectedEpoch){"The selected folder changed. Select the originals again."}
-            epoch to NexusDeviceOrganization.hasWrite(a,tree)
-        }){(epoch,writable)->
+            val docs=NexusDeviceOrganization.selectedDocs(a,tree,parent,picks,stop)
+            val writable=NexusDeviceOrganization.hasWrite(a,tree)
+            check(NexusSourceRegistry(a).connections()[tree]==epoch){"The selected folder changed. Select the originals again."}
+            Triple(epoch,writable,docs)
+        }){(epoch,writable,docs)->
             fun current(){
                 check(NexusSourceRegistry(a).connections()[tree]==epoch){
                     "The selected folder connection changed. Select the originals again."
                 }
             }
-            val options=buildList{
+            val edits=buildList{
                 if(writable){
-                    if(picks.size==1)add("Rename")
-                    add("Move to folder")
-                    if(picks.all{it.mime!=Document.MIME_TYPE_DIR}&&picks.size<=256)add("Delete selected originals")
+                    if(docs.size==1&&docs.single().flags and Document.FLAG_SUPPORTS_RENAME!=0)add("Rename")
+                    if(docs.all{it.flags and Document.FLAG_SUPPORTS_MOVE!=0})add("Move to folder")
+                    if(docs.size<=256&&docs.all(NexusDeviceOrganization::canDelete))add("Delete selected originals")
                 }
-                add("Copy to folder");add("Copy to cloud")
-            }.toTypedArray()
-            AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
+            }
+            val options=(edits+listOf("Copy to folder","Copy to cloud")).toTypedArray()
+            val name=if(picks.size==1)NexusDeviceRootLabel.literal(picks.single().name) else picks.size.toString()+" selected"
+            val hint=when{
+                !writable->"\nCopy only · enable organization access in the connected device folder"
+                edits.isEmpty()->"\nThis provider reports copy only for the current selection"
+                else->""
+            }
+            AlertDialog.Builder(a).setTitle(name+hint).setItems(options){_,which->
                 if(options[which]=="Rename"){
                     val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
                     AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
@@ -521,7 +561,7 @@ internal object NexusDeviceOrganizationActions{
                                     .setPositiveButton("Close",null).show()
                             }
                         }.show()
-                }else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,refresh)
+                }else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,refresh,verifySource=::current)
                 else {
                     val copy=options[which]=="Copy to folder"
                     val verb=if(copy)"Copy" else "Move"

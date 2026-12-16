@@ -472,7 +472,8 @@ internal object NexusMixedStorageActions {
                 }.show()
         }
     }
-    fun chooseCloud(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+    fun chooseCloud(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit,
+                    verifySource:()->Unit={}){
         if(picks.isEmpty())return
         chooseCloudFolder(a,includeRoot=true){scope,folder,id->
             AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
@@ -481,6 +482,7 @@ internal object NexusMixedStorageActions {
                 task(a,"Copy to cloud",{stop->
                     val results=ArrayList<JSONObject>()
                     for(pick in picks){if(stop.get())break
+                        verifySource()
                         val j=NexusMixedStorageCopy.fromDevice(a.applicationContext,tree,parent,pick,scope,folder,id,stop);results.add(j)
                         if(j.getString("state")!="COMPLETED")break}
                     results

@@ -92,7 +92,9 @@ import kotlin.math.max
 internal enum class NexusViewerPane { Details, Rating, Actions }
 
 internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String,
-    val geometryKey:String?=null,val deviceImage:NexusObservedDeviceImage?=null)
+    val geometryKey:String?=null,val deviceImage:NexusObservedDeviceImage?=null,
+    val deviceDocument:NexusDeviceOrganization.RetainedDocument?=null,val refreshDeviceFolder:(()->Unit)?=null,
+    val cloudChanged:()->Unit={})
 
 /** A large SAF document ID is not a suitable saved-state field. The full
  * address stays in the admitting directory; never open by the witness. */
@@ -416,7 +418,7 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
     // original stays mounted with its current zoom, transform and lease.
     if(pane!=NexusViewerPane.Details){
         val close by rememberUpdatedState(onClose)
-        key(item.key,item.uri,pane){
+        key(item.key,item.uri,pane,item.deviceDocument){
             val host=remember{NexusFileDetails.ViewerPanel(pane==NexusViewerPane.Rating){close()}}
             DisposableEffect(host){onDispose{host.dispose()}}
             Surface(modifier,color=NexusVisual.panel){
@@ -427,7 +429,8 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
                             color=NexusVisual.text,fontSize=14.sp)
                         TextButton(onClick=onClose){Text("Close")}
                     }
-                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host,item.deviceImage)},
+                    AndroidView(factory={NexusFileDetails.show(activity,item.uri,item.mime,item.title,host,
+                        item.deviceImage,item.deviceDocument,item.refreshDeviceFolder,item.cloudChanged)},
                         modifier=Modifier.fillMaxWidth().weight(1f))
                 }
             }
@@ -539,7 +542,14 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier,
         candidate as? Activity
     } ?: return
     Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
-        NexusFloatingAction("Info","File and rating"){NexusFileDetails.show(activity,item.uri,item.mime,item.title)}
+        NexusFloatingAction("Info","File and rating"){
+            val device=item.deviceDocument
+            if(device!=null)NexusFileDetails.showDevice(activity,item.uri,item.mime,item.title,device,
+                item.refreshDeviceFolder?:{}){}
+            else if(item.uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
+                NexusFileDetails.showCloud(activity,item.uri,item.mime,item.title,item.cloudChanged)
+            else NexusFileDetails.show(activity,item.uri,item.mime,item.title)
+        }
         NexusFloatingAction("More","Artwork metadata"){NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}
     }
 }

@@ -15,6 +15,18 @@ class NexusDeviceOrganizationPolicyTest{
         assertTrue(NexusDeviceTreeCopy.distinctTrees("provider","other",setOf("id"),setOf("id")))
     }
 
+    @Test fun deleteAvailabilityRequiresProviderAuthorityAndExactFileMetadata(){
+        val file=NexusDeviceOrganization.Pick("file","Chapter.cbz","application/zip",10,2)
+        val flag=android.provider.DocumentsContract.Document.FLAG_SUPPORTS_DELETE
+        fun available(pick:NexusDeviceOrganization.Pick,flags:Int)=
+            NexusDeviceOrganization.canDelete(NexusDeviceOrganization.Doc(pick,flags))
+        assertTrue(available(file,flag))
+        assertFalse(available(file,0))
+        assertFalse(available(file.copy(size=-1),flag))
+        assertFalse(available(file.copy(modified=0),flag))
+        assertFalse(available(file.copy(mime=android.provider.DocumentsContract.Document.MIME_TYPE_DIR),flag))
+    }
+
     @Test fun namesAndCollisions(){
         assertFalse(NexusDeviceOrganization.validName("../file"))
         assertFalse(NexusDeviceOrganization.validName(".."))

@@ -63,7 +63,11 @@ object NexusFileDetails {
             else->setOf("Extract archive")
         }
         val remaining=actions.toMutableList()
-        actions.filter{it.text.toString() in primary}.forEach{button->body.addView(button);remaining.remove(button)}
+        fun promote(labels:Set<String>){
+            remaining.filter{it.text.toString() in labels}.forEach{button->body.addView(button);remaining.remove(button)}
+        }
+        promote(setOf("Organize selected file","Move or rename","Add to collection","Local storage and cloud copy"))
+        promote(primary)
         fun group(label:String,labels:Set<String>){
             val children=remaining.filter{it.text.toString() in labels}
             if(children.isEmpty())return
@@ -91,7 +95,7 @@ object NexusFileDetails {
             body.addView(header,design.lp(activity,4,4))
             body.addView(panel,design.lp(activity))
         }
-        group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
+        group("Organize",setOf("Delete selected original","About deleting this file","Confirm cosplay identity","Confirm model identity"))
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
         group(if(embedded)"Related" else "Related files and integrations",setOf(NexusCardMarker.ACTION,"Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
@@ -254,8 +258,19 @@ object NexusFileDetails {
         fun close(){if(visible){dispose();onClose()}}
     }
     internal fun show(activity:Activity,uri:Uri,mime:String,title:String,panel:ViewerPanel,
-                      observed:NexusObservedDeviceImage?=null):android.view.View =
-        checkNotNull(showInternal(activity,uri,mime,title,null,panel.rating,panel,observed))
+                      observed:NexusObservedDeviceImage?=null,device:NexusDeviceOrganization.RetainedDocument?=null,
+                      refreshDeviceFolder:(()->Unit)?=null,cloudChanged:()->Unit={}):android.view.View =
+        checkNotNull(showInternal(activity,uri,mime,title,null,panel.rating,panel,observed,device,refreshDeviceFolder,cloudChanged))
+
+    internal fun showDevice(activity:Activity,uri:Uri,mime:String,title:String,
+                            device:NexusDeviceOrganization.RetainedDocument,refresh:()->Unit,
+                            changed:()->Unit){
+        showInternal(activity,uri,mime,title,null,device=device,refreshDeviceFolder=refresh,changed=changed)
+    }
+
+    internal fun showCloud(activity:Activity,uri:Uri,mime:String,title:String,changed:()->Unit){
+        showInternal(activity,uri,mime,title,null,changed=changed)
+    }
 
     @JvmStatic fun show(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null)
@@ -292,7 +307,9 @@ object NexusFileDetails {
             .joinToString(" · ")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
-                             ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null):android.view.View?{
+                             ratingOnly:Boolean=false,panel:ViewerPanel?=null,observed:NexusObservedDeviceImage?=null,
+                             device:NexusDeviceOrganization.RetainedDocument?=null,
+                             refreshDeviceFolder:(()->Unit)?=null,changed:()->Unit={}):android.view.View?{
         val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
         lateinit var dialog:AlertDialog
         fun visible()=panel?.visible?:dialog.isShowing
@@ -319,11 +336,12 @@ object NexusFileDetails {
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
         }
         if(!ratingOnly&&panel==null)body.addView(info)
+        val ratingContent=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}
         if(panel==null||ratingOnly){
-            if(panel==null)section(body,"Personal rating")
-            body.addView(status)
-            suggestionText?.let{body.addView(it,design.lp(activity))}
-            body.addView(slider)
+            if(panel==null)section(ratingContent,"Personal rating")
+            ratingContent.addView(status)
+            suggestionText?.let{ratingContent.addView(it,design.lp(activity))}
+            ratingContent.addView(slider)
         }
         val precisionRow=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
         val decrease=android.widget.Button(activity).apply{text="−1";isAllCaps=false;isEnabled=false
@@ -332,7 +350,7 @@ object NexusFileDetails {
             contentDescription="Increase personal rating by one"}
         precisionRow.addView(decrease,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
         precisionRow.addView(increase,LinearLayout.LayoutParams(0,design.px(activity,48),1f))
-        if(panel==null||ratingOnly)body.addView(precisionRow)
+        if(panel==null||ratingOnly)ratingContent.addView(precisionRow)
         fun ratingControls(enabled:Boolean){
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
         }
@@ -388,19 +406,34 @@ object NexusFileDetails {
             })
             body.addView(android.widget.Button(activity).apply{
                 text="Move or rename"
-                setOnClickListener{NexusCloudActions.move(activity,uri)}
+                setOnClickListener{NexusCloudActions.move(activity,uri){if(visible())closeSheet();changed()}}
             })
             if(FgTeraboxDocumentsProvider.revisionForUri(uri)!=null)body.addView(android.widget.Button(activity).apply{
                 text="Delete selected original"
-                setOnClickListener{closeSheet();NexusCloudActions.delete(activity,uri)}
+                setOnClickListener{NexusCloudActions.delete(activity,uri){if(visible())closeSheet();changed()}}
+            }) else body.addView(android.widget.Button(activity).apply{
+                text="About deleting this file"
+                setOnClickListener{
+                    AlertDialog.Builder(activity).setTitle("Deletion is unavailable from this view")
+                        .setMessage("Open this file in its TeraBox folder and refresh the listing before deleting. Nexus requires the exact current cloud revision.")
+                        .setPositiveButton("Close",null).show()
+                }
             })
         }
-        NexusDeviceOrganization.treeFor(activity,uri)?.let{tree->
-            body.addView(android.widget.Button(activity).apply{
-                text=if(NexusDeviceOrganization.hasWrite(activity,tree))"Move, rename, copy or delete" else "Copy to connected folder"
-                setOnClickListener{closeSheet();NexusDeviceOrganizationActions.showDocument(activity,tree,uri)}
-            })
-        }
+        // A connected-folder row already carries its exact parent, selected
+        // revision and grant. Only an independently opened tree URI needs the
+        // provider’s optional findDocumentPath operation as a fallback.
+        val retained=device?.takeIf{it.matches(uri)}
+        val tree=if(device==null)NexusDeviceOrganization.treeFor(activity,uri) else retained?.tree
+        if(tree!=null)body.addView(android.widget.Button(activity).apply{
+            text="Organize selected file"
+            setOnClickListener{
+                val done={if(visible())closeSheet();changed()}
+                if(retained==null)NexusDeviceOrganizationActions.showDocument(activity,tree,uri,done)
+                else NexusDeviceOrganizationActions.show(activity,retained.tree,retained.parent,listOf(retained.pick),
+                    expectedEpoch=retained.epoch,refresh=refreshDeviceFolder?:{},changed=done)
+            }
+        })
         if(NexusArchiveOperation.available(activity,uri)||
             uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
@@ -749,6 +782,7 @@ object NexusFileDetails {
         styleActions(body)
         groupActions(body,type,panel!=null)
         }
+        if(panel==null||ratingOnly)body.addView(ratingContent,design.lp(activity))
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)

@@ -181,6 +181,11 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
     private var pixivLoad:LatestSuggestionWork?=null
     private var displayedArtistPage:Pair<String?,Int>?=null
     private var refreshPosted=false
+    private enum class VideoSection(val title:String){DOWNLOAD("Download"),SITES("Sites"),SETTINGS("Settings")}
+    private var videoSection=if(focusedWebsite==null)VideoSection.DOWNLOAD else VideoSection.SITES
+    // A selected publisher link may include a private token. Retain the
+    // unsubmitted draft only inside this live panel, never in saved state.
+    private var videoDraft=""
     private fun alive()=isAttachedToWindow&&!activity.isFinishing&&!activity.isDestroyed
 
     override fun onScrollChanged(l:Int,t:Int,oldl:Int,oldt:Int){
@@ -232,7 +237,21 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             .filter{AcquisitionModule.forAdaptiveArea(it)==module}
         // Open the requested provider's real saved receipt before the
         // specialist's other controls, never an unrelated first result.
-        if(focusedWebsite!=null&&adaptiveAreas.isNotEmpty()){
+        val showCatalogue=module!=AcquisitionModule.Video||videoSection==VideoSection.SITES
+        if(module==AcquisitionModule.Video){
+            val sections=NocturneDesign.row(activity)
+            VideoSection.entries.forEach{section->
+                val chosen=section==videoSection
+                sections.addView(NocturneDesign.action(activity,section.title,chosen){
+                    if(alive()&&videoSection!=section){
+                        videoSection=section
+                        renderPanel(0,null)
+                    }
+                }.apply{isSelected=chosen},LinearLayout.LayoutParams(0,-2,1f))
+            }
+            body.addView(sections,NocturneDesign.lp(activity,8))
+        }
+        if(showCatalogue&&focusedWebsite!=null&&adaptiveAreas.isNotEmpty()){
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas,focusedWebsite)
         }
         when (module) {
@@ -240,10 +259,11 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
                 checkNotNull(snapshot),pixivState)
             AcquisitionModule.Social -> AsterionUnifiedFollowing.x(activity, body, ::refresh)
             AcquisitionModule.Cosplay -> AsterionCosplayGallery.render(activity, body, ::refresh)
-            AcquisitionModule.Video -> {
-                UnifiedVideoFlowFeatures.urlEntry(activity, body)
-                UnifiedVideoFlowFeatures.sources(activity, body, ::refresh)
-                UnifiedVideoFlowFeatures.settings(activity, body)
+            AcquisitionModule.Video -> when(videoSection){
+                VideoSection.DOWNLOAD -> UnifiedVideoFlowFeatures.urlEntry(activity,body,initial=videoDraft,
+                    onDraft={videoDraft=it},onAccepted={videoDraft=""})
+                VideoSection.SITES -> UnifiedVideoFlowFeatures.sources(activity,body,::refresh)
+                VideoSection.SETTINGS -> UnifiedVideoFlowFeatures.settings(activity,body)
             }
             AcquisitionModule.Models -> AsterionUnifiedFollowing.adult(activity,body,::refresh)
             AcquisitionModule.AdultVideo -> AsterionAdultHub.render(activity, body, "ADULT", ::refresh, websitesOnly=true)
@@ -270,7 +290,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Audio -> Unit
             AcquisitionModule.Sources -> panels.sources()
         }
-        if(focusedWebsite==null&&adaptiveAreas.isNotEmpty())
+        if(showCatalogue&&focusedWebsite==null&&adaptiveAreas.isNotEmpty())
             com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         check(body.childCount>0){"No available panel for "+module.name}
         val page=snapshot?.let{it.owner to it.page.page}
