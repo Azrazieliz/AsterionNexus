@@ -851,11 +851,28 @@ internal class AdaptiveProviderEngine(
         private val LOW_QUALITY = Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nails?)?|preview|poster|teaser|trailer|preroll|avatar|logo|banner|placeholder|ads?)(?=[/_.-]|$)""")
         private val PAGE_PATH = Regex("""/(?:(?:page|paged|p)/)\d+$""", RegexOption.IGNORE_CASE)
         private val WORDPRESS_PAGE=Regex("query-[0-9]+-page")
-        private val PAGE_PARAMETERS = setOf("page","paged","p","pagenum","page_num","offset","cursor","start",
+        private val ORDINAL_KEYS=setOf("page","paged","p","pagenum","page_num")
+        private val PAGE_PARAMETERS = ORDINAL_KEYS + setOf("offset","cursor","start",
             "after","before","next","next_cursor","page_cursor","page_token","pagetoken",
             "continuation","continuationtoken","continuation_token","startafter","start_after")
         private val SPACE=Regex("""\s+""")
-        private val NEXT_LABELS=setOf("next","next page","more results","load more","suivant","suivante","page suivante","次へ","次のページ")
+        private val NEXT_LABELS=setOf("next","next page","go to next page","more results","load more",
+            "older posts","older entries","suivant","suivante","page suivante","次へ","次のページ","次のページへ",
+            "次頁","다음","다음 페이지","下一页","下一頁")
+        private val PAGER_SCOPES=listOf(".pagination",".pager",".wp-pagenavi",".page-links",".pagination-links",
+            ".wp-block-query-pagination","nav[aria-label*=pagination]","[data-pagination]")
+        private val PAGERS=PAGER_SCOPES.joinToString(",")
+        private fun inPager(vararg selectors:String)=PAGER_SCOPES.flatMap{scope->
+            selectors.map{selector->"$scope $selector"}
+        }.joinToString(",")
+        private val PAGER_LINKS=inPager("a[href]")+",a.page-numbers[href]"
+        private val PAGER_MARKERS=inPager("[aria-current=page]",".active",".current")
+        private val PAGER_CONTROLS=inPager("[role=button]","[data-next]")
+        private fun nextLabel(value:String):Boolean {
+            if(value.length !in 1..96)return false
+            val label=value.trim{it.isWhitespace()||it in "›»→⟩❯▶>"}
+            return label.lowercase() in NEXT_LABELS
+        }
         private fun selectionPath(uri:URI)=uri.rawPath.orEmpty().trimEnd('/').replace(PAGE_PATH,"")
         internal fun continuation(page:Document,catalog:Boolean,
                               sameProvider:(String)->Boolean,native:Boolean=false,
@@ -871,8 +888,8 @@ internal class AdaptiveProviderEngine(
             // button is common on adaptive sites. Do not equate the absence
             // of rel=next or a .pagination wrapper with complete coverage.
             val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],[data-load-more],"+
-                "[data-has-more],[data-next-cursor],[data-infinite-scroll],.pagination [data-next],"+
-                ".load-more,.load-more-pages,.load-more-chapters")
+                "[data-has-more],[data-next-cursor],[data-infinite-scroll],"+
+                ".load-more,.load-more-pages,.load-more-chapters,"+PAGER_CONTROLS)
             for(control in controls){
                 val marker=control.attr("data-has-more").trim().lowercase()
                 val more=marker=="true"||marker=="1"||control.attr("data-next-cursor").isNotBlank()||
@@ -882,13 +899,21 @@ internal class AdaptiveProviderEngine(
                     control.hasClass("load-more")||control.hasClass("load-more-pages")||
                     control.hasClass("load-more-chapters")
                 val rel=control.hasAttr("rel")&&control.attr("rel").split(SPACE).any{it.equals("next",true)}
-                val explicit=rel || control.hasClass("next") || control.attr("aria-label").trim().lowercase() in NEXT_LABELS ||
+                // Icon-only pagers often put "Next" on the containing li,
+                // or expose it only as a tooltip. Use that as evidence of
+                // direction, never as a template for constructing a URL.
+                val actionable=control.normalName()=="a"||control.normalName()=="button"||
+                    control.attr("role").equals("button",true)&&control.closest(PAGERS)!=null
+                val explicit=rel || control.hasClass("next") || nextLabel(control.attr("aria-label")) ||
                     control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
-                    control.normalName()=="a"&&(
+                    actionable&&(
                         more&&control.hasAttr("href")||
-                        control.closest(".pagination-next,.wp-pag__next")!=null||
-                        control.hasClass("nextpostslink")&&control.closest(".wp-pagenavi")!=null)||
-                    ((control.normalName()=="a"||control.normalName()=="button") && control.text().trim().lowercase() in NEXT_LABELS)
+                        control.closest(".pagination-next,.wp-pag__next,.wp-block-query-pagination-next")!=null||
+                        control.hasClass("nextpostslink")&&control.closest(".wp-pagenavi")!=null||
+                        control.parent()?.hasClass("next")==true&&control.closest(PAGERS)!=null||
+                        nextLabel(control.attr("title"))&&
+                            (control.closest(PAGERS)!=null||control.text().none{it.isLetterOrDigit()})||
+                        nextLabel(control.text()))
                 val stopped=marker=="false"||marker=="0"
                 if(!more&&!explicit&&!stopped)continue
                 if(control.closest("[hidden],aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
@@ -896,7 +921,7 @@ internal class AdaptiveProviderEngine(
                     control.hasClass("disabled")||control.closest("[aria-disabled=true],.disabled")!=null
                 if((stopped&&!more&&!control.hasAttr("href")&&!control.hasAttr("data-next-url")&&
                     !control.hasAttr("data-next-page")||explicit&&disabled)&&
-                    (rel||control.closest(".pagination,.pager,.wp-pagenavi,nav[aria-label*=pagination],[data-pagination]")!=null))
+                    (rel||control.closest(PAGERS)!=null))
                     explicitEnd=true
                 if(!more&&!explicit||disabled)continue
                 if(!rel&&stopped&&!more&&!control.hasAttr("href")&&!control.hasAttr("data-next-url")&&
@@ -908,7 +933,12 @@ internal class AdaptiveProviderEngine(
                 // When several attributes exist, require them to agree.
                 val hint=control.attr("data-next-page").trim()
                 val numbered=hint.isNotEmpty()&&hint.all{it in '0'..'9'}
-                val declarations=listOf(control.attr("href").trim().takeUnless{it=="#"},
+                val href=control.attr("href").trim().takeUnless{it=="#"}
+                if(!href.isNullOrEmpty()&&control.normalName()!="a"&&control.normalName()!="link"){
+                    unsupported=true
+                    continue
+                }
+                val declarations=listOf(href,
                     control.attr("data-next-url").trim(),hint.takeUnless{numbered})
                     .filterNotNull().filter{it.isNotBlank()}
                 val targets=declarations.map{raw->if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)}
@@ -936,19 +966,24 @@ internal class AdaptiveProviderEngine(
             if(accepted.isEmpty()&&!unsupported){
                 // Numbered controls alone are meaningful only when the exact
                 // successor exists. Never skip a gap or re-enter a prior slice.
-                val selectedOrdinal=page.selectFirst(".pagination [aria-current=page],.pager [aria-current=page],.pagination .active,.pager .active")
-                    ?.text()?.trim()?.toIntOrNull()
+                val selectedOrdinal=page.select(PAGER_MARKERS).asSequence().filterNot{
+                    it.closest("[hidden],aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null
+                }.mapNotNull{it.text().trim().toIntOrNull()}.firstOrNull()
                 val ordinal=orderOf(current)?:selectedOrdinal?:1
                 var later=false
-                val numbered=if(native)"a[href]" else ".pagination a[href],.pager a[href],a.page-numbers[href],nav[aria-label*=pagination] a[href]"
-                for(control in page.select(numbered)){
+                val scoped=page.select(PAGER_LINKS)
+                // Never reparse the pager selector for every unrelated
+                // anchor on native listings with thousands of cards.
+                val markers:Set<Element> = if(native)scoped.toHashSet() else emptySet()
+                val numbered=if(native)page.select("a[href]") else scoped
+                for(control in numbered){
                     if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
                         control.hasClass("disabled")||control.closest("[hidden],[aria-disabled=true],.disabled,"+
                             "aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
                     val raw=control.attr("href")
                     val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
                     val paging=url!=null&&sameProvider(url)&&sibling(current,url)
-                    if(native&&!paging&&control.closest(".pagination,.pager,.page-numbers")==null)continue
+                    if(native&&!paging&&control !in markers)continue
                     if(!paging&&url!=null&&orderOf(url)==null&&
                         selectionPath(URI(current))!=selectionPath(URI(url)))continue
                     val label=control.text().trim().replace(",","").toIntOrNull()
@@ -971,7 +1006,7 @@ internal class AdaptiveProviderEngine(
             PAGE_PATH.find(uri.rawPath.orEmpty().trimEnd('/'))?.let{return it.value.substringAfterLast('/').toIntOrNull()}
             return uri.rawQuery.orEmpty().split('&').singleOrNull{
                 val name=it.substringBefore('=').lowercase()
-                name in setOf("page","paged","p","pagenum","page_num")||WORDPRESS_PAGE.matches(name)
+                name in ORDINAL_KEYS||WORDPRESS_PAGE.matches(name)
             }?.substringAfter('=',"")?.toIntOrNull()
         }
 
@@ -990,7 +1025,17 @@ internal class AdaptiveProviderEngine(
             val cursors=parameters(b).filter(::cursor)
             if(cursors.any{it.substringAfter('=',"").isBlank()} ||
                 cursors.distinctBy{key(it)}.size!=cursors.size)return false
-            return PAGE_PATH.containsMatchIn(b.rawPath.orEmpty().trimEnd('/')) || cursors.isNotEmpty()
+            // Ambiguous ordinals cannot become "opaque" merely because
+            // singleOrNull failed. WordPress Query Loop IDs select different
+            // lists even when their page numbers are consecutive.
+            val pathNumber=PAGE_PATH.find(b.rawPath.orEmpty().trimEnd('/'))
+            val numbered=cursors.filter{key(it) in ORDINAL_KEYS||WORDPRESS_PAGE.matches(key(it))}
+            if(numbered.size>1||pathNumber!=null&&numbered.isNotEmpty())return false
+            val number=pathNumber?.value?.substringAfterLast('/')?:numbered.singleOrNull()?.substringAfter('=')
+            if(number!=null&&number.all{it in '0'..'9'}&&number.toIntOrNull()==null)return false
+            val previousBlock=parameters(a).map(::key).filter{WORDPRESS_PAGE.matches(it)}
+            if(previousBlock.isNotEmpty()&&previousBlock!=numbered.map(::key))return false
+            return pathNumber!=null || cursors.isNotEmpty()
         }
 
         internal fun sameCursor(left:String,right:String):Boolean=AdaptiveProviderUrl.sameSelection(left,right)

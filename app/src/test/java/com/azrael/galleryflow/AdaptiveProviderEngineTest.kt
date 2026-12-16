@@ -196,6 +196,49 @@ class AdaptiveProviderEngineTest {
         assertTrue(parse("<button data-next-page='https://other.example/?page=2'>More</button>").blocked)
     }
 
+    @Test fun iconPagersKeepTheExactSelectedFeedOrStayIncomplete(){
+        val feed=root+"works?tag=a&tag=b"
+        fun parse(fragment:String)=AdaptiveProviderEngine.continuation(
+            Jsoup.parse(fragment,feed),true,{AdaptiveProviderUrl.sameProvider(feed,it)})
+        val href="?tag=a&amp;tag=b&amp;after=NE%2FX"
+        for(markup in listOf(
+            "<ul class=pagination><li class=next><a href='$href'><i></i></a></li></ul>",
+            "<a href='$href' title='Next page'>›</a>",
+            "<div data-pagination><a href='$href' aria-label='다음 페이지'></a></div>",
+            "<nav class=wp-block-query-pagination><a class=wp-block-query-pagination-next href='$href'>→</a></nav>",
+            "<a href='$href'>下一頁 »</a>",
+            "<a href='$href' title='次のページへ'><svg></svg></a>",
+            "<nav class=pagination><div class=pagination-next><a href='$href'></a></div></nav>")){
+            assertEquals(markup,feed+"&after=NE%2FX",parse(markup).address)
+        }
+        for(markup in listOf(
+            "<nav class=pager><span role=button title='Next page'>›</span></nav>",
+            "<nav class=pager><span role=button href='$href' aria-label='Next'>›</span></nav>",
+            "<div data-pagination><button title='Suivant'>›</button></div>",
+            "<div class=pagination><span class=next><a href='?tag=b&amp;tag=a&amp;page=2'>→</a></span></div>")){
+            assertTrue(markup,parse(markup).blocked)
+        }
+        val ignored=parse("<div class=carousel><a href='$href' title='Next'>›</a></div>"+
+            "<div class=next><a href='$href'>Other work</a></div>"+
+            "<a href='/articles/next' title='Next'>Selected publication</a>")
+        assertNull(ignored.address)
+        assertFalse(ignored.blocked)
+    }
+
+    @Test fun aWordPressPagerStaysInItsQueryLoopAndCannotMixOrdinals(){
+        fun parse(markup:String,here:String=root)=AdaptiveProviderEngine.continuation(
+            Jsoup.parse(markup,here),true,{AdaptiveProviderUrl.sameProvider(here,it)})
+        val here=root+"?query-19-page=2"
+        val pager="<div class=wp-pagenavi><span class=current>2</span>"+
+            "<a class=page href='?query-19-page=3'>3</a></div>"
+        assertEquals(root+"?query-19-page=3",parse(pager,here).address)
+        assertTrue(parse(pager.replace("query-19","query-33"),here).blocked)
+        for(href in listOf("?page=2&amp;p=9","?query-19-page=2&amp;page=3","/page/2/?page=7",
+                "?page=9223372036854775808")){
+            assertTrue(href,parse("<a title='Next page' href='$href'>›</a>").blocked)
+        }
+    }
+
     @Test fun ordinaryNextLinksAndLoadMoreMarkersMustNotTruncateAnIndex(){
         evidence.layout("grid","shots","/originals")
         val listing=evidence.pages.getValue(root)

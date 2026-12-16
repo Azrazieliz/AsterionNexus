@@ -11,7 +11,8 @@ internal object RenderedCatalogueEvidence {
             const names=['aria-label','aria-current','aria-disabled','download','data-filename',
                 'data-next-page','data-next-url','data-has-more','data-next-cursor',
                 'data-load-more','data-infinite-scroll','data-next','data-file-url','data-download-url'];
-            const navigation='.pagination,.pager,nav[aria-label*="pagination" i]';
+            const navigation='.pagination,.pager,.wp-pagenavi,.page-links,.pagination-links,'+
+                '.wp-block-query-pagination,nav[aria-label*="pagination" i],[data-pagination]';
             const rejected='aside,.related,.recommendations,.ads,.advertisement,'+
                 '[data-ad],.carousel,.slider';
             function fields(el){
@@ -27,11 +28,14 @@ internal object RenderedCatalogueEvidence {
                     el.closest('.disabled,[aria-disabled=true],[hidden]')?' disabled':'');
             }
             function scope(el,markup){
-                if(el.closest(rejected))return '<aside>'+markup+'</aside>';
-                if(el.matches('a') && (el.closest('.pagination-next,.wp-pag__next') ||
-                    el.matches('.wp-pagenavi .nextpostslink')))
-                    return '<div class="pagination-next">'+markup+'</div>';
-                if(el.closest(navigation))return '<nav class="pagination">'+markup+'</nav>';
+                if(el.closest(rejected)||el.closest('[hidden]'))return '<aside>'+markup+'</aside>';
+                const pager=el.closest(navigation);
+                if(el.matches('a,button,[role=button]') &&
+                   (el.closest('.pagination-next,.wp-pag__next,.wp-block-query-pagination-next') ||
+                    el.matches('.wp-pagenavi .nextpostslink') ||
+                    (pager && el.parentElement && el.parentElement.matches('.next'))))
+                    markup='<div class="pagination-next">'+markup+'</div>';
+                if(pager)return '<nav class="pagination">'+markup+'</nav>';
                 if(el.closest('nav,header,footer,.preview,.trailer,.teaser'))return '<nav>'+markup+'</nav>';
                 if(el.matches('[download],[data-filename]')&&el.closest('article,.post,.entry,.attachments,.download'))
                     return '<article>'+markup+'</article>';
@@ -40,18 +44,17 @@ internal object RenderedCatalogueEvidence {
             }
             const controls=document.querySelectorAll('link[rel~=next i],button,'+
                 '[data-file-url][data-filename],[data-download-url][data-filename],'+
-                'a[rel~=next i]:not([href]),a.next:not([href]),[data-next-url],'+
+                'a:not([href]):is([rel~=next i],.next,[title],[aria-label]),[data-next-url],'+
                 '[data-next-page],[data-has-more],[data-next-cursor],[data-load-more],'+
-                '[data-infinite-scroll],.pagination [data-next],'+
-                '.load-more,.load-more-pages,.load-more-chapters,.pagination [aria-current=page],'+
-                '.pager [aria-current=page],.pagination .active,.pager .active');
+                '[data-infinite-scroll],.load-more,.load-more-pages,.load-more-chapters,'+
+                ':is('+navigation+') :is([data-next],[role=button],[aria-current=page],.active,.current)');
             if(controls.length>2500)return null;
             let extra='';
             for(const el of controls){
                 if(el.matches('a[href],option[value]'))continue;
-                const tag=el.tagName==='LINK'?'link':el.tagName==='BUTTON'?'button':
-                    el.tagName==='A'?'a':'span';
-                const attrs=['href','rel','class'].filter(k=>el.hasAttribute(k))
+                const tag=el.tagName==='LINK'?'link':el.tagName==='A'?'a':
+                    el.matches('button,[role=button]')?'button':'span';
+                const attrs=['href','rel','class','title'].filter(k=>el.hasAttribute(k))
                     .map(k=>' '+k+'="'+esc(el.getAttribute(k))+'"').join('')+fields(el);
                 const label=tag==='button'||tag==='a'||el.closest(navigation)?
                     esc((el.innerText||el.textContent||'').trim().slice(0,80)):'';
