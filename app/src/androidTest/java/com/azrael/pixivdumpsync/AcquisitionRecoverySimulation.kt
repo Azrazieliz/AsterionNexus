@@ -509,12 +509,18 @@ internal object AcquisitionRecoverySimulation {
         fun response(page:Int)=org.json.JSONObject().put("query",query).put("mode",0)
             .put("page",page).put("searched",1).put("has_more",true)
             .put("items",org.json.JSONArray().put(org.json.JSONObject().put("url",signed)))
-        fun request(page:Int)=NexusPublicSearchJournal.request(context,id,query,0,page){response(page)}
+        fun request(page:Int)=NexusPublicSearchJournal.request(context,id,query,0,page){engine->
+            val first=checkNotNull(engine.cursor.first("web",page))
+            check(first==1L+10L*page)
+            response(page).put(SearchIndexCursor.FIELD,
+                SearchIndexCursor.encode(mapOf("web" to SearchIndexStep(first,first+10L))))
+        }
         check(runCatching{request(1)}.isFailure)
         request(0)
         val first=File(mode,"page-0.json")
         check(!first.readText().contains("temporary"))
         request(1)
+        request(1) // repeat the observed second ordinal, never jump ahead to a third
         check(runCatching{
             NexusPublicSearchJournal.request(context,id,query,0,0){error("Synthetic failed retry")}
         }.isFailure)

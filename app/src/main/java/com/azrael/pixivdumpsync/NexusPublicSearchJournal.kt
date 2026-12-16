@@ -143,7 +143,7 @@ internal object NexusPublicSearchJournal {
             }
         }finally{local.unlock()}
     }
-    internal class Engine(private val dir:File){
+    internal class Engine(private val dir:File,val cursor:SearchIndexCursor=SearchIndexCursor()){
         private fun file(kind:String):AtomicFile{
             require(kind=="books"||kind=="games")
             return AtomicFile(File(dir,"engine-"+kind+".json"))
@@ -275,7 +275,7 @@ internal object NexusPublicSearchJournal {
         locked(c,id,query,mode){dir->
             require(page in 0..1000)
             val old=readPage(dir,query,mode,page)
-            val previous=if(old==null&&page>0)readPage(dir,query,mode,page-1)else null
+            val previous=if(page>0&&(old==null||mode<=2))readPage(dir,query,mode,page-1)else null
             require(old!=null||page==0||previous?.response!=null){
                 "Earlier public search page has not been retained"
             }
@@ -284,7 +284,10 @@ internal object NexusPublicSearchJournal {
             write(file,record(page,order,old?.responseOrder?:0L,"PENDING",old?.response,"Request interrupted before a complete response"))
             val combined=try{
                 active()
-                val next=action(Engine(dir))
+                val cursor=SearchIndexCursor(
+                    SearchIndexCursor.decode(previous?.response?.optJSONObject(SearchIndexCursor.FIELD)),
+                    SearchIndexCursor.decode(old?.response?.optJSONObject(SearchIndexCursor.FIELD)))
+                val next=action(Engine(dir,cursor))
                 active();check(responseMatches(next,query,mode,page))
                 mergeResponse(old?.response,next)
             }catch(e:Exception){

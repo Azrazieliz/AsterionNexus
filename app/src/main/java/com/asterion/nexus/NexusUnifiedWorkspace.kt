@@ -636,12 +636,14 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit){
         }
         providerCount=maxOf(providerCount,responded)
         val routes=response.optJSONArray("route_pages")?:JSONArray()
+        val positions=com.azrael.pixivdumpsync.SearchIndexCursor.decode(response.optJSONObject(
+            com.azrael.pixivdumpsync.SearchIndexCursor.FIELD))
         val observed=(0 until routes.length()).mapNotNull{i->
             val row=routes.optJSONObject(i)?:return@mapNotNull null
             val id=row.optString("id")
             val fingerprint=row.optString("fingerprint")
             if(id.isBlank()||fingerprint.isBlank())return@mapNotNull null
-            SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
+            SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id),positions[id])
         }
         // A retry can recover a missing route on this page. Keep all earlier
         // successful observations, but replace a route's own retried result.

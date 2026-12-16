@@ -441,8 +441,9 @@ object KeywordSources {
      * Bing discovery is enriched by existing publisher search adapters.
      */
     internal fun parseWebIndex(html:String,base:String,
-                               label:String):List<RankedHit>{
-        val doc=Jsoup.parse(html,base)
+                               label:String):List<RankedHit> =
+        parseWebDocument(Jsoup.parse(html,base),label)
+    private fun parseWebDocument(doc:Document,label:String):List<RankedHit>{
         val hits=ArrayList<RankedHit>()
         if(label!="Bing Web")return emptyList()
         val entries=doc.select("li.b_algo h2 a[href]")
@@ -562,6 +563,11 @@ object KeywordSources {
         val base=generalWebAddress(query,first)
         val doc=Jsoup.parse(html,base)
         val hits=organicLinks(doc,base,false)
+        val step=indexStep(doc,base,query,first,30)
+        return GeneralWebPage(hits,step.next,step.incomplete)
+    }
+
+    private fun indexStep(doc:Document,base:String,query:String,first:Long,window:Int):SearchIndexStep{
         fun offset(href:String):Long?=runCatching{
             val link=if(href.startsWith('?'))URI(base.substringBefore('?')+href) else URI(base).resolve(URI(href))
             if(link.scheme!="https"||link.host?.lowercase(Locale.ROOT) !in setOf("www.bing.com","bing.com")||
@@ -571,13 +577,13 @@ object KeywordSources {
                 {decode(it.substringBefore('=')).lowercase(Locale.ROOT)},{decode(it.substringAfter('=',""))})
             if(args["q"]?.singleOrNull()!=query.trim())return@runCatching null
             val start=args["first"]?.singleOrNull()?.toLongOrNull()?:return@runCatching null
-            start.takeIf{it>first&&it-first<=30L}
+            start.takeIf{it>first&&it-first<=window.toLong()}
         }.getOrNull()
         val next=doc.select("a.sb_pagN, .b_pag a[rel~=next], link[rel~=next]")
             .filterNot{it.hasAttr("disabled")||it.attr("aria-disabled").equals("true",true)}
         if(next.isNotEmpty()){
             val ordinal=next.map{offset(it.attr("href"))}.distinct().singleOrNull()
-            return GeneralWebPage(hits,ordinal,ordinal==null)
+            return SearchIndexStep(first,ordinal,ordinal==null)
         }
         val current=doc.selectFirst(".b_pag [aria-current=page],.b_pag .sb_pagS")?.text()?.trim()?.toLongOrNull()
             ?:if(first==1L)1L else null
@@ -586,7 +592,7 @@ object KeywordSources {
         }
         val later=numbered.filter{current==null||it.first>current}
         val following=later.filter{current!=null&&it.first-current==1L}.map{offset(it.second)}.distinct().singleOrNull()
-        return GeneralWebPage(hits,following,following==null&&(later.isNotEmpty()||doc.select("li.b_algo").size>=30))
+        return SearchIndexStep(first,following,following==null&&(later.isNotEmpty()||doc.select("li.b_algo").size>=window))
     }
 
     internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage{
@@ -608,42 +614,51 @@ object KeywordSources {
     /** Bing organic web index, paged and never mistaken for original media. */
     internal fun webIndexUrl(keyword:String,area:VideoSearchArea,page:Int):String{
         require(page>=0){"Negative search page"}
-        val scope=when(area){
+        return webIndexAddress(keyword,area,page.toLong()*50L+1L)
+    }
+    private fun webQuery(keyword:String,area:VideoSearchArea):String=
+        keyword.trim()+when(area){
             VideoSearchArea.HENTAI->" hentai animation video"
             VideoSearchArea.PORN->" adult video"
             VideoSearchArea.PIRACY_DARKWEB->" torrent download"
             VideoSearchArea.GENERAL->" video"
         }
-        return "https://www.bing.com/search?q="+
-            URLEncoder.encode(keyword.trim()+scope,"UTF-8")+
-            "&count=50&first="+(page.toLong()*50L+1L)
+    private fun webIndexAddress(keyword:String,area:VideoSearchArea,first:Long):String{
+        require(first>=1L)
+        return "https://www.bing.com/search?q="+URLEncoder.encode(webQuery(keyword,area),"UTF-8")+
+            "&count=50&first="+first
     }
-    private data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean)
+    internal data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean,val step:SearchIndexStep?=null)
+    internal fun videoIndexPage(html:String,keyword:String,area:VideoSearchArea,first:Long):WebIndexPage{
+        val address=webIndexAddress(keyword,area,first)
+        val doc=Jsoup.parse(html,address)
+        val step=indexStep(doc,address,webQuery(keyword,area),first,50)
+        return WebIndexPage(parseWebDocument(doc,"Bing Web"),step.next!=null,step)
+    }
     private fun broadWebIndex(context:Context,keyword:String,
-                              area:VideoSearchArea,page:Int=0):WebIndexPage{
-        val url=webIndexUrl(keyword,area,page)
+                              area:VideoSearchArea,first:Long):WebIndexPage{
+        val url=webIndexAddress(keyword,area,first)
         // Both normal and fallback requests must fit the shared route
         // deadline, rather than letting the second request always expire.
-        val response=connection(context,url).ignoreHttpErrors(true)
+        val response=connection(context,url).followRedirects(false).ignoreHttpErrors(true)
             .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(12_000).execute()
         DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
-        val htmlHits=parseWebIndex(
-            response.body(),response.url().toString(),"Bing Web")
-        if(htmlHits.isNotEmpty())return WebIndexPage(htmlHits,true)
+        val result=videoIndexPage(response.body(),keyword,area,first)
+        if(result.hits.isNotEmpty()||result.paged)return result
         // Bing's HTTP 200 JavaScript shell has no result cards. Retrying
         // the first page in supported RSS format is preferable to silently
         // reporting zero web results. Explicit later pages cannot reuse
         // first-page RSS results and must surface an index-shape failure.
-        check(page==0){"Bing returned no parseable organic page "+(page+1)}
-        val rssUrl=webIndexUrl(keyword,area,0)+"&format=rss"
-        val rss=connection(context,rssUrl).ignoreHttpErrors(true)
+        check(first==1L){"No parseable organic results at position "+first}
+        val rssUrl=url+"&format=rss"
+        val rss=connection(context,rssUrl).followRedirects(false).ignoreHttpErrors(true)
             .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(10_000).execute()
         DiscoveryPageBody.checked(rss,DiscoveryPageBody.INDEX)
         val rssHits=parseBingRss(rss.body())
         check(rssHits.isNotEmpty()){
             "Bing returned no parseable publisher links in HTML or RSS"
         }
-        return WebIndexPage(rssHits,false)
+        return WebIndexPage(rssHits,false,SearchIndexStep(first,null,true))
     }
 
     /** Broad web indexes must start in the FIRST search batch. The old
@@ -659,7 +674,8 @@ object KeywordSources {
 
     fun searchDetailed(context:Context,keyword:String,
                        area:VideoSearchArea=VideoSearchArea.PORN,
-                       indexPage:Int=0,externalOnly:Boolean=false):SearchOutcome {
+                       indexPage:Int=0,externalOnly:Boolean=false,
+                       cursor:SearchIndexCursor=SearchIndexCursor()):SearchOutcome {
         require(keyword.trim().isNotBlank()){"Enter a search term"}
         require(indexPage>=0){"Negative search page"}
         val registered=if(externalOnly)NexusSourceScope.registeredHosts(context) else emptySet()
@@ -673,9 +689,12 @@ object KeywordSources {
             address.toByteArray(Charsets.UTF_8)).toString()
         // Internet indexes are PRIMARY. Individual provider adapters are
         // optional enrichment, never an allowlist or a prerequisite for search.
-        tasks+=RouteTask(routeId("Bing Web"),"Bing Web"){
-            broadWebIndex(context,keyword,area,indexPage)
-        }
+        val webId=routeId("Bing Web")
+        val ordinal=runCatching{cursor.first(webId,indexPage)}
+        if(ordinal.isFailure||ordinal.getOrNull()!=null)
+            tasks+=RouteTask(webId,"Bing Web"){
+                broadWebIndex(context,keyword,area,checkNotNull(ordinal.getOrThrow()))
+            }
         // An independent configured index is a paged route, not a
         // first-page-only enrichment. Direct publisher searches are unchanged.
         for(provider in providers){
@@ -687,6 +706,7 @@ object KeywordSources {
                 }
             }
         }
+        if(tasks.isEmpty())return SearchOutcome(emptyList(),0,emptyList())
         val scheduled=prioritizedTasks(tasks.map{it.label to it}).map{it.second}
         val pool=java.util.concurrent.Executors.newFixedThreadPool(
             minOf(12,scheduled.size))
@@ -709,7 +729,8 @@ object KeywordSources {
                 if(page!=null){
                     collected.addAll(page.hits)
                     successful++
-                    routePages+=SearchRoutePage.observed(route.id,page.paged,page.hits.map{it.url},label)
+                    routePages+=SearchRoutePage.observed(route.id,page.paged,page.hits.map{it.url},label).copy(index=page.step)
+                    if(page.step?.incomplete==true)errors.add(label+": results retained; next position not verified")
                 }
                 if(error!=null)errors.add(label+": "+error)
             }catch(interrupted:InterruptedException){throw interrupted}

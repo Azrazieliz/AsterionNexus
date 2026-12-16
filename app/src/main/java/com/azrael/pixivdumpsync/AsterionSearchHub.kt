@@ -99,10 +99,11 @@ object AsterionSearchHub {
             hit
         }
     }.getOrDefault(emptyList())
-    private data class LegacyPage(val reply:Reply,val rows:List<Found>,val added:Int,val cache:String)
+    private data class LegacyPage(val reply:Reply,val rows:List<Found>,val added:Int,val cache:String,val positions:String)
     /** Fold and sanitize on the provider worker. Only the current request
      * may publish this cache and its matching page number on return. */
-    private fun legacyPage(mode:Int,reply:Reply,previous:List<Found> = emptyList()):LegacyPage{
+    private fun legacyPage(mode:Int,reply:Reply,previous:List<Found> = emptyList(),
+                           cursor:SearchIndexCursor=SearchIndexCursor()):LegacyPage{
         if(Thread.currentThread().isInterrupted)throw InterruptedException()
         val keys=previous.mapTo(hashSetOf()){SearchRanking.discoveryKey(it.url)}
         val fresh=if(previous.isEmpty())reply.results else reply.results.filter{keys.add(SearchRanking.discoveryKey(it.url))}
@@ -112,11 +113,13 @@ object AsterionSearchHub {
             if(Thread.currentThread().isInterrupted)throw InterruptedException()
             retainedResult(hit,mode)?.let{data.put(storeResult(it))}
         }
-        return LegacyPage(reply,results,fresh.size,data.toString())
+        val positions=SearchIndexCursor.encode(cursor.after(reply.routePages))
+        return LegacyPage(reply,results,fresh.size,data.toString(),positions.toString())
     }
     private fun save(a:Activity,mode:Int,term:String,page:Int,result:LegacyPage){
         require(watchable(term))
         preferences(a).edit().putString("results_"+mode,result.cache).putInt("index_page_"+mode,page)
+            .putString("index_positions_"+mode,result.positions)
             .putString("query_"+mode,term).apply()
     }
     /** Saved discovery must preserve the same original resolver inputs after a restart. */
@@ -153,7 +156,9 @@ object AsterionSearchHub {
                 videoEvidence=true)
         }
     }
-    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null,engine:NexusPublicSearchJournal.Engine?=null):Reply {
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,
+        saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null,
+        engine:NexusPublicSearchJournal.Engine?=null,cursor:SearchIndexCursor=engine?.cursor?:SearchIndexCursor()):Reply {
         require(watchable(term)) { "Use 2–180 characters of search text. Open a link separately in Add a link." }
         val ctx=context.applicationContext
         if(mode==COMICS){
@@ -209,7 +214,7 @@ object AsterionSearchHub {
             val completion=java.util.concurrent.ExecutorCompletionService<
                 Triple<VideoSearchArea,SearchOutcome?,String?>>(workers)
             for(area in areas)completion.submit(java.util.concurrent.Callable{
-                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage,externalOnly)}
+                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage,externalOnly,cursor)}
                     .fold({Triple(area,it,null)},{
                         Triple(area,null,(it.message?:it.javaClass.simpleName).take(130))
                     })
@@ -290,7 +295,7 @@ object AsterionSearchHub {
                 .map{it.copy(thumbnail=it.thumbnail?.takeIf(::stablePublicLink))})
         }
         return Reply(ordered,errors,checked+peerCompleted,
-            routePages.any{it.paged&&it.count>0},routePages)
+            routePages.any{it.paged&&(it.count>0||it.index?.next!=null)},routePages)
     }
     private val publicDiscoveryBusy=java.util.concurrent.atomic.AtomicBoolean(false)
     internal fun modeArea(mode:Int)=when(mode){
@@ -438,6 +443,8 @@ object AsterionSearchHub {
             .put("items",rows).put("errors",errors)
             .put("searched",answer.searched)
             .put("has_more",answer.hasMore)
+            .put(SearchIndexCursor.FIELD,SearchIndexCursor.encode(
+                (engine?.cursor?:SearchIndexCursor()).after(answer.routePages)))
             .put("route_pages",JSONArray(answer.routePages.map{route->
                 JSONObject().put("id",route.id).put("label",route.label).put("paged",route.paged)
                     .put("count",route.count).put("fingerprint",route.fingerprint)
@@ -674,6 +681,9 @@ object AsterionSearchHub {
                 },ui.lp(a,9))
             }
             if(selected<=2 && previousQuery(a,selected).isNotBlank()){
+                val displayedTerm=previousQuery(a,selected)
+                val displayedPage=prefs.getInt("index_page_"+selected,0)
+                val positions=prefs.getString("index_positions_"+selected,null)
                 // A display-only SHOW MORE button reuses the SAME 50 index
                 // hits. This runs an actual second internet search with Bing
                 // and DuckDuckGo page offsets, and appends unique publisher
@@ -681,16 +691,21 @@ object AsterionSearchHub {
                 results.addView(ui.action(a,"SEARCH NEXT WEB PAGE",false){
                     val requestedMode=selected
                     val requestedTerm=previousQuery(a,requestedMode)
-                    if(requestedTerm.isBlank())return@action
-                    val nextPage=prefs.getInt(
-                        "index_page_"+requestedMode,0).coerceAtLeast(0)+1
+                    if(requestedTerm!=displayedTerm||prefs.getInt("index_page_"+requestedMode,0)!=displayedPage||
+                        prefs.getString("index_positions_"+requestedMode,null)!=positions){
+                        status.text="Search changed. Open the latest results before continuing."
+                        return@action
+                    }
+                    val nextPage=displayedPage.coerceAtLeast(0)+1
                     val version=invalidateSearch()
                     status.text="Searching more of the internet · page "+
                         (nextPage+1)+" (original results preserved)"
                     cancelSearch.visibility=android.view.View.VISIBLE
                     searchWorker=thread(name="asterion-web-search-next-page"){
                         val answer=runCatching{
-                            legacyPage(requestedMode,search(a,requestedTerm,requestedMode,nextPage),found)
+                            val cursor=SearchIndexCursor(SearchIndexCursor.decode(positions?.let{JSONObject(it)}))
+                            val answer=search(a,requestedTerm,requestedMode,nextPage,cursor=cursor)
+                            legacyPage(requestedMode,answer,found,cursor)
                         }
                         a.runOnUiThread{
                             if(a.isFinishing || a.isDestroyed ||
@@ -698,8 +713,9 @@ object AsterionSearchHub {
                             cancelSearch.visibility=android.view.View.GONE
                             answer.onSuccess{batch->
                                 val reply=batch.reply
-                                if(reply.searched==0 && reply.errors.isNotEmpty() && reply.results.isEmpty()){
-                                    status.text="Search routes unavailable · same page can be retried"
+                                if(reply.searched==0 && reply.results.isEmpty()){
+                                    status.text=if(reply.errors.isNotEmpty())"Search routes unavailable · same page can be retried"
+                                        else "No additional verified search pages"
                                     return@onSuccess
                                 }
                                 save(a,requestedMode,requestedTerm,nextPage,batch)

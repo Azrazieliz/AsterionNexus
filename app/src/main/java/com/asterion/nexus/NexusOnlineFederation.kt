@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.azrael.pixivdumpsync.AsterionSearchHub
 import com.azrael.pixivdumpsync.NexusPublicSearchJournal
 import com.azrael.pixivdumpsync.SearchPageCoverage
+import com.azrael.pixivdumpsync.SearchIndexCursor
 import com.azrael.pixivdumpsync.SearchRanking
 import com.azrael.pixivdumpsync.SearchRoutePage
 import com.azrael.pixivdumpsync.SourceIndex
@@ -222,11 +223,12 @@ internal class NexusPublicResults(private val mode:Int,private val query:String,
             rows.optJSONObject(index)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}
         }
         val routes=result.optJSONArray("route_pages")?:JSONArray()
+        val positions=SearchIndexCursor.decode(result.optJSONObject(SearchIndexCursor.FIELD))
         val observed=(0 until routes.length()).mapNotNull{i->
             val row=routes.optJSONObject(i)?:return@mapNotNull null
             val id=row.optString("id");val fingerprint=row.optString("fingerprint")
             if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),
-                row.optInt("count"),fingerprint,note(row.optString("label",id),"Public provider"))
+                row.optInt("count"),fingerprint,note(row.optString("label",id),"Public provider"),positions[id])
         }
         pages[page]=(pages[page].orEmpty()+observed).associateBy{it.id}.values.toList()
         if(reported.isNotEmpty()||count==0)errors[page]=reported.ifEmpty{listOf("No provider responded")}

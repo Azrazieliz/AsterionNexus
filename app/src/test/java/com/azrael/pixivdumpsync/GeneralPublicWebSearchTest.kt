@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun videoCategoryCursorsFollowObservedPositionsNotRequestedPageSize(){
+        fun page(link:String)=KeywordSources.videoIndexPage(
+            "<a class='sb_pagN' href='$link'>Next</a>","small publisher",VideoSearchArea.GENERAL,1L)
+        val short=page("?q=small+publisher+video&amp;first=11&amp;unused=opaque")
+        val step=checkNotNull(short.step)
+        assertEquals(SearchIndexStep(1L,11L),step)
+        assertTrue(short.paged)
+        val route=SearchRoutePage.observed("web",true,emptyList()).copy(index=step)
+        assertTrue(SearchPageCoverage.hasMore(mapOf(0 to listOf(route)),0))
+        val positions=SearchIndexCursor().after(listOf(route))
+        val saved=SearchIndexCursor.decode(SearchIndexCursor.encode(positions))
+        assertEquals(11L,SearchIndexCursor(saved).first("web",1))
+        assertThrows(IllegalStateException::class.java){SearchIndexCursor(saved).first("other",1)}
+        val received=mapOf("web" to SearchIndexStep(11L,21L))
+        assertEquals(11L,SearchIndexCursor(saved,received).first("web",1))
+        assertEquals(received,SearchIndexCursor(saved,received).after(emptyList()))
+        assertThrows(IllegalStateException::class.java){
+            SearchIndexCursor(mapOf("web" to SearchIndexStep(1L,31L)),received).first("web",1)
+        }
+        val end=SearchIndexCursor(mapOf("web" to SearchIndexStep(11L,null)))
+        assertNull(end.first("web",2))
+        assertNull(SearchIndexCursor(end.after(emptyList())).first("web",3))
+        for(link in listOf("?q=small+publisher&first=11","?q=small+publisher+video&first=52",
+            "https://other.invalid/search?q=small+publisher+video&first=11")){
+            val blocked=checkNotNull(page(link).step)
+            assertTrue(blocked.incomplete)
+            assertThrows(IllegalStateException::class.java){SearchIndexCursor(mapOf("web" to blocked)).first("web",1)}
+        }
+    }
+
     @Test fun clippedOrPartialBodiesCannotBeSuccessfulSearchPages(){
         fun valid(status:Int=200,range:String?=null,length:String?=null,encoding:String?=null,bytes:Int=300)=
             DiscoveryPageBody.complete(status,range,length,encoding,bytes,300)

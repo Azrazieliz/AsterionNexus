@@ -17,7 +17,7 @@ data class SearchOutcome(val hits:List<RankedHit>,val checked:Int,val failures:L
 /** Record raw publisher candidates before relevance filtering or merging results.
  * An empty/repeated route is not the same as a failed route or a filtered page. */
 data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fingerprint:String,
-    val label:String=id){
+    val label:String=id,val index:SearchIndexStep?=null){
     companion object{
         fun observed(id:String,paged:Boolean,urls:List<String>,label:String=id):SearchRoutePage{
             val keys=urls.map(SearchRanking::discoveryKey).distinct().sorted()
@@ -36,6 +36,9 @@ object SearchPageCoverage{
     fun hasMore(history:Map<Int,List<SearchRoutePage>>,page:Int):Boolean{
         val current=history[page].orEmpty()
         return current.any{route->
+            // A publisher may return an organic page containing only
+            // excluded links and still offer a verified advancing ordinal.
+            if(route.count==0)return@any route.paged&&route.index?.next!=null
             route.paged && route.count>0 && history.entries.none{(number,older)->
                 number<page && older.any{it.id==route.id&&it.fingerprint==route.fingerprint}
             }
