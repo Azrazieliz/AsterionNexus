@@ -27,7 +27,8 @@ internal object NexusPhoneUpload {
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
-                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null)
+                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null,
+                        val registered:NexusRegistry.Item?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
     private fun active(stopped:()->Boolean){
@@ -278,10 +279,20 @@ internal object NexusPhoneUpload {
     }
 
     fun library(c:Context,uri:Uri):Original{
-        val selected=NexusLibraryProvider.selectedOriginal(c,uri)
-        if(uri!=NexusLibraryProvider.uriForItem(c,selected)||!NexusRegistry(c).phoneUploadSource(selected))
+        // A receipt cannot silently switch to a remote copy. Resolve the
+        // exact local URI first, then use the existing registered-source
+        // intake for an explicit upload. Never accept pins or loose hashes.
+        val selected=try{NexusLibraryProvider.selectedOriginal(c,uri)}catch(_:IllegalArgumentException){
+            throw Refused("The selected original no longer exists here. Refresh the Library.")
+        }
+        val registry=NexusRegistry(c)
+        val canonical=NexusLibraryProvider.uriForItem(c,selected)
+        if((uri!=canonical&&uri!=NexusLibraryProvider.uriForLocalReceipt(c,selected))||!registry.phoneUploadSource(selected))
             throw Refused("Reopen the original from this phone’s Library. Cloud-only and temporary copies are not eligible.")
-        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId)
+        if(selected.length !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+            throw Refused("Choose a non-empty original within the TeraBox transfer limit.")
+        return Original(canonical,selected.displayName,selected.mime,selected.length,selected.sha256,
+            selected.locationId,registered=selected).also{requireEditionRoute(registry,it)}
     }
     fun edition(c:Context,uri:Uri):Original{
         val selected=NexusMediaEditionUpload.resolve(c,uri)
@@ -303,7 +314,9 @@ internal object NexusPhoneUpload {
             saved
         }else{
             val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)
-            check(item.uri==NexusLibraryProvider.uriForItem(c,saved)&&NexusRegistry(c).phoneUploadSource(saved))
+            if(!NexusRegistry.sameDeviceChoice(checkNotNull(item.registered),saved)||
+                item.uri!=NexusLibraryProvider.uriForItem(c,saved)||!NexusRegistry(c).phoneUploadSource(saved))
+                throw Refused("The selected Library file changed. Refresh it before trying again.")
             saved
         }
         check(selected.locationId==item.libraryId&&selected.length==item.bytes&&selected.sha256==item.sha&&selected.mime==item.mime)

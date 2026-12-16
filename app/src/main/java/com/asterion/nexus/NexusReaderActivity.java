@@ -18,7 +18,6 @@ import com.openlocal.office.core.RichDocxPreview;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
-import java.util.ArrayList;
 import java.util.concurrent.*;
 import java.security.*;
 
@@ -449,6 +448,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(stopped!=web)return;
         readerClosed=true;ready=false;renderFailed=true;renderGeneration++;web=null;
         if(image!=null)image.clearPageDetail();
+        if(contentsDialog!=null){contentsDialog.dismiss();contentsDialog=null;}
         if(initializationTask!=null)initializationTask.cancel(true);
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
@@ -638,41 +638,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         dialog.show();
     }
 
+    private android.app.AlertDialog contentsDialog;
     private void showContents(){
         if(!ready||count<=0){showReaderMenu();return;}
-        if(mode==0&&book!=null){
-            final EditText search=new EditText(this);
-            search.setSingleLine(true);search.setHint("Find chapter");
-            final ListView list=new ListView(this);
-            final LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
-            body.addView(search,new LinearLayout.LayoutParams(-1,-2));
-            body.addView(list,new LinearLayout.LayoutParams(-1,dp(320)));
-            ArrayList<Integer> indices=new ArrayList<>();
-            ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,new ArrayList<>());
-            list.setAdapter(adapter);
-            Runnable update=()->{
-                String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-                indices.clear();adapter.clear();
-                for(int i=0;i<count;i++){
-                    String label=(i+1)+" · "+book.chapterTitle(i);
-                    if(query.isEmpty()||label.toLowerCase(java.util.Locale.ROOT).contains(query)){
-                        indices.add(i);adapter.add(label);
-                    }
-                }
-            };
-            search.addTextChangedListener(new android.text.TextWatcher(){
-                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-                public void onTextChanged(CharSequence s,int start,int before,int count){update.run();}
-                public void afterTextChanged(android.text.Editable e){}
-            });
-            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Contents")
-                .setView(body).setNegativeButton("Close",null).create();
-            list.setOnItemClickListener((parent,v,at,id)->{
-                if(at<indices.size()){int target=indices.get(at);dialog.dismiss();display(target);}
-            });
-            update.run();dialog.show();
-            if(current>=0)list.setSelection(current);
-        }else showJump();
+        if(mode!=0||book==null){showJump();return;}
+        if(contentsDialog!=null&&contentsDialog.isShowing())return;
+        BookArchive opened=book;
+        contentsDialog=NexusReaderContents.show(this,opened,current,prefetch,target->{
+            if(!readerClosed&&book==opened)seekTo(target);
+        });
     }
     private void syncReadingSeek(){
         if(readingSeekRow==null)return;
@@ -1340,7 +1314,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         current=index;requestedPage=index;renderFailed=false;
         opening.setVisibility(View.INVISIBLE);
         if(first)setReaderChrome(false);
-        String label=mode==0&&book!=null?book.chapterTitle(index):
+        String label=mode==0&&book!=null?NexusReaderContents.visible(book.chapterTitle(index)):
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
         syncReadingSeek();
@@ -1793,6 +1767,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     @Override protected void onDestroy(){
         readerClosed=true;
         if(image!=null)image.clearPageDetail();
+        if(contentsDialog!=null){contentsDialog.dismiss();contentsDialog=null;}
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;

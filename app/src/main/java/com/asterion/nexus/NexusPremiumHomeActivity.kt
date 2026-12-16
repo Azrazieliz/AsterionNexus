@@ -762,6 +762,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     if(version!=generation.get())return@execute
                     val page=registry.searchDevicePage(needle,cursor,batch,chosenCategory,view.order,
                         view.filter.name,view.filter.minimum,view.filter.maximum)
+                    // Computing the displayed-version witness belongs on the
+                    // index worker, not in every frame of a scrolling gallery.
+                    page.forEach{it.registeredSelectionKey()}
                     found.addAll(page)
                     cursor+=page.size
                     more=page.size==batch
@@ -1361,15 +1364,15 @@ private fun NexusHome(
                 var columns by rememberSaveable(densityKey){
                     mutableIntStateOf(densityPrefs.getInt(densityKey,defaultColumns).coerceIn(2,5))
                 }
-                // The old location-only selection is deliberately not restored
-                // as it cannot authorize a different version at that location.
+                // A legacy ID + SHA cannot stand in for the name, type, owner
+                // and byte length the user actually saw when selecting.
                 val currentScope=remember(query,category,registeredView.filter){
                     org.json.JSONArray(listOf(query,category,NexusRegisteredView(filter=registeredView.filter).encode())).toString()
                 }
                 val anchorScope=remember(currentScope,registeredView.order){
-                    NexusCorpusProtocol.digest(org.json.JSONArray(listOf(currentScope,registeredView.order)).toString())
+                    NexusCorpusProtocol.digest(org.json.JSONArray(listOf("registered:2",currentScope,registeredView.order)).toString())
                 }
-                val selectionState=rememberFolderSelection("registered:"+currentScope)
+                val selectionState=rememberFolderSelection("registered:2:"+currentScope)
                 var selected by selectionState
                 val selectionLookup=remember(selected){selected.toHashSet()}
                 androidx.activity.compose.BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
@@ -1383,8 +1386,7 @@ private fun NexusHome(
                     selected=if(version in selected)selected-version else selected+version
                 }
                 val details:(NexusRegistry.Item)->Unit={item->
-                    homeHandoff.cancel()
-                    NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
+                    onLocalCopy(item,NexusCopyChoice.ACTIONS)
                 }
                 val visible=visibleRecords
                 var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
@@ -1433,35 +1435,8 @@ private fun NexusHome(
                         TextButton(onClick=onLibraryRefresh){Text("Retry")}
                     }
                     if(selected.isNotEmpty()){
-                        val chosen=remember(selected,loadedVersions){selected.mapNotNull{loadedVersions[it]}}
-                        val exact=chosen.size==selected.size
-                        val addToCollection=NexusSelectionAction("Add to collection",exact&&!loading&&!indexFailure){
-                            val expected=selected
-                            homeHandoff.cancel()
-                            NexusCollectionActions.addRegistered(activity,chosen){if(selected==expected)selected=emptyList()}
-                        }
-                        val primary=when{
-                            chosen.size==1&&exact->NexusSelectionAction("File actions"){details(chosen.single())}
-                            !exact&&indexFailure->NexusSelectionAction("Retry",!loading,onLibraryRefresh)
-                            !exact&&hasMore->NexusSelectionAction("Load selection",!loading,onMore)
-                            else->addToCollection
-                        }
-                        NexusSelectionBar(selectionState.menuKey,when{
-                            exact->"${selected.size} selected"
-                            indexComplete->"${selected.size-chosen.size} changed or missing"
-                            else->"${chosen.size} of ${selected.size} loaded"
-                        },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
-                            options=buildList{
-                                if(exact&&chosen.size==1)add(addToCollection)
-                                if(!exact&&chosen.isNotEmpty()&&indexComplete)add(NexusSelectionAction("Keep ${chosen.size} available"){
-                                    selected=chosen.map(::registeredVersion)
-                                })
-                                add(NexusSelectionAction("Select all loaded files",loadedVersions.isNotEmpty()){
-                                    selected=(selected+loadedVersions.keys).distinct()
-                                })
-                                if(exact&&chosen.size>1&&chosen.all{it.mime.startsWith("video/")})
-                                    add(NexusSelectionAction("Assemble episodes"){NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)})
-                            },onClear={selected=emptyList()})
+                        NexusRegisteredSelectionBar(selectionState,loadedVersions,indexComplete,indexFailure,
+                            loading,onLibraryRefresh,homeHandoff,details)
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()){
                 if(visible.isEmpty()&&category=="All"&&!registeredView.filter.active&&query.isBlank()&&
@@ -1484,7 +1459,7 @@ private fun NexusHome(
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete){registeredPreview(it)}
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
-                        keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
+                        keyOf=::registeredVersion,onVisible={lastVisible=it},
                         autoplayEnabled=previewEnabled&&selected.isEmpty(),
                         anchorScope=anchorScope,entriesComplete=indexComplete,restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
                         footer={
@@ -1512,7 +1487,7 @@ private fun NexusHome(
                         }
                         LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
                             contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
-                            listItems(visible,key={it.locationId.toString()+":"+it.sha256}){item->
+                            listItems(visible,key=::registeredVersion){item->
                                 NexusCompactFileRow(item.displayName,item.mime,item.length,0L,
                                     png=if(NexusCardMarker.possible(item.mime,item.displayName))NexusLibraryProvider.uriForItem(activity,item) else null,
                                     audioKey=if(item.mime.startsWith("audio/"))
@@ -1532,7 +1507,7 @@ private fun NexusHome(
                         columns=value.coerceIn(2,5)
                         densityPrefs.edit().putInt(densityKey,columns).apply()
                     },Modifier.fillMaxSize(),
-                        keyOf={it.locationId.toString()+":"+it.sha256},
+                        keyOf=::registeredVersion,
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
                         restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
@@ -1649,7 +1624,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
     }
 }
 
-private fun registeredVersion(item:NexusRegistry.Item)=item.locationId.toString()+":"+item.sha256
+private fun registeredVersion(item:NexusRegistry.Item)=item.registeredSelectionKey()
 
 private fun categoryMatch(mime:String,category:String):Boolean{
     val m=mime.lowercase()
