@@ -284,26 +284,29 @@ object NexusFileDetails {
         showInternal(activity,uri,mime,title,null,ratingOnly=true)
     }
     /** Read actual original bounds; shared by both file and artwork metadata. */
-    internal fun readImageGeometry(activity:Activity,uri:Uri):Pair<Int,Int>? = runCatching{
+    internal fun readImageGeometry(activity:Activity,uri:Uri,signal:android.os.CancellationSignal?=null):Pair<Int,Int>? = runCatching{
         val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-        activity.contentResolver.openFileDescriptor(uri,"r")?.use{handle->
+        signal?.throwIfCanceled()
+        activity.contentResolver.openFileDescriptor(uri,"r",signal)?.use{handle->
             BitmapFactory.decodeFileDescriptor(handle.fileDescriptor,null,bounds)
         }
+        signal?.throwIfCanceled()
         if(bounds.outWidth<=0||bounds.outHeight<=0)null else bounds.outWidth to bounds.outHeight
     }.getOrNull()
 
-    internal fun describe(activity:Activity,uri:Uri,type:String):String {
+    internal fun describe(activity:Activity,uri:Uri,type:String,signal:android.os.CancellationSignal?=null):String {
         val resolver=activity.contentResolver
         val size=runCatching {
             if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
                 FgTeraboxDocumentsProvider.sizeHint(uri)
             }else{
-                resolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null)?.use { cursor ->
+                resolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null,signal)?.use { cursor ->
                     if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getLong(0) else -1L
                 }?:-1L
             }
         }.getOrDefault(-1L)
-        val geometry=if(type.startsWith("image/")) readImageGeometry(activity,uri)
+        signal?.throwIfCanceled()
+        val geometry=if(type.startsWith("image/")) readImageGeometry(activity,uri,signal)
             ?.let{"${it.first} × ${it.second} px"} else null
         return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type)
             .joinToString(" · ")
@@ -815,7 +818,7 @@ object NexusFileDetails {
         }
         fun startWatching(save:android.widget.Button,neutral:android.widget.Button){
             if(panel==null&&!ratingOnly)reads.launch{
-                try{info.text=NexusMetadataRead.read{describe(activity,uri,type)}}
+                try{info.text=NexusMetadataRead.readWithSignal{signal->describe(activity,uri,type,signal)}}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){info.text="$type · source dimensions unavailable"}
             }

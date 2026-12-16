@@ -450,7 +450,9 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
         onDispose{lifecycle.removeObserver(observer)}
     }
     val description by key(item.key,item.uri,retry){produceState<String?>(null){
-        value=try{com.ailm.android.runtime.NexusMetadataRead.read{NexusFileDetails.describe(activity,item.uri,item.mime)}}
+        value=try{com.ailm.android.runtime.NexusMetadataRead.readWithSignal{signal->
+            NexusFileDetails.describe(activity,item.uri,item.mime,signal)
+        }}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){"Metadata unavailable"}
     }}

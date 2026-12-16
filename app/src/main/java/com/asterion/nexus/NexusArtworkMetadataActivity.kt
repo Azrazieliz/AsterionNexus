@@ -120,19 +120,19 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     val opened=selection?:return@LaunchedEffect
                     val registered=opened.id
                     try{
-                        val recorded=NexusMetadataRead.read{
+                        val recorded=NexusMetadataRead.readWithSignal{signal->
                             val host=this@NexusArtworkMetadataActivity
-                            val geometry=NexusFileDetails.readImageGeometry(host,uri)
-                                ?:return@read false
+                            val geometry=NexusFileDetails.readImageGeometry(host,uri,signal)
+                                ?:return@readWithSignal false
                             val source=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
                                 val live=NexusCloudIdentity.selected(host,uri,requireChecksum=false)
-                                if(live!=opened.remote)return@read false
+                                if(live!=opened.remote)return@readWithSignal false
                                 val stored=NexusCloudIdentity.boundArtwork(host,uri,live)
-                                if(stored!=null&&stored.imageId!=registered)return@read false
+                                if(stored!=null&&stored.imageId!=registered)return@readWithSignal false
                                 stored?.uri?:uri.toString()
                             }else uri.toString()
-                            if(source!=opened.pin.uri||Thread.currentThread().isInterrupted||
-                                host.isFinishing||host.isDestroyed)return@read false
+                            if(source!=opened.pin.uri||signal.isCanceled||Thread.currentThread().isInterrupted||
+                                host.isFinishing||host.isDestroyed)return@readWithSignal false
                             com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
                                 registered,opened.pin,geometry.first,geometry.second)
                         }
