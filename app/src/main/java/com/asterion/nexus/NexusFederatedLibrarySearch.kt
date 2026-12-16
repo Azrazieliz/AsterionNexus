@@ -356,7 +356,7 @@ private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
 
 @Composable
 internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
-    onFolder:(Uri?,String,String,Long?)->Unit,sourceFilter:String,selectedScope:String?,chooseSource:(String,String?)->Unit){
+    onFolder:(Uri?,String,String,Long?,String?)->Unit,sourceFilter:String,selectedScope:String?,chooseSource:(String,String?)->Unit){
     val activity=LocalContext.current as android.app.Activity
     val context=activity.applicationContext
     val tasks=rememberCoroutineScope()
@@ -447,7 +447,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     DisposableEffect(local){local?.page();onDispose{local?.close()}}
     DisposableEffect(texts){texts?.page();onDispose{texts?.close()}}
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
-        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,null)})}}
+        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,null,epoch)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
     DisposableEffect(lifecycle,devices){
         val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
@@ -473,7 +473,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             catch(_:Exception){error("Original changed or unavailable. Refresh this source.")}
         check(source.recheckAccess()&&source.rows.any{it.version==match.version}){"Result changed. Refresh this source."}
         when(exact){
-            is NexusSearchTarget.Folder->folder(null,match.account.scope,match.path,exact.objectId)
+            is NexusSearchTarget.Folder->folder(null,match.account.scope,match.path,exact.objectId,null)
             is NexusSearchTarget.Original->open(exact.uri,match.mime,match.name,-1)
         }
     }

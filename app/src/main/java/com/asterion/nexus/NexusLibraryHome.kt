@@ -184,6 +184,7 @@ internal fun NexusLibraryHome(
     homeHandoff:NexusHomeHandoff,
     onRead: (Uri, String, String, Int) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
+    onOpenDeviceFolder:(NexusDeviceFolderLink)->Unit,
     onLibraryRefresh:()->Unit,
     onCustomize:()->Unit,
     onBrowseAccount:(String)->Unit,
@@ -241,6 +242,17 @@ internal fun NexusLibraryHome(
     }
     var showLocations by remember{mutableStateOf(prefs.getBoolean("frequent_locations",true))}
     var locationRevision by remember{mutableIntStateOf(0)}
+    var deviceRevision by remember{mutableIntStateOf(0)}
+    // Keep pinned device folders usable even if account discovery fails.
+    // A resumed Home must start without labels from an earlier permission.
+    val devicePins by key(refresh,showLocations,resumeEpoch,deviceRevision){
+        produceState<Result<List<NexusDeviceHomePins.Pin>>?>(null,refresh,showLocations,resumeEpoch,deviceRevision){
+            if(refresh&&showLocations)value=withContext(Dispatchers.IO){
+                runCatching{NexusDeviceHomePins.read(activity)}
+            }
+        }
+    }
+    val deviceLocations=devicePins?.getOrNull().orEmpty()
     val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
         if(!refresh||!showLocations){value=HomeLocations();return@produceState}
         value=try{withContext(Dispatchers.IO){
@@ -547,7 +559,7 @@ internal fun NexusLibraryHome(
     // probes, recommendations, art decoding or an arbitrary minimum duration.
     val localReady=refresh && (
         reading.isNotEmpty() || watching.isNotEmpty() || cloudHome.isNotEmpty() ||
-        recentMedia?.values?.any{it.isNotEmpty()}==true || locations.isNotEmpty() ||
+        recentMedia?.values?.any{it.isNotEmpty()}==true || locations.isNotEmpty() || deviceLocations.isNotEmpty() ||
         creative.isNotEmpty() || nativeWork.count>0 ||
         ((!showRecent||recentMedia!=null||localMediaFailed)&&!readingState.loading&&!watchingState.loading)
     )
@@ -697,6 +709,55 @@ internal fun NexusLibraryHome(
     }
     val mediaLead=firstShelf !in setOf("continue","shortcuts","locations","downloads")
     fun NexusHomeRows.locationShelf(){
+        if(devicePins?.isFailure==true)item(key="device-locations-unavailable"){
+            TextButton(onClick={deviceRevision++}){Text("Device shortcuts unavailable · Retry")}
+        }
+        if(deviceLocations.isNotEmpty())item(key="device-locations"){
+            Column{
+                HomeShelfHeader("Pinned on this device","Browse"){onRoute("Library:DeviceFolders")}
+                val slider=androidx.compose.foundation.lazy.rememberLazyListState()
+                val keys=remember(deviceLocations){deviceLocations.map{it.link.key}}
+                NexusHomeAnchor(slider,keys,"device-locations",refresh,resumeEpoch)
+                LazyRow(state=slider,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    items(deviceLocations,key={it.link.key}){pin->
+                        val link=pin.link
+                        val title=remember(link){NexusDeviceRootLabel.literal(link.name)}
+                        val hint=pin.source+" · "+link.key.take(8)
+                        Surface(Modifier.width(216.dp),color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
+                            Row(verticalAlignment=Alignment.CenterVertically){
+                                Row(Modifier.weight(1f).heightIn(min=56.dp)
+                                    .clickable(role=Role.Button,onClickLabel="Open device folder"){onOpenDeviceFolder(link)}
+                                    .padding(start=10.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
+                                    NexusMediaGlyph("folder",NexusVisual.accent,Modifier.size(24.dp))
+                                    Column(Modifier.weight(1f).padding(start=8.dp)){
+                                        Text(title,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                        Text(hint,fontSize=11.sp,color=NexusVisual.muted,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Box{
+                                    var menu by remember{mutableStateOf(false)}
+                                    var busy by remember{mutableStateOf(false)}
+                                    NexusFloatingAction("More","Device folder options for "+title){menu=true}
+                                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                        DropdownMenuItem(text={Text("Unpin from Home")},enabled=!busy,onClick={
+                                            menu=false;busy=true
+                                            tasks.launch{
+                                                try{
+                                                    withContext(Dispatchers.IO){NexusDeviceHomePins.remove(activity,link.key)}
+                                                    deviceRevision++
+                                                }catch(cancel:CancellationException){throw cancel}
+                                                catch(_:Exception){status="Could not unpin this device folder."}
+                                                finally{busy=false}
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if(locations.isEmpty())return
         item(key="locations"){
             Column{

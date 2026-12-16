@@ -865,7 +865,7 @@ private fun NexusHome(
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=NexusFolderRequest.restore(requestedFolderState)
     val deviceRequest=rememberFolderSelection("device-browser-jump:1",
-        "The selected folder could not be restored. Choose it in search again.")
+        "The selected folder could not be restored. Choose it on Home or search again.")
     var requestedDeviceFolder by deviceRequest
     LaunchedEffect(section,deviceRequest.restoring){
         if(section!="Library:DeviceFolders"&&!deviceRequest.restoring)requestedDeviceFolder=emptyList()
@@ -1292,6 +1292,10 @@ private fun NexusHome(
                         libraryContext="Folders"
                         // A recent folder retains its actual connected account.
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
+                    },onOpenDeviceFolder={link->
+                        requestedDeviceFolder=link.record()
+                        libraryContext="Folders"
+                        onRoute("Library:DeviceFolders")
                     },onLibraryRefresh=onLibraryRefresh,
                     onCustomize={customizeHome=true},onBrowseAccount={scope->onStorage(true,scope)},
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
@@ -1545,14 +1549,15 @@ private fun NexusHome(
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
-                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,folderId->
+                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,folderId,epoch->
                             if(root==null){
                                 requestedFolderState=NexusFolderRequest(NexusFolderTarget(identity,label),
                                     requireNotNull(folderId)).state()
                                 libraryContext="Folders"
                                 onStorage(true,identity)
                             }else{
-                                requestedDeviceFolder=listOf(root.toString(),identity,java.util.UUID.randomUUID().toString())
+                                val source=NexusDeviceFolderLink.source(root.toString(),requireNotNull(epoch))
+                                requestedDeviceFolder=NexusDeviceFolderLink(source,identity,label).record()
                                 libraryContext="Folders"
                                 onRoute("Library:DeviceFolders")
                             }

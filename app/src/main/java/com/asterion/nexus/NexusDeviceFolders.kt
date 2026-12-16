@@ -247,6 +247,37 @@ internal fun NexusDeviceFolders(
     val tasks=rememberCoroutineScope()
     var observationBusy by remember{mutableStateOf(false)}
     var observationMessage by remember{mutableStateOf("")}
+    var pinning by remember{mutableStateOf<CancellationSignal?>(null)}
+    var pinRevision by remember{mutableIntStateOf(0)}
+    DisposableEffect(trail){
+        onDispose{pinning?.cancel()}
+    }
+    fun pin(selected:NexusDeviceTrail,remove:Boolean){
+        if(pinning!=null)return
+        val signal=CancellationSignal()
+        pinning=signal
+        error="";observationMessage=""
+        tasks.launch{
+            try{
+                val visible=runInterruptible(Dispatchers.IO){
+                    signal.throwIfCanceled()
+                    if(remove)NexusDeviceHomePins.remove(activity,NexusDeviceHomePins.key(selected))
+                    else NexusDeviceHomePins.pin(activity,selected,signal)
+                    activity.getSharedPreferences("nexus_home",Context.MODE_PRIVATE).getBoolean("frequent_locations",true)
+                }
+                if(!signal.isCanceled)observationMessage=when{
+                    remove->"Unpinned from Home."
+                    visible->"Pinned to Home."
+                    else->"Pinned. Turn on folders in Customize Home to see it."
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:Exception){
+                if(!signal.isCanceled)error="Could not update this shortcut. Refresh the folder and check access."
+            }finally{
+                if(pinning===signal){pinning=null;pinRevision++}
+            }
+        }
+    }
     fun observe(tree:Uri,folder:String?){
         if(observationBusy)return
         observationBusy=true;observationMessage=""
@@ -275,33 +306,19 @@ internal fun NexusDeviceFolders(
     val jump=remember(requestedFolder){CancellationSignal()}
     DisposableEffect(jump){onDispose{jump.cancel()}}
     fun cancelJump(){jump.cancel();onFolderRequestConsumed()}
-    LaunchedEffect(requestedFolder){
-        if(requestedFolder.size!=3)return@LaunchedEffect
-        val root=Uri.parse(requestedFolder[0])
-        val target=requestedFolder[1]
+    LaunchedEffect(requestedFolder,devicePath.restoring){
+        if(requestedFolder.isEmpty()||devicePath.restoring)return@LaunchedEffect
         try{
             val chain=runInterruptible(Dispatchers.IO){
-                require(root.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(root))
-                val connection=checkNotNull(registry.connections()[root]){"Folder access revoked"}
+                // A pre-epoch jump, or one whose permission was replaced,
+                // cannot inherit access from a newer grant on the same URI.
+                val link=checkNotNull(NexusDeviceFolderLink.read(requestedFolder))
+                val (root,connection)=NexusDeviceFolderLink.resolve(registry.connections(),link.grant)
+                val target=link.id
                 val base=DocumentsContract.getTreeDocumentId(root)
                 val document=DocumentsContract.buildDocumentUriUsingTree(root,target)
-                val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE)
-                fun name(id:String):String{
-                    val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
-                    return activity.contentResolver.query(uri,fields,null,null,null,jump)?.use{c->
-                        val identity=c.getColumnIndexOrThrow(fields[0])
-                        val mime=c.getColumnIndexOrThrow(fields[2])
-                        val label=c.getColumnIndex(fields[1])
-                        check(c.moveToFirst()&&c.getString(identity)==id&&
-                            c.getString(mime)==DocumentsContract.Document.MIME_TYPE_DIR){"Folder changed"}
-                        val display=if(label>=0)c.getString(label) else null
-                        check(!c.moveToNext()&&!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
-                            c.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"Folder listing incomplete"}
-                        display?.takeIf{it.isNotBlank()}?:"Device folder"
-                    }?:throw java.io.IOException("Folder unavailable")
-                }
-                val last=name(target)
+                fun name(id:String)=NexusDeviceFolderLink.display(activity,root,id,jump)
+                check(link.matches(target,name(target)))
                 jump.throwIfCanceled()
                 val path=runCatching{DocumentsContract.findDocumentPath(activity.contentResolver,document)?.path}.getOrNull()
                 jump.throwIfCanceled()
@@ -310,20 +327,23 @@ internal fun NexusDeviceFolders(
                 val ids=path?.dropWhile{it!=base}?.takeIf{it.firstOrNull()==base&&it.lastOrNull()==target}
                     ?:listOf(base,target).distinct()
                 require(ids.all{it.isNotBlank()}&&ids.toSet().size==ids.size){"Folder path changed"}
-                val labels=ids.map{if(it==base)rootName(root)else if(it==target)last else name(it)}
+                val labels=ids.map{if(it==base)rootName(root)else if(it==target)link.name else name(it)?:"Device folder"}
                 require(registry.connections()[root]==connection){"Folder access changed"}
                 NexusDeviceTrail(root.toString(),connection,ids,labels)
             }
             if(!jump.isCanceled){showPath(chain);error=""}
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){if(!jump.isCanceled)error="Selected folder unavailable. Check access and reopen it from search."}
+        catch(_:Exception){if(!jump.isCanceled){
+            showPath(null)
+            error="Folder or permission changed. Open the folder from its connected root."
+        }}
         if(!jump.isCanceled)onFolderRequestConsumed()
     }
     fun up(){
         showPath(trail?.through(history.size-1))
         error=""
     }
-    val openingFolder=requestedFolder.size==3
+    val openingFolder=requestedFolder.isNotEmpty()
     val back=NexusNavigationFrame.folderBack(searchVisible,query,treeText.isNotEmpty())
     BackHandler(enabled=openingFolder||back!=NexusNavigationFrame.FolderBack.DEFER){
         if(openingFolder)cancelJump()
@@ -375,6 +395,22 @@ internal fun NexusDeviceFolders(
                     DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;connect()})
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
+                        if(trail!=null)key(trail,pinRevision){
+                            val saved by produceState<Result<Boolean>?>(null,trail,pinRevision){
+                                value=withContext(Dispatchers.IO){runCatching{NexusDeviceHomePins.pinned(activity,trail)}}
+                            }
+                            val current=saved
+                            DropdownMenuItem(text={Text(when{
+                                current==null->"Checking shortcut…"
+                                current.isFailure->"Retry shortcut check"
+                                current.getOrNull()==true->"Unpin from Home"
+                                else->"Pin folder to Home"
+                            })},enabled=current!=null&&pinning==null,onClick={
+                                if(current?.isSuccess==true){
+                                    menu=false;pin(trail,current.getOrThrow())
+                                }else pinRevision++
+                            })
+                        }
                         names.forEachIndexed{index,name->
                             DropdownMenuItem(text={Text(if(index==0)rootLabels.getValue(tree).full else NexusDeviceRootLabel.literal(name))},onClick={
                                 menu=false;showPath(trail?.through(index+1))
@@ -428,6 +464,10 @@ internal fun NexusDeviceFolders(
     Box(modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
         if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        pinning?.let{signal->
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            TextButton(onClick={signal.cancel()}){Text("Cancel shortcut check")}
+        }
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
         if(error.isNotBlank())Text(error,color=NexusVisual.error,fontSize=12.sp,modifier=Modifier.padding(10.dp))
         if(rootsUnavailable&&!loadingRoots)TextButton(onClick=::reload){Text("Could not read connected folders · Retry")}
