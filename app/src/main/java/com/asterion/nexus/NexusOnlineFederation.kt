@@ -84,6 +84,19 @@ internal object NexusOnlineFederationPolicy{
     fun coverageInterrupted(stopped:Boolean,problem:String,failedPages:Boolean=false):Boolean =
         stopped||problem.isNotBlank()||failedPages
 
+    /** A failed page has a retry, not a second "more" button for the
+     * same request. A partial response may still prove the NEXT page.
+     * Persisted queries with no issued page can be started explicitly. */
+    fun continuation(restored:Boolean,busy:Boolean,last:Int,more:Boolean,failed:Set<Int>):Int?{
+        if(!restored||busy||!more||last !in -1 until 1000)return null
+        return (last+1).takeUnless{it in failed}
+    }
+
+    /** Limit retries to the affected category and page. A partial page
+     * can contain successful routes; their receipts must survive the retry. */
+    fun retryPlan(failures:Map<Int,Set<Int>>):Map<Int,List<Int>> =
+        failures.mapValues{(_,pages)->pages.filter{it in 0..1000}.sorted()}.filterValues{it.isNotEmpty()}
+
     fun video(row:NexusUnifiedEntry):Boolean {
         // A module is not a MIME type. Keep gallery cards out of video
         // presentation, including retained rows with the old ADULT area.
@@ -269,6 +282,7 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
     private var epoch=0L
     var restoreError by mutableStateOf("");private set
     var restored by mutableStateOf(false);private set
+    val continuation get()=NexusOnlineFederationPolicy.continuation(restored,busy,last,more,errors.keys)
     fun initialize(autoStart:Boolean=false){
         if(busy||restored)return
         busy=true;stopped=false;restoreError=""
@@ -291,34 +305,42 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
             }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
             catch(e:Exception){if(token==epoch)restoreError="Retained search unavailable"}
             finally{if(token==epoch)busy=false}
-            if(start&&token==epoch)load(0)
+            if(start&&token==epoch)advance()
         }
     }
-    fun load(page:Int=last+1){
-        if(busy||page<0)return
-        if(!restored){initialize();return}
+    fun advance(){continuation?.let{request(listOf(it))}}
+    fun retry(pages:List<Int>){
+        if(!busy&&restored)request(pages.filter{it in errors}.distinct().sorted())
+    }
+    /** Sequential within an exact journal, bounded across categories.
+     * Each response is published independently. Stop keeps completed
+     * retries and does not issue the remaining pages in the snapshot. */
+    private fun request(requested:List<Int>){
+        if(busy||!restored||requested.isEmpty())return
         busy=true;stopped=false
-        val previous=snapshot
         val token=++epoch
         job=scope.launch{
             try{
-                val result=lanes.withPermit{
-                    runInterruptible(Dispatchers.IO){
-                        val response=AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)
-                        NexusPublicResults(mode,query,previous).apply{accept(response,page)}.view()
-                    }
+                for(page in requested){
+                    ensureActive()
+                    if(token!=epoch)return@launch
+                    val previous=snapshot
+                    val result=try{
+                        lanes.withPermit{
+                            runInterruptible(Dispatchers.IO){
+                                val response=AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)
+                                NexusPublicResults(mode,query,previous).apply{accept(response,page)}.view()
+                            }
+                        }
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){previous.copy(
+                        errors=previous.errors+(page to listOf("Provider search unavailable")))}
+                    if(token!=epoch)return@launch
+                    snapshot=result
                 }
-                if(token!=epoch)return@launch
-                snapshot=result
             }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
-            catch(e:Exception){if(token==epoch)snapshot=previous.copy(
-                errors=previous.errors+(page to listOf("Provider search unavailable")))}
             finally{if(token==epoch)busy=false}
         }
-    }
-    fun retry(page:Int){
-        if(!restored){initialize();return}
-        if(page in errors)load(page)
     }
     fun stop(){
         if(busy){epoch++;job?.cancel();busy=false;stopped=true}
@@ -327,40 +349,67 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
 private class RetainedWebsitePages(private val activity:Activity,private val query:String,private val mode:Int,
     private val scope:CoroutineScope){
     var rows by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
-    var scanned by mutableIntStateOf(0);private set
+    var scanned by mutableLongStateOf(0L);private set
     var incomplete by mutableIntStateOf(0);private set
+    var coverageKnown by mutableStateOf(false);private set
     var busy by mutableStateOf(false);private set
     var more by mutableStateOf(true);private set
     var problem by mutableStateOf("");private set
     var stopped by mutableStateOf(false);private set
+    private var resetPending=false
     private var cursor:SourceIndex.NexusCatalogueCursor?=null
     private var job:Job?=null
     private var epoch=0L
-    fun load(reset:Boolean=false){
+    fun load(reset:Boolean=resetPending){
         if(busy||!more&&!reset)return
-        val old=if(reset)null else cursor
+        var old=if(reset)null else cursor
+        resetPending=reset
         busy=true;problem="";stopped=false
         val token=++epoch
         job=scope.launch{
             try{
-                val (slice,partial)=runInterruptible(Dispatchers.IO){
-                    val modules=NexusOnlineFederationPolicy.retainedModules(mode)
-                    val videoOnly=mode<=2
-                    val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,old,64,
-                        videoOnly=videoOnly)
-                    val count=SourceIndex.status(activity.applicationContext,"ALL").count{
-                        (modules==null||it.moduleArea in modules)&&(!videoOnly||RegistrationMedia.videoCatalogue(it))&&
-                            (!it.historyComplete||!it.error.isNullOrBlank())
+                val modules=NexusOnlineFederationPolicy.retainedModules(mode)
+                val videoOnly=mode<=2
+                val partial=try{
+                    runInterruptible(Dispatchers.IO){
+                        SourceIndex.status(activity.applicationContext,"ALL").count{
+                            (modules==null||it.moduleArea in modules)&&(!videoOnly||RegistrationMedia.videoCatalogue(it))&&
+                                (!it.historyComplete||!it.error.isNullOrBlank())
+                        }
                     }
-                    page to count
-                }
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){null}
                 if(token!=epoch)return@launch
-                incomplete=partial
-                check(slice.next==null||slice.next!=old){"Website catalogue cursor did not advance"}
-                val incoming=slice.entries.map{it.nexusEntry()}
-                rows=NexusOnlineFederationPolicy.merge(if(reset)emptyList()else rows,incoming)
-                scanned=(if(reset)0 else scanned)+slice.scanned
-                cursor=slice.next;more=cursor!=null
+                coverageKnown=partial!=null
+                incomplete=partial?:0
+                // A scan budget is not an end-of-results marker. Continue
+                // through sparse local windows without any provider calls.
+                // Keep a previous good refresh visible until the replacement
+                // has a match or actually reaches the end of the catalogue.
+                var prior=if(reset)emptyList()else rows
+                var inspected=if(reset)0L else scanned
+                do{
+                    ensureActive()
+                    val edge=old
+                    val (slice,merged)=runInterruptible(Dispatchers.IO){
+                        val page=SourceIndex.retainedWebsiteSlice(activity.applicationContext,query,modules,edge,64,
+                            videoOnly=videoOnly)
+                        check(page.next==null||page.next!=edge&&page.scanned>0){"Website catalogue cursor did not advance"}
+                        page to if(page.entries.isEmpty())prior else NexusOnlineFederationPolicy.merge(
+                            prior,page.entries.map{it.nexusEntry()})
+                    }
+                    if(token!=epoch)return@launch
+                    inspected+=slice.scanned
+                    old=slice.next
+                    val found=merged.size>prior.size
+                    if(!reset||rows.isEmpty()||found||old==null){
+                        rows=merged;scanned=inspected
+                        cursor=old;more=cursor!=null
+                        resetPending=false
+                    }
+                    if(found)break
+                    prior=merged
+                }while(old!=null)
             }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
             catch(e:Exception){if(token==epoch)problem="Retained website catalogue unavailable"}
             finally{if(token==epoch)busy=false}
@@ -384,7 +433,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     var acquiring by remember{mutableStateOf(false)}
     var filter by rememberSaveable(query,mode,session){mutableStateOf("All sources")}
     var filterMenu by remember{mutableStateOf(false)}
-    var details by remember{mutableStateOf<OnlinePages?>(null)}
+    var showSources by remember(query,mode,session){mutableStateOf(false)}
+    var details by remember(query,mode,session){mutableStateOf<OnlinePages?>(null)}
     val busy=websites.busy||public.any{it.busy}
     val publicOverview=public.filter{
         NexusOnlineFederationPolicy.showInOverview(it.hits.size,it.busy,it.more,it.stopped,
@@ -402,10 +452,29 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val retainedRows=union[-1].orEmpty()
     val resultCount=union.values.sumOf{it.size}
     val retainedInterrupted=includesRetained&&NexusOnlineFederationPolicy.coverageInterrupted(
-        websites.stopped,websites.problem,websites.incomplete>0)
-    val coverageFailures=scopedPublic.count{
-        NexusOnlineFederationPolicy.coverageInterrupted(it.stopped,it.restoreError,it.errors.isNotEmpty())
-    }+(if(retainedInterrupted)1 else 0)
+        websites.stopped,websites.problem)
+    // Local history, receipt replay and live requests have different remedies.
+    // Never count a partial local index as a failed public category.
+    val searching=includesRetained&&websites.busy||scopedPublic.any{it.busy||
+        (!it.restored&&!it.stopped&&it.restoreError.isBlank())}
+    val coverageFailures=scopedPublic.count{it.errors.isNotEmpty()}
+    val receiptErrors=scopedPublic.count{it.restoreError.isNotBlank()}
+    val stopped=scopedPublic.count{it.stopped}
+    val retryPlan=NexusOnlineFederationPolicy.retryPlan(scopedPublic.filter{it.restored&&!it.busy}
+        .associate{it.mode to it.errors.keys})
+    val failedPages=retryPlan.values.sumOf{it.size}
+    val summary=buildList<String>{
+        if(coverageFailures>0)add(if(coverageFailures==1)"1 online category incomplete"
+            else "$coverageFailures online categories incomplete")
+        if(receiptErrors>0)add("Saved results unavailable: $receiptErrors")
+        if(stopped>0)add("Stopped: $stopped")
+        if(includesRetained)when{
+            retainedInterrupted->add(if(websites.stopped)"Local search stopped" else "Local search unavailable")
+            websites.incomplete>0->add("Partial local history: ${websites.incomplete} sites")
+            !websites.coverageKnown&&!websites.busy->add("Local coverage unknown")
+            else->Unit
+        }
+    }
     DisposableEffect(websites,public){
         websites.load();public.forEach{it.initialize(startNew)}
         consumeLaunch()
@@ -428,8 +497,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Box{
-                TextButton(onClick={filterMenu=true}){Text(filter)}
+            Box(Modifier.weight(1f)){
+                TextButton(onClick={filterMenu=true}){Text(if(filter=="All sources")"All results ▾" else "$filter ▾")}
                 DropdownMenu(filterMenu,{filterMenu=false}){
                     (listOf("All sources")+listOf("Connected websites").filter{showWebsiteOverview||filter==it}+
                         public.filter{it in publicOverview||filter==NexusOnlineFederationPolicy.label(it.mode)}
@@ -438,8 +507,6 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     }
                 }
             }
-            Text(if(resultCount==1)"1 candidate loaded" else "$resultCount candidates loaded",
-                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
             // Take only the current session's independent public responses,
             // never the merged catalogue cards or a previous search.
             key(session,query,mode){
@@ -447,25 +514,30 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             }
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(coverageFailures>0)Text(if(coverageFailures==1)"1 category incomplete · see affected results"
-            else "$coverageFailures categories incomplete · see affected results",
-            modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.error)
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text(when{
+                    resultCount==0&&searching->"Looking for matches…"
+                    resultCount==0&&summary.isNotEmpty()->"No matches in available results"
+                    resultCount==0->"No matches on these pages"
+                    resultCount==1->"1 result"
+                    else->"$resultCount results"
+                },fontWeight=FontWeight.Medium)
+                if(summary.isNotEmpty())Text(summary.joinToString(" · "),fontSize=12.sp,
+                    color=if(coverageFailures>0||receiptErrors>0||websites.problem.isNotBlank()&&includesRetained)
+                        MaterialTheme.colorScheme.error else NexusVisual.muted)
+            }
+            TextButton(onClick={showSources=true}){Text("Sources")}
+        }
+        if(failedPages>0)TextButton(onClick={
+            for(group in scopedPublic)retryPlan[group.mode]?.let{group.retry(it)}
+        }){Text(if(failedPages==1)"Retry 1 incomplete online page" else "Retry $failedPages incomplete online pages")}
         if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
-            if(filter=="Connected websites"||filter=="All sources"&&showWebsiteOverview){
+            if(retainedRows.isNotEmpty()){
                 item(key="retained-heading",span=StaggeredGridItemSpan.FullLine){
-                    Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Text("Connected websites · "+retainedRows.size,fontWeight=FontWeight.Medium)
-                        Text("Retained catalogue · "+websites.scanned+" entries inspected",fontSize=12.sp,color=NexusVisual.muted)
-                        if(websites.incomplete>0)Text("${websites.incomplete} registrations have incomplete history. Live results may include titles not indexed here.",
-                            fontSize=12.sp,color=NexusVisual.muted)
-                        if(websites.busy)Text("Searching retained catalogue",fontSize=12.sp,color=NexusVisual.muted)
-                        if(websites.stopped)Text("Search stopped; matches retained",fontSize=12.sp,color=NexusVisual.muted)
-                        if(websites.problem.isNotBlank())Text(websites.problem,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        if(!showWebsiteOverview)Text("No matching indexed items",fontSize=12.sp,color=NexusVisual.muted)
-                        TextButton(enabled=!websites.busy,onClick={websites.load(true)}){Text("Refresh catalogue search")}
-                    }
+                    Text("Connected websites · local index",modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
                 }
                 items(retainedRows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
                     NexusExternalSearchTile(item){acquire(item)}
@@ -474,50 +546,97 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
                 }
             }
-            if(filter=="All sources"&&!showWebsiteOverview&&publicOverview.isEmpty())item(
+            if(resultCount==0&&!searching)item(
                 key="all-categories-empty",span=StaggeredGridItemSpan.FullLine){
-                Text("No matching candidates in the completed source pages.",
-                    modifier=Modifier.padding(12.dp),color=NexusVisual.muted,fontSize=13.sp)
+                Text(when{
+                    retainedInterrupted||stopped>0||receiptErrors>0->"Open Sources to resume or restore your search."
+                    coverageFailures>0->"Open Sources to see which pages failed or retry one page."
+                    scopedPublic.any{it.continuation!=null}||includesRetained&&websites.more->
+                        "Open Sources to search more pages."
+                    else->"Try another title or a shorter search."
+                },modifier=Modifier.padding(12.dp),color=NexusVisual.muted,fontSize=13.sp)
             }
-            val displayedPublic=if(filter=="All sources")publicOverview else public
-            for(group in displayedPublic){
+            for(group in scopedPublic){
                 val label=NexusOnlineFederationPolicy.label(group.mode)
-                if(filter!="All sources"&&filter!=label)continue
                 val visible=union[group.mode].orEmpty()
+                if(visible.isEmpty())continue
                 item(key="public-heading:"+group.mode,span=StaggeredGridItemSpan.FullLine){
-                    Column(Modifier.fillMaxWidth().padding(8.dp)){
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                            Text(label+" · "+visible.size,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                            if(group.responded>0||group.errors.isNotEmpty())TextButton(onClick={details=group}){Text("Sources")}
-                        }
-                        if(visible.size<group.hits.size)Text("Shared matches are shown once above.",fontSize=12.sp,color=NexusVisual.muted)
-                        if(group.restoreError.isNotBlank())Text(group.restoreError,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        else if(group.busy)Text(if(group.restored)"Searching providers" else "Restoring provider receipts",color=NexusVisual.muted,fontSize=12.sp)
-                        else if(group.errors.isNotEmpty()){
-                            val first=group.errors.keys.minOrNull()?:0
-                            Text("Page "+(first+1)+" incomplete"+if(group.errors.size>1)" · "+(group.errors.size-1)+" more affected" else "",
-                                color=MaterialTheme.colorScheme.error,fontSize=12.sp)
-                        }
-                        else if(group.stopped)Text("Search stopped; matches retained",color=NexusVisual.muted,fontSize=12.sp)
-                        else if(group.hits.isEmpty()&&!group.more)Text("No matching candidates",color=NexusVisual.muted,fontSize=12.sp)
-                        if(NexusOnlineFederationPolicy.needsReceiptRetry(group.restored,group.busy,group.stopped,group.restoreError))
-                            TextButton(onClick={group.initialize(autoStart=false)}){Text("Retry retained search")}
-                        else if(group.errors.isNotEmpty()){
-                            val only=group.errors.keys.singleOrNull()
-                            TextButton(enabled=!group.busy,onClick={
-                                if(only==null)details=group else group.retry(only)
-                            }){Text(if(only==null)"Choose a page to retry" else "Retry incomplete source page")}
-                        }
-                    }
+                    Text(label+" · "+visible.size,modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
                 }
                 items(visible,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
                     NexusExternalSearchTile(item){acquire(item)}
                 }
-                if(group.restored&&group.more)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
-                    TextButton(enabled=!group.busy,onClick={group.load()}){Text(if(group.last<0)"Start or continue "+label.lowercase()+" search" else "More "+label.lowercase()+" results")}
+                if(group.continuation!=null)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
+                    TextButton(onClick={group.advance()}){Text("More "+label.lowercase()+" results")}
                 }
             }
         }
+    }
+    if(showSources&&details==null){
+        AlertDialog(onDismissRequest={showSources=false},title={Text("Search sources")},
+            text={androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max=420.dp)){
+                if(includesRetained)item(key="catalogue"){
+                    Text("Connected websites · local",fontWeight=FontWeight.Medium)
+                    Text("${websites.scanned} saved entries checked · ${websites.rows.size} matches",
+                        fontSize=12.sp,color=NexusVisual.muted)
+                    if(websites.incomplete>0)Text(
+                        "History is incomplete for ${websites.incomplete} sites. This searches the saved index, not those sites live.",
+                        fontSize=12.sp,color=NexusVisual.muted)
+                    else if(!websites.coverageKnown&&!websites.busy)Text("Index coverage unavailable.",fontSize=12.sp)
+                    when{
+                        websites.busy->Text("Searching local index…",fontSize=12.sp)
+                        websites.problem.isNotBlank()->Text(websites.problem,fontSize=12.sp,color=MaterialTheme.colorScheme.error)
+                        websites.stopped->Text("Local search stopped",fontSize=12.sp)
+                    }
+                    if(!websites.busy){
+                        if(retainedInterrupted||websites.more)TextButton(onClick={websites.load();showSources=false}){
+                            Text(when{
+                                websites.problem.isNotBlank()->"Retry local search"
+                                websites.stopped->"Resume local search"
+                                else->"More local matches"
+                            })
+                        }
+                        if(!retainedInterrupted)TextButton(onClick={websites.load(true);showSources=false}){
+                            Text("Refresh local search")
+                        }
+                    }
+                }
+                if(scopedPublic.isNotEmpty())item(key="online"){
+                    Text("Public search · online",fontWeight=FontWeight.Medium,modifier=Modifier.padding(top=8.dp))
+                    Text("Shared results are shown once. Open Details for providers and incomplete pages.",
+                        fontSize=12.sp,color=NexusVisual.muted)
+                }
+                for(group in scopedPublic)item(key="category:${group.mode}"){
+                    val label=NexusOnlineFederationPolicy.label(group.mode)
+                    val next=group.continuation
+                    val status=when{
+                        group.busy->if(group.restored)"Searching…" else "Restoring saved results…"
+                        group.restoreError.isNotBlank()->group.restoreError
+                        group.stopped->"Stopped"
+                        group.errors.isNotEmpty()->"Incomplete"
+                        group.last<0->"Not searched"
+                        group.hits.isEmpty()->"No matches on loaded pages"
+                        else->"${group.hits.size} matches"
+                    }
+                    Text("$label · $status",modifier=Modifier.padding(top=10.dp),fontWeight=FontWeight.Medium)
+                    if(group.errors.isNotEmpty()){
+                        val first=group.errors.keys.minOrNull()?:0
+                        Text("Page "+(first+1)+" incomplete"+if(group.errors.size>1)" · "+(group.errors.size-1)+" others" else "",
+                            fontSize=12.sp,color=MaterialTheme.colorScheme.error)
+                    }
+                    if(NexusOnlineFederationPolicy.needsReceiptRetry(group.restored,group.busy,group.stopped,group.restoreError)){
+                        TextButton(onClick={group.initialize(autoStart=false)}){Text("Restore saved results")}
+                    }else{
+                        if(group.pages.isNotEmpty()||group.errors.isNotEmpty())
+                            TextButton(onClick={details=group}){Text(if(group.errors.isEmpty())"Details" else "Details and retry")}
+                        if(next!=null)TextButton(onClick={group.advance();showSources=false}){
+                            Text(if(next==0)"Search "+label.lowercase() else "Search page "+(next+1))
+                        }
+                        else if(!group.busy&&group.last==1000&&group.more)
+                            Text("End of saved page range. Narrow the search.",fontSize=12.sp)
+                    }
+                }
+            }},confirmButton={TextButton(onClick={showSources=false}){Text("Close")}})
     }
     details?.let{group->
         AlertDialog(onDismissRequest={details=null},title={Text(NexusOnlineFederationPolicy.label(group.mode)+" sources")},
@@ -529,7 +648,9 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                 }
                 group.errors.toSortedMap().forEach{(page,errors)->
                     item(key="retry:$page"){
-                        TextButton(enabled=group.restored&&!group.busy,onClick={details=null;group.retry(page)}){
+                        TextButton(enabled=group.restored&&!group.busy,onClick={
+                            details=null;showSources=false;group.retry(listOf(page))
+                        }){
                             Text("Retry page "+(page+1))
                         }
                     }
@@ -538,6 +659,6 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                             fontSize=12.sp,modifier=Modifier.padding(vertical=4.dp))
                     }}
                 }
-            }},confirmButton={TextButton(onClick={details=null}){Text("Close")}})
+            }},confirmButton={TextButton(onClick={details=null}){Text("Back to sources")}})
     }
 }

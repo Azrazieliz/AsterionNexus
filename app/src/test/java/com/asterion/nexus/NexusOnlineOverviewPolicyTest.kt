@@ -48,6 +48,25 @@ class NexusOnlineOverviewPolicyTest {
         assertFalse(policy.needsReceiptRetry(true,false,true,""))
         assertFalse(policy.needsReceiptRetry(false,false,false,""))
     }
+    @Test fun retryAndMoreNeverIssueTheSamePage(){
+        val policy=NexusOnlineFederationPolicy
+        assertNull(policy.continuation(true,false,-1,true,setOf(0)))
+        assertNull(policy.continuation(true,false,2,true,setOf(3)))
+        // A partial but paged response is still evidence for a distinct next page.
+        assertEquals(3,policy.continuation(true,false,2,true,setOf(2)))
+        assertEquals(0,policy.continuation(true,false,-1,true,emptySet()))
+        assertNull(policy.continuation(false,false,-1,true,emptySet()))
+        assertNull(policy.continuation(true,true,2,true,emptySet()))
+        assertNull(policy.continuation(true,false,2,false,emptySet()))
+        assertNull(policy.continuation(true,false,1000,true,emptySet()))
+    }
+    @Test fun retryUsesExactAffectedCategoryPagesOnly(){
+        val failed=mutableSetOf(4,1)
+        val requests=NexusOnlineFederationPolicy.retryPlan(mapOf(0 to failed,3 to emptySet(),6 to setOf(0,4)))
+        failed.add(5)
+        assertEquals(mapOf(0 to listOf(1,4),6 to listOf(0,4)),requests)
+        assertTrue(NexusOnlineFederationPolicy.retryPlan(mapOf(0 to setOf(-1,1001))).isEmpty())
+    }
     @Test fun interruptedRefreshOfAPreviouslyEmptyCatalogueIsNotACompletedEmptyResult() {
         val policy=NexusOnlineFederationPolicy
         for(stopped in listOf(false,true))for(problem in listOf("","Unavailable")){
