@@ -11,12 +11,17 @@ final class NexusReaderPagePolicy {
         long target=Math.max(1,Math.min(4096,pixels));
         return (int)(((target+127)/128)*128);
     }
+    static boolean overviewFits(int width,int height){
+        return width>0&&height>0&&width<=4096&&height<=4096&&(long)width*height<=6_000_000L;
+    }
     static int sample(int width,int height,int viewport,boolean horizontal){
         if(width<=0||height<=0)throw new IllegalArgumentException("Invalid raster page");
-        int fit=horizontal?height:width,edge=Math.max(width,height);
+        int fit=horizontal?height:width;
         int target=Math.max(720,viewportBucket(viewport)),sample=1;
-        while(sample<128&&(fit/(sample*2)>=target||edge/sample>4096||
-                (long)(width/sample)*(height/sample)>6_000_000L))sample*=2;
+        // Odd codec edges can round up. An arbitrary sample cutoff does not
+        // bound the allocation of a long strip; derive it from both sides.
+        while(fit/(2L*sample)>=target||!overviewFits(1+(width-1)/sample,1+(height-1)/sample))
+            sample*=2;
         return sample;
     }
     /** A PDF page's dimensions are points, not pixels. Fit the requested

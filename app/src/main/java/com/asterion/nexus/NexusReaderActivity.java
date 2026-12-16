@@ -1602,10 +1602,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Page cancelled");
             BitmapFactory.Options options=new BitmapFactory.Options();
+            options.inScaled=false;
             options.inSampleSize=NexusReaderPagePolicy.sample(dimensions[0],dimensions[1],viewportPixels,horizontal);
             try(InputStream input=openRasterMember(index,rarBytes)){
                 Bitmap bitmap=BitmapFactory.decodeStream(input,null,options);
                 if(bitmap==null)throw new IOException("Page decode failed");
+                if(!NexusReaderPagePolicy.overviewFits(bitmap.getWidth(),bitmap.getHeight())){
+                    bitmap.recycle();
+                    throw new IOException("Image codec exceeded the reader’s page budget");
+                }
                 return bitmap;
             }
         }catch(Exception failure){

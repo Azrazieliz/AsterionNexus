@@ -41,11 +41,13 @@ internal object NexusVisualLesson {
     }
 
     /** All positions are indices in the selected original-resolution crop. */
-    data class Line(val from: Int, val to: Int, val color: Int) {
-        init { require(color ushr 24 == 255 && from >= 0 && to >= 0 && from != to) }
+    data class Line(val from: Int, val to: Int, val color: Int, val guide: Int? = null) {
+        init { require(color ushr 24 == 255 && from >= 0 && to >= 0 && from != to && (guide == null || guide >= 0)) }
         fun wire(): JSONObject = JSONObject().put("from", from).put("to", to).put("color", color)
+            .apply { if (guide != null) put("guide", guide) } // no new field in a signed straight edit
         companion object {
-            fun read(row: JSONObject) = Line(row.getInt("from"), row.getInt("to"), row.getInt("color"))
+            fun read(row: JSONObject) = Line(row.getInt("from"), row.getInt("to"), row.getInt("color"),
+                if (row.has("guide")) row.getInt("guide") else null)
         }
     }
 
@@ -59,25 +61,58 @@ internal object NexusVisualLesson {
         }
     }
 
-    fun draw(crop: Crop, pixels: IntArray, line: Line): Pairing {
-        val w = crop.width
-        require(pixels.size == w * crop.height && line.from in pixels.indices && line.to in pixels.indices)
-        val edited = pixels.copyOf()
-        var x = line.from % w
-        var y = line.from / w
-        val endX = line.to % w
-        val endY = line.to / w
+    private fun segment(edited: IntArray, w: Int, from: Int, to: Int, color: Int) {
+        var x = from % w
+        var y = from / w
+        val endX = to % w
+        val endY = to / w
         val dx = abs(endX - x)
         val dy = -abs(endY - y)
         val sx = if (x < endX) 1 else -1
         val sy = if (y < endY) 1 else -1
         var error = dx + dy
         while (true) {
-            edited[y * w + x] = line.color
+            edited[y * w + x] = color
             if (x == endX && y == endY) break
             val twice = error * 2
             if (twice >= dy) { error += dy; x += sx }
             if (twice <= dx) { error += dx; y += sy }
+        }
+    }
+
+    fun draw(crop: Crop, pixels: IntArray, line: Line): Pairing {
+        val w = crop.width
+        require(pixels.size == w * crop.height && line.from in pixels.indices && line.to in pixels.indices)
+        val edited = pixels.copyOf()
+        val guide = line.guide
+        if (guide == null) segment(edited, w, line.from, line.to, line.color)
+        else {
+            require(guide in pixels.indices)
+            val x = line.from % w
+            val y = line.from / w
+            val ex = line.to % w
+            val ey = line.to / w
+            val gx = guide % w
+            val gy = guide / w
+            if ((ex - x) * (gy - y) == (ey - y) * (gx - x))
+                throw Problem("Move the guide away from the straight line.")
+            // Owner's one handle is both controls of the existing cubic
+            // grammar. Integer Bernstein evaluation keeps resume identical
+            // across devices. The maximum per-axis step is under one pixel.
+            val n = 4L * maxOf(w, crop.height)
+            val denominator = n * n * n
+            fun point(a: Int, control: Int, b: Int, i: Long): Int {
+                val j = n - i
+                val value = a * j * j * j + 3L * control * i * j * n + b * i * i * i
+                return ((value + denominator / 2) / denominator).toInt()
+            }
+            var last = line.from
+            for (i in 1L..n) {
+                val next = point(y, gy, ey, i) * w + point(x, gx, ex, i)
+                if (next != last) segment(edited, w, last, next, line.color)
+                last = next
+            }
+            require(last == line.to)
         }
         val coverage = String(CharArray(pixels.size) { if (edited[it] != pixels[it]) 'E' else 'P' })
         return Pairing(pixels, edited, coverage)
@@ -191,6 +226,21 @@ internal object NexusVisualLesson {
     fun drawing(crop: Crop, pixels: IntArray, line: Line): Teaching {
         val pair = draw(crop, pixels, line)
         val w = crop.width
+        val guide = line.guide
+        if (guide != null) {
+            fun point(at: Int) = JSONArray().put(JSONObject().put("constant", at % w))
+                .put(JSONObject().put("constant", at / w))
+            val command = JSONObject().put("op", "cubic").put("point", point(line.to))
+                .put("control1", point(guide)).put("control2", point(guide))
+            // Pack the exact RGB value in one integer; the native 16-node
+            // conditioning tree has room for all three points, not a fourth array.
+            val fields = JSONObject().put("frame", "grid").put("unit", "px").put("op", "cubic")
+                .put("from", JSONArray(listOf(line.from % w, line.from / w)))
+                .put("to", JSONArray(listOf(line.to % w, line.to / w)))
+                .put("guide", JSONArray(listOf(guide % w, guide / w))).put("rgb24", line.color and 0xffffff)
+            val brief = "Bend the line toward (" + guide % w + "," + guide / w + ")."
+            return Teaching(pair, brief, fields, command)
+        }
         // The acquired E01 template owns the command grammar, not a full
         // anatomical drawing document. Supply the actual endpoint and bind
         // both points and RGB to the 16-node native conditioning tree.

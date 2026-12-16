@@ -53,6 +53,9 @@ class NexusVisualLessonTest {
     }
 
     @Test fun exactStrokeAndUnmodifiedOutsideBecomeRealTeachingDocuments() {
+        assertFalse(trace.wire().has("guide"))
+        assertEquals("""{"op":"line","point":[{"constant":0},{"constant":15}]}""",
+            p.canonical(recipe.teaching(pixels).direct))
         val edited = NexusVisualLesson.draw(crop, pixels, trace)
         val scope = recipe.inspect(pixels, owner)
         assertEquals(NexusVisualRights.roles(mode), scope.selection.originals.map { it.role })
@@ -71,6 +74,32 @@ class NexusVisualLessonTest {
         assertTrue(scope.selection.originals.map { it.provenance.identity }.distinct().size == 1)
         assertFalse(scope.pin.scope.contains(recipe.reference))
         assertEquals(scope.pin, NexusVisualLesson.Recipe.read(recipe.wire()).inspect(pixels, owner).pin)
+    }
+
+    @Test fun ownerChosenBendIsTheSameInThePixelsLabelsAndReopenedAuthorization() {
+        val curved = recipe.copy(line = trace.copy(guide = 0))
+        assertEquals(curved, NexusVisualLesson.Recipe.read(curved.wire()))
+        val teaching = curved.teaching(pixels)
+        val shape = teaching.pair
+        // B(1/2) = (start + 6 * guide + end) / 8 = (2.875, 1.875).
+        for (i in listOf(trace.from, trace.to, 2 * crop.width + 3)) {
+            assertEquals(trace.color, shape.after[i])
+            assertEquals('E', shape.coverage[i])
+        }
+        assertEquals('P', shape.coverage[0]) // The displayed guide itself is not ink.
+        assertFalse(recipe.teaching(pixels).pair.after.contentEquals(shape.after))
+        val output = curved.inspect(pixels, owner)
+        assertNotEquals(recipe.inspect(pixels, owner).pin, output.pin)
+        val command = NexusVisualIntake.document(output.selection.originals.last().data)
+        assertEquals("cubic", command.getString("op"))
+        for (key in listOf("control1", "control2")) for (axis in 0..1)
+            assertEquals(0, command.getJSONArray(key).getJSONObject(axis).getInt("constant"))
+        assertEquals(15, command.getJSONArray("point").getJSONObject(1).getInt("constant"))
+        assertEquals(trace.color and 0xffffff, teaching.construction.getInt("rgb24"))
+        assertArrayEquals(shape.after, readPixels(output.selection.originals[1].data))
+        assertEquals(shape.coverage, NexusVisualIntake.document(output.selection.originals[2].data).getString("coverage"))
+        reject { recipe.copy(line = trace.copy(guide = trace.to)).inspect(pixels, owner) }
+        reject { recipe.copy(line = trace.copy(guide = pixels.size)).inspect(pixels, owner) }
     }
 
     @Test fun phoneApprovalIsForOneExactLessonAndCannotEnterNativeSamples() {

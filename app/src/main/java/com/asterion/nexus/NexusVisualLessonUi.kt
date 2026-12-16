@@ -83,6 +83,8 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     var pixels by mutableStateOf<IntArray?>(null)
     var from by mutableStateOf<Int?>(null)
     var to by mutableStateOf<Int?>(null)
+    var bending by mutableStateOf(false)
+    var guide by mutableStateOf<Int?>(null)
     var ink by mutableIntStateOf(VISUAL_INK)
     var ambient by mutableStateOf<Int?>(null)
     var lamp by mutableStateOf<Int?>(null)
@@ -98,6 +100,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
 
     fun clear() {
         page = null; choosing = null; source = null; crop = null; pixels = null
+        bending = false; guide = null
         from = null; to = null; ink = VISUAL_INK; names = emptyList(); reserved = emptyList()
         lesson = null; saved = null; status = ""; repair = null; frozen = null
         ambient = null; lamp = null; brighten = null
@@ -106,6 +109,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
 
     fun detail(window: Crop, selected: IntArray) {
         crop = window; pixels = selected
+        bending = false; guide = null
         from = null; to = null; lesson = null
         ambient = null; lamp = null; brighten = null
         status = ""
@@ -115,7 +119,8 @@ internal class NexusPersonalVisualDraft : ViewModel() {
         val image = checkNotNull(source)
         val a = checkNotNull(from)
         val b = checkNotNull(to)
-        val stroke = if (mode == NexusVisualIntake.Profile.IMAGE) Line(a, b, ink) else null
+        val stroke = if (mode == NexusVisualIntake.Profile.IMAGE)
+            Line(a, b, ink, if (bending) checkNotNull(guide) else null) else null
         val light = if (mode == NexusVisualIntake.Profile.RADIOMETRIC)
             NexusVisualLight(checkNotNull(ambient), checkNotNull(lamp), a, b, checkNotNull(brighten)) else null
         val maximum = checkNotNull(NexusCreatorSpans.fromMiB(allowance))
@@ -495,21 +500,31 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
     val pixels = checkNotNull(draft.pixels)
     val start = draft.from
     val end = draft.to
-    val stroke = if (start != null && end != null && start != end) Line(start, end, draft.ink) else null
+    val bending = draft.bending
+    val guide = draft.guide.takeIf { bending }
+    val stroke = if (start != null && end != null && start != end) Line(start, end, draft.ink, guide) else null
     val edited = remember(crop, pixels, stroke) {
         try { stroke?.let { NexusVisualLesson.draw(crop, pixels, it) } } catch (_: Problem) { null }
     }
     Text(when {
         start == null -> "Pick an ink, then tap where the line should start."
         end == null -> "Now tap the end of your line."
+        bending && guide == null -> "Tap off the line to pull it into a curve."
+        bending && edited == null -> "Move the guide away from the straight line, or change the ink."
+        bending -> "Tap again to adjust the curve. The guide ring isn’t part of the edit."
         edited == null -> "Try another ink or endpoint so the line changes the picture."
         else -> "Only the changed pixels can be edited. Everything else stays protected."
     })
-    NexusVisualLessonPixels(crop, edited?.after ?: pixels,
-        if (start == null || end != null) "Choose the line’s start" else "Choose the line’s end", Modifier.fillMaxWidth(),
-        point = start.takeIf { edited == null }) { chosen ->
+    val label = when {
+        bending -> "Move the curve guide"
+        start == null || end != null -> "Choose the line’s start"
+        else -> "Choose the line’s end"
+    }
+    NexusVisualLessonPixels(crop, edited?.after ?: pixels, label, Modifier.fillMaxWidth(),
+        point = if (bending) guide else start.takeIf { edited == null }) { chosen ->
         draft.status = ""
-        if (end != null || start == null) {
+        if (bending) draft.guide = chosen
+        else if (end != null || start == null) {
             draft.from = chosen
             draft.to = null
         } else if (chosen != start) draft.to = chosen
@@ -517,10 +532,16 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
     }
     NexusVisualLessonInks(draft.ink) { draft.ink = it }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (end != null) TextButton(onClick = {
+            draft.bending = !bending; draft.guide = null; draft.status = ""
+        }) { Text(if (bending) "Straighten" else "Bend line") }
         TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change detail") }
-        TextButton(enabled = start != null, onClick = { draft.from = null; draft.to = null; draft.status = "" }) { Text("Clear line") }
+        TextButton(enabled = start != null, onClick = {
+            draft.from = null; draft.to = null; draft.bending = false; draft.guide = null; draft.status = ""
+        }) { Text("Clear line") }
     }
-    if (edited != null) VisualReserveActions(draft, NexusVisualIntake.Profile.IMAGE, idle, reserve)
+    if (edited != null && (!bending || guide != null))
+        VisualReserveActions(draft, NexusVisualIntake.Profile.IMAGE, idle, reserve)
 }
 
 @Composable
@@ -548,6 +569,7 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     val teaching = remember(lesson, pixels) { lesson.teaching(pixels) }
     if (lesson.light != null) Text("Virtual light · " + if (lesson.light.brighten) "double brightness" else "half brightness",
         style = MaterialTheme.typography.titleMedium)
+    else if (lesson.line?.guide != null) Text("Curved line", style = MaterialTheme.typography.titleMedium)
     var large by remember(lesson) { mutableStateOf(false) }
     var before by remember(lesson) { mutableStateOf(false) }
     if (large) {

@@ -48,6 +48,22 @@ public class NexusReaderPagePolicyTest {
         assertTrue((long)(6000/sample)*(10000/sample)<=6_000_000L);
         assertTrue(10000/sample<=4096);
     }
+    @Test public void oddCodecEdgesAndLongStripsStayInsideTheActualBitmapBudget(){
+        assertEquals(4,NexusReaderPagePolicy.sample(401,8193,1080,false));
+        assertEquals(4,NexusReaderPagePolicy.sample(8193,401,1080,true));
+        assertEquals(4,NexusReaderPagePolicy.sample(4001,6001,4096,false));
+        assertEquals(2,NexusReaderPagePolicy.sample(4000,6000,4096,false));
+        assertEquals(512,NexusReaderPagePolicy.sample(720,1_048_579,1080,false));
+        int largest=Integer.MAX_VALUE;
+        int sample=NexusReaderPagePolicy.sample(largest,largest,1080,true);
+        assertEquals(1,Integer.bitCount(sample));
+        int extent=1+(largest-1)/sample;
+        assertTrue(NexusReaderPagePolicy.overviewFits(extent,extent));
+        assertTrue(NexusReaderPagePolicy.overviewFits(2000,3000));
+        assertFalse(NexusReaderPagePolicy.overviewFits(2001,3000));
+        assertFalse(NexusReaderPagePolicy.overviewFits(4097,1));
+        assertFalse(NexusReaderPagePolicy.overviewFits(0,50));
+    }
     @Test public void proseBoundaryRequiresCorrectAxisAndActualEdge(){
         assertEquals(1,NexusReaderPagePolicy.boundaryDelta(true,-100,4,64,false,true));
         assertEquals(-1,NexusReaderPagePolicy.boundaryDelta(false,4,100,64,true,false));
