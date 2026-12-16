@@ -51,7 +51,7 @@ internal object NexusPhoneUpload {
 
     /** All fields here were shown or used in the reviewed byte commitment.
      * A provider rename, replacement or equal-length edit is not this request. */
-    internal fun source(browser:String,upload:String,path:String,id:Long,name:String,size:Long,sha:String):String{
+    @JvmStatic fun source(browser:String,upload:String,path:String,id:Long,name:String,size:Long,sha:String):String{
         require(browser.matches(Regex("[0-9a-f-]{36}"))&&upload.matches(Regex("[0-9a-f-]{36}")))
         require(id>0&&path==NduSettings.validateDirectory(path)&&legalName(name))
         require(size>0&&sha.matches(Regex("[0-9a-f]{64}")))
@@ -255,7 +255,7 @@ internal object NexusPhoneUpload {
         return Inspection(ready,unavailable)
     }
 
-    fun inspect(c:Context,uri:Uri,stopped:()->Boolean,progress:(Long,Long)->Unit={_,_->}):Original{
+    fun inspect(c:Context,uri:Uri,folder:Folder,stopped:()->Boolean,progress:(Long,Long)->Unit={_,_->}):Original{
         active(stopped)
         val doc=document(c,uri)
         val fd=c.contentResolver.openFileDescriptor(uri,"r")
@@ -266,7 +266,15 @@ internal object NexusPhoneUpload {
                 throw Refused("Open this download from Internal storage to confirm the local original.")
             if(extent>=0&&doc.bytes>=0&&extent!=doc.bytes)throw Refused("The selected file size changed. Choose it again.")
             val expected=extent.takeIf{it>=0}?:doc.bytes.takeIf{it>=0}
-            inspectBytes(input,expected,NexusPhoneBudget.spendable(c.filesDir),stopped,progress)
+            val free=NexusPhoneBudget.spendable(c.filesDir)
+            // A completed local file may already be staged for another
+            // reviewed destination. Size is only a bounded hash-pass hint.
+            val limit=if(free>0L&&expected!=null&&expected>free&&expected<=NduBoundUpload.MAX_SOURCE_BYTES&&
+                NexusRegistry(c).phoneStageSizeHint(folder.browser,folder.upload,expected))expected else free
+            val measured=inspectBytes(input,expected,limit,stopped,progress)
+            if(measured.first>free&&!NexusRegistry(c).reusablePhoneStage(folder.browser,folder.upload,measured.second,measured.first))
+                throw Refused("Not enough space above the phone reserve for this file.")
+            measured
         }
         return Original(uri,doc.name,doc.mime,bytes,sha,pickedName=doc.name).also{requireSelection(c,it)}
     }
@@ -348,6 +356,7 @@ internal object NexusPhoneUpload {
         requirePickedGrants(c,originals)
         if(firstNameToEdit(originals.map{it.name})!=-1)throw Refused("Choose a distinct valid TeraBox filename for each document.")
         val registry=NexusRegistry(c)
+        val privateCopies=linkedMapOf<String,Long>()
         var total=0L
         for(item in originals){
             guard()
@@ -358,9 +367,18 @@ internal object NexusPhoneUpload {
                 NexusCloudOperations.target(folder.path,item.name)
                 NexusCloudOperations.target(folder.path,NduBoundUpload.folderStageName(folder.id,item.sha,item.name))
             }.isFailure)throw Refused("The destination path is too long. Choose a shallower folder.")
-            if(item.libraryId==null)total=Math.addExact(total,item.bytes)
+            if(item.libraryId==null){
+                val previous=privateCopies.putIfAbsent(item.sha,item.bytes)
+                if(previous==null)total=Math.addExact(total,item.bytes) else check(previous==item.bytes)
+            }
         }
-        if(total>NexusPhoneBudget.spendable(c.filesDir))
+        val spendable=NexusPhoneBudget.spendable(c.filesDir)
+        if(total>spendable&&spendable>0L)for((sha,length) in privateCopies){
+            guard()
+            if(registry.reusablePhoneStage(folder.browser,folder.upload,sha,length))total-=length
+            if(total<=spendable)break
+        }
+        if(total>spendable)
             throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.",
                 canReduce=originals.size>1)
         guard()
@@ -420,7 +438,7 @@ internal object NexusPhoneUpload {
         return exact
     }
 
-    fun prepare(c:Context,folder:Folder,item:Original,stopped:()->Boolean,progress:(Long)->Unit):NduCloudQueue.NexusPublication{
+    fun prepare(c:Context,folder:Folder,item:Original,stopped:()->Boolean,progress:(Long,Boolean)->Unit):NduCloudQueue.NexusPublication{
         val owner=account(c,folder.browser)
         check(owner.scope==folder.upload)
         val source=source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
@@ -467,7 +485,7 @@ internal object NexusPhoneUpload {
                     // Local bytes already exist. Never duplicate a large original
                     // or convert a separately retained item to temporary storage.
                     check(NexusOriginalStore.matches(registry.original(selected),item.bytes,item.sha){read->
-                        active(stopped);progress(read)
+                        active(stopped);progress(read,false)
                     })
                     checkGrant()
                     check(NexusRegistry.sameDeviceChoice(selected,selectedLocal(c,item,folder)))
@@ -481,7 +499,13 @@ internal object NexusPhoneUpload {
                         }
                     }
                 }
-                if(item.bytes>NexusPhoneBudget.spendable(c.filesDir))throw Refused("Free more space for the private upload copy.")
+                val reuse=registry.reusablePhoneStage(folder.browser,owner.scope,item.sha,item.bytes)
+                fun checkSpace(remaining:Long){
+                    val free=NexusPhoneBudget.spendable(c.filesDir)
+                    if(free<=0L||!reuse&&remaining>free)
+                        throw Refused("Free more space above the phone reserve for the private upload copy.")
+                }
+                checkSpace(item.bytes)
                 requireSelection(c,item)
                 // Record only the explicit SHA/name/destination authorization.
                 // This cannot create a runnable job. A crash before verified
@@ -500,18 +524,38 @@ internal object NexusPhoneUpload {
                         active(stopped)
                         val n=super.read(b,off,len)
                         if(n<0)requireSelection(c,item)
+                        if(n==0&&len>0||n>item.bytes-count)
+                            throw Refused("The selected file changed or stopped responding. Choose it again.")
                         if(n>0)count+=n
                         if(count>=next||n<0){
                             checkGrant()
-                            if(item.bytes-count>NexusPhoneBudget.spendable(c.filesDir))
-                                throw Refused("Phone storage reserve reached during preparation.")
-                            progress(count)
+                            checkSpace(item.bytes-count)
+                            progress(count,false)
                             next=count+(4L shl 20)
                         }
                         return n
                     }
                 }.use{stream->
-                    registry.ingestForPublication(stream,item.name,item.mime,KIND,owner.scope,source,item.bytes,item.sha)
+                    if(!reuse)registry.ingestForPublication(stream,item.name,item.mime,KIND,owner.scope,source,item.bytes,item.sha)
+                    else{
+                        // The stored SHA is not authority to substitute the
+                        // selected provider. Read that exact grant through
+                        // EOF again, then verify the private bytes separately.
+                        val observed=inspectBytes(stream,item.bytes,item.bytes,stopped)
+                        if(observed.second!=item.sha)throw Refused("The selected file changed. Choose it again.")
+                        checkGrant()
+                        progress(0L,true)
+                        registry.reusePhoneStage(folder.browser,owner.scope,folder.path,folder.id,item.name,
+                            item.mime,item.bytes,item.sha){read->
+                            checkGrant()
+                            checkSpace(0L)
+                            if(read==item.bytes){
+                                requireSelection(c,item)
+                                checkGrant()
+                            }
+                            progress(read,true)
+                        }
+                    }
                 }
                 // The exact approved location and its durable hold now exist.
                 // Finish admission even if the sheet closes between these writes.

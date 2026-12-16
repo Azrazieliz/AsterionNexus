@@ -54,11 +54,46 @@ object NexusArtworkStorageSimulation {
         registry.markGalleryRouteQueued(route,item.locationId)
         check(registry.phoneOwnedStage(sha,browser,upload))
         check(!registry.phoneOwnedStage(sha,upload,browser))
+        // A new name can share private storage, never the first request,
+        // its receipt, or its now-cancelled permission.
+        check(registry.phoneStageSizeHint(browser,upload,item.length))
+        check(registry.reusablePhoneStage(browser,upload,sha,item.length))
+        check(!registry.reusablePhoneStage(upload,browser,sha,item.length))
+        check(!registry.reusablePhoneStage(browser,upload,sha,item.length+1))
+        val alternate="Other.txt"
+        val key=NexusPhoneUpload.source(browser,upload,"/Drafts",19L,alternate,item.length,sha)
+        registry.reservePhoneUpload(key,browser,upload,"/Drafts",19L)
+        check(runCatching{
+            registry.reusePhoneStage(browser,upload,"/Drafts",20L,alternate,item.mime,item.length,sha){}
+        }.isFailure)
+        check(runCatching{
+            registry.reusePhoneStage(browser,upload,"/Drafts",19L,alternate,item.mime,item.length,sha){
+                throw InterruptedIOException()
+            }
+        }.exceptionOrNull() is InterruptedIOException)
+        check(registry.findSourceIdentity(NexusPhoneUpload.KIND,upload,key)==null)
+        NduCloudQueue(context).use{queue->
+            check(!queue.approvedIntake(upload,uri,alternate,"/Drafts",19L,epoch))
+            check(queue.phonePublication(uri.toString(),upload,alternate,19L)==null)
+            queue.approvePhoneUpload(upload,uri,alternate,"/Drafts",19L,epoch)
+            var seen=0L
+            val copy=registry.reusePhoneStage(browser,upload,"/Drafts",19L,alternate,item.mime,item.length,sha){seen=it}
+            check(seen==item.length&&copy.locationId!=item.locationId&&registry.original(copy)==registry.original(item))
+            val next=checkNotNull(registry.galleryRouteForLocation(copy.locationId))
+            check(registry.phoneUploadFolder(next,browser)==19L)
+            check(NexusPhoneUpload.needsIntakeSweep(context,queue,scopes,epoch))
+            queue.enqueueScoped(NexusPhoneUpload.CATEGORY,alternate,uri,upload,"/Drafts",19L)
+            registry.markGalleryRouteQueued(next,copy.locationId)
+            val row=checkNotNull(queue.phonePublication(uri.toString(),upload,alternate,19L))
+            check(row.state!="CANCELLED"&&queue.phonePublication(uri.toString(),upload,"Note.txt",19L)?.state=="CANCELLED")
+            check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
+        }
         // A separate edition holding the same bytes is not a second
         // phone file. Its staging cannot be released by a phone receipt.
         registry.ingestForPublication(bytes.inputStream(),"Edition.txt","text/plain",
             "nexus-derivative","device",UUID.randomUUID().toString(),bytes.size.toLong(),sha)
         check(registry.isPublicationStaging(sha)&&!registry.phoneOwnedStage(sha,browser,upload))
+        check(!registry.reusablePhoneStage(browser,upload,sha,item.length))
         latePhoneIntake(context)
     }
 
