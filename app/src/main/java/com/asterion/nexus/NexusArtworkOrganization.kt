@@ -44,14 +44,17 @@ object NexusArtworkOrganization{
         checkPath(source);checkPath(destination)
         require(source!=destination&&!inside(destination,source)){"Destination cannot be inside the ingress folder"}
     }
-    fun configure(c:Context,account:String,source:String,destination:String,enabled:Boolean){
+    fun configure(c:Context,account:String,source:String,destination:String,enabled:Boolean,
+                  power:Any=com.azrael.pixivdumpsync.AppPower.ticket()){
         val p=prefs(c)
         val ticket=java.util.UUID.randomUUID().toString()
         synchronized(configuration){
+            check(!enabled||com.azrael.pixivdumpsync.AppPower.current(c,power)){
+                "Resume Nexus and confirm the folders again"
+            }
             check(p.edit().putBoolean("$account:enabled",false).putString("$account:ticket",ticket).commit())
         }
         if(!enabled)return
-        val power=com.azrael.pixivdumpsync.AppPower.ticket()
         check(com.azrael.pixivdumpsync.AppPower.current(c,power)){"Resume Nexus before enabling artwork organization"}
         validateRoots(source,destination)
         val cloud=FgTeraboxClient.forScope(c,account)

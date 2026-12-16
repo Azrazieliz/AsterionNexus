@@ -6,6 +6,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Exercises Android's streaming JSON reader, not an external provider. */
 object NexusOrganizationHistoryFixture {
     fun verify(){
+        val sourceId=9007199254740993L
+        val root=NexusAutomaticOrganization.Frame("/Books",sourceId,2,"/Books/Series",true,11)
+        val nested=NexusAutomaticOrganization.Frame("/Books/Series",sourceId+1,5,epoch=17)
+        val traversal=NexusAutomaticOrganization.encodeTraversal(listOf(root,nested))
+        fun restore(raw:String,id:Long=sourceId)=
+            NexusAutomaticOrganization.traversal(raw,"/Books",id)
+        check(restore(traversal)==listOf(root,nested))
+        val initial=listOf(NexusAutomaticOrganization.Frame("/Books",sourceId))
+        check(restore("[{\"folder\":\"/Books\",\"page\":23}]")==initial)
+        check(restore(traversal.replace((sourceId+1).toString(),sourceId.toString()))==initial)
+        check(restore(traversal,sourceId+1)==listOf(NexusAutomaticOrganization.Frame("/Books",sourceId+1)))
+        val escaped=NexusAutomaticOrganization.encodeTraversal(listOf(root,nested.copy(folder="/Other/Series")))
+        check(restore(escaped)==initial)
         val uri="content://example/tree/f/document/book"
         for(kind in listOf("book-cover","device-rar-cover")){
             fun key(grant:String)=com.openlocal.office.core.ReaderCovers.deviceKey(kind,uri,83,12,grant)

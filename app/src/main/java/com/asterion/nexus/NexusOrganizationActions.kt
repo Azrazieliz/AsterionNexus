@@ -6,6 +6,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.azrael.pixivdumpsync.AppPower
 import com.openlocal.office.core.FgTeraboxClient
 import com.asterion.nexus.NexusCloudTreeActions.literal
 import java.util.concurrent.Executors
@@ -40,7 +41,10 @@ object NexusOrganizationActions{
     }
     private fun account(a:Activity,scope:String,label:String){
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
-            val options=sources.map{it.name+" · "+(if(it.enabled)"Enabled" else "Paused")+(if(it.recursive)" · Nested folders" else "")}.toMutableList()
+            val options=sources.map{
+                val status=when{it.enabled->"Enabled";it.needsVerification->"Verify folder";else->"Paused"}
+                it.name+" · "+status+(if(it.recursive)" · Nested folders" else "")
+            }.toMutableList()
             val routing=NexusArtworkOrganization.settings(a,scope)
             options.add("Run enabled sources now");options.add("Move history and rollback");options.add("Last cycle status")
             options.add("Artwork identity routing · "+when{
@@ -88,13 +92,19 @@ object NexusOrganizationActions{
                 AlertDialog.Builder(a).setTitle("Enable verified artwork moves?")
                     .setMessage(literal(src)+"\n→ "+literal(dest)+"\n\nOnly high-confidence Core routes; exact byte verification and reversible receipts.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Enable"){_,_->run(a,"Enable artwork routing",{NexusArtworkOrganization.configure(a,scope,src,dest,true)}){account(a,scope,label)}}.show()
+                    .setPositiveButton("Enable"){_,_->
+                        val power=AppPower.ticket()
+                        run(a,"Enable artwork routing",{NexusArtworkOrganization.configure(a,scope,src,dest,true,power)}){account(a,scope,label)}
+                    }.show()
             }
         }
         d.show()
     }
     private fun edit(a:Activity,scope:String,label:String,source:NexusAutomaticOrganization.Source){
         val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(18*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
+        if(source.needsVerification)layout.addView(TextView(a).apply{
+            text="On hold. Check the saved folder and tap Enable to verify its current identity."
+        })
         layout.addView(TextView(a).apply{text="Select a dedicated folder of independent, complete media. Existing destination rules are retained. Complete standalone documents and media are routed by existing rules. Confirmed model and cosplay identities are reused; packages with unresolved dependencies and unidentified artwork remain for review."})
         val root=EditText(a).apply{hint="Existing cloud ingress folder";setText(source.root);setSingleLine()}
         layout.addView(root)
@@ -113,7 +123,10 @@ object NexusOrganizationActions{
                 AlertDialog.Builder(a).setTitle("Enable this source?")
                     .setMessage(literal(path)+"\n"+(if(nested)"Include nested folders; move only independent book/document containers from nested folders. Dependency-sensitive groups stay intact." else "Direct standalone files only.")+"\nOnly this account. No overwrites or deletions. Verified moves can be undone in history.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Enable"){_,_->run(a,"Enable automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,path,true,nested)}){account(a,scope,label)}}.show()
+                    .setPositiveButton("Enable"){_,_->
+                        val power=AppPower.ticket()
+                        run(a,"Enable automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,path,true,nested,power)}){account(a,scope,label)}
+                    }.show()
             }
         }
         d.show()
@@ -122,13 +135,15 @@ object NexusOrganizationActions{
     fun configureAccount(a:Activity,scope:String,label:String)=account(a,scope,label)
     private fun cycle(a:Activity,scope:String,label:String){
         val stop=AtomicBoolean(false)
-        val progress=AlertDialog.Builder(a).setTitle("Organizing "+label).setMessage("Checking approved ingress files and remote identities")
+        val power=AppPower.ticket()
+        val progress=AlertDialog.Builder(a).setTitle("Organizing "+literal(label)).setMessage("Checking approved ingress files and remote identities")
             .setCancelable(false).setNegativeButton("Stop this run"){_,_->stop.set(true)}.show()
         worker.execute{
             val result=runCatching{
                 val context=a.applicationContext
-                val cycle=NexusAutomaticOrganization.run(context,scope){stop.get()}
+                val cycle=NexusAutomaticOrganization.run(context,scope){stop.get()||!AppPower.current(context,power)}
                 val note=when{
+                    !AppPower.current(context,power)->"\nPower changed. Start a fresh run after resuming Nexus."
                     stop.get()->"\nRun stopped. Automatic source settings are unchanged."
                     !cycle.moreWork->""
                     runCatching{NexusOrganizationJob.requestContinuation(context)}.getOrDefault(false)->

@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAutomaticOrganizationTest {
+    @Test fun noLegacyOrChangedIngressCanSilentlyInheritAMoveGrant(){
+        val state=mapOf("root:enabled" to true,"root:ticket" to "41ae752d-d354-433b-9252-f8c522ecd980",
+            "root:source_path" to "/Incoming","root:source_id" to 9007199254740993L)
+        fun allowed(saved:Map<String,*>,root:String="/Incoming")=
+            NexusAutomaticOrganization.approved(saved,"root",root)
+        assertTrue(allowed(state))
+        assertFalse(allowed(state,"/Other"))
+        assertFalse(allowed(state-"root:ticket"))
+        assertFalse(allowed(state-"root:source_id"))
+        assertFalse(allowed(state+("root:source_id" to 0L)))
+        assertFalse(allowed(state+("root:hold" to true)))
+        assertFalse(allowed(state+("root:enabled" to false)))
+    }
+    @Test fun aListingEditInvalidatesOffsetsButDoesNotChangeTheChosenFolder(){
+        val step=NexusAutomaticOrganization.Frame("/Inbox/Series",77,12,"/Inbox/Series/A",true,56)
+        step.observe(56)
+        assertEquals(12,step.page)
+        step.observe(57)
+        assertEquals(NexusAutomaticOrganization.Frame("/Inbox/Series",77,epoch=57),step)
+    }
     @Test fun standaloneFormatsAreConservative(){
         for(name in listOf("Book.epub","Comic.cbz","Music.FLAC","Film.mp4","Scan.pdf"))
             assertTrue(name,NexusAutomaticOrganization.standalone(name))

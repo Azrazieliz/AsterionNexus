@@ -23,16 +23,19 @@ class NexusOrganizationJob:JobService(){
     private val main=Handler(Looper.getMainLooper())
     private val active=mutableMapOf<Int,Run>()
     override fun onStartJob(params:JobParameters):Boolean{
-        if(!AppPower.enabled(applicationContext)||!NexusAutomaticOrganization.anyEnabled(applicationContext))return false
+        val power=AppPower.ticket()
+        if(!AppPower.current(applicationContext,power)||!NexusAutomaticOrganization.anyEnabled(applicationContext))return false
         active.remove(params.jobId)?.let{it.stop.set(true);it.future?.cancel(true)}
         if(params.jobId==CONTINUE_JOB)started()
         val run=Run(params);active[params.jobId]=run
         run.future=worker.submit{
             var more=false
             try{
+                fun stopped()=run.stop.get()||Thread.currentThread().isInterrupted||!AppPower.current(applicationContext,power)
+                if(stopped())return@submit
                 for(account in FgTeraboxClient.accounts(applicationContext)){
-                    if(run.stop.get()||Thread.currentThread().isInterrupted||!AppPower.enabled(applicationContext))break
-                    runCatching{NexusAutomaticOrganization.run(applicationContext,account.scope,params.jobId==CONTINUE_JOB){run.stop.get()||Thread.currentThread().isInterrupted}}
+                    if(stopped())break
+                    runCatching{NexusAutomaticOrganization.run(applicationContext,account.scope,params.jobId==CONTINUE_JOB,::stopped)}
                         .onSuccess{if(it.moreWork)more=true}
                         .onFailure{android.util.Log.w("NexusOrganization","Cycle unavailable: "+it.javaClass.simpleName)}
                 }
@@ -41,8 +44,9 @@ class NexusOrganizationJob:JobService(){
                     if(active[params.jobId]===run&&!run.stop.get()){
                         active.remove(params.jobId);jobFinished(params,false)
                         runCatching{
-                            if(params.jobId==CONTINUE_JOB)finished(applicationContext,more)
-                            else if(more)requestContinuation(applicationContext)
+                            val current=AppPower.current(applicationContext,power)
+                            if(params.jobId==CONTINUE_JOB)finished(applicationContext,current&&more)
+                            else if(current&&more)requestContinuation(applicationContext)
                             Unit
                         }
                             .onFailure{android.util.Log.w("NexusOrganization","Continuation deferred",it)}

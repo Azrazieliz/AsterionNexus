@@ -17,10 +17,18 @@ object NexusAutomaticOrganization {
     private val sourceIds=FgRounderSources.IDS.toList()
     private val sourceKinds=setOf("book","comic","pdf","audio","midi","video","document")
     private val independentContainers=setOf("epub","cbz","cbr","cb7","pdf")
-    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false)
+    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false,
+                      val needsVerification:Boolean=false)
     data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String,val moreWork:Boolean=false)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_automatic_organization_v1",Context.MODE_PRIVATE)
     private fun key(account:String,id:String)=account+":"+id
+    private val ticketPattern=Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+    internal fun approved(saved:Map<String,*>,base:String,root:String):Boolean{
+        val ticket=saved[base+":ticket"] as? String?:return false
+        val id=saved[base+":source_id"] as? Long?:return false
+        return saved[base+":enabled"]==true&&saved[base+":hold"]!=true&&ticketPattern.matches(ticket)&&
+            id>0&&root.startsWith("/")&&root.length>1&&saved[base+":source_path"]==root
+    }
     private fun scoped(c:Context,account:String,block:(FgTeraboxClient,FgRounderSources)->Unit){
         val client=FgTeraboxClient.forScope(c,account)
         client.requireScope(account)
@@ -32,10 +40,16 @@ object NexusAutomaticOrganization {
         val rows=mutableListOf<Source>()
         scoped(c,account){_,sources->
             val profiles=sources.profiles()
+            val saved=prefs(c).all
             for(i in 0 until profiles.length()){
                 val j=profiles.getJSONObject(i)
                 val id=j.getString("id")
-                if(id in sourceIds)rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false),prefs(c).getBoolean(key(account,id)+":recursive",false)))
+                if(id !in sourceIds)continue
+                val base=key(account,id)
+                val root=j.optString("root")
+                val enabled=approved(saved,base,root)
+                rows.add(Source(id,j.getString("name"),root,enabled,saved[base+":recursive"]==true,
+                    !enabled&&saved[base+":enabled"]==true))
             }
         }
         return rows
@@ -43,7 +57,8 @@ object NexusAutomaticOrganization {
     fun configure(c:Context,account:String,id:String,root:String,enable:Boolean)=
         configure(c,account,id,root,enable,false)
     private val configuration=Any()
-    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean,recursive:Boolean){
+    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean,recursive:Boolean,
+                  power:Any=com.azrael.pixivdumpsync.AppPower.ticket()){
         require(id in sourceIds)
         val base=key(account,id)
         val settings=prefs(c)
@@ -51,10 +66,13 @@ object NexusAutomaticOrganization {
         // Pause immediately even if an earlier enable is waiting on network
         // validation. Re-enabling the same path does not revive that request.
         synchronized(configuration){
+            check(!enable||com.azrael.pixivdumpsync.AppPower.current(c,power)){
+                "Resume Nexus and confirm the source again"
+            }
             check(settings.edit().putBoolean(base+":enabled",false).putString(base+":ticket",ticket).commit())
         }
         if(!enable){NexusOrganizationJob.schedule(c);return}
-        check(com.azrael.pixivdumpsync.AppPower.enabled(c)){"Resume Nexus before enabling automatic organization"}
+        check(com.azrael.pixivdumpsync.AppPower.current(c,power)){"Resume Nexus before enabling automatic organization"}
         synchronized(this){scoped(c,account){client,sources->
             val folder=root.trim()
             require(folder.isNotBlank()){"Choose the actual standalone-file ingress folder"}
@@ -63,23 +81,30 @@ object NexusAutomaticOrganization {
             client.listPage(folder,1)
             check(client.directoryIdentity(account,folder)==identity){"Source folder changed while enabling"}
             synchronized(configuration){
-                check(settings.getString(base+":ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.enabled(c)){
+                check(settings.getString(base+":ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.current(c,power)){
                     "Organization request was paused or superseded"
                 }
                 val changed=sources.root(id)!=folder||settings.getBoolean(base+":recursive",false)!=recursive||
-                    settings.getLong(base+":source_id",0)!=identity
+                    settings.all[base+":source_id"]!=identity||settings.getBoolean(base+":hold",false)
                 sources.configure(id,folder,false) // legacy automatic worker remains disabled
                 check(sources.root(id)==folder){"Source folder was not retained"}
                 val edit=settings.edit().putBoolean(base+":enabled",true)
                     .putBoolean(base+":recursive",recursive).putString(base+":source_path",folder)
-                    .putLong(base+":source_id",identity).remove(base+":pass_done")
-                if(changed)edit.remove(base+":page").remove(base+":cursor")
+                    .putLong(base+":source_id",identity).remove(base+":pass_done").remove(base+":hold")
+                if(changed)edit.remove(base+":page").remove(base+":page_epoch").remove(base+":cursor")
                 check(edit.commit())
             }
         }}
         NexusOrganizationJob.schedule(c,immediate=true)
     }
-    fun anyEnabled(c:Context)=prefs(c).all.any{it.key.endsWith(":enabled")&&it.value==true}
+    fun anyEnabled(c:Context):Boolean{
+        val state=prefs(c).all
+        return state.any{(key,value)->
+            if(!key.endsWith(":enabled")||value!=true)return@any false
+            val base=key.removeSuffix(":enabled")
+            approved(state,base,(state[base+":source_path"] as? String) ?: "")
+        }
+    }
     fun lastStatus(c:Context,account:String):String=if(!com.azrael.pixivdumpsync.AppPower.enabled(c))
         "Nexus paused · enabled sources and progress retained"
         else prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
@@ -113,28 +138,60 @@ object NexusAutomaticOrganization {
     // Persist a depth-first traversal, one folder page per scheduled cycle.
     // The parent is retained until its children finish; no giant in-memory
     // tree or cloud-to-device mirror is required.
-    private data class Frame(val folder:String,var page:Int=1,var afterChild:String="",var filesDone:Boolean=false)
-    private fun within(path:String,root:String)=path==root||path.startsWith(root+"/")
-    private fun traversal(raw:String?,root:String):MutableList<Frame>{
-        val saved=runCatching{
-            val rows=JSONArray(raw?:"[]")
-            (0 until rows.length()).map{ i ->
-                val row=rows.getJSONObject(i)
-                Frame(row.getString("folder"),row.optInt("page",1).coerceIn(1,100000),
-                    row.optString("child"),row.optBoolean("filesDone"))
-            }.toMutableList()
-        }.getOrDefault(mutableListOf())
-        if(saved.isEmpty()||saved.first().folder!=root||
-            saved.any{!within(it.folder,root)}||
-            saved.zipWithNext().any{(a,b)->b.folder.substringBeforeLast('/')!=a.folder})
-            return mutableListOf(Frame(root))
-        return saved
+    internal data class Frame(val folder:String,val objectId:Long,var page:Int=1,
+        var afterChild:String="",var filesDone:Boolean=false,var epoch:Long=-1L){
+        fun restart(current:Long){
+            page=1;afterChild="";filesDone=false;epoch=current
+        }
+        fun observe(current:Long){
+            // This is a local invalidation marker, not remote evidence. The
+            // folder object and selected files still need fresh provider proof.
+            if(epoch!=current)restart(current)
+        }
     }
-    private fun saveTraversal(settings:android.content.SharedPreferences,key:String,stack:List<Frame>){
+    private fun within(path:String,root:String)=path==root||path.startsWith(root+"/")
+    internal fun traversal(raw:String?,root:String,rootId:Long):MutableList<Frame>{
+        require(rootId>0)
+        fun fresh()=mutableListOf(Frame(root,rootId))
+        if(raw.isNullOrBlank())return fresh()
+        return runCatching{
+            val rows=JSONArray(raw)
+            val stack=mutableListOf<Frame>()
+            val seen=hashSetOf<Long>()
+            for(index in 0 until rows.length()){
+                val row=rows.getJSONObject(index)
+                val folder=row.getString("folder")
+                val id=row.getString("folder_id").toLong()
+                val page=row.get("page") as Int
+                val after=row.getString("child")
+                val filesDone=row.get("filesDone") as Boolean
+                val epoch=row.getString("epoch").toLong()
+                require(id>0&&seen.add(id)&&page in 1..100000&&epoch>=-1)
+                require(epoch>=0||page==1&&after.isEmpty()&&!filesDone)
+                if(index==0)require(folder==root&&id==rootId)
+                else{
+                    val parent=stack.last()
+                    require(parent.filesDone&&parent.afterChild==folder)
+                    require(NexusCloudOperations.target(parent.folder,folder.substringAfterLast('/'))==folder)
+                }
+                if(after.isNotEmpty())require(filesDone&&
+                    NexusCloudOperations.target(folder,after.substringAfterLast('/'))==after)
+                stack.add(Frame(folder,id,page,after,filesDone,epoch))
+            }
+            stack.ifEmpty{fresh()}
+        }.getOrElse{fresh()}
+    }
+    internal fun encodeTraversal(stack:List<Frame>):String{
         val rows=JSONArray()
-        for(frame in stack)rows.put(JSONObject().put("folder",frame.folder).put("page",frame.page)
-            .put("child",frame.afterChild).put("filesDone",frame.filesDone))
-        check(settings.edit().putString(key,rows.toString()).commit()){"Organization cursor not saved"}
+        for(frame in stack)rows.put(JSONObject().put("folder",frame.folder)
+            .put("folder_id",frame.objectId.toString()).put("page",frame.page)
+            .put("child",frame.afterChild).put("filesDone",frame.filesDone).put("epoch",frame.epoch.toString()))
+        return rows.toString()
+    }
+    private fun saveTraversal(settings:android.content.SharedPreferences,base:String,stack:List<Frame>,
+                              passDone:Boolean=false){
+        check(settings.edit().putString(base+":cursor",encodeTraversal(stack))
+            .putBoolean(base+":pass_done",passDone).commit()){"Organization cursor not saved"}
     }
     fun run(c:Context,account:String,stop:()->Boolean):Cycle=run(c,account,false,stop)
     @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
@@ -166,29 +223,38 @@ object NexusAutomaticOrganization {
                 val base=key(account,id)
                 if(stop()||!settings.getBoolean(base+":enabled",false)||settings.getBoolean(base+":pass_done",false))continue
                 val root=sources.root(id)
-                if(root.isBlank()){check(settings.edit().putBoolean(base+":pass_done",true).commit());continue}
-                val recursive=settings.getBoolean(base+":recursive",false)
-                val stack=if(recursive)traversal(settings.getString(base+":cursor",null),root) else mutableListOf(Frame(root,settings.getInt(base+":page",1).coerceIn(1,100000)))
+                val saved=settings.all
+                if(!approved(saved,base,root)){
+                    failures.add("Verify the saved source in Manage sources")
+                    deferred++
+                    continue
+                }
+                val sourceId=saved[base+":source_id"] as Long
+                val recursive=saved[base+":recursive"]==true
+                val ticket=saved[base+":ticket"] as String
+                val stack=if(recursive)traversal(saved[base+":cursor"] as? String,root,sourceId)
+                    else mutableListOf(Frame(root,sourceId,((saved[base+":page"] as? Int) ?: 1).coerceIn(1,100000),
+                        epoch=(saved[base+":page_epoch"] as? Long) ?: -1L))
                 val frame=stack.last()
                 val folder=frame.folder
-                val page=frame.page
                 try{
-                    val ticket=settings.getString(base+":ticket","").orEmpty()
-                    fun canProceed()=!stop()&&settings.getBoolean(base+":enabled",false)&&settings.getString(base+":ticket","")==ticket
+                    fun canProceed()=!stop()&&settings.getBoolean(base+":enabled",false)&&
+                        !settings.getBoolean(base+":hold",false)&&settings.getString(base+":ticket",null)==ticket
                     if(!canProceed())continue
-                    // Legacy opt-ins retain their path scope. New grants also
-                    // pin the exact folder object, not just its reusable path.
-                    if(ticket.isNotEmpty()){
-                        val sourceId=settings.getLong(base+":source_id",0)
-                        if(sourceId<=0||settings.getString(base+":source_path","")!=root||
-                            client.directoryIdentity(account,root)!=sourceId){
-                            failures.add("Source folder changed · verify it in Manage sources")
-                            deferred++
-                            check(settings.edit().putBoolean(base+":pass_done",true).commit())
-                            continue
+                    if(client.directoryIdentity(account,root)!=sourceId){
+                        failures.add("Source folder changed · verify it in Manage sources")
+                        deferred++
+                        synchronized(configuration){
+                            if(canProceed())check(settings.edit().putBoolean(base+":hold",true).commit())
                         }
+                        continue
+                    }
+                    if(folder!=root)check(client.directoryIdentity(account,folder)==frame.objectId){
+                        "Nested folder changed; skipping this cursor"
                     }
                     val epoch=client.directoryObservationEpoch(account,folder)
+                    frame.observe(epoch)
+                    val page=frame.page
                     val rows=client.listPage(folder,page)
                     check(rows.length()<=FgTeraboxClient.pageSize()&&client.directoryObservationEpoch(account,folder)==epoch){
                         "Source folder changed during listing"
@@ -205,7 +271,7 @@ object NexusAutomaticOrganization {
                             entries.forEach{sidecars.observe(it.name)}
                         }else{
                             var observed=0
-                            NexusOrganizationListing.walk(c,client,account,folder,{!canProceed()}){p,row->
+                            NexusOrganizationListing.walk(c,client,account,folder,{!canProceed()},frame.objectId){p,row->
                                 sidecars.observe(row.name)
                                 if(p==page){
                                     val expected=entries.getOrNull(observed++)
@@ -299,8 +365,14 @@ object NexusAutomaticOrganization {
                             fun authorized()=canProceed()&&(!identityAsset||confirmation?.current(c)==true)&&
                                 client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
+                            if(folder!=root&&client.directoryIdentity(account,root)!=sourceId){
+                                failures.add("Source folder changed · verify it in Manage sources")
+                                completed=false
+                                break
+                            }
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
-                                selected=actual,destinationId=destinationId,canProceed=::authorized)
+                                selected=actual,destinationId=destinationId,expectedSourceId=frame.objectId,
+                                canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}
                             if(receipt.state=="MOVED"){
                                 moved++;changed=true
@@ -327,32 +399,31 @@ object NexusAutomaticOrganization {
                             else->page+1
                         }
                         passDone=!changed&&completed&&next==1
-                        check(settings.edit().putInt(base+":page",next).putBoolean(base+":pass_done",passDone).commit())
+                        check(settings.edit().putInt(base+":page",next).putLong(base+":page_epoch",admittedEpoch)
+                            .putBoolean(base+":pass_done",passDone).commit())
                     }else{
                         when{
-                            changed->{frame.page=1;frame.afterChild="";frame.filesDone=false}
+                            changed->frame.restart(admittedEpoch)
                             !completed->Unit
                             else->{
                                 frame.filesDone=true
-                                val child=(0 until rows.length()).asSequence().mapNotNull{rows.optJSONObject(it)}
-                                    .filter{it.optInt("isdir",0)==1}
-                                    .map{it.optString("path")}
-                                    .filter{it.substringBeforeLast('/')==folder&&within(it,root)&&it>frame.afterChild}
-                                    .minOrNull()
+                                val child=entries.asSequence().filter{
+                                    it.folder&&within(it.path,root)&&it.path>frame.afterChild
+                                }.minByOrNull{it.path}
                                 if(child!=null){
-                                    frame.afterChild=child
-                                    stack.add(Frame(child))
+                                    check(stack.none{it.objectId==child.id}){"Cyclic source listing"}
+                                    frame.afterChild=child.path
+                                    stack.add(Frame(child.path,child.id))
                                 }else if(rows.length()>=FgTeraboxClient.pageSize()){
                                     check(frame.page<100000){"Source listing incomplete"}
                                     frame.page++;frame.afterChild="";frame.filesDone=false
                                 }else{
                                     stack.removeAt(stack.lastIndex)
-                                    if(stack.isEmpty()){stack.add(Frame(root));passDone=true}
+                                    if(stack.isEmpty()){stack.add(Frame(root,sourceId));passDone=true}
                                 }
                             }
                         }
-                        saveTraversal(settings,base+":cursor",stack)
-                        check(settings.edit().putBoolean(base+":pass_done",passDone).commit())
+                        saveTraversal(settings,base,stack,passDone)
                     }
                     if(!passDone&&!stop()&&settings.getBoolean(base+":enabled",false))moreWork=true
                 }catch(e:Exception){
@@ -361,7 +432,7 @@ object NexusAutomaticOrganization {
                     // unavailable nested folder must not starve its siblings.
                     if(recursive&&stack.size>1&&!stop()){
                         stack.removeAt(stack.lastIndex)
-                        saveTraversal(settings,base+":cursor",stack)
+                        saveTraversal(settings,base,stack)
                         moreWork=true
                     }else if(!stop()){
                         // Root failure is retried by a new discovery wake or the
