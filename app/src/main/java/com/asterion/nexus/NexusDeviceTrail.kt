@@ -22,8 +22,8 @@ internal data class NexusDeviceTrail(
         copy(ids=ids+id,names=names+name.ifBlank{"Device folder"})
 
     companion object{
-        // An explicit On this phone entry is not a search jump (three
-        // fields) or a saved path (four or more). It carries no URI or
+        // An explicit On this phone entry is not a grant-bound search
+        // jump or a saved path. It carries no URI or
         // authority. Only consume this after any pending path has restored.
         val rootRequest=listOf("device:registered-root:1")
         fun read(record:List<String>):NexusDeviceTrail?{

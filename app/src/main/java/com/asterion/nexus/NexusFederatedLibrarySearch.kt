@@ -425,7 +425,7 @@ private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
 
 @Composable
 internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
-    onFolder:(Uri?,String,String)->Unit,sourceFilter:String,selectedScope:String?,chooseSource:(String,String?)->Unit){
+    onFolder:(Uri?,String,String,String?)->Unit,sourceFilter:String,selectedScope:String?,chooseSource:(String,String?)->Unit){
     val activity=LocalContext.current as android.app.Activity
     val context=activity.applicationContext
     val tasks=rememberCoroutineScope()
@@ -517,7 +517,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     DisposableEffect(local){local?.page();onDispose{local?.close()}}
     DisposableEffect(texts){texts?.page();onDispose{texts?.close()}}
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
-        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n)})}}
+        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,epoch)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
     // The shared resume snapshot verifies all retained tree epochs in one
     // worker read. Hide pages until that check returns; on a changed grant
@@ -542,7 +542,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){error("Original changed or unavailable. Refresh this source.")}
         check(source.recheckAccess()&&source.rows.any{it.version==match.version}){"Result changed. Refresh this source."}
-        if(exact==null)folder(null,match.account.scope,match.path) else open(exact,match.mime,match.name,-1)
+        if(exact==null)folder(null,match.account.scope,match.path,null) else open(exact,match.mime,match.name,-1)
     }
     val cloudPages=clouds.map{source->key(source.account.scope){
         remember(source,source.rows){source.rows.map(::cloudHit)}

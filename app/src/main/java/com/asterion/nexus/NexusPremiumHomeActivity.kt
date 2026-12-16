@@ -1584,13 +1584,14 @@ private fun NexusHome(
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
-                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label->
+                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label,epoch->
                             if(root==null){
                                 requestedFolderState=listOf(identity,label)
                                 libraryContext="Folders"
                                 onStorage(true,identity)
                             }else{
-                                requestedDeviceFolder=listOf(root.toString(),identity,java.util.UUID.randomUUID().toString())
+                                val grant=NexusDeviceFolderLink.source(root.toString(),requireNotNull(epoch))
+                                requestedDeviceFolder=NexusDeviceFolderLink(grant,identity,label).record()
                                 libraryContext="Folders"
                                 onRoute("Library:DeviceFolders")
                             }
