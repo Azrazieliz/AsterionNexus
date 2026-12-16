@@ -775,6 +775,38 @@ class AdaptiveProviderEngineTest {
         assertTrue(evidence.probed.none{it.endsWith(".jpg")})
     }
 
+    @Test fun repeatedAndConflictingOriginalSlotsAreNotDeduplicationHints(){
+        val artwork=AdaptiveProviderEngine(evidence,"ARTWORK"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val photo="<img data-full='/one.jpg'>"
+        val pair="<a rel='original' href='/one.jpg'>$photo</a>"
+        val second="<img data-highres='/two.jpg'>"
+        for(claims in listOf(photo+second+photo,pair+second+pair,
+            "<a rel='original' href='/one.jpg'>$photo$photo</a>"+second,
+            photo+"<img data-full='' src='/two.jpg'>",
+            photo+"<img data-full='/two.jpg' data-highres='/different.jpg'>",
+            photo+"<img data-full='/two.jpg#partial'>")){
+            evidence.pages[first]="<main>$claims</main>"
+            evidence.renderedPages[first]="<main>$photo$second</main>"
+            assertThrows(AdapterException::class.java){artwork.album(first,first,emptyList())}
+        }
+        assertTrue(evidence.probed.isEmpty())
+        evidence.pages[first]="<main>$pair$second"+
+            "<div hidden>$photo</div><div class=recommended>$photo</div></main>"
+        evidence.renderedPages.clear()
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            artwork.album(first,first,emptyList()).originals.map{it.candidate.url})
+    }
+
+    @Test fun explicitMetadataCannotReorderAnotherCompletePublisherDeclaration(){
+        val gallery="""<script type='application/ld+json'>{"@type":"ImageGallery","url":"$first",
+            "associatedMedia":[{"@type":"ImageObject","contentUrl":"/two.jpg"},
+            {"@type":"ImageObject","contentUrl":"/one.jpg"}]}</script>"""
+        evidence.pages[first]=gallery+"<main><img data-full='/one.jpg'><img data-full='/two.jpg'></main>"
+        evidence.renderedPages[first]=gallery
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        assertTrue(evidence.probed.isEmpty())
+    }
+
     @Test fun orderedBrowserProjectionCannotRescueASubsetOrReorderMixedMembers(){
         evidence.pages[first]="<main><img data-full='/one.jpg'><a download href='/two.jpg'>Two</a></main>"
         evidence.invalid+=root+"two.jpg"

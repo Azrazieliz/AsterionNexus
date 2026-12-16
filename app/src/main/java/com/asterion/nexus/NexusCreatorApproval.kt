@@ -8,7 +8,10 @@ import org.json.JSONObject
 internal class NexusCreatorApproval private constructor(
     val scopeSha: String, val sheetSha: String, val limits: String, val start: Long, val end: Long,
     val roots: Map<String, String>, val lessons: Map<String, String>, val heldCount: Int,
-    val maximumStorageBytes: Long
+    val maximumStorageBytes: Long,
+    // Keep the signed parent, work and identity pins as exclusions. They
+    // are not additional training roots or a grant to open held examples.
+    val teachingLineage: Set<String>, val heldLineage: Set<String>
 ) {
     fun current(now: Long) = now >= start && now < end
 
@@ -110,7 +113,7 @@ internal class NexusCreatorApproval private constructor(
             }
             require(protected.distinct() == protected && train.none { it in excluded })
             return NexusCreatorApproval(p.digest(signed), p.digest(text), limits, start, end,
-                hashes.toMap(), observations, protected.size, maximum)
+                hashes.toMap(), observations, protected.size, maximum, train.toSet(), excluded.toSet())
         }
     }
 }

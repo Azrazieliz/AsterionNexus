@@ -6,6 +6,8 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * One conditional acquisition, addressed to an already retained E09 candidate.
@@ -54,52 +56,98 @@ internal object NexusCreatorAdvance {
         return p.copy(frozen).put("baseline",candidate).also { NexusProductionComparison.preserve(it) }
     }
 
+    // Include the historical comparison and acquisition encodings as
+    // well as NFC. A new spelling cannot erase a retained obligation.
+    private val spaces=Regex("[\\p{Z}\\s\\u0085]+")
+    private val legacySpaces=Regex("\\s+")
+    private fun identities(brief:String):Set<String> {
+        val canonical=Normalizer.normalize(brief,Normalizer.Form.NFC)
+        val compact=canonical.replace(spaces," ").trim().lowercase(Locale.ROOT).replace('ς','σ')
+        require(compact.isNotEmpty())
+        val pins=mutableSetOf(p.digest(brief),p.digest(Normalizer.normalize(compact,Normalizer.Form.NFC)))
+        for(form in listOf(brief,canonical,Normalizer.normalize(brief,Normalizer.Form.NFD))){
+            pins.add(p.digest(form.trim().lowercase(Locale.ROOT).replace(legacySpaces," ")))
+        }
+        return pins
+    }
+
+    private fun MutableSet<String>.include(rows:JSONArray) {
+        for(i in 0 until rows.length())add((rows.get(i) as String).also{require(p.sha.matches(it))})
+    }
+
+    /** Compare a whole batch in order. Never relabel a protected case as
+     * new or let two rows in the same grant count as distinct by spelling. */
+    internal fun successorCases(history:Set<String>, controls:JSONObject, current:JSONObject,
+                                teaching:Set<String>, held:Set<String>, lessons:List<String>,
+                                cases:List<Case>, check:()->Unit):JSONArray {
+        val excluded=history.toMutableSet()
+        excluded.include(controls.getJSONArray("consumerEvidence"))
+        excluded.include(controls.getJSONArray("competingEvidence"))
+        excluded.addAll(held)
+        val known=current.getJSONArray("cases")
+        for(i in 0 until known.length()){
+            check()
+            val row=known.getJSONObject(i)
+            val pins=identities(row.getString("brief")).toMutableSet()
+            for(key in listOf("source","sha256","identity","work"))if(row.has(key))
+                pins.add((row.get(key) as String).also{require(p.sha.matches(it))})
+            if(row.has("lineage"))pins.include(row.getJSONArray("lineage"))
+            require(pins.none { it in excluded }){"A retained case repeats an instruction or overlaps protected evidence."}
+            excluded.addAll(pins)
+        }
+        // preserve() itself puts the protected rows' pins into used.
+        // They are allowed above only in their original retained slots.
+        if(current.has("used"))excluded.include(current.getJSONArray("used"))
+        val incoming=teaching.toMutableSet()
+        for(prompt in lessons)incoming.addAll(identities(prompt))
+        require(incoming.none { it in excluded }){
+            "Choose fresh teaching sources outside previous trials, protected cases and comparison controls."
+        }
+        excluded.addAll(incoming)
+        val rows=JSONArray()
+        for(case in cases){
+            check()
+            val row=case.row()
+            val pins=identities(row.getString("brief"))
+            require(pins.none { it in excluded }){
+                "Choose distinct instructions outside the lessons, earlier trials and protected cases."
+            }
+            excluded.addAll(pins)
+            rows.put(row)
+        }
+        return rows
+    }
+
     fun prepare(c:Context, s:JSONObject, selected:Offer, intake:NexusCreatorForeground.Review,
                 cases:List<Case>, signal:CancellationSignal):JSONObject {
         require(intake.personal==null) { "A personal foreground motion lesson cannot authorize a campaign." }
         require(offer(s)==selected)
         val trial = store.candidates(c,"E09").single().binding
         require(trial.sha==selected.candidate && trial.profile=="E09")
-        val journal = store.evidence(c,trial).getJSONObject("journal")
-        require(journal.get("complete")==true && journal.getString("checkpointSha256")==s.getString("checkpoint") &&
+        val origin=s.getJSONObject("origin")
+        val parent=store.retainedBinding(c,"E09",origin.getString("baseline"))
+        val prior=checkNotNull(store.learningEvidence(store.evidence(c,parent)))
+        val evidence=store.evidence(c,trial)
+        val journal=evidence.getJSONObject("journal")
+        require(parent.namespace==trial.namespace && evidence.getString("baselineSha256")==parent.sha &&
+            prior.getString("checkpointSha256")==origin.getString("parent") &&
+            journal.getString("parentCheckpoint")==origin.getString("parent") &&
+            journal.getString("comparison")==selected.comparison && journal.getString("job")==s.getString("job") &&
+            journal.getString("approvalBinding")==s.getString("approval") &&
+            journal.get("complete")==true && journal.getString("checkpointSha256")==s.getString("checkpoint") &&
             journal.getString("requestSha256")==s.getString("request") && journal.get("lineageComplete")==true)
-        val forbidden = hashSetOf<String>()
-        for (roots in listOfNotNull(journal.getJSONArray("acquiredRoots"),s.getJSONArray("originals"),s.optJSONArray("used")))
-            for (i in 0 until roots.length()) forbidden.add(roots.getString(i))
-        require(intake.approval.roots.values.none { it in forbidden } && intake.pin.job!=s.getString("job")) {
-            "Use new teaching originals outside all earlier Creator rounds."
-        }
-        forbidden.addAll(intake.approval.roots.values)
-        fun identities(brief:String):Set<String> {
-            val text=java.text.Normalizer.normalize(brief,java.text.Normalizer.Form.NFC)
-            return setOf(p.digest(brief),p.digest(text.trim().lowercase().replace(Regex("\\s+")," ")))
-        }
-        for(raw in intake.approval.lessons.values)
-            forbidden.addAll(identities(NexusCreatorApproval.document(raw).getString("brief")))
+        val history=hashSetOf<String>()
+        history.include(journal.getJSONArray("acquiredRoots"))
+        for(roots in listOf(prior.getJSONArray("acquiredRoots"),s.getJSONArray("originals")))
+            require(roots.length()>0 && (0 until roots.length()).all { roots.getString(it) in history })
+        if(s.has("used"))history.include(s.getJSONArray("used"))
+        require(intake.pin.job!=s.getString("job"))
         val current=checkNotNull(store.probeReview(c,"E09"))
-        require(p.digest(current)==selected.comparison && current.getString("baseline")==s.getJSONObject("origin").getString("baseline"))
+        require(p.digest(current)==selected.comparison && current.getString("baseline")==parent.sha)
         val controls=NexusCreatorReview.control(c,current,signal)
-        val taught=intake.approval.roots.values.toSet()
-        for(field in listOf("consumerEvidence","competingEvidence")){
-            val evidence=controls.getJSONArray(field)
-            for(i in 0 until evidence.length()){
-                val identity=evidence.getString(i)
-                require(identity !in taught){"Use fresh teaching originals outside the consumer and competing Knowledge history."}
-                forbidden.add(identity)
-            }
-        }
-        val known=current.getJSONArray("cases")
-        for(i in 0 until known.length()){
-            val prompt=known.getJSONObject(i).getString("brief")
-            require(identities(prompt).none { it in forbidden }){"The new lessons overlap a protected case or its controls."}
-        }
-        val rows=JSONArray()
-        for (case in cases) {
-            signal.throwIfCanceled()
-            val brief=case.brief.trim()
-            require(identities(brief).none { it in forbidden })
-            rows.put(case.row())
-        }
+        val approval=intake.approval
+        val rows=successorCases(history,controls,current,approval.teachingLineage,approval.heldLineage,
+            approval.lessons.values.map{NexusCreatorApproval.document(it).getString("brief")},cases,signal::throwIfCanceled)
         val workload=projected(current,trial.sha)
         val preserved=p.digest(workload)
         NexusProductionComparison.creatorWorkload(workload,rows)

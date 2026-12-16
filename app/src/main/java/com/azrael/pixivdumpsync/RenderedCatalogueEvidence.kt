@@ -13,7 +13,7 @@ internal object RenderedCatalogueEvidence {
                 'data-load-more','data-infinite-scroll','data-next','data-file-url','data-download-url'];
             const navigation='.pagination,.pager,.wp-pagenavi,.page-links,.pagination-links,'+
                 '.wp-block-query-pagination,nav[aria-label*="pagination" i],[data-pagination]';
-            const rejected='aside,.related,.recommendations,.ads,.advertisement,'+
+            const rejected='[hidden],aside,.related,.recommended,.recommendations,.ads,.advertisement,'+
                 '[data-ad],.carousel,.slider';
             function fields(el){
                 const extra=names.filter(k=>el.hasAttribute(k)).map(k=>{
@@ -28,7 +28,7 @@ internal object RenderedCatalogueEvidence {
                     el.closest('.disabled,[aria-disabled=true],[hidden]')?' disabled':'');
             }
             function scope(el,markup){
-                if(el.closest(rejected)||el.closest('[hidden]'))return '<aside>'+markup+'</aside>';
+                if(el.closest(rejected))return '<aside>'+markup+'</aside>';
                 const pager=el.closest(navigation);
                 if(el.matches('a,button,[role=button]') &&
                    (el.closest('.pagination-next,.wp-pag__next,.wp-block-query-pagination-next') ||
@@ -122,7 +122,7 @@ internal object RenderedCatalogueEvidence {
                 }catch(_){return {invalid:true};}
                 if(extra.length>512*1024)return null;
             }
-            return {fields,scope,extra};
+            return {fields,scope,extra,excluded};
         })()
     """.trimIndent()
 }

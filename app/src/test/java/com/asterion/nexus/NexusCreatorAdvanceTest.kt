@@ -33,6 +33,42 @@ class NexusCreatorAdvanceTest {
     private fun incoming()=JSONArray().put(row("first","novel")).put(row("second","novel"))
         .put(row("third","difficult")).put(row("fourth","difficult"))
 
+    private fun succession(names:List<String>,suite:JSONObject=retained(),
+                           sources:Set<String> = setOf(h("lesson"))):JSONArray {
+        val controls=JSONObject().put("consumerEvidence",JSONArray().put(h("consumer")))
+            .put("competingEvidence",JSONArray().put(h("rival")))
+        return advance.successorCases(setOf(h("historical work")),controls,suite,
+            sources,setOf(h("held work")),listOf("Observed lesson"),names.mapIndexed { i,name ->
+                NexusCreatorAdvance.Case(if(i<2)"novel" else "difficult","K06",name,"clock/ticks=24")
+            }) {}
+    }
+
+    @Test fun noCaseCanRepeatAnEarlierSlotOrNewSiblingAcrossUnicodeSpellings(){
+        val name="Café turn"
+        val alias="  CAFE\u0301\u00a0\u2002TURN "
+        val original=retained()
+        original.getJSONArray("cases").getJSONObject(0).put("brief",name)
+        val frozen=advance.projected(original,h("new"))
+        assertEquals(2,succession(listOf("Sun","Moon"),frozen).length())
+        assertTrue(runCatching{succession(listOf(alias),frozen)}.isFailure)
+        assertTrue(runCatching{succession(listOf(name,alias))}.isFailure)
+        original.getJSONArray("cases").getJSONObject(1).put("brief",alias)
+        assertTrue(runCatching{succession(listOf("Sun"),original)}.isFailure)
+    }
+
+    @Test fun sourceParentsAndProtectedIdentitiesAreExclusionsNotLearningGrants(){
+        val frozen=retained().put("used",JSONArray().put(h("earlier work")))
+        frozen.getJSONArray("cases").getJSONObject(1).put("source",h("archived source"))
+            .put("lineage",JSONArray().put(h("archived parent")))
+        for(pin in listOf("earlier work","historical work","consumer","rival","held work","archived source",
+            "archived parent","kept")){
+            assertTrue(runCatching{succession(listOf(pin.uppercase()),frozen)}.isFailure)
+            assertTrue(runCatching{succession(listOf("Fresh"),frozen,setOf(h("fresh lesson"),h(pin)))}.isFailure)
+        }
+        assertTrue(runCatching{succession(listOf("observed \t Lesson"))}.isFailure)
+        assertTrue(runCatching{succession(listOf("lesson"))}.isFailure)
+    }
+
     @Test fun prospectiveWorkloadIsDeterministicProtectsAllOldCasesAndNeverAppendsTwice(){
         val old=retained()
         val signature=p.digest(old)

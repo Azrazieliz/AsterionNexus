@@ -445,7 +445,8 @@ object BrowserPageFetch {
                                         'data-cfsrc','data-lazy','data-full','data-full-src',
                                         'data-highres','srcset','alt'];
                                     if(catalogue)keys.push('data-orig-file','data-zoom-image');
-                                    const cover=img?'<img '+keys.map(k=>k+'="'+
+                                    const cover=img&&(!catalogue||!img.closest(catalogue.excluded))?'<img '+
+                                        keys.filter(k=>!catalogue||img.hasAttribute(k)).map(k=>k+'="'+
                                         esc(img.getAttribute(k)||'')+'"').join(' ')+'/>':
                                         poster?'<img src="'+esc(poster.getAttribute('poster'))+'"/>':'';
                                     const link='<a href="'+esc(el.getAttribute('href')||
@@ -477,13 +478,13 @@ object BrowserPageFetch {
                                 return '${RenderedCatalogueEvidence.TOO_LARGE}';
                             const images=[...sourceImages]
                                 .slice(0,2500).map(el=>{
-                                if(catalogue&&el.closest('nav,header,footer,aside,.related,.recommendations,'+
-                                    '.ads,.advertisement,[data-ad],.preview,.trailer,.teaser'))return '';
+                                if(catalogue&&el.closest(catalogue.excluded))return '';
                                 const keys=['src','data-src','data-original','data-lazy-src',
                                     'data-cfsrc','data-lazy','data-full','data-full-src',
                                     'data-highres','srcset'];
                                 if(catalogue)keys.push('data-orig-file','data-zoom-image');
-                                return '<img class="'+esc(el.className||'')+'" '+keys.map(k=>
+                                return '<img class="'+esc(el.className||'')+'" '+
+                                    keys.filter(k=>!catalogue||el.hasAttribute(k)).map(k=>
                                     k+'="'+esc(el.getAttribute(k)||'')+'"').join(' ')+'/>';
                             }).join('');
                             // Preserve only video URLs genuinely present in
