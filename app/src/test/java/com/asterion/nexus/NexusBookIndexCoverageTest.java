@@ -6,6 +6,11 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class NexusBookIndexCoverageTest {
+    @Test public void priorCompletionDoesNotCoverADeletedSearchProjection(){
+        String text=NexusBookIndex.coverageStatus("complete",5,5,4,"");
+        assertTrue(text.contains("Partial")&&text.contains("4 of 5"));
+        assertFalse(text.contains("Native text indexed"));
+    }
     @Test public void oversizedReaderWaitsForVerifiedPagesOrOffersBoundRecovery(){
         var running=NexusBookIndex.openingState(false,true,true,true,15,614400,null);
         assertTrue(running.pending());

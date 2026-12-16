@@ -135,6 +135,18 @@ public final class NexusBookIndex {
         }
     }
     public NexusBookIndex(Context context){app=context.getApplicationContext();}
+    // Coverage and search use a separate read-only connection. Never
+    // attach a second database to the index writer or its WAL session.
+    SQLiteDatabase coverageReader(){
+        String path;
+        try(DB helper=new DB(app)){path=helper.getReadableDatabase().getPath();}
+        SQLiteDatabase db=SQLiteDatabase.openDatabase(path,null,SQLiteDatabase.OPEN_READONLY);
+        try{
+            db.setCustomScalarFunction("nexus_fold_name",com.openlocal.office.core.FgFilenameSearch::fold);
+            db.execSQL("ATTACH DATABASE ? AS registry",new Object[]{new NexusRegistry(app).searchDatabase().toURI().toASCIIString()+"?mode=ro"});
+            return db;
+        }catch(RuntimeException failure){db.close();throw failure;}
+    }
     public static boolean supported(String mime){
         return "application/pdf".equalsIgnoreCase(mime) || "text/plain".equalsIgnoreCase(mime) || "application/epub+zip".equalsIgnoreCase(mime) ||
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equalsIgnoreCase(mime)||comic(mime)||NexusRarBook.supported(mime);
@@ -191,6 +203,22 @@ public final class NexusBookIndex {
             return c.moveToFirst()?new Pending(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getLong(4)):null;
         }finally{helper.close();}
     }
+    /** Legacy jobs have no selected location. Use the same evidence as
+     * opening a search match; a coincident hash is not a request to read
+     * another account's copy or launch translation from it. */
+    static long legacySource(SQLiteDatabase db,String sha,String title){
+        try(Cursor c=db.rawQuery("SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) "+
+            "WHEN SUM(display_name=?)=1 THEN MIN(CASE WHEN display_name=? THEN id END) END "+
+            "FROM locations WHERE sha256=?",new String[]{title,title,sha})){
+            return c.moveToFirst()&&!c.isNull(0)?c.getLong(0):0L;
+        }
+    }
+    private static NexusRegistry.Item sourceFor(NexusRegistry registry,String sha,long location,String title){
+        if(location==0)try(SQLiteOpenHelper helper=registry.retainedResultIndex()){
+            location=legacySource(helper.getReadableDatabase(),sha,title);
+        }
+        return location>0?registry.findLocation(location,sha):null;
+    }
     public boolean indexNext(AtomicBoolean stop){
         if(interrupted(stop))return true;
         boolean seedMore=seedExisting();
@@ -205,8 +233,7 @@ public final class NexusBookIndex {
         Pending pending=nextPending();
         if(pending==null)return seedMore||cjkMore||translationMore;
         NexusRegistry registry=new NexusRegistry(app);
-        NexusRegistry.Item source=pending.location==0?registry.find(pending.sha):
-            registry.findLocation(pending.location,pending.sha);
+        NexusRegistry.Item source=sourceFor(registry,pending.sha,pending.location,pending.title);
         if(source==null){mark(pending.sha,"failed","Original registry item is unavailable",-1,-1);return seedMore||cjkMore||translationMore||hasQueued();}
         if(!supported(source.mime)){
             mark(pending.sha,"unsupported","No verified text reader",-1,-1);
@@ -216,7 +243,7 @@ public final class NexusBookIndex {
         try{
             if(pending.next==0||"cloud-verified".equals(source.sourceKind)||!registry.localPresent(source))
                 NexusCloudRetention.requireProcessingSource(app,source);
-            if(source.mime.equals("application/epub+zip"))indexEpub(pending,source,stop);
+            if(source.mime.equalsIgnoreCase("application/epub+zip"))indexEpub(pending,source,stop);
             else if("text/plain".equalsIgnoreCase(source.mime))indexPlainText(pending,source,stop);
             else if("application/pdf".equalsIgnoreCase(source.mime))indexPdf(pending,source,stop);
             else if(NexusRarBook.supported(source.mime))indexRar(pending,source,stop);
@@ -646,15 +673,14 @@ public final class NexusBookIndex {
         java.util.ArrayList<String[]> rows=new java.util.ArrayList<>();
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
-            try(Cursor c=db.rawQuery("SELECT sha,mime,declared_languages,source_location FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) LIMIT 8",null)){
-                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1),c.isNull(2)?"[]":c.getString(2),c.getString(3)});
+            try(Cursor c=db.rawQuery("SELECT sha,mime,declared_languages,source_location,title FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) LIMIT 8",null)){
+                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1),c.isNull(2)?"[]":c.getString(2),c.getString(3),c.getString(4)});
             }
             NexusTranslationQueue queue=new NexusTranslationQueue(app);
             NexusRegistry registry=new NexusRegistry(app);
             for(String[] row:rows){
                 if(interrupted(stop))return true;
-                NexusRegistry.Item item=row[3]==null?registry.find(row[0]):
-                    registry.findLocation(Long.parseLong(row[3]),row[0]);
+                NexusRegistry.Item item=sourceFor(registry,row[0],row[3]==null?0L:Long.parseLong(row[3]),row[4]);
                 if(item==null){
                     db.execSQL("UPDATE books SET state='failed',error='Restore the selected Library original and retry.' "+
                         "WHERE sha=? AND translation_checked=0 AND state IN ('complete','partial')",new Object[]{row[0]});
@@ -741,7 +767,7 @@ public final class NexusBookIndex {
     public String retry(String sha,long selected){
         if(sha==null||!sha.matches("[0-9a-f]{64}")||selected<0)throw new IllegalArgumentException("Invalid book identity");
         NexusRegistry registry=new NexusRegistry(app);
-        NexusRegistry.Item item=selected==0?registry.find(sha):registry.findLocation(selected,sha);
+        NexusRegistry.Item item=sourceFor(registry,sha,selected,"");
         if(item==null||!supported(item.mime))throw new IllegalStateException("Book original unavailable");
         enqueueRecord(item);
         String language=new NexusTranslationQueue(app).ownerOcrLanguage(sha);
@@ -754,6 +780,9 @@ public final class NexusBookIndex {
                     if(!c.moveToFirst())throw new IllegalStateException("Book index unavailable");
                     if(selected>0&&!c.isNull(0)&&selected!=c.getLong(0))
                         throw new IllegalStateException("This index belongs to a different Library copy. Reopen that copy to retry.");
+                    if(selected>0&&c.isNull(0))
+                        db.execSQL("UPDATE books SET state='partial' WHERE sha=? AND source_location IS NULL AND state='complete'",
+                            new Object[]{sha});
                 }
                 if("text/plain".equalsIgnoreCase(item.mime)){
                     // A legacy 'complete' flag alone cannot reopen a text
@@ -762,6 +791,15 @@ public final class NexusBookIndex {
                         db.execSQL("UPDATE books SET state='partial' WHERE sha=? AND state='complete' "+
                             "AND (source_location IS NULL OR source_location=?)",new Object[]{sha,item.locationId});
                 }
+                // A missing projection is recoverable for all supported
+                // formats, not just TXT. Only this explicitly chosen book
+                // may restart. Keep its prior searchable rows until replaced.
+                db.execSQL("UPDATE books SET state='partial' WHERE sha=? AND state='complete' "+
+                    "AND (source_location IS NULL OR source_location=?) "+
+                    "AND (chapter_count<1 OR next_chapter<>chapter_count OR chapter_count<>("+
+                    "SELECT COUNT(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
+                    "WHERE c.sha=books.sha AND c.chapter>=0 AND c.chapter<books.chapter_count "+
+                    "AND c.coverage='native_text' AND c.characters>0))",new Object[]{sha,item.locationId});
                 db.execSQL(
                     "UPDATE books SET state='queued',error=NULL,translation_checked=0,source_location=COALESCE(source_location,?),"+
                     "next_chapter=CASE WHEN state='partial' OR (? IS NOT NULL AND EXISTS("+
@@ -776,6 +814,7 @@ public final class NexusBookIndex {
         return status(sha);
     }
     static String coverageStatus(String state,int next,int total,int searchable,String reason){
+        if("complete".equals(state)&&(total<1||next!=total||searchable!=total))state="partial";
         String label=switch(state){
             case "queued" -> "Indexing queued";
             case "running" -> "Indexing the original";
@@ -806,11 +845,16 @@ public final class NexusBookIndex {
             "AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count) AND c.characters>0),"+
             "EXISTS(SELECT 1 FROM chapters c JOIN book_plain_pending p ON p.right_id=c.rowid WHERE c.sha=b.sha),"+
             "(SELECT count(*) FROM chapters c WHERE c.sha=b.sha AND c.source_method='native_ocr' "+
-            "AND c.ocr_language IS NOT ? AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)) "+
+            "AND c.ocr_language IS NOT ? AND c.chapter>=0 AND (b.chapter_count<=0 OR c.chapter<b.chapter_count)),"+
+            "EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count "+
+            "AND c.coverage<>'native_text'),EXISTS(SELECT 1 FROM chapters c WHERE c.sha=b.sha AND c.cjk_ready=0) "+
             "FROM books b WHERE b.sha=?",new String[]{language==null?"":language,sha})){
             if(!c.moveToFirst())return "This original has not been queued for private indexing.";
-            return coverageStatus(c.getString(0),c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3))+
+            String state=c.getString(0);
+            if("complete".equals(state)&&c.getInt(7)!=0)state="partial";
+            return coverageStatus(state,c.getInt(1),c.getInt(2),c.getInt(4),c.getString(3))+
                 (c.getInt(5)==0?"":"\nCross-section phrase indexing is still in progress.")+
+                (c.getInt(8)==0?"":"\nScript and phrase indexing is still in progress.")+
                 ocrStatus(language,c.getInt(6));
         }finally{helper.close();}
     }
