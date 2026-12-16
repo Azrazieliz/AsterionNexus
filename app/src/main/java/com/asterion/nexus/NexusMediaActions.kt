@@ -176,7 +176,7 @@ object NexusMediaActions {
                         result.onSuccess{output->
                             AlertDialog.Builder(activity).setTitle("Verified output")
                                 .setMessage(output.displayName+"\n"+android.text.format.Formatter.formatFileSize(activity,output.length)+"\nOriginal retained.")
-                                .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,output.sha256),output.mime,output.displayName)}
+                                .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,output),output.mime,output.displayName)}
                                 .setNegativeButton("Close",null).show()
                         }.onFailure{message(activity,"Output not completed",it.message.orEmpty().take(240))}
                 }

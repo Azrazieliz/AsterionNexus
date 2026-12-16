@@ -176,6 +176,30 @@ public final class NexusRegistry {
         // Set by a manual collection page only. Not a media creation/capture date.
         final long membershipAddedAt;
         final boolean boundMembership;
+        // The metadata as well as the bytes must still describe the file
+        // that was long-pressed. This is a UI selection, not read authority.
+        private static final String SELECTION_PREFIX="registered:2:";
+        private volatile String selection;
+        String registeredSelectionKey(){
+            String key=selection;
+            if(key==null){
+                StringBuilder facts=new StringBuilder().append(length).append(':');
+                for(String part:new String[]{sha256,displayName,mime,sourceKind,accountKey})
+                    facts.append(part.length()).append(':').append(part);
+                selection=key=SELECTION_PREFIX+locationId+":"+NexusOriginalStore.sourceKey(facts.toString());
+            }
+            return key;
+        }
+        static long selectionLocation(String key){
+            int end=key.lastIndexOf(':');
+            int start=SELECTION_PREFIX.length();
+            if(!key.startsWith(SELECTION_PREFIX)||end<=start||end-start>19||key.length()!=end+65)
+                throw new IllegalArgumentException("Invalid device selection");
+            long id=Long.parseLong(key.substring(start,end));
+            if(id<=0||!Long.toString(id).equals(key.substring(start,end)))
+                throw new IllegalArgumentException("Invalid device selection");
+            return id;
+        }
         Item(long id,String sha,String name,String mime,String source,String account,long length){
             this(id,sha,name,mime,source,account,length,0L,false);
         }
@@ -1893,6 +1917,44 @@ public final class NexusRegistry {
             selected.length==current.length&&selected.displayName.equals(current.displayName)&&selected.mime.equals(current.mime)&&
             selected.sourceKind.equals(current.sourceKind)&&!"cloud-verified".equals(current.sourceKind)&&
             selected.accountKey.equals(current.accountKey);
+    }
+    /** Rejoin only saved selections, not every intervening gallery page.
+     * The saved set is bound to the exact search/category/filter. Its keys
+     * also commit every field that can affect those filters. The consuming
+     * command must still revalidate original and access at its own boundary. */
+    List<Item> recoverDeviceSelection(List<String> selected,android.os.CancellationSignal stop){
+        ArrayList<Item> result=new ArrayList<>(selected.size());
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            final int batch=200;
+            for(int start=0;start<selected.size();start+=batch){
+                stop.throwIfCanceled();
+                List<String> keys=selected.subList(start,Math.min(start+batch,selected.size()));
+                String[] ids=new String[keys.size()];
+                for(int i=0;i<ids.length;i++)ids[i]=Long.toString(Item.selectionLocation(keys.get(i)));
+                HashMap<String,Item> matched=new HashMap<>();
+                try(Cursor c=db.rawQuery(
+                    "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                    "FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id IN ("+
+                    String.join(",",Collections.nCopies(ids.length,"?"))+") AND l.source_kind<>'cloud-verified' "+
+                    "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) "+
+                    "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)",ids,stop)){
+                    while(c.moveToNext()){
+                        stop.throwIfCanceled();
+                        Item current=item(c);
+                        matched.put(current.registeredSelectionKey(),current);
+                    }
+                }
+                // SQL IN order is unrelated to the owner's episode order.
+                for(String key:keys){
+                    Item match=matched.remove(key);
+                    if(match!=null)result.add(match);
+                }
+            }
+            stop.throwIfCanceled();
+            return result;
+        }finally{helper.close();}
     }
     public void removeCollectionMember(String collection,String sha){
         removeCollectionMemberCount(collection,sha);

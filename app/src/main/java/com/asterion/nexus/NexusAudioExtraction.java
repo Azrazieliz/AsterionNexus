@@ -103,9 +103,10 @@ public final class NexusAudioExtraction {
         File receipt=new File(root,NexusOriginalStore.sourceKey(identity)+".json");
         if(receipt.isFile()&&receipt.length()<65536){
             JSONObject prior=new JSONObject(new String(java.nio.file.Files.readAllBytes(receipt.toPath()),StandardCharsets.UTF_8));
-            if("INDEXED".equals(prior.optString("state"))){
-                NexusRegistry.Item previous=registry.find(prior.optString("output_sha256"));
-                if(previous!=null&&registry.verifyOriginal(previous))return previous;
+            if("INDEXED".equals(prior.optString("state"))&&item.sha256.equals(prior.optString("source_sha256"))&&
+                "lossless_aac_remux".equals(prior.optString("operation"))&&track==prior.optInt("track",-1)){
+                NexusRegistry.Item previous=NexusMediaOperations.retainedDerivative(registry,identity,"audio/mp4",prior);
+                if(previous!=null)return previous;
             }
         }
         JSONObject journal=new JSONObject().put("version",1).put("source_sha256",item.sha256)

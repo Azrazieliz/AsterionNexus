@@ -392,16 +392,20 @@ class NexusTranslationQueue(context:Context){
      * permission to erase unknown artwork. The prior edition remains registered. */
     internal fun recordComicReview(source:String,draft:String,revision:String,page:Int,
             entry:NexusComicReviewPolicy.Entry,decision:String,english:String,
-            sourceLocation:Long,draftLocation:Long,expected:String?,stop:()->Boolean){
+            sourceLocation:Long,draftLocation:Long,expected:String?,files:NexusComicReviewFiles?=null,stop:()->Boolean){
         checkStop(stop)
         val original=registry.findLocation(sourceLocation,source)?:error("Restore the reviewed original")
         val output=registry.findLocation(draftLocation,draft)?:error("Restore the reviewed draft")
-        NexusCloudRetention.requireProcessingSource(app,original)
-        checkStop(stop)
-        NexusCloudRetention.requireProcessingSource(app,output)
+        require(decision in setOf("reviewed","needs_revision","abstain","correct"))
+        val session=files?.takeUnless{decision=="correct"}
+        if(session!=null)session.verifyPair(app,registry,original,output,true,stop)
+        else{
+            NexusEditionReadback.verify(app,original,stop)
+            checkStop(stop)
+            NexusEditionReadback.verify(app,output,stop)
+        }
         checkStop(stop)
         require(page>=0&&registry.translationSourceMatches(draft,source,revision)){"Draft provenance changed"}
-        require(decision in setOf("reviewed","needs_revision","abstain","correct"))
         if(decision=="correct"){
             require(entry.editable&&NexusComicReviewPolicy.validWording(english)){"No safe wording correction for this region"}
             NexusLorePolicy.checked(entry.source,english,lore.snapshot(source).terms)
@@ -439,6 +443,7 @@ class NexusTranslationQueue(context:Context){
                         put("updated",System.currentTimeMillis())
                     },"sha=? AND output=? AND state='draft_verified'",arrayOf(source,draft))==1)
                 }
+                session?.recheck(registry,original,output)
                 checkStop(stop)
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}

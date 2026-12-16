@@ -30,4 +30,10 @@ public class NexusDerivativePolicyTest {
         assertFalse(NexusDerivativePolicy.name("folder/a.jpg","resize","png").contains("/"));
         assertTrue(NexusDerivativePolicy.name("photo.jpg","resize","png").endsWith(".png"));
     }
+    @Test public void accountsForSoftwareRasterAndReusesGrowingPacketCapacity(){
+        assertEquals(8L*2048*1024,NexusDerivativePolicy.rasterWorkingBytes(new NexusDerivativePolicy.Size(2048,1024)));
+        assertEquals(64*1024,NexusDerivativePolicy.probeBufferSize(1,64*1024,32*1024*1024));
+        assertEquals(128*1024,NexusDerivativePolicy.probeBufferSize(65537,64*1024,32*1024*1024));
+        assertEquals(32*1024*1024,NexusDerivativePolicy.probeBufferSize(32L*1024*1024,64*1024,32*1024*1024));
+    }
 }
