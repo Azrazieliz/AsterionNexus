@@ -77,9 +77,28 @@ internal object AcquisitionRecoverySimulation {
             heldTranslation(context)
             unicodeUploadHistory(context)
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
+            listingMigration(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
     }
+    private fun listingMigration(context:IsolatedContext){
+        val older=IsolatedContext(context)
+        val site="https://gallery.example/history"
+        try{
+            older.openOrCreateDatabase("asterion_source_index.sqlite",Context.MODE_PRIVATE,null).use{db->
+                db.execSQL("CREATE TABLE adaptive_history_pages(source TEXT NOT NULL,page TEXT NOT NULL,PRIMARY KEY(source,page))")
+                db.execSQL("INSERT INTO adaptive_history_pages(source,page) VALUES(?,?)",arrayOf(site,site))
+                db.version=16
+            }
+            SourceIndexDb(older).use{db->
+                check(db.visitedListing(site,site))
+                db.readableDatabase.rawQuery("SELECT membership FROM adaptive_history_pages",null).use{
+                    check(it.moveToFirst()&&it.isNull(0)&&!it.moveToNext())
+                }
+            }
+        }finally{older.dispose()}
+    }
+
     private fun publicationIntake(context:IsolatedContext){
         val registry=com.asterion.nexus.NexusRegistry(context)
         val scope=UUID.randomUUID().toString()
@@ -782,6 +801,22 @@ internal object AcquisitionRecoverySimulation {
             check(db.commitListingPage(stopped,cards,step.copy(next=next),false){true})
             val recovered=checkNotNull(db.exactSource(feed))
             check(recovered.cursor==next&&recovered.error==null&&recovered.discovered==1&&db.visitedListing(feed,feed))
+            val fresh="$feed?after=third"
+            val continuation=step.copy(current=next,next=fresh)
+            check(runCatching{db.commitListingPage(recovered,cards,continuation,false){true}}.isFailure)
+            check(checkNotNull(db.exactSource(feed)).cursor==next&&!db.visitedListing(feed,next))
+            val overlap=cards+cards.single().copy(url="$feed/2")
+            check(db.commitListingPage(recovered,overlap,continuation,false){true})
+            val terminal=checkNotNull(db.exactSource(feed))
+            check(terminal.cursor==fresh&&terminal.discovered==2)
+            check(db.commitListingPage(terminal,overlap.reversed(),step.copy(current=fresh,explicitEnd=true),false){true})
+            check(checkNotNull(db.exactSource(feed)).historyComplete)
+            db.reset(feed)
+            val typed=checkNotNull(db.exactSource(feed))
+            val apiStep=SourceIndexDb.AdaptiveHistoryStep(typed.historyEpoch,feed,next,verifiedJson=true)
+            check(db.commitListingPage(typed,cards,apiStep,false){true})
+            check(db.commitListingPage(typed,cards,apiStep.copy(current=next,next=null),false){true})
+            check(checkNotNull(db.exactSource(feed)).historyComplete)
             SiteControls.recurring(context,feed,false,false)
             val sql=db.writableDatabase
             sql.beginTransaction()

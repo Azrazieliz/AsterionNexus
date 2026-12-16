@@ -10,7 +10,7 @@ import java.net.URI
 
 data class VideoHit(val title:String, val url:String, val preview:String?=null)
 data class VideoPage(val hits:List<VideoHit>,val next:String?,
-                     val continuationBlocked:Boolean=false)
+                     val continuationBlocked:Boolean=false,val explicitEnd:Boolean=false)
 
 /** Exact-page discovery only. No keyword search, indexing, Tor, or source expansion. */
 object WebDiscovery {

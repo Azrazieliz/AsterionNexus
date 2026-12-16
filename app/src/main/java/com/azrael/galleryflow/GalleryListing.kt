@@ -28,6 +28,14 @@ interface PagedGallerySource : SourceAdapter {
 }
 
 internal object GalleryListing {
+    /** Compare the entire observed membership of one page, not its URL,
+     * title, display order or overlap with an earlier page. Digest each
+     * exact locator separately to bound scratch space for long URLs. */
+    fun membership(addresses:Sequence<String>):String{
+        val keys=addresses.map{com.asterion.nexus.NexusOriginalStore.sourceKey(it)}.distinct().sorted()
+        return com.asterion.nexus.NexusOriginalStore.sourceKey(keys.joinToString(""))
+    }
+
     private val restricted=Regex("(?i)^(?:auth|authorization|cookies?|ndus|token|(?:access|refresh|auth)[_-]token|secret|key|api[_-]?key|signature|sig|policy|session|session[_-]?id|sid|expires|password|passcode|credential|hmac|signed|awsaccesskeyid|key[_-]pair[_-]id|x[_-]amz[_-].*|x[_-]goog[_-].*)$")
 
     fun retainable(address:String):Boolean{
