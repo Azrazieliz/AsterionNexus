@@ -596,6 +596,62 @@ public final class NexusRegistry {
         });
     }
 
+    /** Only the transfer journal's sealed, non-writable alias is eligible.
+     * Its exact publisher selection and dest can be recovered after a crash
+     * without streaming a second entire device copy. No unsealed stage,
+     * external path, translation, or independently retained file is admitted. */
+    Item adoptSealedGallery(String source,GalleryRoute expected,String selection,String binding,
+                            String name,String mime,long length,String sha,
+                            java.util.function.BooleanSupplier stopped)throws IOException {
+        if(source==null||expected==null||stopped==null||binding==null||!binding.matches("[a-f0-9]{64}")||
+                length<=0||sha==null||!sha.matches("[a-f0-9]{64}")||
+                !Set.of("kyora","images","videos","originals","books","comics","assets","games","audio").contains(expected.category))
+            throw new IOException("Invalid sealed Gallery acquisition");
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            GalleryRoute route=galleryRoute(source);
+            if(route==null||!route.originKey.equals(expected.originKey)||!route.category.equals(expected.category)||
+                    !route.accountScope.equals(expected.accountScope)||!route.destination.equals(expected.destination))
+                throw new IOException("Gallery download destination changed");
+            File ready=NexusOriginalStore.galleryCandidate(app.getNoBackupFilesDir(),selection);
+            File journal=new File(ready.getParentFile(),"verified.json").getAbsoluteFile();
+            if(!journal.equals(journal.getCanonicalFile()))throw new IOException("Invalid Gallery proof path");
+            String intake=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination);
+            try(InputStream sealed=new android.util.AtomicFile(journal).openRead()){
+                byte[] extent=sealed.readNBytes(8193);
+                if(extent.length>8192)throw new IOException("Invalid Gallery proof extent");
+                org.json.JSONObject receipt=new org.json.JSONObject(new String(extent,java.nio.charset.StandardCharsets.UTF_8));
+                if(!binding.equals(receipt.optString("binding"))||!intake.equals(receipt.optString("intake"))||
+                        !name.equals(receipt.optString("name"))||!mime.equals(receipt.optString("mime"))||
+                        length!=receipt.optLong("bytes",-1)||!sha.equals(receipt.optString("sha")))
+                    throw new IOException("Sealed Gallery proof does not match the selected original");
+            }catch(org.json.JSONException malformed){throw new IOException("Invalid sealed Gallery proof",malformed);}
+            java.util.function.BooleanSupplier inactive=()->stopped.getAsBoolean()||Thread.currentThread().isInterrupted();
+            if(inactive.getAsBoolean())throw new InterruptedIOException("Gallery handoff paused");
+            NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.linkGallery(privateRoot,app.getNoBackupFilesDir(),
+                    selection,length,sha,inactive);
+            if(bytes==null){
+                // If links are unavailable, the copy is safe only when the
+                // device can hold the remaining output plus the usual reserve.
+                if(length>privateRoot.getUsableSpace()-512L*1024*1024)
+                    throw new IOException("Insufficient temporary storage to register the verified download; original retained");
+                try(InputStream input=new FilterInputStream(new FileInputStream(ready)){
+                    private void active()throws IOException {
+                        if(inactive.getAsBoolean())throw new InterruptedIOException("Gallery handoff paused");
+                        if(privateRoot.getUsableSpace()<512L*1024*1024)
+                            throw new IOException("Insufficient temporary storage; verified download retained");
+                    }
+                    @Override public int read()throws IOException {active();return super.read();}
+                    @Override public int read(byte[] b,int at,int limit)throws IOException {active();return super.read(b,at,limit);}
+                }){
+                    bytes=NexusOriginalStore.ingest(input,privateRoot,length,sha);
+                }
+            }
+            if(inactive.getAsBoolean())throw new InterruptedIOException("Gallery registration paused; verified download retained");
+            return registerVerified(bytes,name,registeredMime(name,mime),"downloader/"+route.category,
+                    route.accountScope,route.originKey,true,null,null,null,true);
+        });
+    }
+
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
                          Item translationSource,String revision) throws IOException {
@@ -604,13 +660,13 @@ public final class NexusRegistry {
 
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
-                         Item translationSource,String revision,boolean movedDirect) throws IOException {
-        return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,translationSource,revision,movedDirect,null);
+                         Item translationSource,String revision,boolean admittedPrivateAcquisition) throws IOException {
+        return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,translationSource,revision,admittedPrivateAcquisition,null);
     }
 
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
-                         Item translationSource,String revision,boolean movedDirect,NexusOfflinePins.Approval pin) throws IOException {
+                         Item translationSource,String revision,boolean admittedPrivateAcquisition,NexusOfflinePins.Approval pin) throws IOException {
         long now=System.currentTimeMillis();
         Database helper=new Database(app);
         try {
@@ -626,7 +682,8 @@ public final class NexusRegistry {
                 // immediately before process death, with no row yet. Never
                 // convert a pre-existing independently retained local copy.
                 boolean recoveredNewAcquisition=inserted!=-1 &&
-                    (kind.equals("downloader/comic-selection")||movedDirect&&kind.equals("downloader-direct"));
+                    (kind.equals("downloader/comic-selection")||admittedPrivateAcquisition&&
+                        (kind.equals("downloader-direct")||kind.startsWith("downloader/")));
                 if(staging && (bytes.created||recoveredNewAcquisition) && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
                     db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
                 }else if(!staging&&!kind.equals("nexus-translation")&&!kind.equals("nexus-comic-release")){

@@ -475,6 +475,20 @@ object NexusCloudPublication {
         }
     }
 
+    /** Rejoin the existing Gallery publication transaction after admitting
+     * a sealed transfer file; the private seal must remain until the NDU
+     * obligation is committed or exact recovery can finish that step. */
+    internal fun stageSealedGallery(context:Context,name:String,mime:String,source:String,length:Long,
+            sha:String,route:NexusRegistry.GalleryRoute,selection:String,binding:String,
+            stop:()->Boolean):NexusRegistry.Item {
+        val registry=NexusRegistry(context)
+        val item=registry.adoptSealedGallery(source,route,selection,binding,name,mime,length,sha){stop()}
+        if(stop())throw java.io.InterruptedIOException("Download stopped after verified local registration")
+        if(!enqueueIfConnected(context,item))
+            throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
+        return item
+    }
+
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
                                      category:String,source:String,length:Long,sha:String,
                                      route:NexusRegistry.GalleryRoute?=null,

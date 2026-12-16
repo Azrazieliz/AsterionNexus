@@ -2,6 +2,11 @@ package com.azrael.galleryflow
 
 import android.content.Context
 import android.util.AtomicFile
+import com.asterion.nexus.NexusOriginalStore
+import com.asterion.nexus.NexusRegistry
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -23,6 +28,11 @@ internal class GalleryTransferJournal private constructor(
 ):Closeable{
     data class Receipt(val name:String,val mime:String,val bytes:Long,val sha:String)
     val payload=File(dir,"original.part")
+    // No receiver or range resume ever writes this name. Only a
+    // completed, verified payload may be atomically renamed here, so a
+    // crash with the Registry's hard link cannot expose its inode to a
+    // future truncation or re-download of the same selection.
+    private val sealed=File(dir,"verified-original")
     private val record=AtomicFile(File(dir,"verified.json"))
     private val partialRecord=AtomicFile(File(dir,"partial.json"))
     private var committed=false
@@ -105,28 +115,58 @@ internal class GalleryTransferJournal private constructor(
             .put("etag",pin.etag).put("urlHash",pin.urlHash).put("chunks",JSONArray(chunks))
             .apply{if(tailBytes>0L){put("tailBytes",tailBytes);put("tailSha",tailSha)}})
     }
+    private fun receipt(saved:JSONObject):Receipt?{
+        val value=Receipt(saved.optString("name"),saved.optString("mime"),saved.optLong("bytes",-1),saved.optString("sha"))
+        return value.takeIf{saved.optString("binding")==binding && it.bytes>0L &&
+            it.sha.matches(Regex("[0-9a-f]{64}")) && it.name.isNotBlank() && it.mime.isNotBlank()}
+    }
+
+    /** Existing transport receipts remain readable after a process died
+     * during the durable Library/outbox handoff. */
+    fun verifiedFile():File=if(Files.exists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS))sealed else payload
+
     fun recover(check:()->Unit):Receipt?{
         check()
-        val saved=json(record)?:return null
-        if(saved.optString("binding")!=binding||
-            !payload.isFile||payload.length()<=0||
-            saved.optLong("bytes",-1)!=payload.length()||
-            !saved.optString("sha").matches(Regex("[0-9a-f]{64}"))||
-            saved.optString("name").isBlank()||saved.optString("mime").isBlank()){
+        val saved=json(record)?:run{
+            // A ready inode with no authentic matching receipt cannot be
+            // used as the new .part, even if a separate partial record exists.
+            if(Files.exists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS))complete()
+            return null
+        }
+        val expected=receipt(saved)
+        val file=verifiedFile()
+        if(expected==null||!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||file.length()!=expected.bytes){
             complete();return null
         }
-        val digest=MessageDigest.getInstance("SHA-256")
-        payload.inputStream().buffered().use{input->
-            val buffer=ByteArray(128*1024)
-            while(true){check();val n=input.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
-        }
-        if(hex(digest.digest())!=saved.getString("sha")){complete();return null}
+        if(!NexusOriginalStore.matches(file,expected.bytes,expected.sha){check()}){complete();return null}
         check()
         committed=true
-        return Receipt(saved.getString("name"),saved.getString("mime"),saved.getLong("bytes"),saved.getString("sha"))
+        return expected
     }
+
+    data class Seal(val key:String,val binding:String)
+
+    fun seal(received:Receipt,route:NexusRegistry.GalleryRoute,source:String,check:()->Unit):Seal{
+        check()
+        require(committed&&route.originKey==NexusOriginalStore.sourceKey(source))
+        val saved=checkNotNull(json(record))
+        require(receipt(saved)==received)
+        val admission=NexusOriginalStore.galleryIntakeBinding(route.originKey,route.category,route.accountScope,route.destination)
+        require(!saved.has("intake")||saved.optString("intake")==admission){"Retained download destination changed"}
+        if(!saved.has("intake"))atomic(record,saved.put("intake",admission))
+        check()
+        if(verifiedFile()==payload){
+            require(Files.isRegularFile(payload.toPath(),LinkOption.NOFOLLOW_LINKS)&&payload.length()==received.bytes)
+            Files.move(payload.toPath(),sealed.toPath(),StandardCopyOption.ATOMIC_MOVE)
+        }
+        require(Files.isRegularFile(sealed.toPath(),LinkOption.NOFOLLOW_LINKS)&&sealed.length()==received.bytes)
+        check()
+        return Seal(dir.name,binding)
+    }
+
     fun commit(receipt:Receipt){
-        require(payload.isFile&&payload.length()==receipt.bytes&&receipt.bytes>0&&
+        require(Files.notExists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            Files.isRegularFile(payload.toPath(),LinkOption.NOFOLLOW_LINKS)&&payload.length()==receipt.bytes&&receipt.bytes>0&&
             receipt.sha.matches(Regex("[0-9a-f]{64}")))
         val data=JSONObject().put("binding",binding).put("name",receipt.name).put("mime",receipt.mime)
             .put("bytes",receipt.bytes).put("sha",receipt.sha).toString().toByteArray(Charsets.UTF_8)
@@ -137,7 +177,11 @@ internal class GalleryTransferJournal private constructor(
     fun discardUncommitted(){
         if(!committed&&!partialRecord.baseFile.isFile){record.delete();payload.delete()}
     }
-    fun complete(){record.delete();partialRecord.delete();payload.delete();committed=false}
+    fun complete(){
+        record.delete();partialRecord.delete()
+        // Removing the private alias never unlinks the Registry's independent name.
+        sealed.delete();payload.delete();committed=false
+    }
     override fun close(){try{lock.release()}finally{handle.close()}}
     companion object{
         const val CHUNK_BYTES=8L*1024*1024

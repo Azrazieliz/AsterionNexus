@@ -82,6 +82,20 @@ class MediaStoreFiles @JvmOverloads constructor(
             original.displayName,original.mime,original.length,original.sha256,file.averageHash)
     }
 
+    private fun stageCompleted(file:StagedFile,media:MediaRef,destination:NexusRegistry.GalleryRoute?,
+            journal:GalleryTransferJournal,received:GalleryTransferJournal.Receipt,check:()->Unit):DownloadResult{
+        if(destination==null||destination.category in setOf("x","kuroha"))
+            return stage(file,media,destination)
+        val source=sourceIdentity(media)
+        val seal=journal.seal(received,destination,source,check)
+        val original=NexusCloudPublication.stageSealedGallery(context,received.name,received.mime,source,
+            received.bytes,received.sha,destination,seal.key,seal.binding){
+                check();false
+            }
+        return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
+            original.displayName,original.mime,original.length,original.sha256,file.averageHash)
+    }
+
     private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
         val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
             ?:return null
@@ -250,7 +264,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                                 if(dir.usableSpace<512L*1024*1024+received.bytes)throw java.io.IOException("Insufficient illustrated book working space")
                                 java.io.FileOutputStream(part).use{raw->
                                     val out=java.io.BufferedOutputStream(raw)
-                                    journal.payload.inputStream().buffered().use{input->
+                                    journal.verifiedFile().inputStream().buffered().use{input->
                                         val buffer=ByteArray(128*1024)
                                         while(true){
                                             checkActive();val n=input.read(buffer);if(n<0)break;if(n>0)out.write(buffer,0,n)
@@ -348,7 +362,7 @@ class MediaStoreFiles @JvmOverloads constructor(
             val received=journal.recover(::checkLease)?:receiveOriginal(gallery,media,journal,::checkLease)
             var extracted:List<StagedMember> = emptyList()
             try{
-                val file=journal.payload
+                val file=journal.verifiedFile()
                 val edition=pdfFormat(media)
                 if(edition!=null){
                     checkLease()
@@ -380,7 +394,7 @@ class MediaStoreFiles @JvmOverloads constructor(
                 }
                 checkLease()
                 report("Saving verified original for cloud publication · "+gallery.title.take(70))
-                val accepted=stage(primary,media,destination)
+                val accepted=stageCompleted(primary,media,destination,journal,received,::checkLease)
                 val members=extracted.map{member->
                     checkLease()
                     val memberRoute=route(member.media,destination)

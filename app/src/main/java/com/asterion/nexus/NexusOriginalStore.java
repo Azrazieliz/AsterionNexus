@@ -76,6 +76,60 @@ public final class NexusOriginalStore {
             });
         } finally {Files.deleteIfExists(part.toPath());}
     }
+    /** Internal destination witness, not a transfer grant. All fields are
+     * already validated by the exact Gallery route and the on-disk seal. */
+    public static String galleryIntakeBinding(String origin,String category,String scope,String path){
+        if(origin==null||!origin.matches("[a-f0-9]{64}")||category==null||!category.matches("[a-z-]+")||
+                scope==null||!scope.matches("[a-f0-9-]{36}")||path==null||!path.startsWith("/")||
+                path.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("Invalid Gallery intake binding");
+        return sourceKey(origin+"\n"+category+"\n"+scope+"\n"+path);
+    }
+
+    static File galleryCandidate(File noBackup,String key)throws IOException{
+        if(noBackup==null||key==null||!key.matches("[a-f0-9]{64}"))
+            throw new IOException("Invalid Gallery checkpoint identity");
+        File ready=new File(new File(new File(noBackup.getCanonicalFile(),"nexus-gallery-transfer-v1"),key),"verified-original");
+        if(!ready.equals(ready.getCanonicalFile())||!Files.isRegularFile(ready.toPath(),LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Sealed Gallery file unavailable");
+        return ready;
+    }
+
+    /** Both the sealed source name and the Registry name remain independently
+     * recoverable until explicit handoff. A future acquisition may unlink the
+     * sealed name but never reopen it for writing. Return null if linking is
+     * unavailable; the caller must budget and verify an ordinary copy. */
+    static VerifiedFile linkGallery(File privateRoot,File noBackup,String selection,long length,String sha,
+                                    java.util.function.BooleanSupplier stopped)throws IOException{
+        if(privateRoot==null||!"nexus-library".equals(privateRoot.getName())||
+                length<=0||sha==null||!sha.matches("[a-f0-9]{64}"))
+            throw new IOException("Invalid Gallery original identity");
+        File candidate=galleryCandidate(noBackup,selection);
+        File originals=new File(privateRoot,"originals");
+        directory(originals);
+        java.util.function.LongConsumer progress=bytes->{
+            if(stopped.getAsBoolean())throw new java.util.concurrent.CancellationException("Gallery handoff paused");
+        };
+        return locked(privateRoot,sha,()->{
+            progress.accept(0L);
+            File published=new File(originals,sha);
+            if(!matches(candidate,length,sha,progress))throw new IOException("Sealed Gallery original changed");
+            if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
+                if(!matches(published,length,sha,progress))throw new IOException("Existing Gallery original failed readback");
+                return new VerifiedFile(sha,length,published,false);
+            }
+            progress.accept(length);
+            try{Files.createLink(published.toPath(),candidate.toPath());}
+            catch(FileAlreadyExistsException stale){throw new IOException("Gallery original appeared during handoff",stale);}
+            catch(UnsupportedOperationException|FileSystemException unavailable){
+                if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS))throw new IOException("Gallery handoff state changed",unavailable);
+                return null;
+            }
+            if(!matches(published,length,sha,progress))throw new IOException("Linked Gallery original failed readback");
+            return new VerifiedFile(sha,length,published,true);
+        });
+    }
+
     /** Only the two closed, proof-bearing private MP4 stages. The caller
      * cannot pass a path, an original, an input lease, or a provider URI. */
     static File videoCandidate(File privateRoot,String identity,boolean edit)throws IOException{

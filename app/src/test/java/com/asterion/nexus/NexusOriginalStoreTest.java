@@ -38,6 +38,49 @@ public class NexusOriginalStoreTest {
             assertTrue(NexusOriginalStore.matches(original.file,original.length,original.sha256));
         }
     }
+    @Test public void galleryIntakeRecoversLinkedBytesWithoutAliasingAnyWritablePart() throws Exception {
+        File root=Files.createTempDirectory("nexus-gallery-verified").toFile();
+        try{
+            File noBackup=new File(root,"no_backup"), library=new File(root,"nexus-library");
+            String selection="8".repeat(64),sha=NexusOriginalStore.sourceKey("Verified album");
+            byte[] data="Verified album".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Path checkpoint=new File(noBackup,"nexus-gallery-transfer-v1/"+selection).toPath();
+            Files.createDirectories(checkpoint);
+            Path ready=checkpoint.resolve("verified-original");
+            Files.write(ready,data);
+            try{
+                NexusOriginalStore.linkGallery(library,noBackup,selection,data.length,sha,()->true);
+                fail("Paused handoff installed a file");
+            }catch(java.util.concurrent.CancellationException expected){}
+            assertFalse(new File(new File(library,"originals"),sha).exists());
+            assertThrows(IOException.class,()->NexusOriginalStore.linkGallery(library,noBackup,selection,
+                data.length,"a".repeat(64),()->false));
+            NexusOriginalStore.VerifiedFile first=NexusOriginalStore.linkGallery(library,noBackup,selection,data.length,sha,()->false);
+            assertNotNull(first);assertTrue(first.created);assertTrue(Files.isSameFile(first.file.toPath(),ready));
+            NexusOriginalStore.VerifiedFile recovered=NexusOriginalStore.linkGallery(library,noBackup,selection,data.length,sha,()->false);
+            assertNotNull(recovered);assertFalse(recovered.created);assertEquals(first.file,recovered.file);
+            // A stale receipt is retired by unlinking the name, never
+            // opening the final inode for a subsequent network write.
+            Files.delete(ready);
+            Files.write(checkpoint.resolve("original.part"),new byte[]{9,8,7});
+            assertArrayEquals(data,Files.readAllBytes(first.file.toPath()));
+            assertThrows(IOException.class,()->NexusOriginalStore.linkGallery(library,noBackup,selection,data.length,sha,()->false));
+            assertThrows(IOException.class,()->NexusOriginalStore.galleryCandidate(noBackup,"../other"));
+        }finally{
+            try(java.util.stream.Stream<Path> files=Files.walk(root.toPath())){
+                for(Path path:files.sorted(java.util.Comparator.reverseOrder()).toList())Files.deleteIfExists(path);
+            }
+        }
+    }
+
+    @Test public void galleryProofCannotBeReusedAcrossDestinationOrCategory(){
+        String origin="a".repeat(64),account="12345678-9abc-def0-1234-56789abcdef0";
+        String proof=NexusOriginalStore.galleryIntakeBinding(origin,"kyora",account,"/Art/Cosplay");
+        assertNotEquals(proof,NexusOriginalStore.galleryIntakeBinding(origin,"images",account,"/Art/Cosplay"));
+        assertNotEquals(proof,NexusOriginalStore.galleryIntakeBinding(origin,"kyora",account,"/Art/Other"));
+        assertNotEquals(proof,NexusOriginalStore.galleryIntakeBinding("b".repeat(64),"kyora",account,"/Art/Cosplay"));
+    }
+
     @Test public void distinctContentNeverSharesIdentity() throws Exception {
         File root=Files.createTempDirectory("nexus-identity-test").toFile();
         NexusOriginalStore.VerifiedFile first=NexusOriginalStore.ingest(
