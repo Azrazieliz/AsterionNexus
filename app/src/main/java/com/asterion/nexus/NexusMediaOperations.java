@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.function.LongSupplier;
 
 /** Original-preserving media operations. Metadata, packet probes and decoded
  * representative frames are deliberately distinct from full-file validation. */
@@ -176,6 +177,40 @@ public final class NexusMediaOperations {
         if("webp".equals(extension))return "image/webp";
         throw new IllegalArgumentException("Unsupported image output");
     }
+    /** Registering into the private original store performs a second copy.
+     * This reserve is distinct from the muxer buffer and is checked again as
+     * intake advances. A capacity failure never admits partial output bytes. */
+    static InputStream checkedPublicationInput(InputStream raw,long length,LongSupplier available){
+        if(length<=0)throw new IllegalArgumentException("Invalid media output extent");
+        return new FilterInputStream(raw){
+            private long remaining=length,budgetCheck;
+            private void active()throws IOException{
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Media intake cancelled");
+                if(budgetCheck<=0){
+                    if(remaining>available.getAsLong())
+                        throw new IOException("Free more phone storage before saving this media output.");
+                    budgetCheck=4L*1024*1024;
+                }
+            }
+            private void observed(int count)throws IOException{
+                if(count<0){require(remaining==0,"Incomplete media output");return;}
+                require(count>0&&count<=remaining,"Media output extent changed");
+                remaining-=count;budgetCheck-=count;
+            }
+            @Override public int read()throws IOException{
+                active();
+                int value=in.read();observed(value<0?-1:1);
+                return value;
+            }
+            @Override public int read(byte[] bytes,int offset,int size)throws IOException{
+                if(size==0)return 0;
+                active();
+                int count=in.read(bytes,offset,size);observed(count);
+                return count;
+            }
+        };
+    }
+
     /** A receipt names the issued derivative location, not any Library
      * alias that happens to contain the same bytes. */
     static NexusRegistry.Item retainedDerivative(NexusRegistry registry,String identity,String mime,JSONObject prior)throws IOException{
@@ -266,9 +301,11 @@ public final class NexusMediaOperations {
             checkStop();
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
-            try(InputStream in=new FileInputStream(output)){
+            long length=output.length();
+            try(InputStream in=checkedPublicationInput(new FileInputStream(output),length,
+                    ()->NexusPhoneBudget.INSTANCE.spendable(context.getFilesDir()))){
                 result=registry.ingestForPublication(in,NexusDerivativePolicy.name(item.displayName,operation,format),
-                    outputMime,"nexus-derivative","device",identity,output.length(),sha);
+                    outputMime,"nexus-derivative","device",identity,length,sha);
             }
             require(registry.verifyOriginal(result),"Registered derivative integrity mismatch");
             registry.linkDerivative(result.sha256,item.sha256,"derived_from",identity);

@@ -9,7 +9,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.function.LongSupplier;
 
 /** Selected-track AAC remux. No re-encoding, discarded audio packets or
  * mislabeled codec output; unsupported streams remain in the source. */
@@ -89,40 +88,6 @@ public final class NexusAudioExtraction {
         require(evidence.count>0,"Audio track is empty");
         return evidence;
     }
-    /** Registering into the private original store performs a second copy.
-     * This reserve is distinct from the muxer buffer and is checked again as
-     * intake advances. A capacity failure never admits partial AAC bytes. */
-    static InputStream publicationInput(InputStream raw,long length,LongSupplier available){
-        if(length<=0)throw new IllegalArgumentException("Invalid AAC output extent");
-        return new FilterInputStream(raw){
-            private long remaining=length,budgetCheck;
-            private void active()throws IOException{
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
-                if(budgetCheck<=0){
-                    if(remaining>available.getAsLong())
-                        throw new IOException("Free more phone storage before saving the extracted audio.");
-                    budgetCheck=4L*1024*1024;
-                }
-            }
-            private void observed(int count)throws IOException{
-                if(count<0){require(remaining==0,"Incomplete AAC output");return;}
-                require(count>0&&count<=remaining,"AAC output extent changed");
-                remaining-=count;budgetCheck-=count;
-            }
-            @Override public int read()throws IOException{
-                active();
-                int value=in.read();observed(value<0?-1:1);
-                return value;
-            }
-            @Override public int read(byte[] bytes,int offset,int size)throws IOException{
-                if(size==0)return 0;
-                active();
-                int count=in.read(bytes,offset,size);observed(count);
-                return count;
-            }
-        };
-    }
-
     private static boolean sameCodec(MediaFormat a,MediaFormat b){
         if(!Objects.equals(a.getString(MediaFormat.KEY_MIME),b.getString(MediaFormat.KEY_MIME)))return false;
         for(String k:new String[]{"sample-rate","channel-count"})
@@ -196,7 +161,7 @@ public final class NexusAudioExtraction {
             NexusRegistry.Item result;
             long length=output.length();
             String sha=NexusMediaOperations.hash(output);
-            try(InputStream input=publicationInput(new FileInputStream(output),length,
+            try(InputStream input=NexusMediaOperations.checkedPublicationInput(new FileInputStream(output),length,
                     ()->NexusPhoneBudget.INSTANCE.spendable(context.getFilesDir()))){
                 result=registry.ingestForPublication(input,NexusDerivativePolicy.name(item.displayName,"audio track "+(track+1),"m4a"),
                     "audio/mp4","nexus-derivative","device",identity,length,sha);
