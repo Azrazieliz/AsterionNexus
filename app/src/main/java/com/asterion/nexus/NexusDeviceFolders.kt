@@ -144,6 +144,7 @@ internal fun NexusDeviceFolders(
     var grants by remember{mutableStateOf<Map<Uri,String>>(emptyMap())}
     var writable by remember{mutableStateOf<Set<Uri>>(emptySet())}
     val roots=remember(grants){grants.keys.toList()}
+    val rootLabels=remember(roots){roots.associateWith{NexusDeviceRootLabel.of(it)}}
     var loadingRoots by remember{mutableStateOf(true)}
     var rootsUnavailable by remember{mutableStateOf(false)}
     var readRoots by remember{mutableIntStateOf(0)}
@@ -165,7 +166,8 @@ internal fun NexusDeviceFolders(
         try{
             val access=runInterruptible(Dispatchers.IO){
                 val connected=registry.connections().filterKeys{uri->
-                    uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(uri)
+                    uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(uri)&&
+                        runCatching{DocumentsContract.getTreeDocumentId(uri).isNotBlank()}.getOrDefault(false)
                 }
                 val writes=activity.contentResolver.persistedUriPermissions.filter{
                     it.uri in connected&&it.isReadPermission&&it.isWritePermission
@@ -329,7 +331,7 @@ internal fun NexusDeviceFolders(
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
                         names.forEachIndexed{index,name->
-                            DropdownMenuItem(text={Text(name)},onClick={
+                            DropdownMenuItem(text={Text(if(index==0)rootLabels.getValue(tree).full else NexusDeviceRootLabel.literal(name))},onClick={
                                 menu=false;showPath(trail?.through(index+1))
                             })
                         }
@@ -340,7 +342,7 @@ internal fun NexusDeviceFolders(
                             menu=false
                             val epoch=grants[tree].orEmpty()
                             android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
-                                .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
+                                .setMessage(rootLabels.getValue(tree).full+"\n\nSelect this connected root in Android Files. Organization applies to it and its subfolders, not just the current view. Move, rename, copy, delete and folder creation still require explicit actions. Granting access does not change any files.")
                                 .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->
                                     writeRequested=tree.toString();writeEpoch=epoch
                                     try{writePicker.launch(tree)}catch(_:Exception){
@@ -356,19 +358,23 @@ internal fun NexusDeviceFolders(
                         DropdownMenuItem(text={Text("Disconnect folder")},onClick={
                             menu=false
                             val epoch=grants[tree].orEmpty()
-                            tasks.launch{
-                                try{
-                                    withContext(Dispatchers.IO){registry.disconnect(tree,epoch)}
-                                    if(NexusDeviceTrail.read(pathRecord)?.let{it.tree==tree.toString()&&it.connection==epoch}==true)
-                                        showPath(null)
-                                    error=""
-                                }catch(cancel:CancellationException){throw cancel}
-                                catch(_:Exception){error="The connection changed. Check the current folder before disconnecting."}
-                                reload()
-                            }
+                            android.app.AlertDialog.Builder(activity).setTitle("Disconnect this device folder?")
+                                .setMessage(rootLabels.getValue(tree).full+"\n\nThis disconnects the entire connected folder and its subfolders from Nexus. No original files are deleted. You can reconnect it in Android Files.")
+                                .setNegativeButton("Cancel",null).setPositiveButton("Disconnect"){_,_->
+                                    tasks.launch{
+                                        try{
+                                            withContext(Dispatchers.IO){registry.disconnect(tree,epoch)}
+                                            if(NexusDeviceTrail.read(pathRecord)?.let{it.tree==tree.toString()&&it.connection==epoch}==true)
+                                                showPath(null)
+                                            error="";observationMessage=""
+                                        }catch(cancel:CancellationException){throw cancel}
+                                        catch(_:Exception){error="The connection changed. Check the current folder before disconnecting."}
+                                        reload()
+                                    }
+                                }.show()
                         })
                     }
-                    roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
+                    roots.forEach{uri->DropdownMenuItem(text={Text(rootLabels.getValue(uri).full)},onClick={menu=false;select(uri)})}
                 }
             }
         }
@@ -401,12 +407,18 @@ internal fun NexusDeviceFolders(
             if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(start=10.dp,end=72.dp,top=4.dp,bottom=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 items(roots,key={it.toString()}){uri->
+                    val label=rootLabels.getValue(uri)
                     Surface(shape=RoundedCornerShape(10.dp),color=NexusVisual.panel,
                         modifier=Modifier.widthIn(min=110.dp,max=190.dp).combinedClickable(
                             onClick={select(uri)},onLongClick={select(uri);menu=true})){
                         Column(Modifier.padding(12.dp)){
-                            NexusActionMark("Folder",NexusVisual.silver,24)
-                            Text(rootName(uri),fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                NexusActionMark("Folder",NexusVisual.silver,20)
+                                Text(if(uri in writable)"Organize" else "Browse",fontSize=11.sp,color=NexusVisual.muted)
+                            }
+                            Text(label.title,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Text(label.detail,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)
+                            Text(label.key,fontSize=10.sp,color=NexusVisual.muted)
                         }
                     }
                 }
@@ -572,7 +584,9 @@ internal fun NexusDeviceFolders(
                             else problem="Use Organize to manage a selected folder."
                         }else NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
                             NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
-                        }){selected=emptyList();refresh++}
+                        },expectedEpoch=grants.getValue(tree),refresh={refresh++}){
+                            if(selected==expected)selected=emptyList()
+                        }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){problem="Could not recover this exact selection. Recheck folder access and select the files again."}
                     finally{opening=false}

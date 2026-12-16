@@ -454,37 +454,23 @@ internal object NexusMixedStorageActions {
     }
     fun chooseDevice(a:Activity,picks:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
-        task(a,"Choose device destination",{_->
-            NexusSourceRegistry(a).roots().filter{NexusDeviceOrganization.hasWrite(a,it)}.map{
-                it to NexusDeviceOrganization.document(a,it,DocumentsContract.getTreeDocumentId(it)).pick.name
-            }
-        },{roots->
-            if(roots.isEmpty())AlertDialog.Builder(a).setMessage("Connect a writable device destination in Library.").setPositiveButton("Close",null).show()
-            else AlertDialog.Builder(a).setTitle("Device destination").setItems(roots.map{it.second}.toTypedArray()){_,i->
-                val tree=roots[i].first;deviceBrowse(a,picks,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),changed)
-            }.setNegativeButton("Cancel",null).show()
-        })
-    }
-    private fun deviceBrowse(a:Activity,picks:List<NexusCloudTreeOrganization.Pick>,tree:Uri,path:List<String>,changed:()->Unit){
-        val parent=path.last()
-        task(a,"Choose device folder",{_->NexusDeviceOrganization.children(a,tree,parent).filter{it.folder}},{folders->
-            val labels=listOf("Copy here")+(if(path.size>1)listOf("Parent folder")else emptyList())+folders.map{it.pick.name}
-            AlertDialog.Builder(a).setTitle("Destination folder").setItems(labels.toTypedArray()){_,i->
-                if(i==0)AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
-                    .setMessage("The cloud originals remain intact. Each device file is independently verified.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
-                        task(a,"Copy to device",{stop->
-                            val results=ArrayList<JSONObject>()
-                            for(pick in picks){if(stop.get())break
-                                val j=NexusMixedStorageCopy.fromCloud(a.applicationContext,pick,tree,parent,stop);results.add(j)
-                                if(j.getString("state")!="COMPLETED")break}
-                            results
-                        },{finish(a,it,picks.size,changed)},changed)
-                    }.show()
-                else if(path.size>1&&i==1)deviceBrowse(a,picks,tree,path.dropLast(1),changed)
-                else deviceBrowse(a,picks,tree,path+folders[i-if(path.size>1)2 else 1].pick.id,changed)
-            }.setNegativeButton("Cancel",null).show()
-        })
+        NexusDeviceOrganizationActions.chooseDestination(a,"Copy"){target->
+            AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
+                .setMessage("Destination: "+target.label+"\n\nThe cloud originals remain intact. Each device file is independently verified.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
+                    task(a,"Copy to device",{stop->
+                        val results=ArrayList<JSONObject>()
+                        for(pick in picks){
+                            if(stop.get())break
+                            target.verify(a,stop,results.isEmpty())
+                            val j=NexusMixedStorageCopy.fromCloud(a.applicationContext,pick,target.tree,target.id,stop)
+                            results.add(j)
+                            if(j.getString("state")!="COMPLETED")break
+                        }
+                        results
+                    },{finish(a,it,picks.size,changed)},changed)
+                }.show()
+        }
     }
     fun chooseCloud(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return

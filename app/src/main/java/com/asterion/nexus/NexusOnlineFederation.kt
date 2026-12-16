@@ -125,12 +125,16 @@ internal object NexusOnlineFederationPolicy{
 
     fun merge(old:List<NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>):List<NexusUnifiedEntry>{
         val byKey=old.associateByTo(linkedMapOf()){SearchRanking.discoveryKey(requireNotNull(it.web))}
+        append(byKey,incoming)
+        return byKey.values.toList()
+    }
+
+    internal fun append(byKey:MutableMap<String,NexusUnifiedEntry>,incoming:List<NexusUnifiedEntry>){
         for(row in incoming){
             val key=SearchRanking.discoveryKey(requireNotNull(row.web));val prior=byKey[key]
             byKey[key]=prior?.copy(preview=prior.preview?:row.preview,
                 creators=(prior.creators+row.creators).distinct(),sources=(prior.sources+row.sources).distinct())?:row
         }
-        return byKey.values.toList()
     }
     /** Collapse only exact canonical URLs. The indexed selection retains
      * its original resolver, module, queue state and exact publisher URL.
@@ -176,42 +180,89 @@ internal object NexusOnlineFederationPolicy{
             sources=strings("sources").ifEmpty{listOf(row.optString("source","Web"))})
     }
 }
+/** Fold the live response and the durable replay identically, off main.
+ * The UI receives one snapshot only after the whole read succeeds. */
+internal class NexusPublicResults(private val mode:Int,private val query:String,prior:View=View()){
+    data class View(val hits:List<NexusUnifiedEntry> = emptyList(),val last:Int=-1,val more:Boolean=true,
+        val errors:Map<Int,List<String>> = emptyMap(),val pages:Map<Int,List<SearchRoutePage>> = emptyMap(),
+        val responded:Int=0,val empty:Boolean=true,val interrupted:Boolean=false)
+    private val byKey=prior.hits.associateByTo(linkedMapOf()){SearchRanking.discoveryKey(requireNotNull(it.web))}
+    private var last=prior.last
+    private var more=prior.more
+    private val errors=prior.errors.toMutableMap()
+    private val pages=prior.pages.toMutableMap()
+    private var responded=prior.responded
+    private var empty=prior.empty
+    private var interrupted=false
+    private fun note(raw:String,fallback:String):String=raw.trim()
+        .takeIf{it.isNotBlank()&&AsterionSearchHub.publicDraft(it)}?:fallback
+
+    fun replay(record:NexusPublicSearchJournal.Page){
+        empty=false
+        record.response?.let{accept(it,record.number)}
+        if(record.state!="RECEIVED"){
+            val problem=note(record.problem,"Provider request incomplete. Retry this page.")
+            errors[record.number]=(errors[record.number].orEmpty()+problem).distinct()
+        }
+        if(record.state=="PENDING")interrupted=true
+    }
+    fun accept(result:JSONObject,page:Int){
+        check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){
+            "Search response belongs to a different request"
+        }
+        empty=false
+        val count=result.optInt("searched")
+        val problems=result.optJSONArray("errors")?:JSONArray()
+        val reported=(0 until problems.length()).map{
+            note(problems.optString(it),"Provider unavailable. Retry this page.")
+        }.distinct()
+        val rows=result.optJSONArray("items")?:JSONArray()
+        val incoming=(0 until rows.length()).mapNotNull{index->
+            if(index%32==0&&Thread.currentThread().isInterrupted)throw InterruptedException()
+            rows.optJSONObject(index)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}
+        }
+        val routes=result.optJSONArray("route_pages")?:JSONArray()
+        val observed=(0 until routes.length()).mapNotNull{i->
+            val row=routes.optJSONObject(i)?:return@mapNotNull null
+            val id=row.optString("id");val fingerprint=row.optString("fingerprint")
+            if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),
+                row.optInt("count"),fingerprint,note(row.optString("label",id),"Public provider"))
+        }
+        pages[page]=(pages[page].orEmpty()+observed).associateBy{it.id}.values.toList()
+        if(reported.isNotEmpty()||count==0)errors[page]=reported.ifEmpty{listOf("No provider responded")}
+        else errors.remove(page)
+        responded=maxOf(responded,count)
+        if(count>0||incoming.isNotEmpty()){
+            NexusOnlineFederationPolicy.append(byKey,incoming)
+            last=NexusOnlineFederationPolicy.nextPage(last,page,true)
+            if(mode>2&&mode!=AsterionSearchHub.MODELS)
+                more=NexusOnlineFederationPolicy.hasMore(mode,page,last,more,result,pages)
+        }
+    }
+    fun view():View{
+        // Old retries can prove that the newest video/model page repeated.
+        // Compute that after folding, not once per earlier page.
+        val continuation=if(last>=0&&(mode<=2||mode==AsterionSearchHub.MODELS))
+            SearchPageCoverage.hasMore(pages,last) else more
+        return View(byKey.values.toList(),last,continuation,errors.toMap(),pages.toMap(),responded,empty,interrupted)
+    }
+}
+
 private class OnlinePages(val mode:Int,private val activity:Activity,private val query:String,
     private val scope:CoroutineScope,private val lanes:Semaphore,private val searchSession:String){
-    var hits by mutableStateOf<List<NexusUnifiedEntry>>(emptyList());private set
-    var last by mutableIntStateOf(-1);private set
-    var more by mutableStateOf(true);private set
+    private var snapshot by mutableStateOf(NexusPublicResults.View())
+    val hits get()=snapshot.hits
+    val last get()=snapshot.last
+    val more get()=snapshot.more
+    val errors get()=snapshot.errors
+    val pages get()=snapshot.pages
+    val responded get()=snapshot.responded
     var busy by mutableStateOf(false);private set
-    var errors by mutableStateOf<Map<Int,List<String>>>(emptyMap());private set
-    var pages by mutableStateOf<Map<Int,List<SearchRoutePage>>>(emptyMap());private set
-    var responded by mutableIntStateOf(0);private set
     var stopped by mutableStateOf(false);private set
     private var job:Job?=null
     private var epoch=0L
     var restoreError by mutableStateOf("");private set
     var restored by mutableStateOf(false);private set
-    private fun accept(result:JSONObject,page:Int){
-        check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){"Search response belongs to a different request"}
-        val count=result.optInt("searched")
-        val problems=result.optJSONArray("errors")?:JSONArray()
-        val reported=(0 until problems.length()).map{problems.optString(it)}.filter{it.isNotBlank()}.distinct()
-        val rows=result.optJSONArray("items")?:JSONArray()
-        val incoming=(0 until rows.length()).mapNotNull{rows.optJSONObject(it)?.let{row->NexusOnlineFederationPolicy.decode(mode,row)}}
-        val routes=result.optJSONArray("route_pages")?:JSONArray()
-        val observed=(0 until routes.length()).mapNotNull{i->
-            val row=routes.optJSONObject(i)?:return@mapNotNull null
-            val id=row.optString("id");val fingerprint=row.optString("fingerprint")
-            if(id.isBlank()||fingerprint.isBlank())null else SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
-        }
-        pages=pages+(page to (pages[page].orEmpty()+observed).associateBy{it.id}.values.toList())
-        errors=if(reported.isNotEmpty()||count==0)errors+(page to reported.ifEmpty{listOf("No provider responded")})else errors-page
-        responded=maxOf(responded,count)
-        if(count>0||incoming.isNotEmpty()){
-            hits=NexusOnlineFederationPolicy.merge(hits,incoming)
-            last=NexusOnlineFederationPolicy.nextPage(last,page,true)
-            more=NexusOnlineFederationPolicy.hasMore(mode,page,last,more,result,pages)
-        }
-    }
     fun initialize(autoStart:Boolean=false){
         if(busy||restored)return
         busy=true;stopped=false;restoreError=""
@@ -219,21 +270,18 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
         job=scope.launch{
             var start=false
             try{
-                val records=runInterruptible(Dispatchers.IO){
-                    NexusPublicSearchJournal.restore(activity.applicationContext,searchSession,query,mode)
+                val result=lanes.withPermit{
+                    runInterruptible(Dispatchers.IO){
+                        val folded=NexusPublicResults(mode,query)
+                        NexusPublicSearchJournal.replay(activity.applicationContext,searchSession,query,mode,folded::replay)
+                        folded.view()
+                    }
                 }
                 if(token!=epoch)return@launch
-                // Response order differs from attempt order when an older
-                // failed route is retried after later providers advanced.
-                hits=emptyList();last=-1;more=true;errors=emptyMap();pages=emptyMap();responded=0
-                for(record in records.filter{it.response!=null}.sortedBy{it.responseOrder})
-                    accept(checkNotNull(record.response),record.number)
-                for(record in records.filter{it.state!="RECEIVED"}){
-                    errors=errors+(record.number to (errors[record.number].orEmpty()+record.problem.ifBlank{"Interrupted provider request"}).distinct())
-                }
+                snapshot=result
                 restored=true
-                start=autoStart&&records.isEmpty()
-                stopped=records.any{it.state=="PENDING"}
+                start=autoStart&&result.empty
+                stopped=result.interrupted
             }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
             catch(e:Exception){if(token==epoch)restoreError="Retained search unavailable"}
             finally{if(token==epoch)busy=false}
@@ -244,16 +292,21 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
         if(busy||page<0)return
         if(!restored){initialize();return}
         busy=true;stopped=false
+        val previous=snapshot
         val token=++epoch
         job=scope.launch{
             try{
                 val result=lanes.withPermit{
-                    runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)}
+                    runInterruptible(Dispatchers.IO){
+                        val response=AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)
+                        NexusPublicResults(mode,query,previous).apply{accept(response,page)}.view()
+                    }
                 }
                 if(token!=epoch)return@launch
-                accept(result,page)
+                snapshot=result
             }catch(e:CancellationException){if(token==epoch)stopped=true;throw e}
-            catch(e:Exception){if(token==epoch)errors=errors+(page to listOf("Provider search unavailable"))}
+            catch(e:Exception){if(token==epoch)snapshot=previous.copy(
+                errors=previous.errors+(page to listOf("Provider search unavailable")))}
             finally{if(token==epoch)busy=false}
         }
     }

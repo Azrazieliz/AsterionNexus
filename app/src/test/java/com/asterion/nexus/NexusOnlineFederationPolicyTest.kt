@@ -3,6 +3,9 @@ package com.asterion.nexus
 import org.junit.Assert.*
 import org.junit.Test
 import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.NexusPublicSearchJournal
+import org.json.JSONArray
+import org.json.JSONObject
 
 class NexusOnlineFederationPolicyTest{
     @Test fun allContentRetainsIndependentNonduplicatedModes(){
@@ -82,5 +85,30 @@ class NexusOnlineFederationPolicyTest{
             "x token=secret","x?SIG=tmp","magnet:?xt=urn:btih:deadbeef")){
             assertFalse(AsterionSearchHub.watchable(bad))
         }
+    }
+
+    @Test fun replayKeepsResponseOrderAndPublishesOnlyOneCompleteProjection(){
+        val query="Sequence"
+        fun result(n:Int)=JSONObject().put("query",query).put("mode",0).put("page",n).put("searched",1)
+            .put("items",JSONArray().put(JSONObject().put("title","Title $n")
+                .put("url","https://publisher.example/show/$n").put("source","Index")))
+            .put("route_pages",JSONArray().put(JSONObject().put("id","index").put("count",1)
+                .put("paged",true).put("fingerprint","record-$n").put("label","https://private.example/share")))
+        val fold=NexusPublicResults(0,query)
+        fold.replay(NexusPublicSearchJournal.Page(0,3,1,"FAILED",result(0),"Unreachable https://example.org"))
+        fold.replay(NexusPublicSearchJournal.Page(1,2,2,"RECEIVED",result(1),""))
+        fold.replay(NexusPublicSearchJournal.Page(2,4,0,"PENDING",null,"Interrupted"))
+        val prior=fold.view()
+        assertTrue(prior.interrupted&&prior.more)
+        assertEquals(1,prior.last)
+        assertEquals(listOf("Title 0","Title 1"),prior.hits.map{it.title})
+        assertEquals(setOf(0,2),prior.errors.keys)
+        assertFalse(prior.errors.toString().contains("https://"))
+        assertEquals("Public provider",prior.pages.getValue(0).single().label)
+        val refreshed=NexusPublicResults(0,query,prior).apply{accept(result(2),2)}.view()
+        assertEquals(2,refreshed.last)
+        assertEquals(setOf(0),refreshed.errors.keys)
+        assertEquals(2,prior.hits.size)
+        assertEquals(3,refreshed.hits.size)
     }
 }

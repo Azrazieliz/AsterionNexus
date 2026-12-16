@@ -496,15 +496,16 @@ internal object AcquisitionRecoverySimulation {
         check(runCatching{
             NexusPublicSearchJournal.request(context,id,query,0,0){error("Synthetic failed retry")}
         }.isFailure)
-        val rows=NexusPublicSearchJournal.restore(context,id,query,0)
-        check(rows.map{it.number}==listOf(1,0))
-        val failed=rows.last()
-        check(failed.state=="FAILED"&&failed.responseOrder<rows.first().responseOrder)
+        val rows=mutableListOf<NexusPublicSearchJournal.Page>()
+        NexusPublicSearchJournal.replay(context,id,query,0){rows.add(it)}
+        check(rows.map{it.number}==listOf(0,1))
+        val failed=rows.first()
+        check(failed.state=="FAILED"&&failed.order>rows.last().order&&failed.responseOrder<rows.last().responseOrder)
         check(checkNotNull(failed.response).getJSONArray("items").getJSONObject(0).getString("url")==signed)
         // Even a complete encrypted response from a different page is not
         // the authority to advance. No recovery request is made automatically.
         first.copyTo(File(mode,"page-1.json"),overwrite=true)
-        check(runCatching{NexusPublicSearchJournal.restore(context,id,query,0)}.isFailure)
+        check(runCatching{NexusPublicSearchJournal.replay(context,id,query,0){}}.isFailure)
     }
 
     private fun galleryShortResume(context:IsolatedContext){

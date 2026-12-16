@@ -20,6 +20,8 @@ import java.util.concurrent.locks.ReentrantLock
 internal object NexusPublicSearchJournal {
     private const val VERSION=1
     private const val SEALED="nexus-public-receipt:1\n"
+    private val pageHeader=Regex("""^nexus-public-order:1:([1-9][0-9]{0,18}):([0-9]{1,19})\n""")
+    private data class Slot(val number:Int,val order:Long,val responseOrder:Long)
     private val locks=Array(64){ReentrantLock(true)}
     data class Session(val id:String,val query:String,val mode:Int)
     data class Page(val number:Int,val order:Long,val responseOrder:Long,val state:String,val response:JSONObject?,val problem:String)
@@ -64,14 +66,27 @@ internal object NexusPublicSearchJournal {
         val mode=checkNotNull(file.baseFile.parentFile)
         return SEALED+checkNotNull(mode.parentFile).name+"/"+mode.name+"/"+file.baseFile.name+"\n"
     }
+    // No query, result or provider appears in the compact replay hint.
+    // Its two numbers must match the authenticated record before use.
+    private fun orderHeader(file:AtomicFile,row:JSONObject):String{
+        if(!file.baseFile.name.startsWith("page-"))return ""
+        val order=row.getLong("order")
+        val response=row.optLong("response_order",if(row.optJSONObject("response")==null)0L else order)
+        return "nexus-public-order:1:$order:$response\n"
+    }
     private fun read(file:AtomicFile):JSONObject?{
         if(!file.baseFile.exists()&&!File(file.baseFile.path+".bak").exists())return null
         val raw=String(file.readFully(),Charsets.UTF_8)
-        if(raw.startsWith(SEALED)){
-            val clear=DirectRetryVault.reveal(raw.substring(SEALED.length))
+        val hint=pageHeader.find(raw)?.value.orEmpty()
+        if(raw.startsWith(SEALED,hint.length)){
+            val clear=DirectRetryVault.reveal(raw.substring(hint.length+SEALED.length))
             val expected=domain(file)
             check(clear.startsWith(expected)){"Public search receipt belongs to a different request"}
-            return JSONObject(clear.substring(expected.length))
+            val row=JSONObject(clear.substring(expected.length))
+            val actual=orderHeader(file,row)
+            if(hint.isEmpty()&&actual.isNotEmpty())write(file,row)
+            else check(actual==hint){"Public search page order changed"}
+            return row
         }
         val legacy=JSONObject(raw)
         // Migrate on the original session's lease. Never enqueue a
@@ -81,7 +96,7 @@ internal object NexusPublicSearchJournal {
     }
     private fun write(file:AtomicFile,row:JSONObject){
         val saved=if(file.baseFile.name=="binding.json")row.toString()
-            else SEALED+DirectRetryVault.protect(domain(file)+row.toString())
+            else orderHeader(file,row)+SEALED+DirectRetryVault.protect(domain(file)+row.toString())
         val bytes=saved.toByteArray(Charsets.UTF_8)
         val out=file.startWrite()
         try{
@@ -155,15 +170,29 @@ internal object NexusPublicSearchJournal {
         active()
         return read(pageFile(dir,page))?.let{decode(it,query,mode,page)}
     }
-    private fun records(dir:File,query:String,mode:Int):Sequence<Page>{
+    private fun pageNumbers(dir:File):Sequence<Int>{
         val files=dir.listFiles()?:error("Public search journal unavailable")
         return files.asSequence().mapNotNull{f->
             val name=f.name.removeSuffix(".bak")
             Regex("page-([0-9]+)\\.json").matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
-        }.distinct().map{n->
-            require(n in 0..1000)
-            checkNotNull(readPage(dir,query,mode,n))
+        }.distinct().onEach{require(it in 0..1000)}
+    }
+    private fun slot(dir:File,query:String,mode:Int,n:Int):Slot{
+        active()
+        val file=pageFile(dir,n)
+        val hint=file.openRead().use{input->
+            val buffer=ByteArray(96)
+            var size=0
+            while(size<buffer.size){
+                val read=input.read(buffer,size,buffer.size-size)
+                if(read<=0)break
+                size+=read
+            }
+            pageHeader.find(String(buffer,0,size,Charsets.US_ASCII))
         }
+        if(hint!=null)return Slot(n,hint.groupValues[1].toLong(),hint.groupValues[2].toLong())
+        val old=checkNotNull(readPage(dir,query,mode,n))
+        return Slot(n,old.order,old.responseOrder)
     }
     // Reserving an order before the pending receipt makes a crash a gap,
     // never two attempts with one identity. Only the first pre-upgrade
@@ -172,15 +201,31 @@ internal object NexusPublicSearchJournal {
         val file=AtomicFile(File(dir,"binding.json"))
         val binding=checkNotNull(read(file))
         val latest=if(binding.has("last_order"))binding.getLong("last_order")
-            else records(dir,query,mode).maxOfOrNull{it.order}?:0L
+            else pageNumbers(dir).maxOfOrNull{checkNotNull(readPage(dir,query,mode,it)).order}?:0L
         check(latest>=minimum){"Public search order changed"}
         val next=Math.addExact(latest,1L)
         active()
         write(file,binding.put("last_order",next))
         return next
     }
-    fun restore(c:Context,id:String,query:String,mode:Int):List<Page> =
-        locked(c,id,query,mode){records(it,query,mode).sortedBy{row->row.order}.toList()}
+    /** A later failed retry does not change the order in which the user
+     * received the last successful matches. Retain only compact order
+     * hints and visit one response at a time under this session lease. */
+    fun replay(c:Context,id:String,query:String,mode:Int,accept:(Page)->Unit){
+        locked(c,id,query,mode){dir->
+            val slots=pageNumbers(dir).map{slot(dir,query,mode,it)}.toList()
+                .sortedBy{if(it.responseOrder==0L)it.order else it.responseOrder}
+            val used=hashSetOf<Long>()
+            for(slot in slots){
+                val row=checkNotNull(readPage(dir,query,mode,slot.number))
+                check(row.order==slot.order&&row.responseOrder==slot.responseOrder&&used.add(row.order)&&
+                    (row.responseOrder==0L||row.responseOrder==row.order||used.add(row.responseOrder))){
+                    "Conflicting public search receipt order"
+                }
+                accept(row)
+            }
+        }
+    }
 
     private fun array(row:JSONObject?,key:String):List<JSONObject>{
         val a=row?.optJSONArray(key)?:return emptyList()

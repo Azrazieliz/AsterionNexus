@@ -87,7 +87,9 @@ internal object NexusDeviceOrganization {
     }
     internal fun document(c:Context,tree:Uri,id:String):Doc{
         readAccess(c,tree)
-        return rows(c,uri(tree,id)).single()
+        return rows(c,uri(tree,id)).single().also{
+            check(it.pick.id==id){"The provider returned a different document. Reopen this folder."}
+        }
     }
     internal fun readChildren(c:Context,tree:Uri,parent:String):List<Doc>{
         readAccess(c,tree)
@@ -431,18 +433,36 @@ internal object NexusDeviceOrganization {
 /** Explicit selection/confirmation. Scanning and provider I/O run off main. */
 internal object NexusDeviceOrganizationActions{
     private val worker=Executors.newSingleThreadExecutor()
-    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean)->T,refresh:(()->Unit)?=null,done:(T)->Unit){
+    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean)->T,refresh:(()->Unit)?=null,
+                         retryRead:(()->Unit)?=null,done:(T)->Unit){
         val cancel=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected documents. No overwrite or delete fallback.")
-            .setCancelable(false).setNegativeButton("Cancel"){_,_->cancel.set(true)}.create()
+            .setCancelable(false).setNegativeButton("Cancel",null).create()
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{button->
+            cancel.set(true)
+            button.isEnabled=false
+            dialog.setMessage("Stopping after the current provider operation. Completed changes are kept.")
+        }
         worker.execute{
             val result=runCatching{work(cancel)}
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 dialog.dismiss()
                 refresh?.invoke()
-                result.onSuccess{if(!cancel.get())done(it)}.onFailure{
+                if(cancel.get()){
+                    if(refresh!=null)AlertDialog.Builder(a).setTitle("Stopped")
+                        .setMessage("Check the folder and organization history before repeating an operation.")
+                        .setPositiveButton("Close",null).show()
+                    return@runOnUiThread
+                }
+                result.onSuccess(done).onFailure{
+                    if(retryRead!=null){
+                        AlertDialog.Builder(a).setTitle("Destination unavailable")
+                            .setMessage("Check folder access and storage. No copy or move was requested.")
+                            .setPositiveButton("Retry"){_,_->retryRead()}.setNegativeButton("Cancel",null).show()
+                        return@runOnUiThread
+                    }
                     AlertDialog.Builder(a).setTitle("Organization not completed")
                         .setMessage(it.message?:"Provider operation unavailable").setPositiveButton("OK",null).show()
                 }
@@ -454,83 +474,125 @@ internal object NexusDeviceOrganizationActions{
             show(a,tree,parent,listOf(pick)){}
         }
     }
-    fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+    fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,
+             expectedEpoch:String?=null,refresh:()->Unit={},changed:()->Unit){
         if(picks.isEmpty())return
-        val options=buildList{
-            if(NexusDeviceOrganization.hasWrite(a,tree)){
-                if(picks.size==1)add("Rename")
-                add("Move to folder")
-                if(picks.all{it.mime!=Document.MIME_TYPE_DIR}&&picks.size<=256)add("Delete selected originals")
+        // A persisted grant read can block. Freeze the same exact source
+        // connection for the choice and the subsequent explicit operation.
+        task(a,"Check selected folder",{_->
+            val epoch=checkNotNull(NexusSourceRegistry(a).connections()[tree]){"Reconnect the selected folder."}
+            check(expectedEpoch==null||epoch==expectedEpoch){"The selected folder changed. Select the originals again."}
+            epoch to NexusDeviceOrganization.hasWrite(a,tree)
+        }){(epoch,writable)->
+            fun current(){
+                check(NexusSourceRegistry(a).connections()[tree]==epoch){
+                    "The selected folder connection changed. Select the originals again."
+                }
             }
-            add("Copy to folder");add("Copy to cloud")
-        }.toTypedArray()
-        AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
-            if(options[which]=="Rename"){
-                val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
-                AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
-                    .setPositiveButton("Rename"){_,_->
-                        val next=name.text.toString()
-                        task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
-                    }.show()
-            }else if(options[which]=="Delete selected originals"){
-                val names=picks.take(8).joinToString("\n"){it.name}+
-                    (if(picks.size>8)"\n…and "+(picks.size-8)+" more" else "")
-                AlertDialog.Builder(a).setTitle("Permanently delete "+picks.size+" selected original(s)?")
-                    .setMessage(names+"\n\nOnly these exact files in this connected device folder will be submitted for deletion. This cannot be undone. Ratings and other originals are retained.")
-                    .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
-                        task(a,"Deleting selected originals",{cancel->
-                            NexusDeviceOrganization.deleteSelected(a,tree,parent,picks,cancel)
-                        },changed){count->
-                            AlertDialog.Builder(a).setTitle("Deletion verified")
-                                .setMessage("$count selected original(s) removed from the provider. Other locations were not changed.")
-                                .setPositiveButton("Close",null).show()
-                        }
-                    }.show()
-            }else if(options[which]=="Copy to folder")chooseCopy(a,tree,parent,picks,changed)
-            else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,changed)
-            else browse(a,tree,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,false,changed)
-        }.setNegativeButton("Cancel",null).show()
+            val options=buildList{
+                if(writable){
+                    if(picks.size==1)add("Rename")
+                    add("Move to folder")
+                    if(picks.all{it.mime!=Document.MIME_TYPE_DIR}&&picks.size<=256)add("Delete selected originals")
+                }
+                add("Copy to folder");add("Copy to cloud")
+            }.toTypedArray()
+            AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
+                if(options[which]=="Rename"){
+                    val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
+                    AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
+                        .setPositiveButton("Rename"){_,_->
+                            val next=name.text.toString()
+                            task(a,"Renaming",{cancel->current();NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},refresh){changed()}
+                        }.show()
+                }else if(options[which]=="Delete selected originals"){
+                    val names=picks.take(8).joinToString("\n"){NexusDeviceRootLabel.literal(it.name)}+
+                        (if(picks.size>8)"\n…and "+(picks.size-8)+" more" else "")
+                    AlertDialog.Builder(a).setTitle("Permanently delete "+picks.size+" selected original(s)?")
+                        .setMessage(NexusDeviceRootLabel.of(tree).full+"\n\n"+names+"\n\nOnly these exact files in this connected device folder will be submitted for deletion. This cannot be undone. Ratings and other originals are retained.")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->
+                            task(a,"Deleting selected originals",{cancel->
+                                current()
+                                NexusDeviceOrganization.deleteSelected(a,tree,parent,picks,cancel)
+                            },refresh){count->
+                                changed()
+                                AlertDialog.Builder(a).setTitle("Deletion verified")
+                                    .setMessage("$count selected original(s) removed from the provider. Other locations were not changed.")
+                                    .setPositiveButton("Close",null).show()
+                            }
+                        }.show()
+                }else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,refresh)
+                else {
+                    val copy=options[which]=="Copy to folder"
+                    val verb=if(copy)"Copy" else "Move"
+                    val within=if(copy)null else NexusDeviceDestination(tree,epoch)
+                    chooseDestination(a,verb,within){target->
+                        val message=if(copy)"The original remains in place. Each copy is independently verified and recorded. A failure stops the remaining operations." else "Each item is verified and recorded separately. A failure stops the remaining moves. Review history to undo completed operations."
+                        AlertDialog.Builder(a).setTitle("$verb "+picks.size+" selected originals?")
+                            .setMessage("Destination: "+target.label+"\n\n"+message)
+                            .setNegativeButton("Cancel",null).setPositiveButton(verb){_,_->
+                                task(a,"$verb selected documents",{cancel->
+                                    for((index,pick) in picks.withIndex()){
+                                        target.verify(a,cancel,index==0)
+                                        current()
+                                        if(copy)NexusDeviceOrganization.copy(a,tree,parent,pick,target.id,cancel,target.tree)
+                                        else NexusDeviceOrganization.perform(a,tree,parent,pick,target.id,pick.name,cancel)
+                                    }
+                                },refresh){changed()}
+                            }.show()
+                    }
+                }
+            }.setNegativeButton("Cancel",null).show()
+        }
     }
-    private fun chooseCopy(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
-        task(a,"Choose connected destination",{_->
-            NexusSourceRegistry(a).roots().filter{NexusDeviceOrganization.hasWrite(a,it)}.map{
-                it to NexusDeviceOrganization.document(a,it,DocumentsContract.getTreeDocumentId(it)).pick.name
+    private fun choices(a:Activity,title:String,rows:List<String>,select:(Int)->Unit){
+        val density=a.resources.displayMetrics.density
+        val adapter=object:android.widget.ArrayAdapter<String>(a,android.R.layout.simple_list_item_1,rows){
+            override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+                // Stock AlertDialog rows force a fixed height, hiding the
+                // parent/storage line on the only screen where it matters.
+                val row=super.getView(position,convertView,parent) as android.widget.TextView
+                row.layoutParams?.height=android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                row.setSingleLine(false)
+                row.setPaddingRelative((20*density).toInt(),(12*density).toInt(),(20*density).toInt(),(12*density).toInt())
+                row.minHeight=(48*density).toInt()
+                return row
             }
-        }){roots->
+        }
+        AlertDialog.Builder(a).setTitle(title).setAdapter(adapter){_,i->select(i)}.setNegativeButton("Cancel",null).show()
+    }
+
+    /** Move stays within its exact tree. Both kinds of copy can choose any
+     * connected writable device folder; never infer one from its leaf name. */
+    fun chooseDestination(a:Activity,verb:String,within:NexusDeviceDestination?=null,chosen:(NexusDeviceDestination)->Unit){
+        if(within!=null){browse(a,verb,within,false,chosen);return}
+        task(a,"Choose connected destination",{_->NexusDeviceDestination.writable(a)}){roots->
             if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
                 .setMessage("Enable organization access for a connected destination folder in Library.")
                 .setPositiveButton("Close",null).show()
-            else AlertDialog.Builder(a).setTitle("Copy to connected folder")
-                .setItems(roots.map{it.second+" · "+DocumentsContract.getTreeDocumentId(it.first)}.toTypedArray()){_,which->
-                    val destination=roots[which].first
-                    browse(a,tree,destination,listOf(DocumentsContract.getTreeDocumentId(destination)),parent,picks,true,changed)
-                }.setNegativeButton("Cancel",null).show()
+            else choices(a,"$verb to connected folder",roots.map{it.label}){which->
+                browse(a,verb,roots[which],true,chosen)
+            }
         }
     }
-    private fun browse(a:Activity,tree:Uri,destination:Uri,path:List<String>,parent:String,
-        picks:List<NexusDeviceOrganization.Pick>,copy:Boolean,changed:()->Unit){
-        val id=path.last()
-        val verb=if(copy)"Copy" else "Move"
-        task(a,"Choose destination",{_->NexusDeviceOrganization.children(a,destination,id).filter{it.folder}}){folders->
-            val options=ArrayList<String>()
-            options.add("$verb here")
-            if(path.size>1)options.add("Parent folder")
-            options.addAll(folders.map{it.pick.name})
-            AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
-                if(which==0){
-                    AlertDialog.Builder(a).setTitle("$verb "+picks.size+" selected originals?")
-                        .setMessage(if(copy)"The original remains in place. Each copy is independently verified and recorded. A failure stops the remaining operations." else "Each item is verified and recorded separately. A failure stops the remaining moves. Review history to undo completed operations.")
-                        .setNegativeButton("Cancel",null).setPositiveButton(verb){_,_->
-                            task(a,"$verb selected documents",{cancel->
-                                for(pick in picks){
-                                    if(copy)NexusDeviceOrganization.copy(a,tree,parent,pick,id,cancel,destination)
-                                    else NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
-                                }
-                            },changed){}
-                        }.show()
-                }else if(path.size>1&&which==1)browse(a,tree,destination,path.dropLast(1),parent,picks,copy,changed)
-                else browse(a,tree,destination,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,copy,changed)
-            }.setNegativeButton("Cancel",null).show()
+    private fun browse(a:Activity,verb:String,target:NexusDeviceDestination,otherRoots:Boolean,chosen:(NexusDeviceDestination)->Unit){
+        task(a,"Choose device folder",{stop->target.folders(a,stop)},retryRead={
+            browse(a,verb,target,otherRoots,chosen)
+        }){(current,folders)->
+            val canGoUp=current.path.isNotEmpty()||otherRoots
+            val rows=buildList{
+                add("$verb here\n"+current.label)
+                if(canGoUp)add(if(current.path.isEmpty())"Choose another connected folder" else "Parent folder")
+                folders.forEach{add("Folder · "+it.label)}
+            }
+            choices(a,"Destination folder",rows){which->
+                when{
+                    which==0->chosen(current)
+                    canGoUp&&which==1->if(current.path.isEmpty())chooseDestination(a,verb,null,chosen)
+                        else browse(a,verb,current.copy(path=current.path.dropLast(1)),otherRoots,chosen)
+                    else->browse(a,verb,current.copy(path=current.path+folders[which-if(canGoUp)2 else 1]),otherRoots,chosen)
+                }
+            }
         }
     }
     fun createFolder(a:Activity,tree:Uri,parent:String,changed:()->Unit){
