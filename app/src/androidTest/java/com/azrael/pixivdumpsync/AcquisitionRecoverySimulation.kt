@@ -716,6 +716,12 @@ internal object AcquisitionRecoverySimulation {
         val oldUri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
         fun page()=com.azrael.galleryflow.GalleryArchive.page(context,publisher,album,null)
         com.azrael.galleryflow.GalleryDb(context).use{db->
+            db.writableDatabase.execSQL("INSERT INTO entities(source,entity_id,display_name,canonical_url,kind) "+
+                "VALUES(?,'archive','Saved archive','https://example.org/','site')",arrayOf(publisher.wireName))
+            db.writableDatabase.execSQL("INSERT INTO galleries(source,gallery_id,entity_id,canonical_url,title,state) "+
+                "VALUES(?,?,'archive','https://example.org/album','Archive (2 photos)','retrying')",arrayOf(publisher.wireName,album))
+            val unsaved=db.galleryCards("archive",1,publisher).single()
+            check(!unsaved.hasReceipt&&db.retryAddress(unsaved)=="https://example.org/album")
             for(media in listOf("first","second","cancelled")){
                 val state=when(media){"first"->"retrying";"second"->"complete";else->"cancelled"}
                 db.writableDatabase.execSQL("INSERT INTO media(source,gallery_id,media_id,entity_id,media_index,url,"+
@@ -724,6 +730,17 @@ internal object AcquisitionRecoverySimulation {
                     arrayOf(publisher.wireName,album,media,oldUri.toString(),if(media=="first")"art.png" else "copy.png",
                         data.size.toLong(),item.sha256,state))
             }
+            check(db.retryAddress(unsaved)==null)
+            val saved=db.galleryCards("archive",1,publisher).single()
+            check(saved.hasReceipt&&saved.previewUrl==null&&saved.firstUrl=="https://example.org/archived")
+            check(saved.firstUri!=oldUri.toString())
+            val locator=android.net.Uri.parse(checkNotNull(saved.firstUri))
+            check(locator.getQueryParameter("location")==item.locationId.toString()&&locator.getQueryParameter("localReceipt")=="1")
+            check(db.latestSelectedGalleries().single{it.second.galleryId==album}.second==saved)
+            check(db.retryAddress(saved)=="https://example.org/album")
+            db.writableDatabase.execSQL("UPDATE galleries SET canonical_url='https://example.org/changed' "+
+                "WHERE source=? AND gallery_id=?",arrayOf(publisher.wireName,album))
+            check(db.retryAddress(saved)==null)
         }
         val shown=page().rows
         check(shown.size==2&&shown.map{it.key}.distinct().size==2)

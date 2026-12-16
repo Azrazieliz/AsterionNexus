@@ -44,8 +44,8 @@ internal object GalleryArchive {
         }
     }
 
-    private fun saved(context:Context,source:SourceId,row:GallerySavedOriginal.Receipt):Saved{
-        val proof=GallerySavedOriginal.inspect(context,row)
+    private fun saved(reader:GallerySavedOriginal.Reader,source:SourceId,row:GallerySavedOriginal.Receipt):Saved{
+        val proof=reader.inspect(row)
         val revision=row.sha?.takeIf{it.isNotBlank()}?:"local:"+row.at+":"+row.bytes
         val publication=proof.publication
         val subject=listOf(revision,row.name,row.mime,row.bytes,proof.local?.uri,
@@ -79,7 +79,7 @@ internal object GalleryArchive {
         var next:After?=null
         val sql="SELECT "+GallerySavedOriginal.FIELDS+",media_index FROM media WHERE source=? AND gallery_id=? AND "+
             GallerySavedOriginal.STORED+" AND "+predicate(types)+tail+" ORDER BY media_index,media_id LIMIT "+(LIMIT+1)
-        db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+        GallerySavedOriginal.Reader(context).use{reader->db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
             var seen=0
             var last:After?=null
             while(c.moveToNext()){
@@ -92,9 +92,9 @@ internal object GalleryArchive {
                 if(Uri.parse(row.uri).scheme!="content"||row.name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in types){
                     unavailable++;continue
                 }
-                rows+=saved(context,source,row)
+                rows+=saved(reader,source,row)
             }
-        }
+        }}
         Page(rows,next,unavailable)
     }
 

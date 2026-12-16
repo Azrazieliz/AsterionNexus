@@ -1074,10 +1074,34 @@ public final class NexusRegistry {
     }
     public static final class GalleryRoute {
         public final String originKey,category,accountScope,destination;
-        GalleryRoute(Cursor c){
-            originKey=c.getString(0);category=c.getString(1);accountScope=c.getString(2);destination=c.getString(3);
+        GalleryRoute(Cursor c){this(c,0);}
+        private GalleryRoute(Cursor c,int start){
+            originKey=c.getString(start);category=c.getString(start+1);accountScope=c.getString(start+2);destination=c.getString(start+3);
         }
     }
+    public record GalleryOwner(GalleryRoute route,Item item){}
+    /** One helper per visible page, one owner-bound statement per cover.
+     * Read the frozen route and its latest exact source location together:
+     * a missing routed copy cannot fall through to a legacy device location.
+     * No open transaction or cached authority is kept across calls. */
+    public final class GalleryOwners implements AutoCloseable {
+        private final Database helper=new Database(app);
+        public GalleryOwner find(String source){
+            String origin=NexusOriginalStore.sourceKey(source);
+            try(Cursor c=helper.getReadableDatabase().rawQuery(
+                "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length,"+
+                "r.origin_key,r.category,r.account_scope,r.destination FROM (SELECT ? AS origin_key) s "+
+                "LEFT JOIN gallery_routes r ON r.origin_key=s.origin_key "+
+                "LEFT JOIN locations l ON l.origin_key=s.origin_key AND l.source_kind='downloader/'||coalesce(r.category,'kyora') "+
+                "AND l.account_key=coalesce(r.account_scope,'device') LEFT JOIN originals o ON o.sha256=l.sha256 "+
+                "ORDER BY l.id DESC LIMIT 1",new String[]{origin})){
+                if(!c.moveToFirst())throw new IllegalStateException("Gallery identity unavailable");
+                return new GalleryOwner(c.isNull(7)?null:new GalleryRoute(c,7),c.isNull(0)||c.isNull(6)?null:item(c));
+            }
+        }
+        @Override public void close(){helper.close();}
+    }
+    public GalleryOwners galleryOwners(){return new GalleryOwners();}
     public GalleryRoute galleryRoute(String source){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(

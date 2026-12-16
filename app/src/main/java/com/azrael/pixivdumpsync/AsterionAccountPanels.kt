@@ -599,7 +599,7 @@ object AsterionAccountPanels {
                     }
                     mini.addView(preview,LinearLayout.LayoutParams(ui.px(a,112),ui.px(a,108)))
                     mini.addView(ui.text(a,gallery.title.take(25),11f,ui.white),ui.lp(a,3))
-                    CreatorPreviews.galleryThumbnail(a,preview,gallery.firstUri,gallery.firstUrl)
+                    CreatorPreviews.galleryThumbnail(a,preview,gallery.firstUri,gallery.previewUrl)
                     mini.setOnClickListener{
                         a.startActivity(Intent(a,com.azrael.galleryflow.GalleryDetailActivity::class.java).apply{
                             putExtra(com.azrael.galleryflow.GalleryDetailActivity.EXTRA_GALLERY_ID,gallery.galleryId)

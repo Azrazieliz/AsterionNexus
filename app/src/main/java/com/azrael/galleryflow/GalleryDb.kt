@@ -403,27 +403,45 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     data class GalleryCard(
         val source: SourceId, val galleryId: String, val title: String,
         val count: Int, val state: String, val firstUri: String?, val firstUrl:String?=null,
-        val retrievedAt:Long=0L
-    )
+        val retrievedAt:Long=0L,val hasReceipt:Boolean=firstUri!=null,val albumWitness:String?=null
+    ){
+        // A discovery URL is not a fallback for a previously saved image.
+        val previewUrl get()=firstUrl.takeUnless{hasReceipt}
+    }
     data class GallerySeek(val stamp:Long,val id:String,val newer:Boolean)
+
+    private val coverFields=GallerySavedOriginal.FIELDS.split(',').joinToString(","){"cover."+it}
+    private val coverJoin="""LEFT JOIN media cover ON cover.rowid=(
+        SELECT m.rowid FROM media m WHERE m.source=g.source AND m.gallery_id=g.gallery_id
+        AND m.content_uri IS NOT NULL AND m.bytes>0 AND m.state NOT IN ('cancelled','skipped')
+        AND m.mime_type LIKE 'image/%' ORDER BY m.media_index,m.media_id LIMIT 1)"""
+    private val albumFields="""g.source,g.gallery_id,g.title,g.media_count,g.state,
+        (SELECT m.url FROM media m WHERE m.source=g.source
+            AND m.gallery_id=g.gallery_id ORDER BY m.media_index,m.media_id LIMIT 1),
+        COALESCE(g.retrieved_at,0),EXISTS(SELECT 1 FROM media m WHERE m.source=g.source
+            AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL),g.canonical_url,$coverFields"""
+
+    private fun android.database.Cursor.card(reader:GallerySavedOriginal.Reader):GalleryCard{
+        val source=SourceId.fromWire(getString(0))
+        val cover=if(isNull(9))null else GallerySavedOriginal.run{this@card.receipt(9)}
+        return GalleryCard(source,getString(1),getString(2),getInt(3),getString(4),cover?.let(reader::localCover),
+            AdaptiveMediaHistory.preview(source,getString(5)),getLong(6),getInt(7)!=0,
+            com.asterion.nexus.NexusCorpusProtocol.digest(getString(8)))
+    }
 
     fun latestSelectedGalleries(limit:Int=24):List<Pair<String,GalleryCard>>{
         val cards=ArrayList<Pair<String,GalleryCard>>()
-        val sql="""SELECT e.display_name,g.source,g.gallery_id,g.title,g.media_count,g.state,
-          (SELECT m.content_uri FROM media m WHERE m.source=g.source
-           AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL
-           AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index LIMIT 1),
-          (SELECT m.url FROM media m WHERE m.source=g.source
-           AND m.gallery_id=g.gallery_id ORDER BY m.media_index LIMIT 1)
-          FROM galleries g JOIN entities e ON e.source=g.source AND e.entity_id=g.entity_id
+        val sql="""SELECT $albumFields,e.display_name AS creator_label
+          FROM galleries g JOIN entities e ON e.source=g.source AND e.entity_id=g.entity_id $coverJoin
           WHERE e.selected=1 AND e.archived=0
           ORDER BY COALESCE(g.retrieved_at,0) DESC, g.gallery_id DESC LIMIT ?"""
         readableDatabase.rawQuery(sql,arrayOf(limit.coerceIn(1,100).toString())).use{c->
-            while(c.moveToNext()){
-                cards+=c.getString(0) to GalleryCard(
-                    SourceId.fromWire(c.getString(1)),c.getString(2),
-                    c.getString(3),c.getInt(4),c.getString(5),c.getString(6),
-                    AdaptiveMediaHistory.preview(SourceId.fromWire(c.getString(1)),c.getString(7)))
+            val label=c.getColumnIndexOrThrow("creator_label")
+            GallerySavedOriginal.Reader(signalContext).use{reader->
+                while(c.moveToNext()){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                    cards+=c.getString(label) to c.card(reader)
+                }
             }
         }
         return cards
@@ -434,6 +452,19 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             "SELECT canonical_url FROM galleries WHERE source=? AND gallery_id=? LIMIT 1",
             arrayOf(source.wireName,galleryId)
         ).use{c->if(c.moveToFirst())c.getString(0)else null}
+
+    /** Never let a stale unsaved card turn a saved original into a retry.
+     * The canonical address remains private to Gallery until explicit use. */
+    internal fun retryAddress(shown:GalleryCard):String?=
+        readableDatabase.rawQuery("""SELECT g.canonical_url,EXISTS(SELECT 1 FROM media m WHERE m.source=g.source
+            AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL) FROM galleries g
+            WHERE g.source=? AND g.gallery_id=? AND g.title=? AND g.state=? AND g.media_count=?
+            AND COALESCE(g.retrieved_at,0)=CAST(? AS INTEGER) LIMIT 1""",
+            arrayOf(shown.source.wireName,shown.galleryId,shown.title,shown.state,shown.count.toString(),shown.retrievedAt.toString()))
+            .use{c->
+                if(!c.moveToFirst()||(c.getInt(1)!=0)!=shown.hasReceipt)null
+                else c.getString(0).takeIf{com.asterion.nexus.NexusCorpusProtocol.digest(it)==shown.albumWitness}
+            }
 
     /** Keyset navigation through the whole signed-in site's archive. A row
      * limit is only a page boundary. A newer request returns nearest first. */
@@ -449,23 +480,18 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 "OR (COALESCE(g.retrieved_at,0)=CAST(? AS INTEGER) AND g.gallery_id $op ?))"
         }
         val sql="""
-            SELECT g.source, g.gallery_id, g.title, g.media_count, g.state,
-              (SELECT m.content_uri FROM media m WHERE m.source=g.source
-               AND m.gallery_id=g.gallery_id AND m.content_uri IS NOT NULL
-               AND m.state='complete' AND m.mime_type LIKE 'image/%' ORDER BY m.media_index,m.media_id LIMIT 1),
-              (SELECT m.url FROM media m WHERE m.source=g.source
-               AND m.gallery_id=g.gallery_id ORDER BY m.media_index,m.media_id LIMIT 1),
-              COALESCE(g.retrieved_at,0)
-            FROM galleries g WHERE g.entity_id=? AND g.source=? $predicate
+            SELECT $albumFields
+            FROM galleries g $coverJoin WHERE g.entity_id=? AND g.source=? $predicate
             ORDER BY COALESCE(g.retrieved_at,0) $order, g.gallery_id $order LIMIT ?
         """.trimIndent()
         args+=limit.coerceIn(1,100).toString()
         readableDatabase.rawQuery(sql,args.toTypedArray()).use { cursor ->
-            while (cursor.moveToNext()) result.add(GalleryCard(
-                SourceId.fromWire(cursor.getString(0)), cursor.getString(1),
-                cursor.getString(2), cursor.getInt(3), cursor.getString(4),
-                cursor.getString(5), AdaptiveMediaHistory.preview(source,cursor.getString(6)),cursor.getLong(7)
-            ))
+            GallerySavedOriginal.Reader(signalContext).use{reader->
+                while(cursor.moveToNext()){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                    result.add(cursor.card(reader))
+                }
+            }
         }
         return result
     }

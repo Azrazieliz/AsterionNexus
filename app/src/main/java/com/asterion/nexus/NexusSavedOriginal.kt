@@ -39,12 +39,14 @@ internal object NexusSavedOriginal {
     }
     data class Reservation(val scope:String?,val category:String,val destination:String?=null,val folder:Long?=null)
     val unavailable=Evidence(State.UNAVAILABLE)
+    fun localReceipt(context:Context,item:NexusRegistry.Item):Uri=NexusLibraryProvider.uriForLocalReceipt(context,item)
 
     private fun binding(context:Context,scope:String):Binding?=
         NduSettings.browserForReceipt(context,scope)?.let{Binding(scope,it)}
 
     fun registered(context:Context,registry:NexusRegistry,item:NexusRegistry.Item?,sha:String,
-                   bytes:Long?,reservation:Reservation,preferLocal:Boolean=true):Evidence{
+                   bytes:Long?,reservation:Reservation,preferLocal:Boolean=true,
+                   outbox:(()->NduCloudQueue)?=null):Evidence{
         if(item==null||item.sha256!=sha||item.length<=0||bytes!=null&&item.length!=bytes)
             return Evidence(State.UNAVAILABLE,binding=reservation.scope?.let{binding(context,it)})
         // A valid local receipt does not depend on a working network, an
@@ -52,10 +54,11 @@ internal object NexusSavedOriginal {
         val local=preferLocal&&registry.localPresent(item)&&try{Files.isReadable(registry.original(item).toPath())}
             catch(changed:IOException){if(registry.localPresent(item))throw changed else false}
         if(local)
-            return Evidence(State.ON_DEVICE,Local(NexusLibraryProvider.uriForLocalReceipt(context,item),item.length))
+            return Evidence(State.ON_DEVICE,Local(localReceipt(context,item),item.length))
         val uri=NexusLibraryProvider.uriFor(context,sha).toString()
-        val row=NduCloudQueue(context).use{it.savedOriginalPublication(uri,reservation.scope,reservation.category,
-            item.displayName,reservation.destination,reservation.folder)}
+        fun publication(queue:NduCloudQueue)=queue.savedOriginalPublication(uri,reservation.scope,reservation.category,
+            item.displayName,reservation.destination,reservation.folder)
+        val row=if(outbox!=null)publication(outbox())else NduCloudQueue(context).use(::publication)
         val exact=(row?.scope?:reservation.scope)?.let{binding(context,it)}
         if(row==null)return Evidence(State.UNAVAILABLE,binding=exact)
         val hasProof=row.state=="VERIFIED"&&row.receiptValid
