@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import com.openlocal.office.core.FgFilenameSearch;
+import com.openlocal.office.core.FgCloudRevision;
 import com.openlocal.office.core.FgTeraboxClient;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.io.*;
@@ -26,15 +27,28 @@ public final class NexusRegistry {
         }
         @Override public void onOpen(SQLiteDatabase db){
             super.onOpen(db);
-            if(!db.isReadOnly()&&!NexusCollectionRevision.installed(db)){
+            if(!db.isReadOnly()&&(!NexusCollectionRevision.installed(db)||!reviewEvidenceInstalled(db))){
                 db.beginTransactionNonExclusive();
                 try{
                     if(!NexusCollectionRevision.installed(db)){
                         ensureHistoryMetadata(db);
                         NexusCollectionRevision.install(db);
                     }
+                    if(!reviewEvidenceInstalled(db)){
+                        createOrganizationReview(db);
+                        if(!reviewEvidenceInstalled(db))
+                            db.execSQL("ALTER TABLE organization_review ADD COLUMN observed_revision TEXT");
+                    }
                     db.setTransactionSuccessful();
                 }finally{db.endTransaction();}
+            }
+        }
+        // Independent of the historical collection marker: v24 phones may
+        // already have the latest history schema and an older review table.
+        private boolean reviewEvidenceInstalled(SQLiteDatabase db){
+            try(Cursor cursor=db.rawQuery("PRAGMA table_info(organization_review)",null)){
+                while(cursor.moveToNext())if("observed_revision".equals(cursor.getString(1)))return true;
+                return false;
             }
         }
         private void ensureHistoryMetadata(SQLiteDatabase db){
@@ -88,7 +102,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_reinspection_source ON native_reinspection_links(source_key,source_sha,source_bytes,namespace,revision,created_at)");
         }
         private void createOrganizationReview(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,observed_revision TEXT,PRIMARY KEY(account,path))");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createFileRatings(SQLiteDatabase db){
@@ -2919,12 +2933,29 @@ public final class NexusRegistry {
         try{if(localPresent(recorded))helper.getWritableDatabase().delete("local_evictions","sha256=?",new String[]{recorded.sha256});}finally{helper.close();}
         return result;
     }
-    public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder,long updatedAt) {}
+    public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,
+                                     String proposedFolder,long updatedAt,String observedRevision) {
+        /** A legacy exception is not authority to select today's same-sized file. */
+        public FgCloudRevision.Selection selected(){
+            if(observedRevision==null)return null;
+            FgCloudRevision.Selection result=FgCloudRevision.parseSelection(path,observedRevision);
+            if(result==null||result.objectId!=fsId||result.size!=bytes||!observedRevision.equals(result.suffix()))
+                throw new IllegalStateException("Organization observation is not current");
+            return result;
+        }
+    }
     /** Exact account/path exceptions; repeated scans never inflate the queue.
-     * A dismissal applies only to the same identity and reason. */
+     * A dismissal applies only to the same observed revision and reason. */
     public void noteOrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder){
+        noteOrganizationReview(account,path,fsId,bytes,reason,proposedFolder,null);
+    }
+    public void noteOrganizationReview(String account,String path,long fsId,long bytes,String reason,
+                                       String proposedFolder,FgCloudRevision.Selection observed){
         if(account==null||account.isBlank()||path==null||!path.startsWith("/")||
             fsId<=0||bytes<0||reason==null||reason.isBlank())return;
+        if(observed!=null&&(observed.objectId!=fsId||observed.size!=bytes||!observed.path.equals(path)))
+            throw new IllegalArgumentException("Mismatched organization observation");
+        String suffix=observed==null?null:observed.suffix();
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
@@ -2933,12 +2964,22 @@ public final class NexusRegistry {
                 ContentValues row=new ContentValues();
                 row.put("account",account);row.put("path",path);row.put("fs_id",fsId);row.put("bytes",bytes);
                 row.put("reason",reason);row.put("proposed_folder",proposedFolder==null?"":proposedFolder);
-                row.put("updated_at",System.currentTimeMillis());row.put("state","pending");
+                row.put("state","pending");row.put("observed_revision",suffix);
+                long stamp=System.currentTimeMillis();
                 boolean same=false;
-                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,proposed_folder FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
-                    same=c.moveToFirst()&&c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2))&&row.getAsString("proposed_folder").equals(c.getString(3));
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,proposed_folder,observed_revision,updated_at "+
+                        "FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                    if(c.moveToFirst()){
+                        same=c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2))&&
+                            row.getAsString("proposed_folder").equals(c.getString(3))&&
+                            (suffix==null||suffix.equals(c.getString(4))||
+                             (observed.md5==null&&c.getString(4)!=null&&c.getString(4).startsWith(suffix+"~")));
+                        stamp=Math.max(stamp,Math.addExact(c.getLong(5),1L));
+                    }
                 }
-                if(!same)db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+                row.put("updated_at",stamp);
+                if(!same&&db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
+                    throw new IllegalStateException("Could not record the organization exception");
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }finally{helper.close();}
@@ -2952,25 +2993,63 @@ public final class NexusRegistry {
         ArrayList<OrganizationReview> rows=new ArrayList<>();
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending'"+
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at,observed_revision FROM organization_review WHERE state='pending'"+
             " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")"+
             " ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",parameters.toArray(new String[0]))){
-            while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
+            while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),
+                c.getLong(3),c.getString(4),c.getString(5),c.getLong(6),c.getString(7)));
         }finally{helper.close();}
         return rows;
     }
-    public void dismissOrganizationReview(OrganizationReview row){
+    private static final String PENDING_ORGANIZATION=
+        "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=? "+
+        "AND updated_at=? AND COALESCE(observed_revision,'')=? AND state='pending'";
+    private static String[] reviewArgs(OrganizationReview row){
+        return new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),
+            row.reason(),row.proposedFolder(),Long.toString(row.updatedAt()),
+            row.observedRevision()==null?"":row.observedRevision()};
+    }
+    public boolean pendingOrganizationReview(OrganizationReview row){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT 1 FROM organization_review WHERE "+
+                PENDING_ORGANIZATION,reviewArgs(row))){return c.moveToFirst();}
+        finally{helper.close();}
+    }
+    public boolean dismissOrganizationReview(OrganizationReview row){
         Database helper=new Database(app);
         try{
             ContentValues values=new ContentValues();values.put("state","dismissed");
-            helper.getWritableDatabase().update("organization_review",values,
-                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=?",
-                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder()});
+            return helper.getWritableDatabase().update("organization_review",values,
+                PENDING_ORGANIZATION,reviewArgs(row))==1;
         }finally{helper.close();}
+    }
+    /** Only a newly observed file may bind an older unversioned exception.
+     * Re-read the card after this transition; an old click is not carried over. */
+    public boolean bindOrganizationReview(OrganizationReview row,FgCloudRevision.Selection current){
+        if(current==null||current.objectId!=row.fsId()||
+            current.size!=row.bytes()||!row.path().equals(current.path))return false;
+        FgCloudRevision.Selection prior=row.selected();
+        if(prior!=null&&(prior.md5!=null||prior.modified!=current.modified||current.md5==null))return false;
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("observed_revision",current.suffix());
+            values.put("updated_at",Math.max(System.currentTimeMillis(),Math.addExact(row.updatedAt(),1L)));
+            return helper.getWritableDatabase().update("organization_review",values,
+                PENDING_ORGANIZATION,reviewArgs(row))==1;
+        }finally{helper.close();}
+    }
+    /** Only retire an exception that still describes the checked original.
+     * A delayed move receipt must not erase a newer same-path replacement. */
+    public void resolveOrganizationReview(String account,String path,long fsId,long bytes,String revision){
+        if(revision==null)return;
+        Database helper=new Database(app);
+        try{helper.getWritableDatabase().delete("organization_review",
+            "account=? AND path=? AND fs_id=? AND bytes=? AND observed_revision=?",
+            new String[]{account,path,Long.toString(fsId),Long.toString(bytes),revision});}finally{helper.close();}
     }
     public void resolveOrganizationReview(String account,String path,long fsId){
         Database helper=new Database(app);
-        try{helper.getWritableDatabase().delete("organization_review","account=? AND path=? AND fs_id=?",
+        try{helper.getWritableDatabase().delete("organization_review","account=? AND path=? AND fs_id=? AND observed_revision IS NULL",
             new String[]{account,path,Long.toString(fsId)});}finally{helper.close();}
     }
 

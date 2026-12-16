@@ -25,7 +25,9 @@ object NexusCloudOperations {
             (md5.isEmpty()||md5==other.md5)
     }
     data class ArtworkBinding(val imageId:Int,val sourceUri:String,val sha:String,val sourceFolder:String,val sourceRelative:String,val destinationRelative:String)
-    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false)
+    data class Move(val id:String,val original:Remote,val target:String,val state:String,val updated:Long,val error:String,
+        val artwork:ArtworkBinding?=null,val kind:String="MOVE",val deleteAccepted:Boolean=false,val sourceRevision:String?=null,
+        val sourceParentId:Long?=null,val targetParentId:Long?=null)
     private fun path(input:String):String{
         require(input.length in 2..4096&&input.startsWith("/")&&!input.endsWith("/")&&!input.contains('\\'))
         require(input.drop(1).split('/').all{it.isNotBlank()&&it!="."&&it!=".."&&it.none{c->c.isISOControl()}})
@@ -82,6 +84,9 @@ object NexusCloudOperations {
             .put("fs_id",move.original.fsId).put("source",move.original.path).put("bytes",move.original.bytes)
             .put("md5",move.original.md5).put("target",move.target).put("state",move.state)
             .put("updated",move.updated).put("error",move.error.take(100)).put("kind",move.kind).put("deleteAccepted",move.deleteAccepted)
+        move.sourceRevision?.let{value.put("source_revision",it)}
+        move.sourceParentId?.let{value.put("source_parent_id",it)}
+        move.targetParentId?.let{value.put("target_parent_id",it)}
         move.artwork?.let{a->value.put("artwork",JSONObject().put("image_id",a.imageId).put("uri",a.sourceUri).put("sha",a.sha)
             .put("source_folder",a.sourceFolder).put("source_relative",a.sourceRelative).put("destination_relative",a.destinationRelative))}
         val bytes=value.toString().toByteArray(Charsets.UTF_8)
@@ -102,10 +107,26 @@ object NexusCloudOperations {
         val j=JSONObject(String(bytes,Charsets.UTF_8))
         check(j.getInt("version")==1&&j.getString("id")==id)
         val entry=Move(id,Remote(j.getString("account"),NexusOrganizationListing.objectId(j),path(j.getString("source")),
-            j.getLong("bytes"),j.getString("md5")),path(j.getString("target")),j.getString("state"),
-            j.getLong("updated"),j.optString("error"),j.optJSONObject("artwork")?.let{a->
+            FgCloudRevision.number(j,"bytes",-1L),j.getString("md5")),path(j.getString("target")),j.getString("state"),
+            FgCloudRevision.number(j,"updated",-1L),j.optString("error"),j.optJSONObject("artwork")?.let{a->
                 ArtworkBinding(a.getInt("image_id"),a.getString("uri"),a.getString("sha"),a.getString("source_folder"),
-                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"))
+                    a.getString("source_relative"),a.getString("destination_relative"))},j.optString("kind","MOVE"),j.optBoolean("deleteAccepted"),
+            if(j.has("source_revision"))j.getString("source_revision") else null,
+            if(j.has("source_parent_id"))FgCloudRevision.number(j,"source_parent_id",-1L) else null,
+            if(j.has("target_parent_id"))FgCloudRevision.number(j,"target_parent_id",-1L) else null)
+        if(entry.sourceParentId!=null||entry.targetParentId!=null){
+            val source=checkNotNull(entry.sourceParentId)
+            val target=checkNotNull(entry.targetParentId)
+            check(entry.kind=="MOVE"&&source>=0&&target>=0&&
+                (parent(entry.original.path)=="/")== (source==0L)&&
+                (parent(entry.target)=="/")== (target==0L)&&
+                (parent(entry.target)==parent(entry.original.path))==(source==target))
+        }
+        entry.sourceRevision?.let{suffix->
+            val pin=checkNotNull(FgCloudRevision.parseSelection(entry.original.path,suffix))
+            check(entry.kind=="MOVE"&&pin.suffix()==suffix&&pin.size==entry.original.bytes&&
+                pin.objectId==entry.original.fsId&&pin.matchesChecksum(entry.original.md5))
+        }
         check(entry.updated>=0&&entry.original.md5.let{it.isEmpty()||it.matches(Regex("[0-9a-f]{32}"))})
         check(when(entry.kind){
             "DELETE"->entry.target==entry.original.path&&entry.artwork==null&&
@@ -188,6 +209,7 @@ object NexusCloudOperations {
         // A large source folder may have taken many pages to check. Reopen
         // the destination before rewriting any local receipt or projection.
         client.requireScope(remote.account)
+        checkParents(client,move)
         val fresh=client.selectedFileDetails(to)
         val current=observed(remote.account,to,fresh)
         check(remote.same(current)){"Destination changed during reconciliation"}
@@ -198,7 +220,8 @@ object NexusCloudOperations {
         }
         FgTeraboxSearchIndex(context,client,remote.account,null).use{index->
             index.noteFileDeparture(remote.account,from,remote.fsId,remote.bytes,remote.md5)
-            index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,fresh.optLong("server_mtime",-1),null)
+            index.noteVerifiedFile(remote.account,to,current.bytes,current.fsId,current.md5,
+                FgCloudRevision.number(fresh,"server_mtime",-1L),null)
         }
         move.artwork?.let{a->
             val source=a.sourceUri
@@ -238,22 +261,37 @@ object NexusCloudOperations {
         return ids
     }
     private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
+    private fun checkParents(client:FgTeraboxClient,move:Move){
+        val source=move.sourceParentId?:return
+        val target=checkNotNull(move.targetParentId)
+        val scope=move.original.account
+        check(client.directoryIdentity(scope,parent(move.original.path))==source){"Original folder changed"}
+        if(target!=source)check(client.directoryIdentity(scope,parent(move.target))==target){"Destination folder changed"}
+    }
     /** The source identity shown in the confirmation is re-read before mutation. */
-    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,canProceed:()->Boolean={true}):Move{
+    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,
+        artwork:ArtworkBinding?=null,selected:FgCloudRevision.Selection?=null,destinationId:Long?=null,
+        canProceed:()->Boolean={true}):Move{
         val destination=target(directory,name)
         return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
-            moveLocked(context,expected,destination,automatic,artwork,canProceed)
+            moveLocked(context,expected,destination,automatic,artwork,selected,destinationId,canProceed)
         }
     }
-    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,canProceed:()->Boolean):Move{
+    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,
+        selected:FgCloudRevision.Selection?,destinationId:Long?,canProceed:()->Boolean):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
             "Reconcile the affected cloud operation first"
         }
         // Root is a valid same-account destination; the server must fail on conflicts.
         val client=FgTeraboxClient.forScope(context,expected.account)
-        val current=inspect(client,expected.account,expected.path)
+        val current=inspect(client,expected.account,expected.path,selected)
         check(expected.same(current)){"Selected source changed"}
+        val sourceId=destinationId?.let{dest->
+            check(client.directoryIdentity(expected.account,parent(destination))==dest){"Selected destination folder changed"}
+            if(parent(expected.path)==parent(destination))dest else
+                client.directoryIdentity(expected.account,parent(expected.path)).also{check(it!=dest)}
+        }
         if(automatic){
             check(expected.md5.isNotEmpty()&&current.md5==expected.md5){"Automatic routing requires matching remote checksum"}
             check(current.fsId !in priorMoves(context,current.account,setOf(current.fsId))){"Prior move requires explicit owner review"}
@@ -263,8 +301,9 @@ object NexusCloudOperations {
             val selected=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(Uri.parse(it.sourceUri))
             check(selected.scope==current.account&&selected.path==current.path&&selected.size==current.bytes)
         }
-        check(canProceed()){"Artwork organization paused or superseded before move admission"}
-        var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork))
+        check(canProceed()){"Organization paused or selection changed before move admission"}
+        var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",
+            artwork,sourceRevision=selected?.suffix(),sourceParentId=sourceId,targetParentId=destinationId))
         val job="nexus-cloud-move:"+entry.id
         val registry=NexusRegistry(context)
         registry.job(job,"QUEUED",0,null)
@@ -275,12 +314,13 @@ object NexusCloudOperations {
             }
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
-            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5){
+            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),
+                current.bytes,current.fsId,current.md5,selected,destinationId){
                 !Thread.currentThread().isInterrupted&&canProceed()
             }
             return reconcileInternal(context,entry,false)
         }catch(e:FgTeraboxClient.MoveNotStarted){
-            val cancelled=state(context,entry,"CANCELLED","Automation interrupted before the remote request")
+            val cancelled=state(context,entry,"CANCELLED",e.message?:"Stopped before the remote request")
             registry.job(job,"CANCELLED",0,cancelled.error)
             return cancelled
         }catch(e:Exception){
@@ -302,7 +342,8 @@ object NexusCloudOperations {
         // An exception from fileDetails alone may be an outage, not absence.
         if(duplicate==null){
             try{
-                NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{false}){_,row->
+                NexusOrganizationListing.walk(context,client,move.original.account,parent(former),{false},
+                    if(undo)move.targetParentId else move.sourceParentId,refresh=true){_,row->
                     check(row.id!=move.original.fsId||(!row.folder&&row.path==wanted)){
                         "Moved identity still present elsewhere in the source folder"
                     }
@@ -314,7 +355,8 @@ object NexusCloudOperations {
         NexusRegistry(context).job("nexus-cloud-move:"+move.id,"INDEXED",move.original.bytes,null)
         // Clear only the exact old-file review after verified relocation.
         // Rollback restores the source; a subsequent scan can raise a new decision.
-        if(!undo)NexusRegistry(context).resolveOrganizationReview(move.original.account,move.original.path,move.original.fsId)
+        if(!undo)NexusRegistry(context).resolveOrganizationReview(move.original.account,move.original.path,
+            move.original.fsId,move.original.bytes,move.sourceRevision)
         return state(context,move,if(undo)"ROLLED_BACK" else "MOVED")
     }
     /** Exact cloud delete is independent of moves and never uses an
@@ -388,14 +430,18 @@ object NexusCloudOperations {
             "Reconcile the affected cloud operation first"
         }
         val client=FgTeraboxClient.forScope(context,entry.original.account)
+        checkParents(client,entry)
         val current=inspect(client,entry.original.account,entry.target)
         check(entry.original.same(current)){"Moved object has changed"}
         val previous=entry.original.path
 
         entry=state(context,entry,"UNDO_REQUESTED")
         try{
-            client.moveFileChecked(current.path,previous.substringBeforeLast('/').ifEmpty{"/"},previous.substringAfterLast('/'),current.bytes,current.fsId,current.md5)
+            client.moveFileChecked(current.path,parent(previous),previous.substringAfterLast('/'),current.bytes,
+                current.fsId,current.md5,null,entry.sourceParentId){!Thread.currentThread().isInterrupted}
             return reconcileInternal(context,entry,true)
+        }catch(e:FgTeraboxClient.MoveNotStarted){
+            return state(context,entry,"MOVED",e.message?:"Stopped before undo")
         }catch(e:Exception){return state(context,entry,"UNDO_UNKNOWN",e.javaClass.simpleName)}
     }
     /** One selected folder and one fixed private download slot, acquired together

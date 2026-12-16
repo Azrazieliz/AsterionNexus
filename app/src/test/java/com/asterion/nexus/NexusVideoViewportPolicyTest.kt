@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusVideoViewportPolicyTest{
+    @Test fun automaticPreviewYieldsToPowerAccessibilityAndResourcePressure(){
+        val severe=android.os.PowerManager.THERMAL_STATUS_SEVERE
+        assertTrue(NexusInlineResources.available(true,true,false,severe-1,false))
+        assertFalse(NexusInlineResources.available(false,true,false,0,false))
+        assertFalse(NexusInlineResources.available(true,false,false,0,false))
+        assertFalse(NexusInlineResources.available(true,true,true,0,false))
+        assertFalse(NexusInlineResources.available(true,true,false,severe,false))
+        assertFalse(NexusInlineResources.available(true,true,false,0,true))
+        assertFalse(NexusInlineResources.available(true,true,false,-1,false))
+    }
+
     @Test fun doNotInventDurationOrWrapLongPrograms(){
         assertNull(NexusVideoHandoff.time(-1L))
         assertNull(NexusVideoHandoff.time(0L))

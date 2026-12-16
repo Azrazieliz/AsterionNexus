@@ -138,33 +138,63 @@ object NexusCloudActions {
         }
     }
 
-    fun move(a:Activity,uri:Uri){
+    fun move(a:Activity,uri:Uri) = move(a,uri,null){}
+    internal fun move(a:Activity,uri:Uri,review:NexusRegistry.OrganizationReview?,done:()->Unit){
+        val app=a.applicationContext
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
-        run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
+        val selected=runCatching{FgTeraboxDocumentsProvider.revisionForUri(uri)}.getOrElse{error(a,"Reopen the changed file");return}
+        if(review!=null&&(selected?.md5==null||review.account()!=file.scope||review.path()!=file.path||
+                review.observedRevision()!=selected.suffix()||review.reason().contains("reconciliation",true))){
+            error(a,"Refresh this review before choosing a move.");return
+        }
+        val ticket=AppPower.ticket()
+        fun current()=active(a)&&AppPower.current(app,ticket)&&
+            (review==null||NexusRegistry(app).pendingOrganizationReview(review))
+        fun ensureCurrent(){check(current()){"The selection changed or Nexus was paused. Reopen the file."}}
+        run(a,"Inspect selected cloud file",{
+            ensureCurrent()
+            NexusCloudOperations.inspectSelected(app,uri).also{ensureCurrent()}
+        }){remote->
             if(remote.bytes!=file.size){error(a,"The selected file changed; reload Library");return@run}
             val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(20*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
-            val directory=EditText(a).apply{hint="Existing destination folder";setText(remote.path.substringBeforeLast('/').ifEmpty{"/"});setSingleLine()}
+            val proposal=review?.proposedFolder()?.takeIf{it.isNotBlank()}?:remote.path.substringBeforeLast('/').ifEmpty{"/"}
+            val directory=EditText(a).apply{hint="Existing destination folder";setText(proposal);setSingleLine()}
             val name=EditText(a).apply{hint="Filename";setText(remote.path.substringAfterLast('/'));setSingleLine()}
-            layout.addView(TextView(a).apply{text="Same account only. The original extension and source identity must be preserved."})
+            layout.addView(TextView(a).apply{text="Same account only. The original extension and source identity must be preserved."+
+                (if(review==null)"" else "\n\n"+literal(review.reason())+"\nOnly this file will move. Related files stay in place.")})
             layout.addView(directory);layout.addView(name)
             val dialog=AlertDialog.Builder(a).setTitle("Move or rename").setView(layout).setNegativeButton("Cancel",null)
                 .setPositiveButton("Review",null).create()
             dialog.setOnShowListener{
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
-                    val folder=directory.text.toString().trim();val label=name.text.toString()
+                    val folder=directory.text.toString();val label=name.text.toString()
                     val target=runCatching{NexusCloudOperations.target(folder,label)}.getOrElse{name.error="Invalid destination";return@setOnClickListener}
                     val oldExt=remote.path.substringAfterLast('/').substringAfterLast('.', "")
                     val newExt=label.substringAfterLast('.', "")
                     if(!oldExt.equals(newExt,true)){name.error="Keep the original file extension";return@setOnClickListener}
                     if(target==remote.path){name.error="Choose a different destination";return@setOnClickListener}
                     dialog.dismiss()
-                    AlertDialog.Builder(a).setTitle("Confirm cloud move")
-                        .setMessage(literal(remote.path)+"\n→ "+literal(target)+"\n\nNo overwrite. Nexus records a rollback receipt.")
-                        .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
-                            run(a,"Move verified file",{NexusCloudOperations.move(a.applicationContext,remote,folder,label)}){receipt->
-                                showMove(a,receipt)
-                            }
-                        }.show()
+                    run(a,"Check destination folder",{
+                        ensureCurrent()
+                        val client=com.openlocal.office.core.FgTeraboxClient.forScope(app,remote.account)
+                        val id=client.directoryIdentity(remote.account,target.substringBeforeLast('/').ifEmpty{"/"})
+                        ensureCurrent()
+                        id
+                    }){destination->
+                        AlertDialog.Builder(a).setTitle("Confirm cloud move")
+                            .setMessage(literal(remote.path)+"\n→ "+literal(target)+"\n\nNo overwrite. Nexus records a rollback receipt."+
+                                (if(review==null)"" else "\nOnly this file moves. This does not change automatic organization."))
+                            .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
+                                run(a,"Move verified file",{
+                                    ensureCurrent()
+                                    NexusCloudOperations.move(app,remote,folder,label,
+                                        selected=selected,destinationId=destination,canProceed=::current)
+                                }){receipt->
+                                    done()
+                                    showMove(a,receipt)
+                                }
+                            }.show()
+                    }
                 }
             }
             dialog.show()

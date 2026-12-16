@@ -772,9 +772,16 @@ public final class FgTeraboxClient {
      * after admission must instead be reconciled, never treated as paused. */
     public static final class MoveNotStarted extends java.io.InterruptedIOException {
         private MoveNotStarted(){super("Move paused before dispatch");}
+        private MoveNotStarted(String message){super(message);}
     }
     public void moveFileChecked(String source,String directory,String name,
                                 long expectedSize,long expectedId,String expectedMd5,
+                                java.util.function.BooleanSupplier canProceed)throws Exception {
+        moveFileChecked(source,directory,name,expectedSize,expectedId,expectedMd5,null,null,canProceed);
+    }
+    public void moveFileChecked(String source,String directory,String name,
+                                long expectedSize,long expectedId,String expectedMd5,
+                                FgCloudRevision.Selection selected,Long destinationId,
                                 java.util.function.BooleanSupplier canProceed)throws Exception {
         String from=safePath(source),dest=safePath(directory);
         String target=dest.equals("/")?"/"+name:dest+"/"+name;
@@ -785,7 +792,17 @@ public final class FgTeraboxClient {
             throw new IllegalArgumentException("Invalid move");
         String scope=metadataScope();
         if(!scope.isEmpty())requireScope(scope);
-        if(expectedId>0)requireMovedIdentity(fileDetails(from),from,expectedSize,expectedId,expectedMd5);
+        if(selected!=null||destinationId!=null){
+            try{
+                if(destinationId!=null&&directoryIdentity(scope,dest)!=destinationId)
+                    throw new IOException("Destination changed");
+                JSONObject details=selectedFileDetails(from);
+                if(selected!=null)selected.requireDetails(details);
+                requireMovedIdentity(details,from,expectedSize,expectedId,expectedMd5);
+            }catch(Exception changed){
+                throw new MoveNotStarted("Source or destination not verified before move");
+            }
+        }else if(expectedId>0)requireMovedIdentity(fileDetails(from),from,expectedSize,expectedId,expectedMd5);
         if(!scope.isEmpty())requireScope(scope);
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
@@ -793,7 +810,7 @@ public final class FgTeraboxClient {
         if(!canProceed.getAsBoolean())throw new MoveNotStarted();
         try{manageCloudFile("move",files);}
         finally{invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);}
-        JSONObject readBack=fileDetails(target);
+        JSONObject readBack=selected!=null||destinationId!=null?selectedFileDetails(target):fileDetails(target);
         if(!target.equals(readBack.optString("path","")))
             throw new IOException("Move response unverified: destination path");
         long remoteSize=FgCloudRevision.number(readBack,"size",-1);

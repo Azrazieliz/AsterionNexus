@@ -324,37 +324,103 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
     }
 }
 
+private enum class FileReviewAction { RECHECK, OPEN, MOVE, DISMISS }
+
 /** One Review destination, with existing Core recognition and file-level
  * organization exceptions. Neither view contains subjective ratings. */
 @Composable
 private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Boolean){
     val activity=LocalContext.current as Activity
+    val app=activity.applicationContext
     val registry=remember(activity){NexusRegistry(activity)}
     val scope=rememberCoroutineScope()
     // File organization exceptions are reached from their own contextual action.
     // They are not a second artwork review tab.
     val files=showFilesInitially
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(lifecycle){mutableStateOf(
+        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))}
     var refresh by remember{mutableIntStateOf(0)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
-    var busy by remember{mutableStateOf(false)}
+    var loading by remember{mutableStateOf(false)}
+    var more by remember{mutableStateOf(false)}
+    var running by remember{mutableStateOf<Job?>(null)}
+    var dismiss by remember{mutableStateOf<NexusRegistry.OrganizationReview?>(null)}
+    val busy=loading||running!=null
     var problem by remember{mutableStateOf("")}
     var scopes by remember{mutableStateOf<Set<String>?>(null)}
     var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
-    LaunchedEffect(files,refresh,offset){
-        if(!files)return@LaunchedEffect
-        busy=true
-        try{
-            val (connected,pending)=withContext(Dispatchers.IO){
-                val accounts=FgTeraboxClient.accounts(activity).mapTo(linkedSetOf()){it.scope}
-                accounts to registry.organizationReviews(accounts,50,offset)
+    if(files)DisposableEffect(lifecycle){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP){
+                foreground=false
+                running?.cancel()
+                dismiss=null;scopes=null;rows=emptyList();more=false
+            }else if(event==androidx.lifecycle.Lifecycle.Event.ON_START){
+                foreground=true
+                refresh++
             }
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer);running?.cancel()}
+    }
+    LaunchedEffect(files,foreground,refresh,offset){
+        if(!files||!foreground)return@LaunchedEffect
+        loading=true
+        try{
+            val position=offset
+            val (connected,pending)=runInterruptible(Dispatchers.IO){
+                val accounts=FgTeraboxClient.accounts(app).mapTo(linkedSetOf()){it.scope}
+                accounts to registry.organizationReviews(accounts,51,position)
+            }
+            if(!foreground)return@LaunchedEffect
             scopes=connected
-            rows=pending
+            more=pending.size>50
+            rows=pending.take(50)
             if(rows.isEmpty()&&offset>0)offset=(offset-50).coerceAtLeast(0)
             problem=""
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){scopes=null;rows=emptyList();problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
-        finally{busy=false}
+        catch(e:Exception){scopes=null;rows=emptyList();more=false;problem="Review unavailable. Refresh to retry."}
+        finally{loading=false}
+    }
+    fun act(row:NexusRegistry.OrganizationReview,action:FileReviewAction){
+        if(!foreground||loading||running!=null)return
+        problem=""
+        val job=scope.launch(start=kotlinx.coroutines.CoroutineStart.LAZY){
+            try{
+                val uri=runInterruptible(Dispatchers.IO){
+                    when(action){
+                        FileReviewAction.RECHECK->{NexusOrganizationReview.recheck(app,row);null}
+                        FileReviewAction.DISMISS->{NexusOrganizationReview.dismiss(app,row);null}
+                        else->NexusOrganizationReview.open(app,row)
+                    }
+                }
+                if(!foreground||activity.isDestroyed||activity.isFinishing)return@launch
+                if(uri==null){refresh++}
+                else if(action==FileReviewAction.MOVE){
+                    NexusCloudActions.move(activity,uri,row){refresh++}
+                }else{
+                    val name=row.path().substringAfterLast('/')
+                    NexusFileDetails.show(activity,uri,FgTeraboxClient.mime(name),name)
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                problem=when(action){
+                    FileReviewAction.DISMISS->"Review changed or unavailable. Refresh before dismissing."
+                    else->"Could not verify the exact file. Check the connection, refresh or run organization again."
+                }
+            }finally{running=null}
+        }
+        running=job
+        job.start()
+    }
+    if(files)dismiss?.let{row->
+        androidx.compose.material3.AlertDialog(onDismissRequest={dismiss=null},
+            title={Text("Dismiss this notice?")},
+            text={Text(NexusCloudTreeActions.literal(row.path())+
+                "\n\nThis hides the notice only. It does not move the file or change automatic organization.")},
+            confirmButton={TextButton(enabled=!busy,onClick={dismiss=null;act(row,FileReviewAction.DISMISS)}){Text("Dismiss")}},
+            dismissButton={TextButton(onClick={dismiss=null}){Text("Cancel")}})
     }
     Column(Modifier.fillMaxSize()){
         if(!files){
@@ -395,15 +461,22 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                     color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp))
             }
         }
-        if(files)Text("Organization exceptions",modifier=Modifier.padding(horizontal=14.dp,vertical=10.dp),
-            color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
+        if(files){
+            Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("Organization exceptions",modifier=Modifier.weight(1f),color=C_TEXT,
+                    fontWeight=FontWeight.SemiBold,fontSize=18.sp)
+                if(running!=null)TextButton(onClick={running?.cancel()}){Text("Stop")}
+                else TextButton(enabled=!busy,onClick={refresh++}){Text("Refresh")}
+            }
+            if(busy&&rows.isNotEmpty())LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(problem.isNotBlank())Text(problem,color=C_MUTED,modifier=Modifier.padding(horizontal=14.dp))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()){
         if(!files)Box(Modifier.fillMaxSize()){
             com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
         }else LazyColumn(Modifier.fillMaxSize(),
             contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=78.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
             if(rows.isEmpty()&&(busy||scopes==null&&problem.isBlank()))item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
                 Text("Connect TeraBox to review cloud files",color=C_MUTED)
@@ -412,53 +485,42 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
                 Text("Cloud file review is clear",color=C_MUTED)
             }
             items(rows,key={it.account()+":"+it.path()}){row->
+                val pin=remember(row){runCatching{row.selected()}.getOrNull()}
+                val reconcile=row.reason().contains("reconciliation",ignoreCase=true)
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
                     Column(Modifier.fillMaxWidth().padding(12.dp)){
-                        Text(row.path().substringAfterLast('/'),fontWeight=FontWeight.Medium,color=C_TEXT)
-                        Text(row.path().substringBeforeLast('/',"/"),fontSize=12.sp,color=C_MUTED,
-                            maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text(row.reason(),color=C_TEXT)
+                        Text(NexusCloudTreeActions.literal(row.path().substringAfterLast('/')),
+                            fontWeight=FontWeight.Medium,color=C_TEXT)
+                        Text(NexusCloudTreeActions.literal(row.path().substringBeforeLast('/').ifEmpty{"/"}),
+                            fontSize=12.sp,color=C_MUTED)
+                        Text(NexusCloudTreeActions.literal(row.reason()),color=C_TEXT)
                         if(row.proposedFolder().isNotBlank())
-                            Text("Proposed folder: "+row.proposedFolder(),fontSize=12.sp,color=C_MUTED)
-                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                            TextButton(enabled=!busy,onClick={
-                                scope.launch{
-                                    busy=true
-                                    try{
-                                        val current=withContext(Dispatchers.IO){
-                                            NexusCloudOperations.inspect(activity.applicationContext,row.account(),row.path())
-                                        }
-                                        if(current.fsId!=row.fsId()||current.bytes!=row.bytes()){
-                                            withContext(Dispatchers.IO){registry.resolveOrganizationReview(row.account(),row.path(),row.fsId())}
-                                            refresh++;problem="The file changed; review will be refreshed by the next cycle"
-                                        }else{
-                                            val name=row.path().substringAfterLast('/')
-                                            val uri=FgTeraboxDocumentsProvider.uriForAccount(row.account(),row.path(),row.bytes())
-                                            NexusFileDetails.show(activity,uri,FgTeraboxClient.mime(name),name)
-                                        }
-                                    }catch(e:CancellationException){throw e}
-                                    catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Original unavailable"}}
-                                    finally{busy=false}
-                                }
-                            }){Text("Open file")}
-                            TextButton(enabled=!busy,onClick={
-                                scope.launch{
-                                    busy=true
-                                    try{withContext(Dispatchers.IO){registry.dismissOrganizationReview(row)};refresh++}
-                                    catch(e:CancellationException){throw e}
-                                    catch(e:Exception){problem="Could not save decision"}
-                                    finally{busy=false}
-                                }
-                            }){Text("Dismiss")}
+                            Text("Proposed folder: "+NexusCloudTreeActions.literal(row.proposedFolder()),
+                                fontSize=12.sp,color=C_MUTED)
+                        if(pin==null)Text("Check the current version before opening. No file is moved.",
+                            fontSize=12.sp,color=C_MUTED)
+                        else if(pin.md5==null&&!reconcile)
+                            Text("A verified checksum is needed before a move.",fontSize=12.sp,color=C_MUTED)
+                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            if(pin!=null)TextButton(enabled=!busy,onClick={act(row,FileReviewAction.OPEN)}){Text("Open file")}
+                            if(reconcile)TextButton(enabled=!busy,onClick={
+                                NexusCloudActions.history(activity,row.account())
+                            }){Text("Cloud activity")}
+                            else if(pin?.md5!=null)TextButton(enabled=!busy,onClick={act(row,FileReviewAction.MOVE)}){
+                                Text("Review move")
+                            }
+                            if(pin?.md5==null)TextButton(enabled=!busy,onClick={act(row,FileReviewAction.RECHECK)}){
+                                Text("Recheck file")
+                            }
+                            TextButton(enabled=!busy,onClick={dismiss=row}){Text("Dismiss")}
                         }
                     }
                 }
             }
-            if (offset > 0 || rows.size == 50 || problem.isNotBlank()) item{
+            if(offset>0||more)item{
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-50).coerceAtLeast(0)}){Text("Previous")}
-                    TextButton(enabled=!busy&&rows.size==50,onClick={offset+=50}){Text("Next")}
-                    TextButton(enabled=!busy,onClick={refresh++}){Text("Refresh")}
+                    TextButton(enabled=!busy&&more,onClick={offset+=50}){Text("Next")}
                 }
             }
         }

@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import android.content.Context
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgRounderSources
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -229,10 +231,11 @@ object NexusAutomaticOrganization {
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
                         val fsId=entry.id
-                        val bytes=item.optLong("size",-1)
+                        val bytes=FgCloudRevision.number(item,"size",-1L)
+                        var observed=NexusOrganizationReview.observed(item)
                         fun needsReview(reason:String,folder:String=""){
                             review++
-                            registry.noteOrganizationReview(account,path,fsId,bytes,reason,folder)
+                            registry.noteOrganizationReview(account,path,fsId,bytes,reason,folder,observed)
                         }
                         val identityAsset=kind=="image"||kind=="model"
                         // Nested folders can carry package/collection structure. Only independent
@@ -240,7 +243,7 @@ object NexusAutomaticOrganization {
                         // remain intact until the existing identity/dependency workflow resolves them.
                         val route=sources.route(path)
                         if(route!=null&&path.startsWith(route.destination+"/")){
-                            registry.resolveOrganizationReview(account,path,fsId);continue
+                            registry.resolveOrganizationReview(account,path,fsId,bytes,observed?.suffix());continue
                         }
                         if(route==null||route.source!=id){
                             needsReview("No established destination");continue
@@ -252,23 +255,35 @@ object NexusAutomaticOrganization {
                             needsReview("File type or dependency classification unresolved",route.destination);continue
                         }
                         try{
-                            val current=NexusCloudOperations.inspect(c,account,path)
-                            val listedDigest=item.optString("md5").lowercase(Locale.ROOT)
-                            if(current.fsId!=fsId||current.bytes!=bytes||
-                                (listedDigest.matches(Regex("[0-9a-f]{32}"))&&listedDigest!=current.md5)){
+                            val details=client.selectedFileDetails(path)
+                            val actual=NexusOrganizationReview.observed(details)
+                            val listed=observed
+                            val listedDigest=FgCloudRevision.checksum(item.opt("md5") as? String)
+                            // A missing timestamp can be completed only by a
+                            // matching full checksum, ID, path and extent.
+                            if(actual==null||actual.objectId!=fsId||actual.size!=bytes||actual.path!=path||
+                                (listed!=null&&runCatching{listed.requireDetails(details)}.isFailure)||
+                                (listed==null&&(listedDigest==null||actual.md5!=listedDigest||
+                                    (!item.isNull("server_mtime")&&FgCloudRevision.number(item,"server_mtime",-1L)!=0L)))){
                                 needsReview("Listed source changed before organization",route.destination);continue
                             }
+                            observed=actual
+                            val current=NexusCloudOperations.Remote(account,fsId,path,bytes,actual.md5.orEmpty())
                             if(current.fsId in blocked){needsReview("Previous move needs reconciliation",route.destination);continue}
                             if(current.md5.isEmpty()){needsReview("Original checksum unavailable",route.destination);continue}
                             // Only use the existing accepted destination. Missing
                             // paths are reported, not silently guessed or created.
-                            try{NexusPublicationFolders.requireExisting(client,account,route.destination)}
+                            val destinationId=try{
+                                val approved=NexusPublicationFolders.requireExisting(client,account,route.destination)
+                                check(approved==route.destination)
+                                client.directoryIdentity(account,approved)
+                            }
                             catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
                             client.requireScope(account)
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             var outputName=name
                             if(identityAsset){
-                                val uri=com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account,path,current.bytes)
+                                val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,actual)
                                 val sha=NexusCloudIdentity.known(c,uri)
                                 val identity=sha?.let{NexusCanonicalNaming.known(c,it)}
                                 if(identity==null||(kind=="image"&&identity.kind!="cosplay")||
@@ -281,10 +296,11 @@ object NexusAutomaticOrganization {
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
-                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,canProceed=::authorized)
+                            val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
+                                selected=actual,destinationId=destinationId,canProceed=::authorized)
                             if(receipt.state=="CANCELLED"){completed=false;break}
                             if(receipt.state=="MOVED"){
-                                registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
+                                moved++;changed=true
                                 admittedEpoch=client.directoryObservationEpoch(account,folder)
                             }else{
                                 needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)

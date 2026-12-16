@@ -12,6 +12,7 @@ import java.io.File
 internal object NexusWorkspaceSimulation {
     fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
         val context = instrumentation.targetContext
+        com.asterion.nexus.NexusOrganizationReviewMigrationFixture.verify(context)
         val registry = NexusRegistry(context)
         registry.noteOrganizationReview("ci-review-one", "/item.png", 1, 200, "Folder conflict", "/Artwork")
         registry.noteOrganizationReview("ci-review-two", "/item.png", 2, 400, "Name conflict", "/Inbox")
