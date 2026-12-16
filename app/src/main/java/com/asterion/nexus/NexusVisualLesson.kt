@@ -28,6 +28,12 @@ internal object NexusVisualLesson {
     data class Crop(val x: Int, val y: Int, val width: Int, val height: Int) {
         init { require(x >= 0 && y >= 0 && NexusVisualGrid.accepts(width, height)) }
         fun check(w: Int, h: Int) = require(x <= w - width && y <= h - height)
+        /** A directional move stops at the edge; it never wraps a row. */
+        fun move(at: Int, dx: Int, dy: Int): Int {
+            require(at in 0 until width * height && dx in -width..width && dy in -height..height)
+            return (at / width + dy).coerceIn(0, height - 1) * width +
+                (at % width + dx).coerceIn(0, width - 1)
+        }
         fun wire(): JSONObject = JSONObject().put("x", x).put("y", y).put("width", width).put("height", height)
         companion object {
             fun read(row: JSONObject) = Crop(row.getInt("x"), row.getInt("y"), row.getInt("width"), row.getInt("height"))

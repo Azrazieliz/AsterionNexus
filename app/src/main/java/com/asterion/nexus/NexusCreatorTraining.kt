@@ -1030,6 +1030,11 @@ internal object NexusCreatorTraining {
                 progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+            if (intake is NexusCreatorForeground) intake.personal?.let { record ->
+                require(backgroundCampaign==null && intake.rememberSelection)
+                NexusCreatorPersonalPermit.requireOrigin(c,record.recipe)
+                intake.recheck(c,signal)
+            }
             if (intake is NexusCreatorForeground) intake.resuming?.let { witness ->
                 signal.throwIfCanceled()
                 require(backgroundCampaign == null && witness.address == NexusCreatorResume.available(c))
@@ -1157,7 +1162,12 @@ internal object NexusCreatorTraining {
                 reviewed.getJSONObject("authority").put("refinementFocus",focus)
             }
             val storedSelection=signedRequest?.json()
-            val campaign=NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart)
+            val personal=(intake as? NexusCreatorForeground)?.personal
+            val campaign=if(personal!=null){
+                require(creatorStart==null && backgroundCampaign==null)
+                NexusImprovementCampaign.admitPersonalCreator(c,personal,reviewed,signal)
+                null
+            }else NexusImprovementCampaign.claim(c,reviewed,storedSelection,signal,creatorStart)
             if(creatorStart==null)NexusLearningExperiment.bind(reviewed,storedSelection,campaign)
             else require(campaign!=null&&campaign.length()==0&&focus==null)
             NexusFullAcquisition.admit(reviewed, route, id, false, binding)

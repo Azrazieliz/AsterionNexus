@@ -16,6 +16,12 @@ import java.io.File
 internal object NexusCreatorResume {
     const val FILE = "creator-selection.signed"
     private const val SCHEMA = "nexus.creator-foreground-selection/1"
+    private const val PERSONAL = "nexus.creator-foreground-personal-motion/1"
+    private fun schema(count:Int)=when(count){
+        4 -> SCHEMA
+        NexusCreatorPersonalLesson.COUNT -> PERSONAL
+        else -> error("Unexpected Creator selection")
+    }
     private val p = NexusCorpusProtocol
     private fun hash(id: String) = id.also { require(p.sha.matches(it) && it.any { digit -> digit != '0' }) }
 
@@ -54,8 +60,8 @@ internal object NexusCreatorResume {
         require(p.uuid.matches(address.identity) && p.uuid.matches(address.job))
         if (address.producer.isNotEmpty()) hash(address.producer)
         if (address.origin.isNotEmpty()) hash(address.origin)
-        require(source.documents.size == 4 && source.documents.distinct().size == 4)
-        return JSONObject().put("schema", SCHEMA).put("profile", "E09")
+        require(source.documents.distinct() == source.documents)
+        return JSONObject().put("schema", schema(source.documents.size)).put("profile", "E09")
             .put("identity", address.identity).put("job", address.job)
             .put("producer", address.producer).put("origin", address.origin)
             .put("request", hash(request)).put("refinement", hash(refinement))
@@ -65,21 +71,22 @@ internal object NexusCreatorResume {
 
     fun verify(row: JSONObject, address: Address, request: String, refinement: String, binding: String): Source {
         val docs = row.getJSONArray("documents")
-        require(docs.length() == 4)
-        val source = Source(row.getString("owner"), row.getString("sheet"), binding, List(4) { docs.getString(it) })
+        require(row.getString("schema")==schema(docs.length()))
+        val source = Source(row.getString("owner"), row.getString("sheet"), binding, List(docs.length()) { docs.getString(it) })
         require(p.same(row, record(address, request, refinement, source)))
         return source
     }
 
     internal fun resolve(digests: List<String>, retained: Sequence<String>): List<String> {
-        require(digests.size == 4 && digests.distinct().size == 4)
+        schema(digests.size)
+        require(digests.distinct() == digests)
         val matches = mutableMapOf<String, String>()
         for (reference in retained) {
             val digest = p.digest(reference)
             if (digest in digests) require(matches.put(digest, reference) == null)
         }
         return digests.map { matches[it] ?: throw NexusCreatorLessonSet.Problem(
-            "A saved document is no longer available. Choose the same four files again to restore access.") }
+            "A saved document is no longer available. Restore access to the same originals and try again.") }
     }
 
     fun documents(c: Context, source: Source, signal: CancellationSignal): List<Uri> {

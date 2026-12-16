@@ -56,6 +56,7 @@ internal object NexusCreatorAdvance {
 
     fun prepare(c:Context, s:JSONObject, selected:Offer, intake:NexusCreatorForeground.Review,
                 cases:List<Case>, signal:CancellationSignal):JSONObject {
+        require(intake.personal==null) { "A personal foreground motion lesson cannot authorize a campaign." }
         require(offer(s)==selected)
         val trial = store.candidates(c,"E09").single().binding
         require(trial.sha==selected.candidate && trial.profile=="E09")

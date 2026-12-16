@@ -166,6 +166,8 @@ internal object NexusIntegratedExecutables {
         val row=state(dir,"E09")
         if((row.optJSONArray("candidates")?.length() ?: 0)>0)
             throw NexusCreatorLessonSet.Problem("Finish the pending Creator comparison before teaching a new personal lesson.")
+        if(row.optJSONObject("learning")?.optString("state")=="learned")
+            throw NexusCreatorLessonSet.Problem("Finish preparing the saved Creator study before starting another one.")
         val editions=row.getJSONArray("revisions")
         val previous=if(editions.length()==0)"" else editions.getString(editions.length()-1)
         p.digest(JSONObject().put("identity",row.getString("identity")).put("profile","E09")

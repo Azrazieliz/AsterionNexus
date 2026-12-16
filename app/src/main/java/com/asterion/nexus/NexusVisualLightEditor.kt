@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 
 /** The owner decides the palette, position, size and change of radiance.
  * A camera or scene is never attributed to the original photograph. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boolean, reserve: () -> Unit) {
     val crop = checkNotNull(draft.crop)
@@ -25,7 +26,10 @@ internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boole
     val proposed = if (sky != null && lamp != null && first != null && last != null && brighten != null)
         NexusVisualLight(sky, lamp, first, last, brighten) else null
     val sample = remember(crop, palette, proposed) {
-        proposed?.let { light -> runCatching { light.study(crop, palette) } }
+        proposed?.let { light ->
+            try { Result.success(light.study(crop, palette)) }
+            catch (e: IllegalArgumentException) { Result.failure<NexusVisualLesson.Teaching>(e) }
+        }
     }
     val lesson = sample?.getOrNull()
     val error = sample?.exceptionOrNull() as? NexusVisualLesson.Problem
@@ -60,7 +64,13 @@ internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boole
     if (lesson != null) {
         NexusVisualLessonPair(crop, lesson.pair)
     } else {
-        NexusVisualLessonPixels(crop, canvas, if (canPlace) "Virtual light placement" else "Your palette",
+        val label = when {
+            sky == null -> "Select the background color"
+            lamp == null -> "Select the light color"
+            first == null || last != null -> "Select the panel’s first corner"
+            else -> "Select the panel’s opposite corner"
+        }
+        NexusVisualLessonPixels(crop, canvas, label,
             Modifier.fillMaxWidth(), point = if (canPlace) first.takeIf { last == null } else sky) { selected ->
             draft.status = ""
             when {
@@ -70,16 +80,17 @@ internal fun NexusVisualLightEditor(draft: NexusPersonalVisualDraft, idle: Boole
                 lamp == null -> draft.lamp = selected
                 first == null || last != null -> { draft.from = selected; draft.to = null }
                 first != selected -> draft.to = selected
+                else -> draft.status = "Choose a different pixel for the opposite corner."
             }
         }
     }
     if (last != null) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilterChip(brighten == true, { draft.brighten = true }, { Text("Brighten") })
             FilterChip(brighten == false, { draft.brighten = false }, { Text("Dim") })
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change detail") }
         if (sky != null) TextButton(onClick = {
             draft.ambient = null; draft.lamp = null; draft.from = null; draft.to = null

@@ -139,6 +139,15 @@ class NexusVisualLessonTest {
         assertEquals(0, a.copy().compareTo(a))
     }
 
+    @Test fun preciseNonTouchSelectionNeverWrapsRowsOrDropsCorners() {
+        assertEquals(23, crop.move(23, 1, 0))
+        assertEquals(24, crop.move(24, -1, 0))
+        assertEquals(0, crop.move(24, -1, -1))
+        assertEquals(pixels.lastIndex, crop.move(0, crop.width, crop.height))
+        assertEquals(24 * 13 + 7, crop.move(24 * 12 + 6, 1, 1))
+        reject { crop.move(pixels.size, 0, -1) }
+    }
+
     @Test fun digitalPanelCoordinatesAndPhotometryMatchTheActualSixRoleRequest() {
         for (bright in listOf(true, false)) {
             val light = NexusVisualLight(0, 20, 24 * 5 + 1, 24 * 9 + 17, bright)

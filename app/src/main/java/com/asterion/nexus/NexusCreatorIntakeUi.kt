@@ -221,7 +221,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 }
                 signal.throwIfCanceled()
                 require(checked.resuming?.address == address && followUp == null && paused == address)
-                (listOf(checked.sheet) + checked.media).forEach(protect)
+                checked.documents.forEach(protect)
                 review = checked
                 message = ""
             } catch (cancel: CancellationException) { throw cancel }
@@ -244,8 +244,10 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     fun run(approved: NexusCreatorForeground.Review?) {
         val resumed = approved?.takeIf { it.resuming != null }
         if (resumed != null && (resumed.resuming?.address != paused || followUp != null)) return
-        val files = if (resumed != null) listOf(resumed.sheet) + resumed.media else selected.filterNotNull()
-        if (files.size != 4) return
+        val personal = approved?.personal
+        if (personal != null && (host !is NexusExecutableLearningActivity || followUp != null)) return
+        val files = if (approved != null && (resumed != null || personal != null)) approved.documents else selected.filterNotNull()
+        if (files.size != (if(personal==null)4 else NexusCreatorPersonalLesson.COUNT)) return
         val typed = resumed?.owner ?: owner
         val key = if (resumed != null) null else trusted
         val batch = group
@@ -268,7 +270,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     signal.throwIfCanceled()
                     latest = retained
                     if (matchSelection) {
-                        selected = listOf(checked.sheet) + checked.media
+                        selected = checked.documents
                         matchMedia = false
                         group = false
                     }
@@ -280,9 +282,11 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     }
                 } else {
                     val status = withContext(Dispatchers.IO) {
-                        val fingerprint = NexusCreatorLessonSet.owner(app, key, typed, files, signal)
-                        require(approved.owner == fingerprint && approved.sheet == files.first() &&
-                            approved.media == files.drop(1))
+                        require(approved.documents==files)
+                        if(personal==null) {
+                            val fingerprint=NexusCreatorLessonSet.owner(app,key,typed,files,signal)
+                            require(approved.owner==fingerprint)
+                        } else NexusCreatorPersonalPermit.requireOrigin(app,personal.recipe)
                         val intake = approved.start(signal, remember = host is NexusExecutableLearningActivity)
                         val result = NexusCreatorTraining.runFull(app, intake, signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) message = label }
@@ -325,7 +329,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     }
 
     fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer){
-        if(active!=null||review!==approved||approved.resuming!=null||followUp!=offer||picking != -1||
+        if(active!=null||review!==approved||approved.resuming!=null||approved.personal!=null||followUp!=offer||picking != -1||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
         val documents=selected.filterNotNull()
         val typed=owner
@@ -338,7 +342,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             try {
                 message=withContext(Dispatchers.IO){
                     val fingerprint=NexusCreatorLessonSet.owner(app,key,typed,documents,signal)
-                    require(approved.owner==fingerprint&&documents==listOf(approved.sheet)+approved.media)
+                    require(approved.owner==fingerprint&&documents==approved.documents)
                     NexusImprovementCampaign.approveCreator(app,offer,approved,signedCases,signal)
                 }
                 review=null
@@ -371,7 +375,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 Button(enabled = free, onClick = { reviewPaused(address) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Review paused Creator lessons")
                 }
-                Text("Checks the same four documents on this phone. No learning until you approve.",
+                Text("Checks the same originals on this phone. No learning until you approve.",
                     style = MaterialTheme.typography.bodySmall)
             }
             latest?.let { saved ->
@@ -481,7 +485,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             }
             val offer=followUp
             val resume = current.resuming
-            if (resume != null && (resume.address != paused || offer != null)) {
+            if (current.personal!=null && offer!=null || resume != null && (resume.address != paused || offer != null)) {
                 Text("The saved request changed. Return to the current Creator selection before continuing.")
             } else if (offer == null) {
                 if (resume != null) Text(when (resume.step) {
