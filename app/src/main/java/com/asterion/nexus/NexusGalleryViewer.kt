@@ -36,8 +36,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import android.graphics.Rect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -52,6 +53,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -754,7 +757,6 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                 NexusAnimatedPixels(moving,item.title,imageModifier)
             }
             bitmap!=null&&decoded!=null->Box(gestures){
-                Image(bitmap.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
                 val imageWidth=fittedW*scale
                 val imageHeight=fittedH*scale
                 val left=(width-imageWidth)/2+pan.x
@@ -775,27 +777,43 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     if(detail?.requested==request&&detail?.reduced==false)return@LaunchedEffect
                     delay(140)
                     detailFailure=null
-                    detail=try{
-                        runInterruptible(Dispatchers.IO){NexusImageRegion.window(decoded,request)}
+                    var pending:NexusImageRegion.Window?=null
+                    try{
+                        runInterruptible(Dispatchers.IO){pending=NexusImageRegion.window(decoded,request)}
+                        currentCoroutineContext().ensureActive()
+                        detail=pending
+                        pending=null
                     }catch(cancelled:CancellationException){throw cancelled}
-                    catch(failure:Exception){detailFailure=failure.message?:"Original detail unavailable";null}
-                    catch(_:OutOfMemoryError){detailFailure="Not enough memory for original detail";null}
+                    catch(failure:Exception){detailFailure=failure.message?:"Original detail unavailable";detail=null}
+                    catch(_:OutOfMemoryError){detailFailure="Not enough memory for original detail";detail=null}
+                    finally{pending?.discardUnpublished()}
                 }
                 // The last confirmed overlapping area stays sharp during a
                 // short pan. Reproject by its own exact target raster, never
                 // by the new zoom factor's requested crop coordinates.
                 val visible=detail?.takeIf{request!=null&&it.effective.targetWidth>=bitmap.width&&
                     it.effective.targetHeight>=bitmap.height}
+                // Alpha belongs to one copy of each original pixel. Exclude
+                // the whole verified window outside the overview transform;
+                // the uncovered part of a moving image stays visible.
+                val coverage=visible?.effective?.project(left,top,imageWidth,imageHeight)
+                val underlay=if(coverage==null||!coverage.visible)Modifier else Modifier.drawWithContent{
+                    val canvas=drawContext.canvas.nativeCanvas
+                    val saved=canvas.save()
+                    try{
+                        canvas.clipOutRect(coverage.left,coverage.top,coverage.right,coverage.bottom)
+                        drawContent()
+                    }finally{canvas.restoreToCount(saved)}
+                }
+                Image(bitmap.asImageBitmap(),item.title,underlay.then(imageModifier),contentScale=ContentScale.Fit)
                 if(visible!=null){
                     val parts=remember(visible){visible.crops.map{it.request to it.bitmap.asImageBitmap()}}
                     Canvas(Modifier.fillMaxSize()){
                         for((crop,image) in parts){
-                            val x=(left+imageWidth*crop.left/crop.targetWidth).roundToInt()
-                            val y=(top+imageHeight*crop.top/crop.targetHeight).roundToInt()
-                            val right=(left+imageWidth*crop.right/crop.targetWidth).roundToInt()
-                            val bottom=(top+imageHeight*crop.bottom/crop.targetHeight).roundToInt()
-                            if(right>x&&bottom>y&&right>0&&bottom>0&&x<size.width&&y<size.height)
-                                drawImage(image,dstOffset=IntOffset(x,y),dstSize=IntSize(right-x,bottom-y))
+                            val area=crop.project(left,top,imageWidth,imageHeight)
+                            if(area.visible&&area.right>0&&area.bottom>0&&area.left<size.width&&area.top<size.height)
+                                drawImage(image,dstOffset=IntOffset(area.left,area.top),
+                                    dstSize=IntSize(area.right-area.left,area.bottom-area.top))
                         }
                     }
                 }

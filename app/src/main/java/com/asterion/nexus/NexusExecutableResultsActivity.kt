@@ -39,6 +39,8 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             require(profile in NexusIntegratedExecutables.profiles)
             return Intent(c,NexusExecutableResultsActivity::class.java).putExtra(PROFILE,profile).putExtra("project",project)
         }
+        internal fun learning(c:Context,profile:String,project:String?) =
+            intent(c,profile,project).putExtra("result.learning",true)
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -50,7 +52,11 @@ class NexusExecutableResultsActivity:ComponentActivity(){
             val project=if(allProjects)null else selectedProject
             var focus by rememberSaveable{mutableStateOf(intent.getStringExtra("result.key"))}
             val openedKnowledge=intent.getBooleanExtra("result.knowledge",false)
-            var tab by rememberSaveable{mutableStateOf(if(openedKnowledge)"Knowledge" else "Outputs")}
+            var tab by rememberSaveable { mutableStateOf(when {
+                openedKnowledge -> "Knowledge"
+                intent.getBooleanExtra("result.learning",false) -> "Learning"
+                else -> "Outputs"
+            }) }
             val list=androidx.compose.foundation.lazy.rememberLazyListState()
             val viewingKnowledge=tab=="Knowledge"
             val filter=remember(project,profile,viewingKnowledge){NexusResultIndex.Filter(

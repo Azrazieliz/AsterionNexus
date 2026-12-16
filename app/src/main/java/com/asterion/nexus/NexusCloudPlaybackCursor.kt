@@ -17,12 +17,13 @@ data class NexusCloudPlaybackCursor(
     val scope:String,val folder:String,val query:String,val kind:String,
     val page:Int,val generation:Int,val after:String,val boundary:String,
     val directoryOrder:String="",val filterName:String="",val minimum:Long?=null,val maximum:Long?=null,
-    val checksumBoundary:Boolean=true
+    val checksumBoundary:Boolean=true,val folderId:Long?=null
 ){
     init{
         require(scope.isNotBlank()&&folder.startsWith("/")&&folder.length<=4096&&
             folder.none{it=='\\'||it.isISOControl()}&&folder.split('/').none{it=="."||it==".."})
         require(kind=="video"||kind=="audio")
+        require(folderId==null||folderId>0&&folder!="/")
         require(page in 2..100000&&generation>=0)
         if(generation>0){
             require(boundary.isEmpty())
@@ -40,7 +41,7 @@ data class NexusCloudPlaybackCursor(
         .put("kind",kind).put("page",page).put("generation",generation).put("after",after)
         .put("boundary",boundary).put("directoryOrder",directoryOrder).put("filterName",filterName)
         .put("minimum",minimum?:JSONObject.NULL).put("maximum",maximum?:JSONObject.NULL)
-        .put("checksumBoundary",checksumBoundary).toString()
+        .put("checksumBoundary",checksumBoundary).put("folderId",folderId?.toString()).toString()
     private fun nextPage(more:Boolean,after:String,boundary:String):NexusCloudPlaybackCursor?{
         if(!more)return null
         if(page==100000)throw IOException("Folder enumeration exceeded the provider page range")
@@ -52,6 +53,7 @@ data class NexusCloudPlaybackCursor(
         client.requireScope(scope)
         val result=if(generation>0){
             FgTeraboxSearchIndex(context,client,scope,null).use{index->
+                folderId?.let{index.requireCompatibleFolder(folder,it)}
                 val retained=(if(directoryOrder.isEmpty())index.retainedDirectoryPage(folder,after,FgTeraboxClient.pageSize(),generation)
                     else index.retainedDirectoryView(folder,after,FgTeraboxClient.pageSize(),generation,directoryOrder,filterName,minimum,maximum))
                     ?:throw IOException("Retained directory no longer available")
@@ -62,6 +64,7 @@ data class NexusCloudPlaybackCursor(
                 }
                 val next=retained.nextAfter
                 if(next!=null&&(if(directoryOrder.isEmpty())next<=after else next==after))throw IOException("Retained folder cursor did not advance")
+                folderId?.let{index.requireCompatibleFolder(folder,it)}
                 Page(rows,nextPage(next!=null,next.orEmpty(),""))
             }
         }else{
@@ -74,6 +77,8 @@ data class NexusCloudPlaybackCursor(
             if(providerFingerprint(folder,previous,checksumBoundary)!=boundary)
                 throw IOException("Folder contents changed; reopen the folder to continue in the new order")
             val rows=client.refreshDirectoryPage(folder,page)
+            if(folderId!=null&&client.directoryIdentity(scope,folder)!=folderId)
+                throw IOException("The selected playback folder changed. Reopen it from its parent.")
             val fingerprint=providerFingerprint(folder,rows)
             val items=buildList{
                 for(i in 0 until rows.length()){
@@ -114,7 +119,8 @@ data class NexusCloudPlaybackCursor(
                 row.optString("directoryOrder"),row.optString("filterName"),
                 if(row.has("minimum")&&!row.isNull("minimum"))row.getLong("minimum")else null,
                 if(row.has("maximum")&&!row.isNull("maximum"))row.getLong("maximum")else null,
-                row.optBoolean("checksumBoundary",false))
+                row.optBoolean("checksumBoundary",false),
+                if(row.has("folderId"))FgCloudRevision.number(row,"folderId",-1L) else null)
         }
         @JvmStatic @JvmOverloads fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,
             objectId:String,checksum:String?=null):NexusFileOpen.PlaybackItem{

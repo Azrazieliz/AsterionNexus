@@ -41,15 +41,15 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val type = MaterialTheme.typography
+    val draft = rememberStudyPickerDraft("E05")
     var expanded by remember(integrated) { mutableStateOf(integrated) }
-    var owner by remember { mutableStateOf("") }
-    var sheet by remember { mutableStateOf<Uri?>(null) }
+    val owner = draft.owner
+    val sheet = draft.files[0]
     var preview by remember(owner, sheet) { mutableStateOf<NexusAudioStudySheet.Preview?>(null) }
-    var originals by remember { mutableStateOf(emptyList<Uri>()) }
+    val originals = draft.group
     var review by remember { mutableStateOf<NexusSoundForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var intake by remember { mutableStateOf<NexusSoundForeground?>(null) }
-    var picker by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
@@ -67,29 +67,31 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     }
 
     val permitPicker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
-        val expected = picker == "sheet"
-        picker = ""
+        val expected = draft.picking == 0
+        draft.picking = null
         if (expected && uri != null && active == null && review == null) {
             if (uri in originals || uri.authority != "com.android.externalstorage.documents") {
                 failure = "Choose the signed study sheet from device storage."
             } else {
-                sheet = uri
+                draft.set(0, uri)
+                step = 0
                 protect(uri)
                 failure = ""
             }
         }
     }
     val wavePicker = rememberLauncherForActivityResult(SoundRecordings()) { picked ->
-        val expected = picker == "waves"
-        picker = ""
+        val expected = draft.picking == 1
+        draft.picking = null
         if (expected && picked.isNotEmpty() && active == null && review == null) {
             if (picked.size != 6 || picked.distinct().size != 6 || picked.any {
                 it == sheet || it.authority != "com.android.externalstorage.documents"
             }) {
                 failure = "Select all six different WAVE originals together from device storage."
             } else {
-                originals = picked.toList()
-                originals.forEach(protect)
+                draft.group = picked.toList()
+                step = 0
+                picked.forEach(protect)
                 failure = ""
             }
         }
@@ -99,7 +101,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         if (sheetOnly && (training || !integrated)) return
         val source = sheet ?: return
         val checked = review
-        if (active != null || picker.isNotEmpty() || training != (checked != null) || (training && !confirm) ||
+        if (active != null || draft.picking != null || training != (checked != null) || (training && !confirm) ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         confirm = false
         val documents = originals.toList()
@@ -171,17 +173,19 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
         }
     }
 
-    val idle = active == null && picker.isEmpty() && !confirm
+    val idle = active == null && draft.picking == null && !confirm
     val checked = review
     val available = remember { NexusCreatorTraining.fullAvailable("E05") }
     val editor = if (integrated) rememberAudioDraft("E05") else null
+    var formats by remember { mutableStateOf(false) }
+    var evidence by remember(checked?.pin?.job) { mutableStateOf(false) }
     if (editor != null && editor.open) {
         NexusAudioExcerptEditor(editor, protect, preview)
         return
     }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Sound acquisition", style = type.titleMedium)
+            Text(if (integrated) "Learn from Sound recordings" else "Sound acquisition", style = type.titleMedium)
             if (!available) {
                 Text("This runtime cannot save a complete Sound run.", style = type.bodyMedium)
             } else if (!expanded) {
@@ -191,32 +195,43 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 OutlinedButton(onClick = { expanded = true }) { Text("Prepare or resume Sound") }
             } else {
                 if (checked == null) {
-                    Text("Use the signed Sound study sheet and its six complete 128 ms recordings. Each must be stereo PCM16 WAVE, 16 kHz, 2,048 frames (8,236 bytes with a 44-byte header). Use only the exact files named by the signed sheet.",
-                        style = type.bodyMedium)
+                    Text("Start with a signed Sound study sheet and its six matching recordings.", style = type.bodyMedium)
+                    OutlinedButton(enabled = idle, onClick = {
+                        draft.picking = 0
+                        try { permitPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+                        catch (_: Exception) { draft.picking = null; failure = "Could not open the local document picker." }
+                    }) { Text(if (sheet == null) "Choose signed study sheet" else "Replace study sheet") }
+                    sheet?.let { Text(localVisualFileLabel(it), style = type.bodySmall) }
+                    if (sheet != null) {
+                        OutlinedTextField(value = owner, onValueChange = { value ->
+                            val clean = value.trim().lowercase(java.util.Locale.ROOT)
+                            if (clean.length <= 64 && clean.all { it in "0123456789abcdef" }) {
+                                draft.owner = clean
+                                step = 0
+                            }
+                        }, label = { Text("Trusted owner fingerprint") },
+                            supportingText = { Text("Paste the public fingerprint provided separately from the sheet. Never use a private key.") },
+                            enabled = idle, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (integrated) AudioStudyPreview(preview, idle && owner.length == 64) { run(false, sheetOnly = true) }
+                        OutlinedButton(enabled = idle, onClick = {
+                            draft.picking = 1
+                            try { wavePicker.launch(arrayOf("audio/*", "application/octet-stream")) }
+                            catch (_: Exception) { draft.picking = null; failure = "Could not open the local document picker." }
+                        }) { Text(if (originals.isEmpty()) "Choose six study recordings" else "6 selected · Replace recordings") }
+                    }
+                    TextButton(onClick = { formats = !formats }, enabled = idle) {
+                        Text(if (formats) "Hide recording requirements" else "Which recordings work?")
+                    }
+                    if (formats) Text("Each matching file is a complete 128 ms recording: stereo PCM16 WAV, 16 kHz, 2,048 frames, with a 44-byte header.",
+                        style = type.bodySmall)
                     if (editor != null) OutlinedButton(enabled = idle, onClick = {
                         editor.begin(NexusAudioExcerpt.Kind.SOUND, originals + listOfNotNull(sheet))
                     }) { Text("Make an excerpt from a longer WAV") }
-                    OutlinedTextField(value = owner, onValueChange = { value ->
-                        val clean = value.trim().lowercase()
-                        if (clean.length <= 64 && clean.all { it in "0123456789abcdef" }) owner = clean
-                    }, label = { Text("Owner fingerprint · SHA-256") },
-                        supportingText = { Text("Use the trusted public fingerprint obtained separately, never a private key.") },
-                        enabled = idle, modifier = Modifier.fillMaxWidth())
-                    OutlinedButton(enabled = idle, onClick = {
-                        picker = "sheet"
-                        permitPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
-                    }) { Text(if (sheet == null) "Choose signed study sheet" else "Replace study sheet") }
-                    if (integrated && sheet != null) {
-                        AudioStudyPreview(preview, idle && owner.length == 64) { run(false, sheetOnly = true) }
+                    if (sheet != null && originals.size == 6) {
+                        Text("Review checks permissions and retains read access to these exact files. It does not start learning.",
+                            style = type.bodySmall)
+                        Button(enabled = idle && owner.length == 64, onClick = { run(false) }) { Text("Review Sound studies") }
                     }
-                    OutlinedButton(enabled = idle, onClick = {
-                        picker = "waves"
-                        wavePicker.launch(arrayOf("audio/*", "application/octet-stream"))
-                    }) { Text(if (originals.isEmpty()) "Choose six WAVE files" else "6 selected · Replace recordings") }
-                    Text("Inspection retains read access and checks the signed labels, study rights and recording bytes. It does not train.",
-                        style = type.bodySmall)
-                    Button(enabled = idle && owner.length == 64 && sheet != null && originals.size == 6,
-                        onClick = { run(false) }) { Text("Check studies") }
                 } else {
                     val permit = checked.permission
                     Text("Six recordings matched", style = type.titleSmall, color = MaterialTheme.colorScheme.primary)
@@ -224,17 +239,20 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                         val hash = checked.pin.hashes[role.ordinal]
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(role.title.replace('-', ' '), style = type.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(hash.take(12), style = type.labelMedium)
+                            if (evidence) Text(hash.take(12), style = type.labelMedium)
                         }
                     }
                     Text("Study limits: " + permit.boundaries, style = type.bodyMedium)
                     Text("Approved private learning storage: "+NexusCreatorSpans.label(permit.maximumStorageBytes),style=type.bodyMedium)
                     Text("Valid until " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(permit.end)) +
                         " · " + permit.heldOut.size + " held-out commitments", style = type.bodySmall)
-                    SelectionContainer { Text("Sound run: " + checked.pin.job, style = type.bodySmall) }
+                    TextButton(enabled = idle, onClick = { evidence = !evidence }) {
+                        Text(if (evidence) "Hide technical details" else "Show technical details")
+                    }
+                    if (evidence) SelectionContainer { Text("Sound run: " + checked.pin.job, style = type.bodySmall) }
                     if (step < NexusSoundIntake.STEPS) {
                         Button(enabled = idle, onClick = { confirm = true }) {
-                            Text(if (step > 0) "Resume Sound" else "Start or resume acquisition")
+                            Text(if (step > 0) "Resume Sound" else "Approve and learn Sound")
                         }
                     }
                 }
@@ -246,15 +264,13 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
                 if (failure.isNotEmpty()) Text(failure, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = MaterialTheme.colorScheme.error, style = type.bodyMedium)
                 TextButton(enabled = idle, onClick = {
-                    expanded = false
+                    expanded = integrated
                     review = null
-                    owner = ""
-                    sheet = null
-                    originals = emptyList()
+                    draft.clear()
                     status = ""
                     failure = ""
                     step = 0
-                }) { Text(if (checked == null) "Close" else "Clear selection") }
+                }) { Text(if (!integrated && checked == null) "Close" else "Clear selection") }
             }
         }
     }

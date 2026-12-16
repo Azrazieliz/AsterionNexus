@@ -2,6 +2,25 @@ package com.asterion.nexus
 import org.junit.Assert.*
 import org.junit.Test
 class NexusFolderVisitsTest{
+    @Test fun searchedFolderAndPlaybackKeepObservedIdentityWhileHomeRemainsPathOnly(){
+        val location=NexusFolderTarget("one","/Art/Series")
+        val identity=9_007_199_254_740_993L
+        val request=NexusFolderRequest(location,identity)
+        val keys=listOf(org.json.JSONArray(listOf("/Art","one","id:$identity","Largest first")).toString())
+        assertEquals(identity,NexusFolderRequest.ancestorId(keys,"one",location.path,"/Art"))
+        assertNull(NexusFolderRequest.ancestorId(keys,"two",location.path,"/Art"))
+        assertNull(NexusFolderRequest.ancestorId(keys,"one","/Artwork","/Art"))
+        assertNull(NexusFolderRequest.ancestorId(keys+org.json.JSONArray(listOf("/Art","one")).toString(),"one",location.path,"/Art"))
+        assertEquals(request,NexusFolderRequest.restore(request.state()))
+        assertEquals(NexusFolderRequest(location,null),NexusFolderRequest.restore(listOf("one",location.path)))
+        for(invalid in listOf("0","9e9","-1","9223372036854775808",""))
+            assertNull(NexusFolderRequest.restore(listOf("one",location.path,invalid)))
+        val cursor=NexusCloudPlaybackCursor("one",location.path,"","video",2,0,"","a".repeat(64),folderId=identity)
+        assertEquals(cursor,NexusCloudPlaybackCursor.decode(cursor.encode()))
+        val old=org.json.JSONObject(cursor.encode()).apply{remove("checksumBoundary");remove("folderId")}
+        assertEquals(cursor.copy(folderId=null,checksumBoundary=false),NexusCloudPlaybackCursor.decode(old.toString()))
+        assertTrue(runCatching{NexusCloudPlaybackCursor.decode(old.put("folderId","x").toString())}.isFailure)
+    }
     @Test fun pinsSurviveHistoryEvictionWithoutInventingVisitsOrChangingAccount(){
         val saved=NexusFolderTarget("one","/Art/Series")
         val alias=saved.copy(scope="two")

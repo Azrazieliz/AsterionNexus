@@ -128,6 +128,45 @@ class NexusCreatorAdvanceTest {
         }
     }
 
+    @Test fun replayReconstructsTheSameProtectedPrefixBeforeAndAfterEnrollment(){
+        val prior=retained().put("policy",NexusPairedDecision.policy)
+        val base=advance.projected(prior,h("new"))
+        val enrolled=p.copy(base)
+        val additions=incoming()
+        NexusProductionComparison.creatorWorkload(enrolled,additions)
+        val receipt=JSONObject().put("protected",p.digest(base)).put("comparison",p.digest(enrolled))
+        for(state in listOf(base,enrolled)){
+            val before=p.digest(state)
+            assertTrue(p.same(base,advance.replayBase(state,receipt,additions)))
+            assertEquals(before,p.digest(state))
+            val changed=incoming()
+            changed.getJSONObject(0).put("brief","Replacement")
+            assertTrue(runCatching{advance.replayBase(state,receipt,changed)}.isFailure)
+        }
+        val controls=JSONObject().put("consumerEvidence",JSONArray().put(h("consumer")))
+            .put("competingEvidence",JSONArray().put(h("rival")))
+        val oldInput=incoming()
+        oldInput.getJSONObject(0).put("brief","café")
+        oldInput.getJSONObject(1).put("brief","cafe\u0301")
+        assertTrue(runCatching{advance.verifyRows(emptySet(),controls,base,setOf(h("lesson")),
+            emptySet(),listOf("new lesson"),oldInput){}}.exceptionOrNull() is NexusCreatorAdvance.CaseConflict)
+    }
+
+    @Test fun signedClaimPrefixExcludesEarlierReceiptsButNotTheInterruptedJobItself(){
+        val journal=JSONObject().put("complete",true).put("lineageComplete",true)
+            .put("acquiredRoots",JSONArray().put(h("learned")))
+        val prior=campaign().put("phase","ready").put("used",JSONArray().put(h("intervention")))
+            .put("creatorExclusions",JSONArray().put(h("prior work")))
+        val expected=setOf(h("learned"),h("intervention"),h("prior work"))
+        assertEquals(expected,advance.replayHistory(prior,journal))
+        val claimed=p.copy(prior).put("phase","claimed").put("creatorExclusionsBeforeClaim",1)
+        claimed.getJSONArray("creatorExclusions").put(h("new lesson"))
+        assertEquals(expected,advance.replayHistory(claimed,journal))
+        assertEquals(expected,advance.replayHistory(claimed.put("phase","learning"),journal))
+        assertTrue(runCatching{advance.replayHistory(claimed.put("creatorExclusionsBeforeClaim",3),journal)}.isFailure)
+        assertTrue(runCatching{advance.replayHistory(prior,journal.put("lineageComplete",false))}.isFailure)
+    }
+
     @Test fun enrollmentRequiresSameMonitoredParentComparisonAndFreshPermit(){
         val next=campaign().put("phase","ready").put("round",2).put("settings",JSONObject())
             .put("origin",JSONObject().put("baseline",h("candidate")).put("parent",h("checkpoint")).put("request",h("request")))

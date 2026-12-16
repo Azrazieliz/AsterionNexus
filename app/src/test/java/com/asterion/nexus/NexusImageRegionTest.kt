@@ -4,6 +4,19 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class NexusImageRegionTest {
+    @Test fun projectedTilesExactlyReplaceTransparentOverviewThroughPanAndReduction(){
+        val source=NexusImageRegion.Request(17003,12001,1519,2701,12003,10101)
+        val reduced=NexusImageRegion.fit(source,3_000_000L)
+        fun draw(r:NexusImageRegion.Request)=r.project(-4501.7f,-7941.4f,19001.5f,14800.25f)
+        val cover=draw(reduced)
+        val tiles=NexusImageRegion.partition(reduced,220_000).map(::draw)
+        assertTrue(tiles.size>1)
+        assertTrue(tiles.all{it.visible&&it.left>=cover.left&&it.top>=cover.top&&it.right<=cover.right&&it.bottom<=cover.bottom})
+        fun pixels(r:NexusImageRegion.Projection)=(r.right.toLong()-r.left)*(r.bottom-r.top)
+        assertEquals(pixels(cover),tiles.sumOf{pixels(it)})
+        tiles.forEachIndexed{i,a->for(b in tiles.take(i))assertTrue(a.bottom<=b.top||a.top>=b.bottom||a.right<=b.left||a.left>=b.right)}
+    }
+
     @Test fun continuousCropBoundsTheVisibleBandWithoutChangingOriginalScale(){
         val slice=NexusImageRegion.slice(false,false,-2405,6000,0,2101)
         val result=NexusImageRegion.request(2160,12000,1080f,6000f,0f,0f,1080f,6000f,slice)!!

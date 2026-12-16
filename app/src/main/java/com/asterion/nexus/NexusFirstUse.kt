@@ -51,8 +51,8 @@ internal object NexusFirstUse {
         "E02"->"Try a virtual-light lesson"
         "E03"->"Choose a geometry study"
         "E04"->"Choose an animation study"
-        "E05"->"Choose sound studies"
-        "E06"->"Choose speech and singing studies"
+        "E05"->"Learn Sound from recordings"
+        "E06"->"Learn Voice from recordings"
         "E07"->"Write or choose learning examples"
         "E08"->"Choose an image and mark observations"
         "E09"->"Choose Creator lessons"
@@ -63,12 +63,12 @@ internal object NexusFirstUse {
     fun guide(profile: String): Guide = when (profile) {
         "E01" -> Guide("Choose an original picture, draw a line on a detail, and set aside separate pictures for checking the result.", "Draw or revise an image")
         "E02" -> Guide("Try a synthetic lighting lesson, or import signed views with measured camera and exposure data.", "Make a realistic image")
-        "E03" -> Guide("A measured surface and rig, reference, texture, depth and signed approval.", "Build a 3D model")
-        "E04" -> Guide("Eight digital frames in an APNG, timing, corrections and signed approval.", "Direct an animated shot")
-        "E05" -> Guide("Six stereo WAV originals and the matching approved sound study.", "Compose sound")
-        "E06" -> Guide("Speech and singing WAVs with a signed performer sheet.", "Produce a voice performance")
+        "E03" -> Guide("Choose the signed geometry study with its measured surface, reference and texture.", "Build a 3D model")
+        "E04" -> Guide("Choose the signed animation study with its eight-frame clip and timing notes.", "Direct an animated shot")
+        "E05" -> Guide("Start with a signed Sound sheet and its six matching recordings.", "Compose sound")
+        "E06" -> Guide("Start with a signed Voice sheet and its matching speech and singing recordings.", "Produce a voice performance")
         "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
-        "E08" -> Guide("A PNG, JPEG or WebP and its measured observation sheet.", "Inspect an image")
+        "E08" -> Guide("Choose a picture and mark the observations you want to teach.", "Inspect an image")
         "E09" -> Guide("Four consecutive frames, a stereo WAV and a separate original to set aside, or an approved Creator lesson set.", "Create Knowledge")
         else -> error("Unknown integrated intelligence")
     }
@@ -81,9 +81,9 @@ internal object NexusFirstUse {
             trial && edition -> "A trial is waiting for review. Only the prior general edition can open here."
             trial -> "A trial is waiting for review. Check its evidence in Results."
             learning == "running" -> "Learning is in progress. No new edition is assumed."
-            pending && needsWriting -> "Checkpoint retained. Prepare Writing to interpret requests, then return here. No need to repeat this run."
-            pending -> "Checkpoint retained. Finish preparation before starting another run."
-            interrupted -> "Learning paused. Reselect the same originals and limits to resume."
+            pending && needsWriting -> "This lesson is saved. Set up Writing once to interpret requests, then return here. Don’t repeat this lesson."
+            pending -> "This lesson is saved. Prepare it for use without repeating learning."
+            interrupted -> "Learning paused. Open the same lesson to resume from its saved progress."
             edition -> "A saved edition is indexed. Its signature and dependencies are checked before use."
             needsWriting -> "Writing interprets requests for this workspace. Learn it once, or save this specialist’s checkpoint first."
             else -> "Choose originals you can use. Learning stays on this phone."
@@ -123,6 +123,7 @@ internal fun NexusFirstUsePanel(
     var compatible by remember(profile) { mutableStateOf<Boolean?>(null) }
     var active by remember(profile) { mutableStateOf<CancellationSignal?>(null) }
     var problem by remember(profile) { mutableStateOf("") }
+    var advanced by remember(profile, inLearning) { mutableStateOf(false) }
     LaunchedEffect(completed) { problem = "" }
     DisposableEffect(lifecycle, profile, project) {
         val observer = LifecycleEventObserver { _, event ->
@@ -165,7 +166,9 @@ internal fun NexusFirstUsePanel(
                 if (active !== signal || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
                 if (revision == null) {
                     problem = when {
-                        saved?.pending == true -> "No general edition opened. Review Writing and the checkpoint limits in Learning."
+                        saved?.pending == true && saved?.needsWriting == true ->
+                            "The lesson is saved. Set up Writing, then prepare this tool again."
+                        saved?.pending == true -> "The saved lesson couldn’t open. Recheck preparation in Advanced. Don’t repeat learning."
                         else -> "No saved general edition passed reopening. Restore a private checkpoint or choose approved originals."
                     }
                 } else {
@@ -190,6 +193,9 @@ internal fun NexusFirstUsePanel(
     val observed = saved
     val free = idle && active == null
     val phoneIntake=NexusFirstUse.phoneIntake(profile)
+    val canOpen = observed?.edition == true || (observed?.pending == true && !observed.needsWriting)
+    val hasTrial = observed?.trial == true
+    val needsPreparation = observed?.pending == true
     if (observed != null) {
         val fresh=phoneIntake&&!observed.edition&&!observed.pending&&!observed.trial&&observed.learning==null
         Text(if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
@@ -198,7 +204,7 @@ internal fun NexusFirstUsePanel(
             Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (NexusFirstUse.offerWriting(observed)) {
             OutlinedButton(enabled = free, onClick = { learn("E07") }) {
-                Text(if(phoneIntake)"Prepare Writing for production" else "Set up Writing")
+                Text("Set up Writing for this tool")
             }
         }
     } else if (unavailable) {
@@ -210,39 +216,50 @@ internal fun NexusFirstUsePanel(
     if (active != null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
-    } else if (observed?.edition == true || (observed?.pending == true && !observed.needsWriting)) {
+    } else if (canOpen) {
         Button(onClick = { verify(directTarget) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
-            Text(if (observed.edition) "Verify and open · " + guide.output else "Prepare and open · " + guide.output)
+            Text(if (observed?.edition == true) guide.output else "Prepare saved lesson and open")
         }
-        if(!inLearning && observed.edition)
+        if(!inLearning && observed?.edition == true)
             NexusFirstUse.anotherTool(profile)?.let{tool->
                 OutlinedButton(onClick={verify(tool.activity)},enabled=free,modifier=Modifier.fillMaxWidth()){
                     Text(tool.title)
                 }
             }
-        if (directTarget!=null) OutlinedButton(onClick = { verify(null) }, enabled = free,
-            modifier = Modifier.fillMaxWidth()) {
-            Text("Advanced workspace and reviewed routes")
-        }
-    } else if (!inLearning && !phoneIntake) {
-        TextButton(onClick = { verify(null) }, enabled = free) { Text("Check existing editions") }
     }
     if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)
-    if (!inLearning) {
+
+    if (hasTrial && active == null) {
+        OutlinedButton(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = {
+            activity.startActivity(NexusExecutableResultsActivity.learning(activity, profile, project))
+        }) { Text("Review learned trial") }
+    } else if (!inLearning && !needsPreparation && observed?.learning != "running" &&
+        (observed != null || unavailable)) {
         Button(onClick = { learn(profile) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
             Text(when {
-                observed?.trial == true || observed?.pending == true -> "Review learning and preparation"
                 observed?.interrupted == true -> "Resume learning"
                 compatible == false -> "Learning and recovery"
                 else -> NexusFirstUse.learningLabel(profile)
             })
         }
-        // Already-issued trusted packs may be recovered, but their tool
-        // never becomes the first or only action on a fresh phone.
-        if(phoneIntake && observed?.edition!=true && observed?.pending!=true && active==null)
-            TextButton(onClick={verify(null)},enabled=free){Text("Check for an existing edition")}
     }
-    if (!inLearning || observed?.trial == true || observed?.edition == true || observed?.pending == true || unavailable)
+    if (!inLearning || canOpen || hasTrial || needsPreparation || unavailable)
         TextButton(onClick = { activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile, project)) },
-            enabled = free) { Text(if (observed?.trial == true) "Review trial in Results" else "Retained results") }
+            enabled = free) { Text("Saved outputs") }
+
+    val recover = !inLearning && !canOpen && !hasTrial && !needsPreparation && (phoneIntake || observed != null)
+    val nativeTools = directTarget != null && canOpen
+    val settings = !inLearning && (needsPreparation || hasTrial)
+    if (recover || nativeTools || settings) {
+        TextButton(enabled = free, onClick = { advanced = !advanced }) {
+            Text(if (advanced) "Hide advanced tools" else "Advanced tools")
+        }
+        if (advanced) {
+            if (recover) TextButton(onClick = { verify(null) }, enabled = free) { Text("Recover an existing edition") }
+            if (nativeTools) TextButton(onClick = { verify(null) }, enabled = free) {
+                Text("Open native workspace and reviewed routes")
+            }
+            if (settings) TextButton(onClick = { learn(profile) }, enabled = free) { Text("Learning and storage settings") }
+        }
+    }
 }

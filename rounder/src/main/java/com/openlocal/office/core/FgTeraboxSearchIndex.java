@@ -1488,6 +1488,27 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         cloud.requireScope(scope);return result;
     }
+    /** Reject a known replacement before reusing a folder or a parent
+     * playback cursor. A browsed provider page may arrive before the first
+     * scanner pass; absence from the index is not evidence of deletion or
+     * a live confirmation. Never initiate a provider scan on this path. */
+    public void requireCompatibleFolder(String path,long expectedId)throws java.io.IOException{
+        if(path==null||!path.startsWith("/")||"/".equals(path)||expectedId<=0)
+            throw new java.io.IOException("No selected folder identity");
+        String scope=connectedScope();
+        cloud.requireScope(scope);
+        try(Cursor row=getReadableDatabase().rawQuery(
+            "SELECT o.folder,o.fs_id,EXISTS(SELECT 1 FROM suspect_locations s WHERE s.scope=o.scope "+
+            "AND s.generation=o.generation AND s.path=o.path) FROM objects o JOIN accounts a ON o.scope=a.scope "+
+            "WHERE o.scope=? AND o.path=? AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END",
+            new String[]{scope,path})){
+            if(row.moveToFirst()&&(row.getInt(0)!=1||row.getInt(2)!=0||
+                (row.getLong(1)>0&&row.getLong(1)!=expectedId)))
+                throw new java.io.IOException("Folder changed or awaiting reconciliation");
+        }
+        cloud.requireScope(scope);
+    }
+
     /** A local directory page from the retained, previously enumerated
      * account catalogue. Keyset paging never consumes provider offsets.
      * The listing-page hint in each row still belongs to the provider.

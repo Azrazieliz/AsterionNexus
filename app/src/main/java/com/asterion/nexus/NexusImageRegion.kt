@@ -32,13 +32,25 @@ internal object NexusImageRegion {
         return if(horizontal&&rtl)Slice(true,size,size-hi,size-lo) else Slice(horizontal,size,lo,hi)
     }
 
+    data class Projection(val left:Int,val top:Int,val right:Int,val bottom:Int){
+        val visible get()=left<right&&top<bottom
+    }
     data class Request(val targetWidth:Int,val targetHeight:Int,val left:Int,val top:Int,val right:Int,val bottom:Int){
         val pixels get()=(right.toLong()-left)*(bottom.toLong()-top)
         val valid get()=targetWidth>0&&targetHeight>0&&left>=0&&top>=0&&right<=targetWidth&&bottom<=targetHeight&&right>left&&bottom>top
+
+        /** Use the same rounded edges to clear the overview and draw every
+         * tile, including the last odd edge of a reduced detail window. */
+        fun project(x:Float,y:Float,width:Float,height:Float):Projection{
+            fun col(edge:Int)=(x+width.toDouble()*edge/targetWidth).roundToInt()
+            fun row(edge:Int)=(y+height.toDouble()*edge/targetHeight).roundToInt()
+            return Projection(col(left),row(top),col(right),row(bottom))
+        }
     }
     data class Tile(val request:Request,val bitmap:Bitmap)
     data class Window(val requested:Request,val effective:Request,val crops:List<Tile>){
         val reduced get()=requested!=effective
+        fun discardUnpublished(){for(tile in crops)tile.bitmap.recycle()}
     }
     /** Reproject both edges as integer fractions. An odd pixel at a source
      * boundary must remain inside the requested viewport after downsampling. */

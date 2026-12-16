@@ -20,6 +20,7 @@ internal object NexusCreatorAdvance {
     const val START = "approvedCreatorStart"
     private const val SCHEMA = "nexus.next-creator-acquisition/1"
     private const val PROTECTED = "creatorExclusions"
+    private const val PRIOR_COUNT = "creatorExclusionsBeforeClaim"
     private val p = NexusCorpusProtocol
     private val store = NexusIntegratedExecutables
 
@@ -42,14 +43,14 @@ internal object NexusCreatorAdvance {
             !s.optBoolean("continueRetained") || !s.optBoolean("background") ||
             s.has(PENDING) || s.has(START) || !p.sha.matches(s.optString("comparison"))) return null
         return Offer(s.getString("id"), s.getInt("round")+1, s.getString("trial").also{require(p.sha.matches(it))},
-            s.getString("comparison"),p.digest(s))
+            s.getString("comparison"),NexusComparisonRecord.digest(s))
     }
 
     internal fun purpose(row:JSONObject?,comparison:String):Purpose {
         if(row==null)return Private(null)
         require(row.getString("profile")=="E09")
         val phase=row.getString("phase")
-        if(phase in setOf("closed","finished"))return Private(p.digest(row))
+        if(phase in setOf("closed","finished"))return Private(NexusComparisonRecord.digest(row))
         if(row.has(PENDING)||row.has(START))throw NexusCreatorLessonSet.Problem(
             "A follow-up is already reserved. Check its progress in Improvement campaign.")
         if(phase!="ready" && row.optString("comparison")!=comparison)
@@ -58,7 +59,7 @@ internal object NexusCreatorAdvance {
         if(phase !in setOf("ready","claimed","learning"))throw NexusCreatorLessonSet.Problem(
             "Creator is waiting for review or monitoring. Check Improvement campaign before choosing new lessons.")
         val resume=phase!="ready"
-        return Trial(row.getInt("round"),p.digest(row),comparison,
+        return Trial(row.getInt("round"),NexusComparisonRecord.digest(row),comparison,
             row.optBoolean("background")&&row.optBoolean("continueRetained"),
             if(resume)row.getString("job") else null,if(resume)row.getString("approval") else null)
     }
@@ -113,8 +114,9 @@ internal object NexusCreatorAdvance {
         return identities(second).any { it in pins }
     }
 
-    private fun MutableSet<String>.include(rows:JSONArray) {
-        for(i in 0 until rows.length())add((rows.get(i) as String).also{require(p.sha.matches(it))})
+    private fun MutableSet<String>.include(rows:JSONArray,count:Int=rows.length()) {
+        require(count in 0..rows.length())
+        for(i in 0 until count)add((rows.get(i) as String).also{require(p.sha.matches(it))})
     }
 
     /** Keep signed exclusions across monitored succession and failed
@@ -127,6 +129,7 @@ internal object NexusCreatorAdvance {
         require(approval.teachingLineage.none { it in prior || it in protected }){
             "The signed lesson set overlaps earlier Creator sources or reserves."
         }
+        state.put(PRIOR_COUNT,protected.size)
         protected.addAll(approval.teachingLineage)
         protected.addAll(approval.heldLineage)
         for(raw in approval.lessons.values)protected.addAll(identities(NexusCreatorApproval.document(raw).getString("brief")))
@@ -138,6 +141,18 @@ internal object NexusCreatorAdvance {
     internal fun successorCases(history:Set<String>, controls:JSONObject, current:JSONObject,
                                 teaching:Set<String>, held:Set<String>, lessons:List<String>,
                                 cases:List<Case>, check:()->Unit):JSONArray {
+        val rows=JSONArray()
+        for(case in cases){
+            check()
+            rows.put(case.row())
+        }
+        verifyRows(history,controls,current,teaching,held,lessons,rows,check)
+        return rows
+    }
+
+    internal fun verifyRows(history:Set<String>,controls:JSONObject,current:JSONObject,
+                            teaching:Set<String>,held:Set<String>,lessons:List<String>,
+                            rows:JSONArray,check:()->Unit){
         val excluded=history.toMutableSet()
         excluded.include(controls.getJSONArray("consumerEvidence"))
         excluded.include(controls.getJSONArray("competingEvidence"))
@@ -162,16 +177,16 @@ internal object NexusCreatorAdvance {
         if(incoming.any { it in excluded })throw NexusCreatorLessonSet.Problem(
             "Choose Edit inputs and use fresh lessons outside previous trials, protected cases and comparison controls.")
         excluded.addAll(incoming)
-        val rows=JSONArray()
-        for((index,case) in cases.withIndex()){
+        for(index in 0 until rows.length()){
             check()
-            val row=case.row()
+            val row=rows.getJSONObject(index)
+            require(row.keys().asSequence().toSet()==setOf("purpose","brief","argument","truth") &&
+                row.getString("purpose") in setOf("novel","difficult") &&
+                row.getString("argument") in NexusCreatorReview.kinds && row.getJSONArray("truth").length()>0)
             val pins=identities(row.getString("brief"))
             if(pins.any { it in excluded })throw CaseConflict(index)
             excluded.addAll(pins)
-            rows.put(row)
         }
-        return rows
     }
 
     fun prepare(c:Context, s:JSONObject, selected:Offer, intake:NexusCreatorForeground.Review,
@@ -263,14 +278,48 @@ internal object NexusCreatorAdvance {
         if(p.digest(current)!=voucher.getString("comparison"))return
         store.updateProbeReview(c,"E09",voucher.getString("parent")){spec->
             require(p.same(current,spec))
-            val cases=spec.getJSONArray("cases")
-            val keep=spec.getInt("protectedCases")
-            require(keep in 0..cases.length())
-            while(cases.length()>keep)cases.remove(cases.length()-1)
-            spec.put("automatic",false)
-            require(p.digest(spec)==voucher.getString("protected"))
+            stripPending(spec,voucher)
             signal.throwIfCanceled()
         }
+    }
+
+    private fun stripPending(spec:JSONObject,voucher:JSONObject){
+        val cases=spec.getJSONArray("cases")
+        val keep=spec.getInt("protectedCases")
+        require(keep in 0..cases.length())
+        while(cases.length()>keep)cases.remove(cases.length()-1)
+        spec.put("automatic",false)
+        require(NexusComparisonRecord.digest(spec)==voucher.getString("protected"))
+    }
+
+    /** After a process death the identity can already include the new
+     * comparison. Reconstruct the frozen prefix without touching storage;
+     * the owner's exact additional cases must reproduce the published hash. */
+    internal fun replayBase(old:JSONObject,voucher:JSONObject,additions:JSONArray):JSONObject {
+        val base=p.copy(old)
+        val digest=NexusComparisonRecord.digest(base)
+        if(digest==voucher.getString("comparison"))stripPending(base,voucher)
+        else require(digest==voucher.getString("protected")) { "The next workload was edited. Nothing was replaced." }
+        NexusProductionComparison.creatorWorkload(base,additions)
+        require(NexusComparisonRecord.digest(base)==voucher.getString("comparison"))
+        stripPending(base,voucher)
+        return base
+    }
+
+    internal fun replayHistory(state:JSONObject,journal:JSONObject):Set<String>{
+        require(journal.get("lineageComplete")==true && journal.get("complete")==true)
+        val history=hashSetOf<String>()
+        history.include(journal.getJSONArray("acquiredRoots"))
+        require(history.isNotEmpty())
+        history.include(state.getJSONArray("used"))
+        if(state.has(PROTECTED)){
+            val rows=state.getJSONArray(PROTECTED)
+            // After claim, the suffix is the current selection itself.
+            // Never subtract a matching digest from the historical prefix.
+            val count=if(state.getString("phase")=="ready")rows.length() else state.getInt(PRIOR_COUNT)
+            history.include(rows,count)
+        }
+        return history
     }
 
     /** If a kill separated the identity write and journal enrollment the
@@ -285,18 +334,29 @@ internal object NexusCreatorAdvance {
         require(p.digest(input)==voucher.getString("locator"))
         val source=NexusRetainedTrainingIntake.restore(c,input,signal) as NexusCreatorForeground
         require(source.job==voucher.getString("job") && source.binding==voucher.getString("binding") &&
-            source.maximumStorageBytes==voucher.getLong("maximum"))
+            source.maximumStorageBytes==voucher.getLong("maximum") && source.approval.end==voucher.getLong("expires"))
         val old=checkNotNull(store.probeReview(c,"E09"))
         require(old.getString("baseline")==voucher.getString("parent"))
-        require(p.digest(NexusCreatorReview.control(c,old,signal))==voucher.getString("controls")){
+        val controls=NexusCreatorReview.control(c,old,signal)
+        require(p.digest(controls)==voucher.getString("controls")){
             "The approved consumer or competing Knowledge history changed."
         }
+        val parent=store.retainedBinding(c,"E09",voucher.getString("parent"))
+        val journal=store.evidence(c,parent).getJSONObject("journal")
+        require(journal.getString("checkpointSha256")==voucher.getString("parentCheckpoint") &&
+            journal.getString("requestSha256")==voucher.getString("parentRequest") &&
+            journal.getString("comparison")==voucher.getString("earlier"))
+        val additions=payload.getJSONArray("cases")
+        val base=replayBase(old,voucher,additions)
+        val approval=source.approval
+        verifyRows(replayHistory(state,journal),controls,base,approval.teachingLineage,approval.heldLineage,
+            approval.lessons.values.map{NexusCreatorApproval.document(it).getString("brief")},additions,signal::throwIfCanceled)
+        signal.throwIfCanceled()
+        requireSuccessor(state,voucher)
         if (p.digest(old)!=voucher.getString("comparison")) {
-            require(p.digest(old)==voucher.getString("protected")) { "The next workload was edited. Nothing was replaced." }
-            requireSuccessor(state,voucher)
             store.updateProbeReview(c,"E09",voucher.getString("parent")) { spec ->
                 require(p.same(old,spec))
-                NexusProductionComparison.creatorWorkload(spec,payload.getJSONArray("cases"))
+                NexusProductionComparison.creatorWorkload(spec,additions)
                 require(p.digest(spec)==voucher.getString("comparison"))
                 signal.throwIfCanceled()
             }
