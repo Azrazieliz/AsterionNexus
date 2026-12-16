@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCloudAccessTest {
+    @Test fun manualUploadsNeverTreatUnknownOrPreviousSettingsAsEnrollment(){
+        val fresh=NexusCloudAccess.Snapshot(emptyList(),epoch=1L)
+        assertEquals(NexusCloudAccess.UploadChoice.CONNECT_FIRST,fresh.uploadChoice())
+        for(stale in listOf(fresh.copy(epoch=0L),fresh.copy(automatic=true),
+            fresh.copy(previousUpload=true),fresh.copy(publicationScope="previous"),
+            fresh.copy(available=setOf("previous")))){
+            assertEquals(NexusCloudAccess.UploadChoice.REVIEW_SOURCES,stale.uploadChoice())
+        }
+    }
+
     @Test fun onlyAnExplicitFirstVisitToAnEmptyDirectoryCanPromptAutomatically(){
         val fresh=NexusCloudAccess.Snapshot(emptyList())
         assertTrue(fresh.firstConnection(true,0))

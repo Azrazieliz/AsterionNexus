@@ -21,11 +21,20 @@ import kotlinx.coroutines.withContext
  * The browser needs no upload preferences. Sources reads a single policy
  * snapshot; the actual operation still verifies its own live authority. */
 internal class NexusCloudAccess(private val app:Context,private val controls:Boolean){
+    enum class UploadChoice { CONNECT_FIRST, CHOOSE_FOLDER, REVIEW_SOURCES }
     data class Snapshot(val accounts:List<FgTeraboxClient.Account>,
                         val publicationScope:String="",val automatic:Boolean=false,
                         val available:Set<String> = emptySet(),val epoch:Long=0L,val previousUpload:Boolean=false){
         fun firstConnection(requested:Boolean,retries:Int)=requested&&retries==0&&accounts.isEmpty()&&
             !automatic&&!previousUpload&&publicationScope.isBlank()&&available.isEmpty()
+        /** Only an explicit upload action on a complete, empty settings
+         * snapshot can offer setup. A browser-only read has no policy. */
+        fun uploadChoice()=when{
+            epoch<=0L->UploadChoice.REVIEW_SOURCES
+            firstConnection(true,0)->UploadChoice.CONNECT_FIRST
+            accounts.any{it.scope in available}->UploadChoice.CHOOSE_FOLDER
+            else->UploadChoice.REVIEW_SOURCES
+        }
         fun activeFor(scope:String)=scope.isNotBlank()&&scope==publicationScope&&automatic&&
             scope in available&&accounts.any{it.scope==scope}
         val attention get()=accounts.isNotEmpty()&&
@@ -40,7 +49,8 @@ internal class NexusCloudAccess(private val app:Context,private val controls:Boo
         private set
     private var request=Any()
 
-    private fun read():Snapshot{
+    @androidx.annotation.WorkerThread
+    internal fun read():Snapshot{
         val before=if(controls)NduSettings.policyEpoch(app)else 0L
         val entries=FgTeraboxClient.accounts(app)
         check(entries.mapTo(HashSet()){it.scope}.size==entries.size)
