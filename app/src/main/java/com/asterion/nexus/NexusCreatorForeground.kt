@@ -17,15 +17,28 @@ internal class NexusCreatorForeground private constructor(
     override val binding = reviewed.pin.binding
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
     internal val resuming get() = reviewed.resuming
+    internal val personal get() = reviewed.personal
     internal fun source() = NexusCreatorResume.Source(reviewed.owner, reviewed.approval.sheetSha, binding,
-        (listOf(reviewed.sheet) + reviewed.media).map { NexusCorpusProtocol.digest(it.toString()) })
-    override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(reviewed.sheet)+reviewed.media,reviewed.owner)
+        reviewed.documents.map { NexusCorpusProtocol.digest(it.toString()) })
+    override fun continuation():JSONObject {
+        require(personal==null) { "Personal motion lessons are only approved for the foreground." }
+        return NexusRetainedTrainingIntake.locator(this,reviewed.documents,reviewed.owner)
+    }
 
     class Review internal constructor(
-        val owner: String, val sheet: Uri, val media: List<Uri>,
+        val owner: String, documents: List<Uri>,
         val approval: NexusCreatorApproval, val pin: NexusCreatorIntake.Pin,
-        val resuming: NexusCreatorResume.Witness? = null
+        val resuming: NexusCreatorResume.Witness? = null,
+        val personal: NexusCreatorPersonalVault.Record? = null
     ) {
+        val documents=documents.toList()
+        init {
+            require(this.documents.size==(if(personal==null)4 else NexusCreatorPersonalLesson.COUNT))
+            require(this.documents.distinct()==this.documents)
+            if(personal!=null)require(personal.owner==owner&&personal.sheet==approval.sheetSha&&
+                personal.job==pin.job&&personal.binding==pin.binding&&pin.derivative=="K06"&&
+                personal.recipe.addresses==this.documents.map{NexusCorpusProtocol.digest(it.toString())})
+        }
         fun start(signal: CancellationSignal, remember: Boolean = false): NexusCreatorForeground {
             signal.throwIfCanceled()
             require(approval.current(System.currentTimeMillis()))
@@ -67,12 +80,15 @@ internal class NexusCreatorForeground private constructor(
             val sheet=refs.first();val media=refs.drop(1)
             val permission=permit(c,sheet,owner,signal)
             val originals=read(c,media,permission,signal)
-            return Review(owner,sheet,media,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
+            return Review(owner,refs,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
         }
 
         internal fun resume(c: Context, source: NexusCreatorResume.Source,
                             witness: NexusCreatorResume.Witness, signal: CancellationSignal): Review {
             val files = NexusCreatorResume.documents(c, source, signal)
+            if(files.size==NexusCreatorPersonalLesson.COUNT)
+                return NexusCreatorPersonalPermit.restore(c,witness.address.job,source,files,signal,witness)
+            require(files.size==4)
             val sheet = files.first()
             val media = files.drop(1)
             val permission = permit(c, sheet, source.owner, signal)
@@ -84,7 +100,7 @@ internal class NexusCreatorForeground private constructor(
             NexusCreatorSpans.review(c, "E09", pin.job, permission.maximumStorageBytes, signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
-            return Review(source.owner, sheet, media, permission, pin, witness)
+            return Review(source.owner, files, permission, pin, witness)
         }
 
         fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal,
@@ -119,7 +135,7 @@ internal class NexusCreatorForeground private constructor(
             NexusCreatorSpans.review(c,"E09",pin.job,permission.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             require(permission.current(System.currentTimeMillis()))
-            return Review(owner, sheet, ordered, permission, pin)
+            return Review(owner, listOf(sheet)+ordered, permission, pin)
         }
     }
 
@@ -139,9 +155,14 @@ internal class NexusCreatorForeground private constructor(
 
     private fun reopen(c: Context, signal: CancellationSignal): Pair<NexusCreatorApproval, List<NexusCreatorIntake.Source>> {
         require(signal === active && reviewed.approval.current(System.currentTimeMillis()))
-        val current = permit(c, reviewed.sheet, reviewed.owner, signal)
+        val (current,inputs)=reviewed.personal?.let {
+            NexusCreatorPersonalPermit.reopen(c,it,reviewed.documents,signal)
+        } ?: run {
+            val approved=permit(c, reviewed.documents.first(), reviewed.owner, signal)
+            require(approved.scopeSha==reviewed.approval.scopeSha && approved.sheetSha==reviewed.approval.sheetSha)
+            approved to read(c, reviewed.documents.drop(1), approved, signal)
+        }
         require(current.scopeSha == reviewed.approval.scopeSha && current.sheetSha == reviewed.approval.sheetSha)
-        val inputs = read(c, reviewed.media, current, signal)
         require(current.current(System.currentTimeMillis()))
         signal.throwIfCanceled()
         return current to inputs

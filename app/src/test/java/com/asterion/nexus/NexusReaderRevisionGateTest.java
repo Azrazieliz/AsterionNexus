@@ -20,6 +20,22 @@ public class NexusReaderRevisionGateTest {
         assertFalse(gate.replaced());
     }
 
+    @Test public void registeredCopyCannotBeSwappedAcrossSearchWarmPagesOrRotation()throws IOException {
+        String digest="b".repeat(64);
+        String opened="registered:2:7:"+digest;
+        String alias="registered:2:8:"+digest;
+        var gate=new NexusReaderRevisionGate();
+        gate.admit(opened,null,null);
+        assertFalse(gate.allowsImmediateCache());
+        assertThrows(IOException.class,()->gate.verify(()->null)); // no pin or disconnected
+        gate.verify(()->opened);
+        assertThrows(IOException.class,()->gate.verify(()->alias));
+        assertThrows(IOException.class,()->gate.verify(()->opened));
+        assertThrows(IOException.class,()->new NexusReaderRevisionGate().admit(alias,null,opened));
+        assertThrows(IOException.class,()->new NexusReaderRevisionGate().admit(
+            "registered:2:7:"+"c".repeat(64),null,opened));
+    }
+
     @Test public void replacementBetweenOpenAndPublishPermanentlyRejectsSession()throws IOException {
         var gate=new NexusReaderRevisionGate();
         gate.admit(ORIGINAL,null,null);

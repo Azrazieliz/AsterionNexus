@@ -479,6 +479,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, reserve: () -> Unit) {
     val crop = checkNotNull(draft.crop)
@@ -495,17 +496,20 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
         edited == null -> "Try another ink or endpoint so the line changes the picture."
         else -> "Only the changed pixels can be edited. Everything else stays protected."
     })
-    NexusVisualLessonPixels(crop, edited?.after ?: pixels, "Drawing detail", Modifier.fillMaxWidth(),
+    NexusVisualLessonPixels(crop, edited?.after ?: pixels,
+        if (start == null || end != null) "Choose the line’s start" else "Choose the line’s end", Modifier.fillMaxWidth(),
         point = start.takeIf { edited == null }) { chosen ->
+        draft.status = ""
         if (end != null || start == null) {
             draft.from = chosen
             draft.to = null
         } else if (chosen != start) draft.to = chosen
+        else draft.status = "Choose a different pixel for the end of the line."
     }
     NexusVisualLessonInks(draft.ink) { draft.ink = it }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL }) { Text("Change detail") }
-        TextButton(enabled = start != null, onClick = { draft.from = null; draft.to = null }) { Text("Clear line") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL; draft.status = "" }) { Text("Change detail") }
+        TextButton(enabled = start != null, onClick = { draft.from = null; draft.to = null; draft.status = "" }) { Text("Clear line") }
     }
     if (edited != null) VisualReserveActions(draft, NexusVisualIntake.Profile.IMAGE, idle, reserve)
 }
@@ -513,18 +517,19 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
 @Composable
 internal fun VisualReserveActions(draft: NexusPersonalVisualDraft, mode: NexusVisualIntake.Profile,
                                   idle: Boolean, reserve: () -> Unit) {
-        Text("Keep at least one unrelated PNG out of training. Select several at once if needed. Nexus records only fingerprints, not the pictures or their locations.",
-            style = MaterialTheme.typography.bodyMedium)
-        val valid = NexusCreatorSpans.fromMiB(draft.allowance) != null
-        if (draft.reserved.isNotEmpty()) {
-            Button(enabled = idle && valid, onClick = { draft.review(mode) }) { Text("Review lesson") }
-            TextButton(enabled = idle && valid, onClick = reserve) { Text("Change reserved images") }
-        } else Button(enabled = idle && valid, onClick = reserve) { Text("Choose images to reserve") }
-        var settings by remember { mutableStateOf(!valid) }
-        TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide storage options" else "Storage options") }
-        if (settings) NexusLearningStorageUi(draft.allowance, { draft.allowance = it }, idle)
+    Text("Keep at least one unrelated, unused PNG out of learning. If you froze a comparison, include every reference. Only fingerprints are saved here, not the pictures or their locations.",
+        style = MaterialTheme.typography.bodyMedium)
+    val valid = NexusCreatorSpans.fromMiB(draft.allowance) != null
+    if (draft.reserved.isNotEmpty()) {
+        Button(enabled = idle && valid, onClick = { draft.review(mode) }) { Text("Review lesson") }
+        TextButton(enabled = idle && valid, onClick = reserve) { Text("Change reserved images") }
+    } else Button(enabled = idle && valid, onClick = reserve) { Text("Choose images to reserve") }
+    var settings by remember { mutableStateOf(!valid) }
+    TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide storage options" else "Storage options") }
+    if (settings) NexusLearningStorageUi(draft.allowance, { draft.allowance = it }, idle)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, acknowledged: Boolean,
                                accept: (Boolean) -> Unit, start: () -> Unit) {
@@ -534,7 +539,19 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     val teaching = remember(lesson, pixels) { lesson.teaching(pixels) }
     if (lesson.light != null) Text("Virtual light · " + if (lesson.light.brighten) "double brightness" else "half brightness",
         style = MaterialTheme.typography.titleMedium)
-    NexusVisualLessonPair(lesson.crop, teaching.pair)
+    var large by remember(lesson) { mutableStateOf(false) }
+    var before by remember(lesson) { mutableStateOf(false) }
+    if (large) {
+        val show = if (before) teaching.pair.before else teaching.pair.after
+        NexusVisualLessonPixels(lesson.crop, show, if (before) "Before" else "Your edit", Modifier.fillMaxWidth())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            TextButton(onClick = { before = !before }) { Text(if (before) "Show edit" else "Show before") }
+            TextButton(onClick = { large = false }) { Text("Compare side by side") }
+        }
+    } else {
+        NexusVisualLessonPair(lesson.crop, teaching.pair)
+        TextButton(onClick = { large = true; before = false }) { Text("Compare larger") }
+    }
     teaching.bracket?.let { other ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             NexusVisualLessonPixels(lesson.crop, other, "Second digital exposure", Modifier.width(94.dp))
@@ -546,19 +563,21 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
         teaching.pair.coverage.count { it == 'E' } + " changed pixels", style = MaterialTheme.typography.bodyMedium)
     Text("Reserved for later checks: " + lesson.reserved.size)
     if (draft.names.isNotEmpty()) {
-        var expanded by remember { mutableStateOf(false) }
-        Text(if (expanded) draft.names.joinToString("\n") else draft.names.take(3).joinToString(", "),
+        var first by remember(lesson) { mutableIntStateOf(0) }
+        val end = minOf(first + 5, draft.names.size)
+        Text(draft.names.subList(first, end).joinToString("\n"),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (draft.names.size > 3) TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Show fewer names" else "Show all reserved names")
+        if (draft.names.size > 5) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (first > 0) TextButton(onClick = { first = (first - 5).coerceAtLeast(0) }) { Text("Previous names") }
+            if (end < draft.names.size) TextButton(onClick = { first = end }) { Text("Next names") }
         }
     }
     val keep = if (lesson.light != null) "Keep read access to the palette and save this digital study on the phone."
         else "Keep read access to the teaching image and save its marked detail on this phone."
     Text(keep + " Up to " +
         NexusVisualIntake.STEPS + " updates, with a " + NexusCreatorSpans.label(lesson.maximum) +
-        " storage limit. Permission ends " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            .format(Date(lesson.expires)) + ".", style = MaterialTheme.typography.bodyMedium)
+        " storage limit. Learning approval expires " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(lesson.expires)) + ". That’s not a training time estimate.", style = MaterialTheme.typography.bodyMedium)
     Text(lesson.purpose, style = MaterialTheme.typography.bodySmall)
     if (saved == null) {
         Row(Modifier.fillMaxWidth().toggleable(acknowledged, enabled = idle, role = Role.Checkbox, onValueChange = accept),

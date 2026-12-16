@@ -37,6 +37,19 @@ class NexusCreatorResumeTest {
         }.isFailure)
     }
 
+    @Test fun personalMotionCannotBeReinterpretedAsAnImportedSheet() {
+        val docs=documents+"content://local/last"
+        val local=source.copy(documents=docs.map { p.digest(it) })
+        assertEquals(docs,NexusCreatorResume.resolve(local.documents,docs.reversed().asSequence()))
+        val record=NexusCreatorResume.record(address,request,refinement,local)
+        val external=NexusCreatorResume.record(address,request,refinement,source)
+        assertNotEquals(record.getString("schema"),external.getString("schema"))
+        assertEquals(local,NexusCreatorResume.verify(record,address,request,refinement,local.binding))
+        for(switched in listOf(p.copy(record).put("schema",external.getString("schema")),
+                p.copy(external).put("schema",record.getString("schema"))))
+            assertTrue(runCatching { NexusCreatorResume.verify(switched,address,request,refinement,source.binding) }.isFailure)
+    }
+
     @Test fun onlyAnInterruptedForegroundJobCanBeOffered() {
         fun state(phase: String) = JSONObject().put("profile", "E09").put("identity", id)
             .put("revisions", JSONArray().put(address.producer))

@@ -48,7 +48,13 @@ internal object NexusCreatorPersonalVault {
         }
     }
 
+    private val inProcess=java.util.concurrent.atomic.AtomicBoolean(false)
     private fun <T> locked(c:Context,body:(File)->T):T {
+        if(!inProcess.compareAndSet(false,true))throw Problem("Another Creator lesson is being checked. Try again shortly.")
+        return try { withFileLock(c,body) } finally { inProcess.set(false) }
+    }
+
+    private fun <T> withFileLock(c:Context,body:(File)->T):T {
         val dir=File(c.noBackupFilesDir.canonicalFile,"owned-creator-motion-v1")
         require(dir.canonicalFile==dir && (dir.isDirectory || dir.mkdirs() || dir.isDirectory))
         val lock=dir.toPath().resolve("scope.lock")

@@ -275,6 +275,30 @@ internal object NexusImprovementCampaign {
         return limit-round
     }
 
+    /** No display cache, claim or withdrawal: a busy or active campaign
+     * must not turn a foreground-only personal lesson into a campaign. */
+    internal fun personalCreatorAvailable(c:Context)=transaction(c,"E09"){_,row->current(row)==null}
+
+    internal fun admitPersonalCreator(c:Context,record:NexusCreatorPersonalVault.Record,
+                                      request:JSONObject,signal:CancellationSignal) {
+        transaction(c,"E09"){_,row->
+            signal.throwIfCanceled()
+            if(current(row)!=null)throw NexusCreatorLessonSet.Problem(
+                "A Creator campaign is active. Finish it before running a personal motion lesson.")
+            val auth=request.getJSONObject("authority")
+            val roots=auth.getJSONArray("originals")
+            val source=request.getJSONObject("proposal").getJSONObject("architecture").getJSONObject("source")
+            require(request.get("profile")=="E09" && request.get("job")==record.job &&
+                source.get("approvalBinding")==record.binding && auth.get("partition")=="construction" &&
+                auth.get("learningAllowed")==true && auth.get("sealedTruth")==false &&
+                List(roots.length()){roots.getString(it)}==record.roots.sorted() &&
+                NexusCreatorSpans.approvedMaximum(request)==record.recipe.maximum)
+            require(store.creatorPersonalOrigin(c)==record.recipe.origin)
+            NexusCreatorPersonalPermit.requireOwner(c,record)
+            signal.throwIfCanceled()
+        }
+    }
+
     fun creatorOffer(c:Context):NexusCreatorAdvance.Offer? {
         val guard=guards.getValue("E09")
         return synchronized(guard){

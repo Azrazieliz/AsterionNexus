@@ -73,7 +73,8 @@ internal fun BrowseReconnectAction(
     enabled: Boolean = true,
     connected: (String, FgTeraboxClient.Account) -> Unit
 ) {
-    val choices = accounts.distinctBy { it.scope }
+    // Do not choose the first of two conflicting records for a retained slot.
+    val choices = accounts.filter { item -> accounts.count { it.scope==item.scope }==1 }
     if (choices.isEmpty()) return
     val keys = choices.map { it.scope }
     var choose by remember(keys) { mutableStateOf(false) }
@@ -107,12 +108,37 @@ internal fun BrowseReconnectAction(
 internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                              recheck:()->Unit={},connected:(FgTeraboxClient.Account)->Unit){
     val context=LocalContext.current.applicationContext
+    val directory=remember(context){NexusCloudAccess(context,controls=false)}
+    fun role():Boolean{
+        check(directory.read().accounts.any{
+            it.scope==account.scope&&it.primary==account.primary&&it.label==account.label
+        })
+        return NexusCloudPublication.hasUploadAccount(context,account.scope)
+    }
+    // Directory reads allocate fresh Account objects. A refresh of the same
+    // slot must not discard the input or restart a pending confirmation.
+    var retry by remember(account.scope,account.primary,account.label){mutableIntStateOf(0)}
+    val read by key(account.scope,account.primary,account.label,retry){
+        produceState<Result<Boolean>?>(null){
+            value=try{Result.success(runInterruptible(Dispatchers.IO){role()})}
+                catch(cancelled:CancellationException){throw cancelled}
+                catch(failure:Exception){Result.failure(failure)}
+        }
+    }
+    val publication=read?.getOrNull()
+    if(publication==null){
+        AlertDialog(onDismissRequest=dismiss,title={Text("Reconnect TeraBox")},text={
+            if(read==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            else Text("This saved account is unavailable or changed. Retry or close and refresh the account list.")
+        },confirmButton={if(read!=null)TextButton(onClick={retry++}){Text("Retry")}},
+            dismissButton={TextButton(onClick=dismiss){Text("Cancel")}})
+        return
+    }
     val tasks=rememberCoroutineScope()
     // Never save or log a session, including across recreation.
     var input by remember(account.scope){mutableStateOf("")}
     var busy by remember(account.scope){mutableStateOf(false)}
     var problem by remember(account.scope){mutableStateOf("")}
-    val publication=remember(account.scope){NexusCloudPublication.hasUploadAccount(context,account.scope)}
     AlertDialog(onDismissRequest={if(!busy){input="";dismiss()}},
         title={Text("Reconnect TeraBox · "+account.label)},
         text={
@@ -134,12 +160,16 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                 try{
                     val result=runInterruptible(Dispatchers.IO){
                         recheck()
+                        if(role()!=publication)throw ChangedRole()
                         NexusCloudPublication.renewAccount(context,account.scope,supplied,publication)
                     }
                     connected(result)
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(_:ChangedPublication){
                     problem="The selected request changed. Close this dialog and refresh the saving history."
+                }
+                catch(_:ChangedRole){
+                    problem="Upload access changed. Cancel and reopen this account before continuing."
                 }
                 catch(_:NexusSavedOriginal.Changed){
                     problem="This saved original or its account changed. Close the dialog and reopen the saved record."
@@ -211,7 +241,12 @@ internal fun ConnectNexusAccount(initialName:String,selectForDownloads:Boolean,b
         dismissButton={TextButton(enabled=!busy,onClick={cancel()}){Text("Cancel")}})
 }
 
-private class DownloadAccounts(val slots:List<FgTeraboxClient.Account>,val active:String,val publishers:Set<String>)
+private class DownloadAccounts(val saved:NexusCloudAccess.Snapshot){
+    val slots=saved.accounts
+    val active=saved.publicationScope
+    val publishers=saved.available
+    val canEnroll=saved.uploadChoice()==NexusCloudAccess.UploadChoice.CONNECT_FIRST
+}
 
 /** Repair access without closing the in-memory link draft. Reconnecting
  * renews the same slot only; selecting a destination is a separate choice.
@@ -219,32 +254,42 @@ private class DownloadAccounts(val slots:List<FgTeraboxClient.Account>,val activ
 @Composable
 internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
     val app=LocalContext.current.applicationContext
+    val directory=remember(app){NexusCloudAccess(app,controls=true)}
     val tasks=rememberCoroutineScope()
     var tick by remember{mutableIntStateOf(0)}
     var listing by remember{mutableStateOf<DownloadAccounts?>(null)}
     var renew by remember{mutableStateOf<FgTeraboxClient.Account?>(null)}
+    var requestedSetup by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var notice by remember{mutableStateOf("")}
     LaunchedEffect(tick){
         try{
-            listing=runInterruptible(Dispatchers.IO){
-                val slots=FgTeraboxClient.accounts(app)
-                DownloadAccounts(slots,NexusCloudPublication.publicationScope(app),
-                    slots.filter{NexusCloudPublication.hasUploadAccount(app,it.scope)}.map{it.scope}.toSet())
-            }
+            listing=runInterruptible(Dispatchers.IO){DownloadAccounts(directory.read())}
         }catch(cancel:CancellationException){throw cancel}
         catch(_:Exception){notice="Couldn’t load the saved accounts. Refresh before choosing a destination."}
     }
-    fun reload(){listing=null;tick++}
-    fun activate(expected:String,current:()->String){
-        if(busy)return
+    fun reload(){requestedSetup=false;listing=null;tick++}
+    fun confirm(shown:DownloadAccounts,select:(()->String)?=null){
+        if(busy||listing!==shown)return
         busy=true;notice="Checking account access…"
         tasks.launch{
             try{
                 runInterruptible(Dispatchers.IO){
-                    val browser=current()
-                    NexusCloudPublication.selectAccount(app,browser,expected)
-                    check(NexusCloudPublication.publicationScope(app)==browser)
+                    val before=directory.read()
+                    check(shown.saved.sameDownloadSettings(before))
+                    if(select==null){
+                        // Keep is a local check, not another selection or upload wake.
+                        check(before.activeFor(shown.active))
+                    }else{
+                        val browser=select()
+                        // First-account setup can span a connection check.
+                        // Never override an intervening pause or selection.
+                        val pending=directory.read()
+                        check(before.epoch==pending.epoch&&before.automatic==pending.automatic&&
+                            before.publicationScope==pending.publicationScope&&browser in pending.available)
+                        NexusCloudPublication.selectAccount(app,browser,shown.active,before.epoch)
+                        check(directory.read().activeFor(browser))
+                    }
                 }
                 ready()
             }catch(cancel:CancellationException){throw cancel}
@@ -264,22 +309,30 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
         }
         return
     }
-    if(observed!=null&&observed.slots.isEmpty()){
+    if(observed!=null&&observed.canEnroll&&(tick==0||requestedSetup)){
         ConnectNexusAccount("Primary",true,busy,notice,dismiss){name,session,_->
-            activate(""){NexusCloudPublication.addAccount(app,name,session,firstOnly=true).scope}
+            confirm(observed){NexusCloudPublication.addAccount(app,name,session,firstOnly=true).scope}
         }
         return
     }
     AlertDialog(onDismissRequest={if(!busy)dismiss()},title={Text("Download account")},text={
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(observed!=null){
+            if(observed!=null&&observed.slots.isEmpty()){
+                if(observed.canEnroll){
+                    Text("No saved account. Connect one to use TeraBox for downloads.")
+                    TextButton(enabled=!busy,onClick={requestedSetup=true;notice=""}){Text("Connect TeraBox")}
+                }else{
+                    Text("A previous upload setup is still recorded. Check TeraBox → Sources before choosing a download account.")
+                    TextButton(enabled=!busy,onClick={notice="";reload()}){Text("Refresh")}
+                }
+            }else if(observed!=null){
                 Text("Choosing a destination turns on automatic saving for downloads and resumes eligible requests. Existing requests keep their original accounts and folders.")
                 observed.slots.forEachIndexed{index,slot->
-                    val active=slot.scope==observed.active
+                    val active=observed.saved.activeFor(slot.scope)
                     val suffix=if(observed.slots.count{it.label==slot.label}>1)" · "+(index+1) else ""
                     Text(slot.label+suffix+(if(active)" · Active" else ""),style=MaterialTheme.typography.titleMedium)
                     if(slot.scope in observed.publishers){
-                        if(!active)OutlinedButton(enabled=!busy,onClick={activate(observed.active){slot.scope}}){
+                        if(!active)OutlinedButton(enabled=!busy,onClick={confirm(observed){slot.scope}}){
                             Text("Use for downloads")
                         }
                         TextButton(enabled=!busy,onClick={renew=slot}){Text("Reconnect TeraBox")}
@@ -291,12 +344,13 @@ internal fun NexusDownloadAccess(dismiss:()->Unit,ready:()->Unit){
             if(observed==null&&!busy&&notice.isNotBlank())TextButton(onClick={notice="";reload()}){Text("Refresh")}
         }
     },confirmButton={
-        if(observed!=null&&observed.active in observed.publishers)
-            TextButton(enabled=!busy,onClick=ready){Text("Keep active account")}
+        if(observed!=null&&observed.saved.activeFor(observed.active))
+            TextButton(enabled=!busy,onClick={confirm(observed)}){Text("Keep active account")}
     },dismissButton={TextButton(enabled=!busy,onClick=dismiss){Text("Cancel")}})
 }
 
 private class ChangedPublication:Exception()
+private class ChangedRole:Exception()
 
 /** The receipt, not the current default account, determines what may be
  * renewed from a failed saving request. There is deliberately no fallback
