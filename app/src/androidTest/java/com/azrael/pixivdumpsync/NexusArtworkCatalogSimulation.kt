@@ -13,6 +13,7 @@ import com.ailm.android.runtime.NexusArtworkCatalogEntry
 import com.ailm.android.runtime.NexusArtworkCatalogStore
 import com.ailm.android.runtime.ScanMetadata
 import com.ailm.android.runtime.StorageNode
+import com.asterion.nexus.NexusNamingCharacters
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -197,6 +198,22 @@ internal object NexusArtworkCatalogSimulation {
             val dbMove=core.writableDatabase
             dbMove.beginTransaction()
             try{
+                dbMove.execSQL("INSERT INTO fusion_series(series_code,canonical_title,aliases_json,created_at_ms,updated_at_ms) VALUES('fixture-search','Main series','[\"Searchable series alias\"]',1,1)")
+                for(number in 100..128){
+                    val key="pick-$number"
+                    dbMove.execSQL("INSERT INTO fusion_characters(character_id,primary_series_code,canonical_name,localized_name,romaji_name,created_at_ms,updated_at_ms) VALUES(?,'fixture-search',?,?,?,1,1)",
+                        arrayOf(key,"Twin","同名$number","Futari$number"))
+                    dbMove.execSQL("INSERT INTO fusion_character_aliases(character_id,alias_value) VALUES(?,?)",
+                        arrayOf(key,"Étoile %_$number"))
+                }
+                val firstPage=NexusNamingCharacters.page(dbMove,"searchable series alias")
+                check(firstPage.entries.size==24&&firstPage.next&&!firstPage.previous)
+                val lastPage=NexusNamingCharacters.page(dbMove,"searchable series alias",firstPage.entries.last().id)
+                check(lastPage.entries.size==5&&lastPage.previous&&!lastPage.next)
+                check(NexusNamingCharacters.page(dbMove,"searchable series alias",lastPage.entries.first().id,true)==firstPage)
+                for(term in listOf("Ｅ\u0301toile %_107","同名107","futari107","PICK-107"))
+                    check(NexusNamingCharacters.page(dbMove,term).entries.single().id=="pick-107")
+                check(NexusNamingCharacters.page(dbMove,"%_X").entries.isEmpty())
                 val sha="d".repeat(64)
                 dbMove.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,source_modified_ms,updated_at_ms) VALUES(?,?,1234,1000,1)",
                     arrayOf(originalId,sha))

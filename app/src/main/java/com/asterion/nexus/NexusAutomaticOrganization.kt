@@ -282,19 +282,22 @@ object NexusAutomaticOrganization {
                             client.requireScope(account)
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             var outputName=name
+                            var confirmation:NexusCanonicalNaming.Approval?=null
                             if(identityAsset){
                                 val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(account,actual)
                                 val sha=NexusCloudIdentity.known(c,uri)
-                                val identity=sha?.let{NexusCanonicalNaming.known(c,it)}
+                                confirmation=sha?.let{NexusCanonicalNaming.approved(c,it)}
+                                val identity=confirmation?.identity
                                 if(identity==null||(kind=="image"&&identity.kind!="cosplay")||
                                     (kind=="model"&&identity.kind !in setOf("character_model","object_model"))){
                                     needsReview("Canonical identity needs confirmation",route.destination);continue
                                 }
-                                NexusCanonicalNaming.independentlyNamed(c,uri,name,identity)
-                                outputName=NexusCanonicalNaming.cloudCandidate(c,client,current,route.destination,identity){!canProceed()}
+                                NexusCanonicalNaming.independentlyNamed(c,uri,name,identity){!canProceed()}
+                                outputName=NexusCanonicalNaming.cloudCandidate(c,client,current,route.destination,identity,destinationId){!canProceed()}
                             }
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
-                            fun authorized()=canProceed()&&client.directoryObservationEpoch(account,folder)==admittedEpoch&&
+                            fun authorized()=canProceed()&&(!identityAsset||confirmation?.current(c)==true)&&
+                                client.directoryObservationEpoch(account,folder)==admittedEpoch&&
                                 sources.root(id)==root&&sources.route(path)?.let{it.source==id&&it.destination==route.destination}==true
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true,
                                 selected=actual,destinationId=destinationId,canProceed=::authorized)
