@@ -13,7 +13,6 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import com.openlocal.office.core.FgTeraboxClient;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
@@ -41,10 +40,10 @@ final class NexusReaderFind {
     private CancellationSignal active;
     private String selectedKey;
 
-    NexusReaderFind(Activity host,Uri original,String sha,int sections,ExecutorService worker,
+    NexusReaderFind(Activity host,Uri original,String sha,String openedKey,int sections,ExecutorService worker,
                     BiConsumer<Integer,NexusBookIndex.Anchor> jump){
         this.host=host;this.original=original;this.sha=sha;this.sections=sections;
-        this.worker=worker;this.jump=jump;
+        this.worker=worker;this.jump=jump;this.selectedKey=openedKey;
         int pad=Math.round(host.getResources().getDisplayMetrics().density*14);
         LinearLayout panel=new LinearLayout(host);panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(pad,0,pad,0);
@@ -66,6 +65,7 @@ final class NexusReaderFind {
         clear();
         dialog=new AlertDialog.Builder(host).setTitle("Find in this book").setView(panel)
             .setNegativeButton("Close",null).setPositiveButton("Find",null).create();
+        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             .setOnClickListener(button->run(0,sections,false,null)));
         input.setOnEditorActionListener((v,action,event)->{
@@ -97,15 +97,8 @@ final class NexusReaderFind {
     }
 
     private NexusRegistry.Item selected()throws IOException{
-        NexusRegistry.Item item=NexusLibraryProvider.selectedOriginal(host,original);
-        if(!sha.equals(item.sha256)||item.locationId<=0||
-            !Long.toString(item.locationId).equals(original.getQueryParameter("location"))||!NexusBookIndex.supported(item.mime))
-            throw new IOException("Selected book unavailable");
-        if("cloud-verified".equals(item.sourceKind)&&!NexusLibraryProvider.retainedPin(host,original)){
-            var location=new NexusRegistry(host).exactVerifiedCloudLocation(item);
-            if(location==null||!FgTeraboxClient.scopeActive(host,location.account))
-                throw new IOException("Selected cloud book unavailable");
-        }
+        NexusRegistry.Item item=NexusReaderActivity.registeredOriginal(host,original,sha);
+        if(!NexusBookIndex.supported(item.mime))throw new IOException("Selected book unavailable");
         return item;
     }
 

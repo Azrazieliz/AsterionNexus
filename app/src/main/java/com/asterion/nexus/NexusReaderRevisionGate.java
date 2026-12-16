@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.function.Supplier;
 
-/** A retained document URI is mutable. One reader session owns one
+/** A retained document or registered location is mutable. One reader session owns one
  * revision, including through password entry, retries and cache hits.
  * The UI may inspect this state, but only workers consult the provider. */
 final class NexusReaderRevisionGate {
