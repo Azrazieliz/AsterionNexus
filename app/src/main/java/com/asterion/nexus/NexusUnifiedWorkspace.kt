@@ -3248,7 +3248,8 @@ private fun NexusUnifiedCloud(
                 }
                 items(sourceRows.rows,key={it.uri.toString()}){row->
                     val entry=NexusUnifiedEntry(row.name,if(row.size>=0)(row.size/1024).toString()+" KiB" else "Folder / file",
-                        "SAF",row.uri,row.resolved,size=row.size,folder=row.folder,modified=row.modified)
+                        "SAF",row.uri,row.resolved,size=row.size,folder=row.folder,modified=row.modified,
+                        objectId=if(target.cloud)"" else NexusFederationPolicy.folderKey(target.tree.toString(),target.epoch))
                     NexusCloudContentTile(entry,null,"","",0,
                         onDetails={openSource(target,row,true)},onOpen={openSource(target,row,false)})
                 }

@@ -174,6 +174,37 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         }
     }
 
+    private fun validateField(field:Field,data:Map<String,String>){
+        val value=data[field.key].orEmpty()
+        require(value.isNotBlank()&&'\t' !in value&&(field.multiline||('\r' !in value&&'\n' !in value))&&
+            (field.options.isEmpty()||value in field.options)){"Check "+field.title}
+    }
+
+    private fun assertion(data:Map<String,String>):String {
+        fun v(key:String)=data.getValue(key).trim()
+        val op=v("operator")
+        require('=' !in v("path")){"Enter the field name without an equals sign."}
+        val value=if(op=="literal")v("value").also{require(!it.startsWith('@')){"Select the relationship explicitly"}}
+            else "@"+op+" "+v("other")+(if(op in setOf("sum","product","ratio"))" "+v("operand")else "")
+        return v("path")+"="+value
+    }
+
+    /** Owner development cases use the same fields and fact grammar, but
+     * never create a family, evaluator entry, allocation or sealed truth. */
+    internal fun creatorDevelopment(purpose:String,brief:String,kind:String,facts:List<Map<String,String>>):NexusCreatorAdvance.Case {
+        require(profile=="E09" && !edition && facts.isNotEmpty())
+        val encoded=facts.joinToString("\n") { values ->
+            val data=values+mapOf("brief" to brief,"kind" to kind)
+            for(field in fields(variants.single(),data))if(field.key!="family")validateField(field,data)
+            assertion(data)
+        }
+        val entry=NexusCreatorAdvance.Case(purpose,kind,brief.trim(),encoded)
+        try {entry.row()} catch(_:IllegalArgumentException){
+            throw IllegalArgumentException("Check the field names. A relationship must point to a different field. For calculations use two names without spaces.")
+        }
+        return entry
+    }
+
     /** Original filename, never the content URI or a guessed case label,
      * crosses this format. It is paired with a separately pinned URI/hash. */
     fun encode(mode:String,data:Map<String,String>):List<String>{
@@ -182,11 +213,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
         fun words(k:String)=v(k).split(Regex("\\s+"))
         fun join(vararg keys:String)=keys.joinToString(" "){v(it)}
         if(mode=="Cuts")require(data.size>=4*shotCount(mode,data)){"Set the camera and frame count for every shot."}
-        for(field in fields(mode,data)){
-            val value=data[field.key].orEmpty()
-            require(value.isNotBlank()&&'\t' !in value&&(field.multiline||('\r' !in value&&'\n' !in value))&&
-                (field.options.isEmpty()||value in field.options)){"Check "+field.title}
-        }
+        for(field in fields(mode,data))validateField(field,data)
         val family=v("family")
         require(NexusCorpusProtocol.utf8(family).size<=254){"Shorten the family name"}
         val row=mutableListOf(family)
@@ -307,11 +334,7 @@ internal class NexusReviewQuestionnaire(val profile:String,val edition:Boolean){
                 for(i in 0 until size)row+=v("study"+i)
                 NexusCreatorReview.row(row)
             }else{
-                val op=v("operator")
-                require('=' !in v("path"))
-                val assertion=if(op=="literal")v("value").also{require(!it.startsWith('@')){"Select the relationship explicitly"}}
-                    else "@"+op+" "+v("other")+(if(op in setOf("sum","product","ratio"))" "+v("operand")else "")
-                val encoded=v("path")+"="+assertion
+                val encoded=assertion(data)
                 if(edition){
                     require('=' !in v("literalPath")&&!v("literal").startsWith('@')){"Enter an independent literal and its exact path."}
                     row+=listOf(v("kind"),v("proposalAnchor"),v("literalPath")+"="+v("literal"),encoded)

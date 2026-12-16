@@ -90,7 +90,7 @@ internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false,proj
     val scope=rememberCoroutineScope()
     var expanded by remember(profile){mutableStateOf(workspace)}
     var brief by remember(profile){mutableStateOf("")}
-    var argument by remember(profile){mutableStateOf(when(profile){"E04"->"24";"E09"->"K01";else->""})}
+    var argument by remember(profile){mutableStateOf(if(profile=="E04")"24" else "")}
     var notes by remember(profile){mutableStateOf("")}
     var image by remember(profile){mutableStateOf<Uri?>(null)}
     var message by remember(profile){mutableStateOf("")}
@@ -171,18 +171,20 @@ internal fun NexusScopedOperationsUi(profile:String,workspace:Boolean=false,proj
         "E04"->"Frames per second"
         "E05"->"Score"
         "E06"->"Phone IDs · signed inventory"
-        "E09"->"Knowledge kind · K01–K07"
         else->null
     }
     if(label!=null)OutlinedTextField(argument,{argument=it},enabled=active==null,label={Text(label)})
+    if(profile=="E09")NexusCreatorKind(argument,active==null){argument=it}
     if(profile=="E06")OutlinedTextField(notes,{notes=it},enabled=active==null,label={Text("Hz/samples per phone · blank for speech")})
     if(profile=="E08")OutlinedButton(enabled=active==null,onClick={picker.launch(arrayOf("image/*"))}){
         Text(if(image==null)"Choose an opaque image" else "Change image")
     }
-    Button(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false,true)}){
+    val ready=active==null && brief.isNotBlank() && (profile!="E08"||image!=null) &&
+        (profile!="E09"||argument in NexusCreatorReview.kinds)
+    Button(enabled=ready,onClick={produce(false,true)}){
         Text(if(routed)"Replay, create and save" else "Create and save")
     }
-    OutlinedButton(enabled=active==null&&brief.isNotBlank()&&(profile!="E08"||image!=null),onClick={produce(false)}){
+    OutlinedButton(enabled=ready,onClick={produce(false)}){
         Text(if(routed)"Replay and preview" else "Preview")
     }
     if(active!=null)TextButton(onClick={active?.cancel()}){Text("Stop")}

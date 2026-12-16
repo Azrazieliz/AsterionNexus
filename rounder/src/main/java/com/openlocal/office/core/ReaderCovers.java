@@ -25,6 +25,14 @@ public final class ReaderCovers {
         return FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()) &&
             (isArchive(name)||"folder-cover.jpg".equals(name));
     }
+    /** A reconnected document provider can recycle URI, size and mtime.
+     * Nexus supplies a scoped digest; legacy unbound readers retain their
+     * own key space but cannot supply a cover to a newly granted folder. */
+    public static String deviceKey(String kind,String uri,long size,long modified,String grant){
+        String bytes=Long.toString(size),stamp=Long.toString(modified);
+        return grant==null||grant.isEmpty()?FgDerivedPreviewCache.identity(kind,uri,bytes,stamp):
+            FgDerivedPreviewCache.identity(kind+"-grant",uri,bytes,stamp,grant);
+    }
     private static final class CoverIdentity {
         final String key,scope,path,objectId;
         final long size,modified;
@@ -51,7 +59,7 @@ public final class ReaderCovers {
                 key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
             }else{
                 path="";
-                key=FgDerivedPreviewCache.identity("book-cover",uri.toString(),Long.toString(size),Long.toString(modified));
+                key=deviceKey("book-cover",uri.toString(),size,modified,objectId);
             }
             this.objectId=objectId;this.size=size;this.modified=modified;
             durable=modified>0&&size>=0;

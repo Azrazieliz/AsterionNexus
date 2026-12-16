@@ -427,6 +427,7 @@ internal fun NexusProbeUi(profile:String){
     var argument by remember(profile){mutableStateOf("")}
     var statement by remember(profile){mutableStateOf("")}
     var truth by remember(profile){mutableStateOf("")}
+    var creator by remember(profile){mutableStateOf(NexusCreatorCaseDraft())}
     var monitor by remember(profile){mutableStateOf(false)}
     var allow by remember(profile){mutableStateOf(false)}
     LaunchedEffect(profile){monitor=withContext(Dispatchers.IO){NexusIntegratedExecutables.hasMonitor(c,profile)}}
@@ -442,16 +443,17 @@ internal fun NexusProbeUi(profile:String){
         "E06"->"Phone IDs separated by spaces, or leave empty" to "Optional singing notes as Hz/samples pairs"
         "E07"->"Plan" to "entailed, contradicted or unknown"
         "E08"->"" to "Foreground rectangle · left top right bottom, 0 to 1"
-        "E09"->"Derivative K01–K07" to "Facts path=value or path=@same other/path, @different or @less"
+        "E09"->"" to ""
         else->return
     }
     DisposableEffect(Unit){onDispose{pending?.cancel()}}
     LaunchedEffect(profile){spec=withContext(Dispatchers.IO){NexusIntegratedExecutables.probeReview(c,profile)}}
-    fun update(action:(CancellationSignal)->JSONObject){
+    fun update(saved:()->Unit={},action:(CancellationSignal)->JSONObject){
+        if(pending!=null)return
         val signal=CancellationSignal()
         pending=signal
         scope.launch{
-            try{message="";spec=withContext(Dispatchers.IO){action(signal)}}
+            try{message="";spec=withContext(Dispatchers.IO){action(signal)};saved()}
             catch(e:CancellationException){throw e}
             catch(e:Exception){message=e.message?:"Case incomplete"}
             finally{pending=null}
@@ -459,6 +461,17 @@ internal fun NexusProbeUi(profile:String){
     }
     fun reserve(uri:android.net.Uri?){
         val why=purposes[purpose]
+        if(profile=="E09"){
+            val draft=creator
+            update(saved={
+                if(creator==draft)creator=NexusCreatorCaseDraft()
+                message="Comparison case saved. Independent review is separate."
+            }){signal->
+                val entry=draft.lower(why)
+                NexusProductionComparison.reserve(c,profile,why,entry.brief,entry.kind,entry.expected,"",null,signal)
+            }
+            return
+        }
         val inputs=listOf(brief,argument,truth,statement)
         update{NexusProductionComparison.reserve(c,profile,why,inputs[0],inputs[1],inputs[2],inputs[3],uri,it)}
     }
@@ -484,7 +497,7 @@ internal fun NexusProbeUi(profile:String){
             "E06"->"Include speech and singing. New cases use the delivered stereo WAV and a complete PCM16 recording at the signed clock. Acoustic changes and note errors do not verify intelligibility or speaker identity."
             "E07"->"Include all three answers. Entailment only. Long-form writing unverified."
             "E08"->"Annotated foreground only. Canonical decisions unchanged."
-            else->"Include a cross-path assertion. Numeric dependencies can use total=@sum a b, @product or @ratio with two paths. Proposal trees only. Downstream use unverified."
+            else->"Include at least one relationship between fields. These cases compare proposals, not how the resulting Knowledge works downstream."
         })
     NexusComparisonRoster(spec,false)
     if(!frozen&&profile=="E06"){
@@ -504,12 +517,14 @@ internal fun NexusProbeUi(profile:String){
         }){Text("Show the current Voice recording format")}
     }
     if(!frozen){
-        OutlinedTextField(brief,{brief=it},label={Text(if(profile=="E07")"Premise" else "Instruction")})
+        if(profile=="E09")NexusCreatorDevelopmentEditor(creator,pending==null){creator=it;message=""}
+        else OutlinedTextField(brief,{brief=it},label={Text(if(profile=="E07")"Premise" else "Instruction")})
         if(args.first.isNotEmpty())OutlinedTextField(argument,{argument=it},label={Text(args.first)})
         if(profile=="E07")OutlinedTextField(statement,{statement=it},label={Text("Statement to assess")})
         if(args.second.isNotEmpty())OutlinedTextField(truth,{truth=it},label={Text(args.second)})
-        TextButton(onClick={purpose=(purpose+1)%3}){Text(purposes[purpose]+" · switch case type")}
-        OutlinedButton(enabled=pending==null&&brief.isNotBlank(),onClick={
+        TextButton(enabled=pending==null,onClick={purpose=(purpose+1)%3}){Text(purposes[purpose]+" · switch case type")}
+        val hasRequest=if(profile=="E09")creator.brief.isNotBlank() else brief.isNotBlank()
+        OutlinedButton(enabled=pending==null&&hasRequest,onClick={
             when(profile){
                 "E05","E06"->picker.launch(arrayOf("audio/*"))
                 "E08"->picker.launch(arrayOf("image/*"))
@@ -523,7 +538,7 @@ internal fun NexusProbeUi(profile:String){
         })}
     }
     spec?.let{old->
-        NexusJointActivationUi(profile,old,pending==null){change->update(change)}
+        NexusJointActivationUi(profile,old,pending==null){change->update(action=change)}
         TextButton(enabled=pending==null,onClick={update{NexusProductionComparison.configure(c,profile,old,false)}}){
             Text(if(frozen)"Unlock before learning" else "Remove last case")
         }

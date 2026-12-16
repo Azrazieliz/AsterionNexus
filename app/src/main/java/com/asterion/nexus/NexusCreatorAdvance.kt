@@ -106,6 +106,11 @@ internal object NexusCreatorAdvance {
         return pins
     }
 
+    internal fun repeated(first:String,second:String):Boolean {
+        val pins=identities(first)
+        return identities(second).any { it in pins }
+    }
+
     private fun MutableSet<String>.include(rows:JSONArray) {
         for(i in 0 until rows.length())add((rows.get(i) as String).also{require(p.sha.matches(it))})
     }

@@ -128,10 +128,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         message="Selection cleared. Saved checkpoints and file permissions are unchanged."
         refresh++
     }
-    val followUp=checkedPurpose as? NexusCreatorAdvance.Offer
-    var cases by remember(review,selectedPurpose){
-        mutableStateOf(listOf("novel","novel","difficult","difficult").map{ NexusCreatorAdvance.Case(it) })
-    }
+    val cases=remember(review,selectedPurpose){NexusCreatorFollowUpDraft()}
 
     // Only the locator on entry. Full signed span and package readback is
     // expensive and requires the explicit foreground action below.
@@ -393,13 +390,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
-    fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer){
+    fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer,
+                    signedCases:List<NexusCreatorAdvance.Case>){
         if(active!=null||review!==approved||approved.resuming!=null||approved.personal!=null||!permits(offer)||picking != -1||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
         val documents=selected.filterNotNull()
         val typed=owner
         val key=trusted
-        val signedCases=cases.toList()
+        if(signedCases!=cases.cases())return
         val signal=CancellationSignal()
         active=signal
         message="Checking the next lessons, comparison and private storage limit…"
@@ -455,7 +453,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 OutlinedButton(enabled=free,onClick={refresh++}) { Text("Check again") }
                 if(chosen!=null)TextButton(enabled=free,onClick={clearSelection()}) { Text("Clear selection") }
             }
-        } else if (chosen!=null && chosen!=now || current!=null && chosen==null) {
+        } else if ((chosen!=null && chosen!=now) || (current!=null && chosen==null)) {
             Text("The campaign changed. These files can’t be used for a different request.")
             Button(enabled=free,onClick={clearSelection()}) { Text("Clear selection and start over") }
         } else if (current == null) {
@@ -508,7 +506,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             if(now is NexusCreatorAdvance.Trial)Text(if(now.job==null)
                 "Trial "+now.round+" needs new signed lessons. Personal motion stays outside campaigns."
                 else "Trial "+now.round+" is in progress. Choose the exact approved lessons to resume.")
-            followUp?.let { Text("For trial ${it.round}, choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.") }
+            if(now is NexusCreatorAdvance.Offer)Text("For trial "+now.round+", choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.")
             Text("Choose the signed Creator lesson sheet and its matching image, audio and video observations. The sheet includes text and geometry.", style = MaterialTheme.typography.bodyMedium)
             if (!manual) {
                 if (!picked) Button(enabled = free, modifier = Modifier.fillMaxWidth(), onClick = { choose(pickSet) }) {
@@ -594,6 +592,10 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     append("Owner: ").append(current.owner)
                     append("\nSelection: ").append(current.approval.scopeSha)
                     append("\nExcluded sources: ").append(current.approval.heldCount)
+                    if(chosen is NexusCreatorAdvance.Offer){
+                        append("\nParent: ").append(chosen.candidate)
+                        append("\nComparison: ").append(chosen.comparison)
+                    }
                     NexusCreatorIntake.media.forEach { role ->
                         append("\n").append(role).append(": ").append(current.approval.roots.getValue(role))
                     }
@@ -632,19 +634,9 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 }
             } else {
                 Text("Prepare trial ${offer.round}",style=MaterialTheme.typography.titleMedium)
-                Text("Only after ${offer.candidate.take(12)} passes all seven proposals, the downstream comparison, activation and matched monitoring. Keep every case and the Illustration controls from ${offer.comparison.take(12)}.")
-                Text("Add four new development cases, not evaluator examples. Use one field/path=value per line. A relation can use field=@same other/path. K06 means digital motion only.")
-                cases.forEachIndexed { index,case ->
-                    fun edit(updated:NexusCreatorAdvance.Case){ cases=cases.toMutableList().apply{set(index,updated)} }
-                    Text((if(case.purpose=="novel")"Unfamiliar" else "Difficult")+" "+(index%2+1))
-                    OutlinedTextField(case.kind,{edit(case.copy(kind=it.trim().uppercase().take(3)))},
-                        label={Text("Knowledge type K01 to K07")},singleLine=true)
-                    OutlinedTextField(case.brief,{edit(case.copy(brief=it))},label={Text("Creator request")})
-                    OutlinedTextField(case.expected,{edit(case.copy(expected=it))},label={Text("Expected fields or relations")})
-                }
-                Text("Approve one private 16-step job on this phone, four steps per charging window, under this sheet and campaign limit. No experimental settings carry over. The next trial still requires independent review. Allow activation only on verified gains. End the campaign to withdraw.")
-                Button(enabled=cases.all{it.kind.matches(Regex("K0[1-7]"))&&it.brief.isNotBlank()&&it.expected.isNotBlank()},
-                    onClick={approveNext(current,offer)}) { Text("Approve one conditional follow-up") }
+                Text("The current trial must pass all seven proposal checks, downstream comparison, activation and matched monitoring. Its cases and Illustration controls stay fixed.")
+                Text("Add four new development cases. Your answers are not independent review evidence.")
+                NexusCreatorFollowUpEditor(cases){entries->approveNext(current,offer,entries)}
             }
             OutlinedButton(onClick = { review = null }) { Text(if (resume==null&&current.personal==null) "Edit inputs" else "Back to Creator") }
         }

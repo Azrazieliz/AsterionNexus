@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -61,8 +62,9 @@ internal object NexusFederationPolicy {
         require(count>0){"Source page did not advance"}
         return Math.addExact(offset,count)
     }
-    fun sameSnapshot(expectedGeneration:Int,expectedCount:Long,generation:Int,count:Long,mutable:Boolean):Boolean=
-        expectedGeneration==generation&&(!mutable||expectedCount==count)
+    fun sameSnapshot(expectedGeneration:Int,expectedCount:Long,generation:Int,count:Long,mutable:Boolean,
+        previousPartial:Boolean=false):Boolean=
+        expectedGeneration==generation&&(!(mutable||previousPartial)||expectedCount==count)
 }
 private data class LibrarySources<out T>(val entries:T,val epoch:Int=-1,val problem:String="")
 private data class LibraryAccess(
@@ -168,7 +170,7 @@ private fun registeredPreview(context:Context,item:NexusRegistry.Item):Bitmap?{
 private data class LibraryHit(
     val key:String,val name:String,val mime:String,val bytes:Long,val modified:Long,
     val detail:String,val folder:Boolean=false,val sortTie:String=key,
-    val cloud:FolderMatch?=null,val localPreview:(()->Bitmap?)?=null,
+    val cloud:FolderMatch?=null,val localPreview:((CancellationSignal)->Bitmap?)?=null,
     val location:String="",val open:suspend ()->Unit
 )
 private fun LibraryHit.kind()=NexusFederationPolicy.contentKind(folder,mime,
@@ -222,7 +224,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,private
         NexusSourceRegistry.sameConnection(epoch,NexusSourceRegistry(context).connections()[root])
     }.getOrDefault(false)
     private val index=FgSearchIndex(context,this){tree->if(tree==root&&connected())epoch else null}
-    private val epochKey=NexusOriginalStore.sourceKey(epoch)
+    private val epochKey=NexusFederationPolicy.folderKey(root.toString(),epoch)
     private var token=0
     private var generation=-1
     private var seen=-1L
@@ -234,117 +236,168 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,private
     var problem by mutableStateOf("");private set
     private var refreshPending=false
     val label=runCatching{NexusDeviceRootLabel.of(root).let{it.title+" · "+it.key}}.getOrDefault("Device folder")
-    fun recheckAccess():Boolean{
-        if(connected())return true
-        token++
+    // Grant discovery may call Android over Binder and persist an observed
+    // revocation. Never perform it, start the index or close SQLite on Main.
+    private val workers=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private var admission:Job?=null
+    private var partial=false
+    private class Request(val serial:Int,val offset:Int,val generation:Int,val seen:Long,val partial:Boolean,
+        val prefix:List<LibraryHit>)
+    private class Page(val rows:List<LibraryHit>,val next:Int?,val generation:Int,val count:Long,
+        val partial:Boolean,val building:Boolean,val incomplete:Boolean)
+    @Volatile private var pending:Request?=null
+    private fun unavailable(message:String){
+        pending=null
         rows=emptyList();next=null;busy=false;building=false;refreshPending=false
-        problem="Folder connection changed · refresh results"
-        return false
+        generation=-1;seen=-1L;loadedOffset=0;partial=false
+        problem=message
     }
-    fun page(reset:Boolean=false){
-        if(closed||!recheckAccess()||busy)return
+    fun page(reset:Boolean=false,force:Boolean=false){
+        if(closed||busy)return
         val offset=if(reset)0 else next?:return
+        val request=Request(++token,offset,generation,seen,partial,if(offset==0) emptyList() else rows)
+        pending=request
+        if(reset){rows=emptyList();next=0;loadedOffset=0}
         busy=true;problem=""
-        index.search(root,query,"all",offset,++token,order,filter.name,filter.minimum,filter.maximum)
-    }
-    fun refresh(){
-        if(closed||!recheckAccess()||busy)return
-        index.ensure(root,true);page(true)
-    }
-    override fun onResult(json:String){
-        main.post{
-            if(closed)return@post
-            val result=runCatching{JSONObject(json)}.getOrNull()?:return@post
-            if(result.optInt("token",-1)!=token||result.optString("root")!=root.toString())return@post
-            busy=false
-            if(!recheckAccess())return@post
-            problem=result.optString("error")
-            if(!result.has("hasMore")){
-                if(problem.isBlank())problem="Source query failed"
-                return@post
-            }
-            val offset=result.optInt("offset")
-            val gen=result.optInt("generation")
-            val count=result.optLong("indexed")
-            building=result.optBoolean("building")
-            if(offset>0&&!NexusFederationPolicy.sameSnapshot(generation,seen,gen,count,result.optInt("active_generation")==0)){
-                problem="Folder catalogue changed · refresh results";return@post
-            }
-            val items=result.optJSONArray("items")?:org.json.JSONArray()
+        admission=workers.launch{
             try{
-                val incoming=(0 until items.length()).map{i->
-                    val row=items.getJSONObject(i)
-                    val id=row.getString("id")
-                    val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
-                    val name=row.getString("name")
-                    val mime=row.optString("mime","application/octet-stream")
-                    val size=row.optLong("size",-1)
-                    val modified=row.optLong("modified",0)
-                    val folder=row.optBoolean("folder")
-                    fun verified():Uri{
-                        check(connected()){"Folder connection changed"}
-                        val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_MIME_TYPE,
-                            DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-                            DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                        context.contentResolver.query(uri,fields,null,null,null)?.use{c->
-                            val idColumn=c.getColumnIndexOrThrow(fields[0])
-                            val mimeColumn=c.getColumnIndexOrThrow(fields[1])
-                            val nameColumn=c.getColumnIndexOrThrow(fields[4])
-                            check(c.moveToFirst()&&c.getString(idColumn)==id&&c.getString(mimeColumn)==mime&&
-                                c.getString(nameColumn)==name){"Selected original changed"}
-                            if(!folder&&size>=0){
-                                val column=c.getColumnIndexOrThrow(fields[2])
-                                check(!c.isNull(column)&&c.getLong(column)==size){"Selected original size changed"}
-                            }
-                            if(!folder&&modified>0){
-                                val column=c.getColumnIndexOrThrow(fields[3])
-                                check(!c.isNull(column)&&c.getLong(column)==modified){"Selected original version changed"}
-                            }
-                            check(!c.moveToNext()&&!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
-                                c.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"File identity not confirmed"}
-                        }?:error("Selected original unavailable")
-                        check(connected()){"Folder connection changed"}
-                        return uri
-                    }
-                    LibraryHit(epochKey+":"+uri+":"+modified+":"+size,name,mime,size,modified,label,
-                        folder=folder,sortTie="device:"+root+":"+id,location=row.optString("searchPath"),
-                        localPreview={
-                            val source=verified()
-                            val bitmap=if(NexusFolderPolicy.visible("Books",name,mime,false))
-                                NexusBookCovers.load(context,source,name,size,modified,"")
-                            else context.contentResolver.loadThumbnail(source,android.util.Size(192,192),null)
-                            verified()
-                            bitmap
-                        }){
-                        val exact=runInterruptible(Dispatchers.IO){verified()}
-                        check(recheckAccess()){"Folder connection changed"}
-                        if(folder)openFolder(root,id,name)else openFile(exact,mime,name,-1)
-                    }
+                if(!connected())return@launch reject(request,"Folder connection changed · refresh results")
+                if(force)index.ensure(root,true)
+                if(!closed&&pending===request)
+                    index.search(root,query,"all",offset,request.serial,order,filter.name,filter.minimum,filter.maximum)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){reject(request,"Folder search unavailable · retry this folder")}
+        }
+    }
+    private fun reject(request:Request,message:String){
+        main.post{if(!closed&&pending===request)unavailable(message)}
+    }
+    fun refresh()=page(true,true)
+    private fun hit(row:JSONObject):LibraryHit{
+        val id=row.getString("id")
+        val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
+        val name=row.getString("name")
+        val mime=row.optString("mime","application/octet-stream")
+        val size=row.optLong("size",-1)
+        val modified=row.optLong("modified",0)
+        val folder=row.optBoolean("folder")
+        fun verified(signal:CancellationSignal):Uri{
+            signal.throwIfCanceled()
+            check(connected()){"Folder connection changed"}
+            val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            context.contentResolver.query(uri,fields,null,null,null,signal)?.use{c->
+                val idColumn=c.getColumnIndexOrThrow(fields[0])
+                val mimeColumn=c.getColumnIndexOrThrow(fields[1])
+                val nameColumn=c.getColumnIndexOrThrow(fields[4])
+                check(c.moveToFirst()&&c.getString(idColumn)==id&&c.getString(mimeColumn)==mime&&
+                    c.getString(nameColumn)==name){"Selected original changed"}
+                if(!folder&&size>=0){
+                    val column=c.getColumnIndexOrThrow(fields[2])
+                    check(!c.isNull(column)&&c.getLong(column)==size){"Selected original size changed"}
                 }
-                if(offset>0)NexusFolderViewPolicy.requireDisjoint(rows.map{it.key},incoming.map{it.key})
-                val following=NexusFederationPolicy.nextOffset(offset,items.length(),result.optBoolean("hasMore"))
-                rows=if(offset==0)incoming else rows+incoming
-                next=following;generation=gen;seen=count;loadedOffset=offset
-            }catch(e:Exception){problem=e.message?:"Source page unavailable"}
-            if(refreshPending&&loadedOffset==0){refreshPending=false;page(true)}
+                if(!folder&&modified>0){
+                    val column=c.getColumnIndexOrThrow(fields[3])
+                    check(!c.isNull(column)&&c.getLong(column)==modified){"Selected original version changed"}
+                }
+                val count=c.extras.getInt(android.content.ContentResolver.EXTRA_TOTAL_COUNT,-1)
+                check((count==-1||count==1)&&!c.moveToNext()&&!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
+                    c.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"File identity not confirmed"}
+            }?:error("Selected original unavailable")
+            check(connected()){"Folder connection changed"}
+            return uri
+        }
+        val key=epochKey+":"+uri+":"+modified+":"+size
+        return LibraryHit(key,name,mime,size,modified,label,
+            folder=folder,sortTie="device:"+root+":"+id,location=row.optString("searchPath"),
+            localPreview={signal->
+                val source=verified(signal)
+                val bitmap=if(NexusFolderPolicy.visible("Books",name,mime,false))
+                    NexusBookCovers.load(context,source,name,size,modified,epochKey)
+                else context.contentResolver.loadThumbnail(source,android.util.Size(192,192),signal)
+                verified(signal)
+                bitmap
+            }){
+            val signal=CancellationSignal()
+            val exact=try{com.ailm.android.runtime.NexusMetadataRead.read{verified(signal)}}
+                finally{signal.cancel()}
+            check(!closed&&rows.any{it.key==key&&it.name==name&&it.mime==mime&&it.folder==folder}){
+                "Folder result changed · refresh results"
+            }
+            if(folder)openFolder(root,id,name)else openFile(exact,mime,name,-1)
+        }
+    }
+    /** FgSearchIndex calls listeners from its query and scanner workers.
+     * Bind the page to its immutable prefix before doing any expensive work.
+     * Only the bounded result assignment belongs on the UI thread. */
+    override fun onResult(json:String){
+        val request=pending?:return
+        if(closed)return
+        val result=try{JSONObject(json)}
+            catch(_:Exception){return reject(request,"Could not read the folder search page")}
+        if(result.optInt("token",-1)!=request.serial||result.optString("root")!=root.toString())return
+        if(result.optBoolean("catalogueChanged")){
+            if(!connected())return reject(request,"Folder connection changed · refresh results")
+            val stillBuilding=result.optBoolean("building")
+            main.post{
+                if(closed||pending!==request)return@post
+                val retryFirstPage=request.offset==0&&(!stillBuilding||refreshPending)
+                unavailable(if(stillBuilding)"" else "Folder catalogue changed · refresh results")
+                if(retryFirstPage)page(true) else building=stillBuilding
+            }
+            return
+        }
+        val page=try{
+            if(!result.has("hasMore")||result.optInt("offset",-1)!=request.offset)
+                return reject(request,"Could not read this folder · check access and retry")
+            val gen=result.getInt("generation")
+            val count=result.getLong("indexed")
+            val scratch=result.getInt("active_generation")==0
+            if(request.offset>0&&!NexusFederationPolicy.sameSnapshot(request.generation,request.seen,
+                gen,count,scratch,request.partial)){
+                return reject(request,"Folder catalogue changed · refresh results")
+            }
+            val items=result.getJSONArray("items")
+            val incoming=List(items.length()){hit(items.getJSONObject(it))}
+            NexusFolderViewPolicy.requireDisjoint(request.prefix.map{it.key},incoming.map{it.key})
+            val following=NexusFederationPolicy.nextOffset(request.offset,incoming.size,result.getBoolean("hasMore"))
+            Page(request.prefix+incoming,following,gen,count,scratch,result.getBoolean("building"),result.optString("error").isNotBlank())
+        }catch(_:Exception){return reject(request,"Folder page changed · refresh results")}
+        if(!connected())return reject(request,"Folder connection changed · refresh results")
+        main.post{
+            if(closed||pending!==request)return@post
+            pending=null;busy=false
+            building=page.building;partial=page.partial
+            rows=page.rows;next=page.next;generation=page.generation;seen=page.count;loadedOffset=request.offset
+            problem=if(page.incomplete)"Folder index incomplete · retry this folder" else ""
+            if(refreshPending&&loadedOffset==0){refreshPending=false;this.page(true)}
         }
     }
     override fun onProgress(json:String){
+        if(closed)return
+        val state=runCatching{JSONObject(json)}.getOrNull()?:return
+        if(state.optString("root")!=root.toString())return
+        val allowed=connected()
+        val indexing=state.optBoolean("building")
+        val incomplete=state.optString("error").isNotBlank()
         main.post{
             if(closed)return@post
-            val state=runCatching{JSONObject(json)}.getOrNull()?:return@post
-            if(state.optString("root")!=root.toString())return@post
-            if(!recheckAccess())return@post
+            if(!allowed){unavailable("Folder connection changed · refresh results");return@post}
             val wasBuilding=building
-            building=state.optBoolean("building")
-            if(state.optString("error").isNotBlank())problem=state.optString("error")
+            building=indexing
+            if(incomplete)problem="Folder index incomplete · retry this folder"
             if(wasBuilding&&!building){
                 if(loadedOffset>0)problem="Folder catalogue updated · refresh results"
                 else if(busy)refreshPending=true else page(true)
             }
         }
     }
-    override fun close(){closed=true;index.close()}
+    override fun close(){
+        closed=true;pending=null
+        admission?.cancel()
+        workers.launch{try{index.close()}catch(_:Exception){}finally{workers.cancel()}}
+    }
 }
 
 /** Pixels are decorations only. Selecting the row always reopens its original
@@ -355,8 +408,10 @@ private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
         hit.folder->null
         hit.cloud!=null->searchPreview(hit.cloud)
         hit.localPreview!=null->{
+            val signal=remember(hit.key){CancellationSignal()}
+            DisposableEffect(signal){onDispose{signal.cancel()}}
             val image by key(hit.key){produceState<Bitmap?>(null,hit.key){
-                value=try{runInterruptible(Dispatchers.IO){hit.localPreview.invoke()}}
+                value=try{runInterruptible(Dispatchers.IO){hit.localPreview.invoke(signal)}}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(_:Exception){null}
                 catch(_:OutOfMemoryError){null}
@@ -464,13 +519,10 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
         {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
-    DisposableEffect(lifecycle,devices){
-        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)devices.forEach{it.recheckAccess()}
-        }
-        lifecycle.addObserver(observer)
-        onDispose{lifecycle.removeObserver(observer)}
-    }
+    // The shared resume snapshot verifies all retained tree epochs in one
+    // worker read. Hide pages until that check returns; on a changed grant
+    // the remembered source is replaced, not reopened under its old key.
+    val visibleDevices=if(folderResult.epoch==epoch)devices else emptyList()
     var cloudRetry by remember{mutableIntStateOf(0)}
     val selectedAccounts=accounts.filter{routes.permits(it.scope)}
     val clouds=remember(selectedAccounts.map{it.scope},query,cloudRetry,order,metadata){
@@ -500,7 +552,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             local.busy,false,local.problem,{local.page()},{local.page(true)}))
         if(texts!=null)add(SearchFrontier("text","Book text","Book text",texts.rows,texts.next!=null,
             texts.busy,false,texts.problem,{texts.page()},{texts.page(true)}))
-        devices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
+        visibleDevices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
             d.busy,d.building,d.problem,{d.page()},{d.refresh()}))}
         clouds.forEachIndexed{index,c->
             val hits=cloudPages[index]
@@ -538,7 +590,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 TextButton(onClick={menu=true}){
                     val sourceLabel=when{
                         selectedScope==null->sourceFilter
-                        routes.device->devices.singleOrNull()?.label?:if(sourcesReady)"Check device folder" else sourceFilter
+                        routes.device->visibleDevices.singleOrNull()?.label?:if(sourcesReady)"Check device folder" else sourceFilter
                         !sourcesReady||cloudResult.problem.isNotBlank()->sourceFilter
                         else->selectedAccounts.firstOrNull()?.label?:"Disconnected account"
                     }
