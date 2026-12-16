@@ -1165,6 +1165,8 @@ object StandaloneRuntime {
     }
 
     private val duplicateRetentionLock=Any()
+    internal fun duplicatePowerGate():()->Boolean=duplicateRetention?.powerGate() ?: {false}
+
     internal fun changeDuplicateStorage(receipt:FusionDuplicateStorage.Receipt,active:()->Boolean) =
         synchronized(duplicateRetentionLock) { duplicateStorage().operate(receipt,active) }
 

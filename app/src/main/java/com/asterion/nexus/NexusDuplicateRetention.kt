@@ -41,27 +41,34 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
         return checkNotNull(registry.cleanupCandidate(item.sha256,account,id)).also { check(matches(copies,it)) }
     }
 
+    override fun powerGate():()->Boolean {
+        val ticket=AppPower.ticket()
+        return {AppPower.current(context,ticket)}
+    }
+
     override fun eligible(copies:DuplicateCopies):Boolean = runCatching {
         survivor(copies)
         true
     }.getOrDefault(false)
 
-    override fun isOffline(copies:DuplicateCopies):Boolean {
+    override fun isOffline(copies:DuplicateCopies,active:()->Boolean):Boolean {
+        check(active())
         val item=local(copies)
         val registry=NexusRegistry(context)
         if(registry.localPresent(item)) {
-            check(registry.verifyOriginal(item) && copies.current())
+            check(active() && registry.verifyOriginal(item) && active() && copies.current())
             return true
         }
         val retained=checkNotNull(registry.evictedLocation(item))
-        check(matches(copies,retained))
+        check(matches(copies,retained) && active())
         val current=NexusCloudOperations.inspect(context,retained.account,retained.path)
         check(current.fsId==retained.fsId && current.md5==retained.md5 && current.bytes==retained.length)
-        check(copies.current())
+        check(active() && copies.current())
         return false
     }
 
     override fun release(copies:DuplicateCopies,active:()->Boolean) {
+        check(active())
         val selected=survivor(copies)
         val folder=selected.path.substringBeforeLast('/').ifEmpty{"/"}
         NexusPublicationLock.withFolderLock(context.filesDir,selected.account,folder,{!active()}){

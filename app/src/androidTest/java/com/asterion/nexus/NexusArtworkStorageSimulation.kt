@@ -197,12 +197,29 @@ object NexusArtworkStorageSimulation {
             check(!queue.isRunnable(job.copy(editionLocation=other.locationId)))
             val guard=checkNotNull(NexusCloudPublication.editionLease(context,job,lease))
             check(guard.current(true))
+            check(!queue.holdPhoneName(job.copy(editionLocation=other.locationId),0L))
+            check(queue.holdPhoneName(job,0L))
+            val held=checkNotNull(queue.publication(row.ledgerId))
+            check(held.error==NduCloudQueue.PHONE_NAME_HOLD&&!held.receiptValid)
+            check(!queue.isRunnable(job)&&queue.nextBatchScoped(scope,10,true).none{it.uri==job.uri})
+            check(queue.nextBatchScoped(scope,10,true).any{it.uri!=job.uri})
+            val subject=NduCloudQueue.PhoneSubject(name,job.uri,selected.locationId)
+            val unrelated=mapOf(subject.copy(location=null) to 0,subject.copy(location=other.locationId) to 1,
+                subject.copy(name="Another.bin") to 2,subject.copy(uri="different") to 3)
+            fun match(rows:Map<NduCloudQueue.PhoneSubject,Int>,target:String=path,id:Long=folder)=
+                queue.firstHeldPhoneName(scope,target,id,rows){false}
+            val selection=unrelated+(subject to 4)
+            check(match(selection)==4&&match(unrelated)==-1&&match(selection,"/Other")==-1&&match(selection,path,folder+1)==-1)
+            check(!queue.command(row,NduCloudQueue.PublicationAction.RETRY,epoch))
+            check(queue.command(held,NduCloudQueue.PublicationAction.RETRY,epoch))
+            val retried=checkNotNull(queue.publication(row.ledgerId))
+            check(retried.error==null&&match(selection)==-1&&!queue.holdPhoneName(job,0L))
             registry.retainedResultIndex().use{helper->
                 check(helper.writableDatabase.delete("locations","id=?",arrayOf(selected.locationId.toString()))==1)
             }
             check(!guard.current(true)&&registry.phoneUploadSource(other))
-            check(queue.publication(row.ledgerId)==row)
-            check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
+            check(queue.publication(row.ledgerId)==retried)
+            check(queue.command(retried,NduCloudQueue.PublicationAction.CANCEL))
         }
     }
 

@@ -3,7 +3,7 @@ package com.asterion.nexus
 /** Local suggestions only. The ordinary upload review and publisher still
  * check the reviewed destination, exact sources, and no-overwrite policy. */
 internal object NexusUploadBatchNames{
-    data class Plan(val issue:Int,val changes:Map<Int,String> = emptyMap())
+    data class Plan(val issue:Int,val changes:Map<Int,String> = emptyMap(),val held:Boolean=false)
 
     fun propose(names:List<String>,stopped:()->Boolean={false}):Plan{
         val reserved=hashSetOf<String>()

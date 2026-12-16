@@ -15,10 +15,13 @@ data class DuplicateCopies(
 }
 
 interface DuplicateRetention {
+    /** Snapshot the host's power epoch at the owner action, not after
+     * waiting on a worker or another storage change. No provider access. */
+    fun powerGate():()->Boolean
     /** Local eligibility only. No account contact while browsing receipts. */
     fun eligible(copies:DuplicateCopies):Boolean
     /** Check actual local retention or the exact remote eviction journal. */
-    fun isOffline(copies:DuplicateCopies):Boolean
+    fun isOffline(copies:DuplicateCopies,active:()->Boolean):Boolean
     fun release(copies:DuplicateCopies,active:()->Boolean)
     fun restore(copies:DuplicateCopies,active:()->Boolean)
 }
@@ -76,24 +79,32 @@ internal class FusionDuplicateStorage(private val db:SQLiteDatabase,private val 
      * mutation: the only next action is observing the retention journal. */
     fun operate(receipt:Receipt,active:()->Boolean):Receipt {
         val retention=checkNotNull(host)
+        check(active())
         val target=copies(receipt)
         check(active())
         val pending=when(receipt.state){
             "RETAINED" -> {
-                check(retention.eligible(target))
+                check(retention.eligible(target) && active())
                 val intent=transition(receipt,"RELEASING")
+                check(active())
                 retention.release(target,active)
                 intent
             }
             "CLOUD_ONLY" -> {
                 val intent=transition(receipt,"RESTORING")
+                check(active())
                 retention.restore(target,active)
                 intent
             }
             "RELEASING","RESTORING" -> receipt
             else -> error("Unknown retention receipt")
         }
-        val state=if(retention.isOffline(target))"RETAINED" else "CLOUD_ONLY"
+        // Preserve the pending state on interruption, even if unlink or
+        // pinning may have crossed its final boundary. Checking a pending
+        // receipt only observes the existing journal; it never replays it.
+        check(active())
+        val state=if(retention.isOffline(target,active))"RETAINED" else "CLOUD_ONLY"
+        check(active())
         return transition(pending,state)
     }
 }

@@ -136,4 +136,30 @@ class NexusCloudReadbackTest {
         assertThrows(IOException::class.java) { read(stalled) }
         assertEquals(9, calls)
     }
+
+    @Test fun restartedMasterCannotResumeAnOldReadOrReleaseVerifiedPrivateBytes(){
+        val power=com.azrael.pixivdumpsync.PowerChanges{it.run()}
+        val first=power.ticket()
+        val remote=object:ByteArrayInputStream(source){
+            override fun read(b:ByteArray,off:Int,len:Int):Int=super.read(b,off,len).also{
+                if(it>0){power.replace();power.replace()}
+            }
+        }
+        assertThrows(InterruptedIOException::class.java){
+            read(remote,{!power.active(first)})
+        }
+
+        val root=java.nio.file.Files.createTempDirectory("nexus-power-receipt").toFile()
+        try{
+            val local=NexusOriginalStore.ingest(ByteArrayInputStream(source),root,source.size.toLong(),null)
+            val confirmed=power.ticket()
+            assertEquals(local.sha256,read(ByteArrayInputStream(source),{!power.active(confirmed)}))
+            // The owner pauses and resumes while reading the release sheet.
+            power.replace();power.replace()
+            assertThrows(InterruptedIOException::class.java){
+                NexusOriginalStore.evictVerified(root,local.length,local.sha256){power.active(confirmed)}
+            }
+            assertTrue(NexusOriginalStore.matches(local.file,local.length,local.sha256))
+        }finally{root.deleteRecursively()}
+    }
 }

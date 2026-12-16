@@ -450,7 +450,8 @@ internal object NexusPhoneUpload {
                 val old=NduCloudQueue(c).use{it.phonePublication(uri.toString(),owner.scope,item.name,folder.id)}
                 if(old!=null){
                     requirePhoneSubject(old,folder.path,editionLocation)
-                    if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid)
+                    if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid||
+                        old.error==NduCloudQueue.PHONE_NAME_HOLD)
                         return@withArtworkIntakeLock old
                     if(old.oneOffEpoch!=folder.policy)
                         throw Refused("This transfer needs a new approval. Choose Upload once in Upload history.")

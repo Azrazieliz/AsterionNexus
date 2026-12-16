@@ -92,27 +92,33 @@ internal fun DuplicateHistory(busy:Boolean,onChanged:()->Unit) {
         onDismissRequest={if(!waiting){if(selected==null)show=false else selected=null}},
         confirmButton={
             if(confirm!=null)Button(enabled=!waiting,onClick={
+                // Capture before entering the I/O queue and storage lock.
+                // Undo is local metadata only; keep it usable while paused.
+                val power=if(undo)null else StandaloneRuntime.duplicatePowerGate()
                 waiting=true
                 running=scope.launch {
                     try {
-                        message=withContext(Dispatchers.IO){
+                        message=if(power==null)withContext(Dispatchers.IO){
+                            check(StandaloneRuntime.undoDuplicate(confirm))
+                            "Metadata restored. Both originals retained."
+                        }else{
                             val job=currentCoroutineContext()
-                            if(undo){
-                                check(StandaloneRuntime.undoDuplicate(confirm))
-                                "Metadata restored. Both originals retained."
-                            } else {
-                                val completed=StandaloneRuntime.changeDuplicateStorage(confirm){job.isActive}
-                                if(completed.state=="RETAINED")"Offline copy verified on this phone."
-                                else "TeraBox survivor retained. Offline copy released."
+                            val completed=runInterruptible(Dispatchers.IO){
+                                StandaloneRuntime.changeDuplicateStorage(confirm){job.isActive && power()}
                             }
+                            if(completed.state=="RETAINED")"Offline copy verified on this phone."
+                            else "TeraBox survivor retained. Offline copy released."
                         }
                         onChanged()
                     } catch(e:CancellationException){
                         message="Stopped. Check the saved receipt before another change."
                         throw e
                     }
-                    catch(_:Exception){message=if(undo)"The receipt or artwork changed. Later edits were not overwritten."
-                        else "Storage could not be confirmed. Check the receipt and access before trying again."}
+                    catch(_:Exception){message=when{
+                        power==null->"The receipt or artwork changed. Later edits were not overwritten."
+                        !power()->"Nexus paused or restarted. Turn Nexus on and check the receipt before trying again."
+                        else->"Storage could not be confirmed. Check the receipt and access before trying again."
+                    }}
                     finally{selected=null;running=null;refresh++}
                 }
             }){Text(if(undo)"Undo" else action(confirm))}

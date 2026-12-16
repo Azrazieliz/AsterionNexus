@@ -147,7 +147,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 if(busy==null&&pending==null&&renewRequest==null&&!connecting){
                     priorPage=next.page
                     window=next
-                    if(next.powered!=true||next.page.rows.none{it.error!=NduCloudQueue.EDITION_HOLD&&
+                    if(next.powered!=true||next.page.rows.none{!NduCloudQueue.reviewRequired(it.error)&&
                             (it.state=="PENDING"||it.state=="VERIFY_PENDING")})break
                 }
             }catch(cancel:CancellationException){throw cancel}
@@ -221,7 +221,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     NexusPublicationSelection.Operation.PRIMARY->when(row.actionLabel){
                         "Pause saving"->"Saving paused."
                         "Resume saving"->"Resume requested."
-                        "Upload once"->"Upload approval updated."
+                        "Upload once","Approve retry"->"Upload approval updated."
                         else->null
                     }
                     NexusPublicationSelection.Operation.OPEN->null
@@ -243,7 +243,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
     // Sample one local, ephemeral wire reading. This never polls SQLite
     // or the provider, so a stopped send expires even during a slow page read.
     val watchWire=canAct&&pending==null&&renewRequest==null&&observed?.let{seen->
-        seen.powered==true&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&it.state in setOf("PENDING","VERIFY_PENDING")}
+        seen.powered==true&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&
+            !NduCloudQueue.reviewRequired(it.error)&&it.state in setOf("PENDING","VERIFY_PENDING")}
     }==true
     var wire by remember(readSignal){mutableStateOf<NduUploadWireMeter.Reading?>(null)}
     LaunchedEffect(readSignal,watchWire){
@@ -375,7 +376,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 }
                 val time=when{
                     saved.receiptValid&&saved.verifiedAt>0L->"Last checked "+date.format(Date(saved.verifiedAt))
-                    saved.error!=NduCloudQueue.EDITION_HOLD&&saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
+                    !NduCloudQueue.reviewRequired(saved.error)&&saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
                         "Retry no earlier than "+date.format(Date(saved.retryAt))
                     else->null
                 }

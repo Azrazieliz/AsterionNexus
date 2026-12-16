@@ -852,7 +852,7 @@ object NexusCloudPublication {
         val plan=if(phoneSource)checkNotNull(localPlan) else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
-        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource)
+        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource,reviewedPhoneName=phoneSource)
         if(existing?.hashVerified==true){
             val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)
             folderCheck()

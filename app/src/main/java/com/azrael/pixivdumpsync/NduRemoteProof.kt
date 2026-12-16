@@ -70,6 +70,16 @@ object NduRemoteProof {
         return FileMetadata(size,id,modified)
     }
 
+    /** Only the reviewed final path may put a one-time request on hold.
+     * An incomplete or malformed checksum is uncertainty, not a conflict.
+     * Matching metadata still requires the ordinary full-byte readback. */
+    internal class ReviewedNameOccupied:java.io.IOException("A different file occupies the TeraBox destination")
+    internal fun differentOriginal(expectedSize:Long,expectedMd5:String,seen:FileMetadata,remoteMd5:String):Boolean{
+        val digest=Regex("[0-9a-fA-F]{32}")
+        require(expectedSize>0L&&digest.matches(expectedMd5)&&seen.fsId>0&&seen.size>0)
+        return seen.size!=expectedSize||digest.matches(remoteMd5)&&!remoteMd5.equals(expectedMd5,true)
+    }
+
     fun matches(
         expectedPath:String,expectedSize:Long,localMd5:String,
         remotePath:String,remoteSize:Long,remoteFsId:Long,

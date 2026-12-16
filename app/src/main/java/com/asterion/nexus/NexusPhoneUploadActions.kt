@@ -358,7 +358,16 @@ internal object NexusPhoneUploadActions {
             "Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
             val guard=NexusPhoneUpload.batchGuard(a.applicationContext,folder,stop)
             guard()
-            val names=NexusUploadBatchNames.propose(items.map{it.name},stop)
+            val local=NexusUploadBatchNames.propose(items.map{it.name},stop)
+            val names=if(local.issue>=0)local else NduCloudQueue(a.applicationContext).use{queue->
+                val selected=items.indices.associateBy{index->
+                    val item=items[index]
+                    val uri=NexusLibraryProvider.uriFor(a.applicationContext,item.sha)
+                    NduCloudQueue.PhoneSubject(item.name,uri.toString(),item.libraryId)
+                }
+                val held=queue.firstHeldPhoneName(folder.upload,folder.path,folder.id,selected,stop)
+                if(held>=0)NexusUploadBatchNames.Plan(held,held=true) else local
+            }
             guard()
             if(names.issue>=0)Prepared(names=names)
             else try{
@@ -383,6 +392,19 @@ internal object NexusPhoneUploadActions {
                             names:NexusUploadBatchNames.Plan,onEnqueued:(()->Unit)?){
         val index=names.issue
         val changes=names.changes.entries.toList()
+        if(names.held){
+            val title="TeraBox name in use"
+            val dialog=AlertDialog.Builder(a).setTitle(title)
+                .setMessage(describe(items[index],index,items.size)+
+                    "\n\nAn earlier upload found a different file under this name in the selected folder. "+
+                    "Choose a new remote name, or retry the earlier request in Upload history if you moved the other file. Nothing was queued.")
+                .setPositiveButton("Edit name"){_,_->editAt(a,folder,items,index,title,onEnqueued){
+                    reviewNames(a,folder,items,names,onEnqueued)
+                }}.setNegativeButton("Cancel",null)
+            if(items.size>1)dialog.setNeutralButton("Choose files"){_,_->editBatch(a,folder,items,onEnqueued,index)}
+            dialog.show()
+            return
+        }
         if(changes.isEmpty()){
             val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
             if(items.size==1)editAt(a,folder,items,index,title,onEnqueued)
@@ -524,6 +546,7 @@ internal object NexusPhoneUploadActions {
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
         row.state=="CANCELLED"->"Previously cancelled · not restarted. Choose a new remote name or folder to send a separate copy."
         row.state=="PAUSED"->"Paused · resume in Upload history"
+        row.error==NduCloudQueue.PHONE_NAME_HOLD->"Name in use · choose another name or retry in Upload history after moving the other file"
         row.error==NduCloudQueue.EDITION_HOLD->"Held · reopen the selected original or approved edition before retrying"
         row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
         row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"

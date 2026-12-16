@@ -1451,7 +1451,8 @@ object UnifiedDownloadsUi {
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
             val editionHeld=row.error==NduCloudQueue.EDITION_HOLD
-            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld
+            val nameHeld=phone&&row.error==NduCloudQueue.PHONE_NAME_HOLD
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld||nameHeld
             val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
                 complete&&browser!=null&&pendingCleanup!=null&&(!phone||powered)->"Retry temporary cleanup"
@@ -1461,6 +1462,7 @@ object UnifiedDownloadsUi {
                 row.state=="PAUSED"->"Resume saving"
                 mappingNeeded->"Map destination"
                 providerHold||row.error=="Waiting for source authorization"->"Pause saving"
+                nameHeld->if(permissionNeeded)"Approve retry" else "Retry this name"
                 permissionNeeded->"Upload once"
                 editionHeld->"Retry after approval"
                 row.error!=null||row.state=="VERIFIED"->"Retry saving"
@@ -1473,6 +1475,8 @@ object UnifiedDownloadsUi {
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
                 phone&&!powered->"Nexus is powered off. The request is retained."
+                nameHeld->NexusPublicationIssue.explain(NduCloudQueue.PHONE_NAME_HOLD)+
+                    if(permissionNeeded)" Retrying renews one-time permission for this file only." else ""
                 editionHeld->"On hold. "+NexusPublicationIssue.explain(NduCloudQueue.EDITION_HOLD)
                 permissionNeeded->"Upload permission expired. Approve only this request to continue."
                 manual&&row.error==null&&row.state=="PENDING"->"One-time upload queued · automatic saving stays off"

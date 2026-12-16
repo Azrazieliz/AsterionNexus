@@ -216,7 +216,8 @@ class NduTeraboxClient(private val ndus: String,
      * When a remote whole-file hash is available, require it to match as well.
      */
     private fun confirmRemote(path:String,size:Long,localMd5:String,
-                              requireRemoteHash:Boolean=false,cancelled:()->Boolean={false},settle:Boolean=true):NduRemoteReceipt? {
+                              requireRemoteHash:Boolean=false,cancelled:()->Boolean={false},settle:Boolean=true,
+                              reviewedPhoneName:Boolean=false):NduRemoteReceipt? {
         val item=NduRemoteProof.observe(path,settle,{wait->
             NduBoundUpload.active(cancelled)
             Thread.sleep(wait)
@@ -230,6 +231,8 @@ class NduTeraboxClient(private val ndus: String,
         }?:return null
         val observed=NduRemoteProof.exactFile(item)
         val remoteMd5=item.optString("md5").trim()
+        if(reviewedPhoneName&&NduRemoteProof.differentOriginal(size,localMd5,observed,remoteMd5))
+            throw NduRemoteProof.ReviewedNameOccupied()
         if(observed.size!=size)
             throw java.io.IOException("Existing cloud path is not the selected original")
         if(remoteMd5.isNotBlank() && !remoteMd5.equals(localMd5,true))
@@ -249,9 +252,9 @@ class NduTeraboxClient(private val ndus: String,
         return verifyPinned(plan,fileName,categoryPath,cancelled)
     }
     internal fun verifyPinned(plan:NduBoundUpload.Plan,fileName:String,categoryPath:String,
-                              cancelled:()->Boolean,settle:Boolean=true):NduRemoteReceipt?{
+                              cancelled:()->Boolean,settle:Boolean=true,reviewedPhoneName:Boolean=false):NduRemoteReceipt?{
         val path=operationPath(categoryPath,safeFileName(fileName))
-        return confirmRemote(path,plan.bytes,plan.md5,true,cancelled,settle)
+        return confirmRemote(path,plan.bytes,plan.md5,true,cancelled,settle,reviewedPhoneName)
     }
     fun upload(context: Context, uri: Uri, fileName: String, categoryPath: String,
                cancelled: () -> Boolean = { false },

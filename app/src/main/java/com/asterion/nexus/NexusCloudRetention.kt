@@ -100,6 +100,9 @@ object NexusCloudRetention{
         }
         check(remote.path==expected.path&&remote.md5==expected.md5&&remote.length==expected.length&&
             remote.sha256==sha&&item.length==expected.length){"Selected surviving copy changed"}
+        // The local rehash may have outlasted the approval. Do not start
+        // another cloud read using a ticket invalidated during that pass.
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
         val binding=ReadBinding(context,remote)
         val client=binding.client
         val bounded=remote.length<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
@@ -113,6 +116,7 @@ object NexusCloudRetention{
             }
         }
         check(remote.length==item.length&&digest==item.sha256){"Complete remote bytes do not match the local original"}
+        if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
         binding.confirm()
         if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
         return Proof(sha,remote,System.currentTimeMillis(),binding.revision)
@@ -120,14 +124,15 @@ object NexusCloudRetention{
     /** Storage and Duplicate decisions share publication's folder → intake
      * lock order. A move begun while the confirmation sheet was open must
      * not race the final revision check or removal of the local copy. */
-    fun evict(context:Context,proof:Proof){
+    internal fun evict(context:Context,proof:Proof,stop:()->Boolean){
         val remote=proof.remote
         val folder=remote.path.substringBeforeLast('/').ifEmpty{"/"}
-        NexusPublicationLock.withFolderLock(context.filesDir,remote.account,folder,
-            {Thread.currentThread().isInterrupted}){
-            check(!NexusCloudTreeOrganization.conflicts(context,remote.account,listOf(remote.path)))
+        fun stopped()=Thread.currentThread().isInterrupted || stop()
+        if(stopped())throw InterruptedIOException("Local cleanup stopped")
+        NexusPublicationLock.withFolderLock(context.filesDir,remote.account,folder,::stopped){
+            check(!stopped() && !NexusCloudTreeOrganization.conflicts(context,remote.account,listOf(remote.path)))
             NexusCloudPublication.withArtworkIntakeLock(context){
-                evictLocked(context,proof){Thread.currentThread().isInterrupted}
+                evictLocked(context,proof,::stopped)
             }
         }
     }
@@ -145,7 +150,9 @@ object NexusCloudRetention{
         val candidate=registry.cleanupCandidate(proof.sha,proof.remote.account,proof.remote.fsId)
             ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Local cleanup stopped")
         ReadBinding(context,candidate,proof.revision)
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Local cleanup stopped")
         registry.evictAfterReadback(item,candidate,proof.verifiedAt,approval,BooleanSupplier{
             !stop()&&FgTeraboxClient.scopeActive(context,candidate.account)
         })
