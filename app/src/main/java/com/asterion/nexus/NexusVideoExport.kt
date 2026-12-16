@@ -36,10 +36,16 @@ object NexusVideoExport {
     }
     @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source =
         sourceAt(context,sha,0L,progress)
-    internal fun sourceAt(context:Context,sha:String,location:Long,progress:NexusVideoInputs.InputProgress?=null):Source {
-        val item=NexusVideoInputs.selected(context,sha,location)
+    internal fun sourceAt(context:Context,sha:String,location:Long,progress:NexusVideoInputs.InputProgress?=null,
+                          retained:NexusTimelineHistory.Original?=null):Source {
+        val item=if(retained==null)NexusVideoInputs.selected(context,sha,location) else {
+            require(location==retained.location && sha==retained.sha)
+            retained.live(NexusRegistry(context)).also{
+                if(retained.remote.isNotEmpty())NexusCloudRetention.requireProcessingSource(context,it)
+            }
+        }
         require(item.mime.startsWith("video/")){"Video required"}
-        val file=NexusVideoInputs.file(context,item,progress)
+        val file=NexusVideoInputs.file(context,item,progress,strictLocal=retained?.remote?.isEmpty()==true)
         val extractor=MediaExtractor()
         val audio=mutableListOf<AudioTrack>();var video=-1;var duration=0L;var other=0;var fps=0.0
         try{
@@ -213,8 +219,14 @@ object NexusVideoExport {
         }
         return pin
     }
-    @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
+    fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",ownerEdit:Boolean=false,
         locations:Map<String,Long> = emptyMap(),onJournal:(String)->Unit={},reviewedTracks:String?=null,
+        onProgress:(Int)->Unit):NexusRegistry.Item =
+        exportTimeline(context,title,clips,profile,cancel,reviewEvidence,ownerEdit,locations,onJournal,reviewedTracks,null,onProgress)
+
+    @Synchronized internal fun exportTimeline(context:Context,title:String,clips:List<Clip>,profile:Profile,
+        cancel:AtomicBoolean,reviewEvidence:String,ownerEdit:Boolean,locations:Map<String,Long>,
+        onJournal:(String)->Unit={},reviewedTracks:String?,retained:NexusTimelineHistory.Selection?,
         onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
         // One automatically retained episode may contain up to three
@@ -224,7 +236,9 @@ object NexusVideoExport {
         val originals=clips.map{it.sha}.distinct()
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
         val checkProgress=NexusVideoInputs.InputProgress{_,_->stopped(cancel)}
-        val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L,checkProgress)}
+        val saved=retained?.originals?.associateBy{it.sha}.orEmpty()
+        if(retained!=null)require(ownerEdit && originals.all{saved[it]?.location==locations.getValue(it)})
+        val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L,checkProgress,saved[it])}
         val sources=clips.map{inputs.getValue(it.sha)}
         if(ownerEdit)require(locations.isNotEmpty() &&
             reviewedTracks==NexusEpisodeLanguage.scope(sources,clips.map{it.audioTrack},profile.mute)){
@@ -241,7 +255,12 @@ object NexusVideoExport {
         fun recheckSources(){
             if(locations.isEmpty())return
             val live=locations.mapValues{(sha,location)->
-                stopped(cancel);NexusVideoInputs.selected(context,sha,location)
+                stopped(cancel)
+                val original=saved[sha]
+                if(original==null)NexusVideoInputs.selected(context,sha,location)
+                else original.live(registry).also{
+                    if(original.remote.isNotEmpty())NexusCloudRetention.requireProcessingSource(context,it)
+                }
             }
             require(NexusCorpusProtocol.canonical(bound(live))==NexusCorpusProtocol.canonical(exactLocations)){
                 "The source location or authorized object revision changed. Reopen this video selection."

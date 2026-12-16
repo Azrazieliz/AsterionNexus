@@ -85,7 +85,7 @@ internal object NexusTimelineDrafts {
         if(!requested in saved)listOf(requested,!requested).sortedByDescending{it in saved}
         else listOf(requested)
     fun saved(context:Context,ids:List<String>):List<Boolean>{
-        val preferences=context.getSharedPreferences("nexus-video-drafts",Context.MODE_PRIVATE)
+        val preferences=NexusTimelineHistory.preferences(context)
         return modes(ids,preferences::contains)
     }
 }

@@ -73,7 +73,7 @@ internal data class DeviceChild(val id:String,val name:String,val mime:String,va
 }
 internal data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
 private data class DeviceActionIssue(val message:String,val action:String="",val next:(()->Unit)?=null)
-private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE}
+private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE,ASSEMBLE}
 
 internal fun devicePageSize(tree:Uri)=if(tree.authority==FgTeraboxDocumentsProvider.AUTHORITY)
     NexusDevicePaging.CLOUD_PAGE else NexusDeviceSpan.PAGE
@@ -657,6 +657,12 @@ internal fun NexusDeviceFolders(
             fun selectedAction(details:Boolean){
                 if(!opening)reading=if(details)DeviceSelectionRead.DETAILS else DeviceSelectionRead.ORGANIZE
             }
+            var episodes by remember(spool,spec,selected){mutableStateOf<List<DeviceChild>?>(null)}
+            episodes?.let{chosen->
+                NexusDeviceEpisodeDialog(activity,tree,folderGrant,physicalPath,chosen,
+                    current={stillHere()&&episodes===chosen&&selected==chosen.map{it.version}},
+                    close={episodes=null})
+            }
             LaunchedEffect(spool,spec,selected,requested,reading){
                 val action=reading?:return@LaunchedEffect
                 val expected=selected
@@ -673,6 +679,10 @@ internal fun NexusDeviceFolders(
                             // A partial selection is never authorization for a
                             // smaller operation. Offer an explicit review step.
                             recoverChoice(expected,chosen.map{it.version})
+                        }else if(action==DeviceSelectionRead.ASSEMBLE){
+                            if(chosen.map{it.version}!=expected || !chosen.all(NexusDeviceEpisodes::eligible)){
+                                issue=DeviceActionIssue("Choose 2–100 different videos with a known size and modification time.")
+                            }else episodes=chosen
                         }else if(action==DeviceSelectionRead.DETAILS){
                             val item=chosen.single()
                             if(!item.folder)details(item)
@@ -787,6 +797,10 @@ internal fun NexusDeviceFolders(
                         selectedAction(file)
                     },options=buildList{
                         if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
+                        if(selected.size in 2..100 && NexusDeviceEpisodes.local(tree) &&
+                            selected.none{version->loadedVersions[version]?.let{it.folder||!it.resolved.startsWith("video/")}==true}){
+                            add(NexusSelectionAction("Assemble videos",!opening){reading=DeviceSelectionRead.ASSEMBLE})
+                        }
                         if(tree !in writable)add(NexusSelectionAction("Enable organization access",!opening){requestOrganizationAccess(tree)})
                         add(NexusSelectionAction("Select all in view",shown.isNotEmpty()&&!opening){
                             selected=(selected+shown.map(::version)).distinct()

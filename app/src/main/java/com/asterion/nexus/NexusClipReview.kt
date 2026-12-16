@@ -34,6 +34,13 @@ internal object NexusCutLayout {
      * An incomplete field or invalid mark must never turn into a cut at
      * zero, the last frame or the neighbouring boundary. */
     data class Marks(val start:Int,val end:Int)
+    /** Context never changes a retained edge. It can only show up to
+     * four seconds either side inside the actual source or adjacent cuts. */
+    fun around(cue:Long,duration:Long,earliest:Long=0L,latest:Long=duration):Marks{
+        require(duration in 1L..Int.MAX_VALUE.toLong() && earliest>=0L && latest<=duration &&
+            earliest<latest && cue in earliest..latest)
+        return Marks(maxOf(earliest,cue-4000L).toInt(),minOf(latest,cue+4000L).toInt())
+    }
     fun preview(span:Span):Marks? {
         val start=span.start?:return null
         val end=span.end?:return null
