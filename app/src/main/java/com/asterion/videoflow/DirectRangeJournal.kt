@@ -50,9 +50,12 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
         Files.deleteIfExists(media.toPath())
     }
 
-    fun begin(target:String,tag:String,total:Long?){
-        discard()
-        if(total==null || total<=0L || !strong(tag))return
+    fun begin(target:String,tag:String,total:Long?,active:()->Unit={}){
+        if(total==null || total<=0L || !strong(tag)){
+            active()
+            discard()
+            return
+        }
         val rev=Revision(digest(target),tag,total)
         val header=header(rev)
         val next=File(file.parentFile,file.name+".new")
@@ -62,6 +65,11 @@ internal class DirectRangeJournal(private val media:File, private val source:Str
                 it.write(MessageDigest.getInstance("SHA-256").digest(header))
                 it.fd.sync()
             }
+            // Metadata allocation can fail even if the payload fits after
+            // replacement. Keep the old revision and bytes until this
+            // header is durable and the original job remains current.
+            active()
+            discard()
             Files.move(next.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING)
             revision=rev

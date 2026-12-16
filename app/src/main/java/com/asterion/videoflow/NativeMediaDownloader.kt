@@ -79,9 +79,40 @@ internal object NativeMediaDownloader {
 
     /** A verified prefix is already on disk. Check only the additional
      * bytes, leaving the phone reserve intact even on a chunked stream. */
-    internal fun requireDirectSpace(usable:Long,remaining:Long){
-        if(remaining<0L||remaining>com.asterion.nexus.NexusPhoneBudget.spendableFrom(usable))
+    internal fun requireDirectSpace(usable:Long,remaining:Long,reclaimable:Long=0L){
+        if(usable<=0L||remaining<0L||reclaimable<0L)
             throw IOException("Insufficient temporary original storage")
+        val projected=usable+minOf(reclaimable,Long.MAX_VALUE-usable)
+        if(remaining>com.asterion.nexus.NexusPhoneBudget.spendableFrom(projected))
+            throw IOException("Insufficient temporary original storage")
+    }
+
+    // A server can ignore Range, send a 200 and then stall, close the
+    // socket or supply a challenge page as video. Read from that very
+    // response before replacing any verified prefix. Small declared bodies
+    // must reach their exact end. This is not a video or completion proof.
+    private const val START_WINDOW=131_072
+    private fun replacementStart(input:java.io.InputStream,expected:Long?,active:()->Unit):Long{
+        val limit=if(expected!=null&&expected<=START_WINDOW)expected.toInt()+1 else START_WINDOW
+        val bytes=ByteArray(limit)
+        input.mark(limit+1)
+        var used=0
+        while(used<limit){
+            active()
+            val count=input.read(bytes,used,limit-used)
+            if(count<0)break
+            if(count==0)throw IOException("Replacement video did not advance")
+            used+=count
+        }
+        active()
+        if(used<12||expected!=null&&used.toLong()!=minOf(expected,START_WINDOW.toLong()))
+            throw IOException("Incomplete replacement video response")
+        val prefix=String(bytes,0,minOf(used,128),Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+        if(prefix.startsWith("<!doctype",true)||prefix.startsWith("<html",true)||prefix.startsWith("<?xml",true)||
+            prefix.startsWith("{\"")||prefix.startsWith("[{")||prefix.startsWith("#EXTM3U",true))
+            throw IOException("Replacement returned a page or playlist instead of video")
+        input.reset()
+        return used.toLong()
     }
 
     /** java.net.URI.resolve("?ticket=...") can drop the final path
@@ -144,7 +175,7 @@ internal object NativeMediaDownloader {
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         val receipt=File(directory,"$stem.$ext.receipt")
         fun requireLiveRequest(){
-            if(watch!=null&&(cancelled()||Thread.currentThread().isInterrupted))
+            if((durableDirect||watch!=null)&&(cancelled()||Thread.currentThread().isInterrupted))
                 throw java.util.concurrent.CancellationException("Direct request stopped")
         }
         requireLiveRequest()
@@ -310,14 +341,12 @@ internal object NativeMediaDownloader {
                 if(journal!=null&&advertised!=null){
                     // Reject an impossible replacement before invalidating
                     // the earlier confirmed prefix. Recheck after truncation.
-                    val retained=if(append)offset else partial.length().coerceIn(0L,advertised)
-                    requireDirectSpace(directory.usableSpace,advertised-retained)
+                    if(append)requireDirectSpace(directory.usableSpace,advertised-offset)
+                    else requireDirectSpace(directory.usableSpace,advertised,if(revision!=null)partial.length()else 0L)
                 }
                 requireLiveRequest()
-                if(!append){
-                    if(journal!=null)journal.begin(current,etag,
-                        fullRange?.total ?: conn.contentLengthLong.takeIf{it>0})
-                    else partial.delete()
+                if(!append&&journal==null){
+                    partial.delete()
                     validator.delete()
                 }
                 if(!matchesOrigin || !origin.isFile)origin.outputStream().use{proof->
@@ -345,7 +374,19 @@ internal object NativeMediaDownloader {
                 var written=0L
                 var consumed=0L
                 var room=0L
-                conn.inputStream.use{input->
+                val replacing=revision!=null&&!append
+                val stream=if(replacing)conn.inputStream.buffered(START_WINDOW+1)else conn.inputStream
+                stream.use{input->
+                    if(!append&&journal!=null){
+                        val needed=if(replacing){
+                            val observed=replacementStart(input,expected,::requireLiveRequest)
+                            whole?:observed
+                        }else null
+                        journal.begin(current,etag,whole?.takeIf{it>0}){
+                            requireLiveRequest()
+                            if(needed!=null)requireDirectSpace(directory.usableSpace,needed,partial.length())
+                        }
+                    }
                     if(append && overlap>0) {
                         // Revalidate actual publisher bytes before appending.
                         // An MP4 with the same size can still be a different

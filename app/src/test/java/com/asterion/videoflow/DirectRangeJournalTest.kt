@@ -132,6 +132,63 @@ class DirectRangeJournalTest {
         assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(usable,room+1L)}
         assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(0L,1L)}
         assertThrows(java.io.IOException::class.java){NativeMediaDownloader.requireDirectSpace(usable,-1L)}
+        // The reclaimed prefix can cover the replacement, but cannot be
+        // counted twice or used to spend the phone reserve.
+        NativeMediaDownloader.requireDirectSpace(256L shl 20,1L shl 30,1L shl 30)
+        assertThrows(java.io.IOException::class.java){
+            NativeMediaDownloader.requireDirectSpace(1L shl 20,1L shl 30,1L shl 30)
+        }
+    }
+
+    @Test fun stalledOrInvalidFullReplacementRetainsTheOnlyProvenRevision()=stage{dir->
+        interrupted(dir)
+        val prefix=File(dir,"native_original.mp4.part")
+        val ranges=File(dir,prefix.name+".ranges")
+        val data=prefix.readBytes()
+        val ledger=ranges.readBytes()
+        val next="\"new\""
+        for(response in listOf(Reply(ByteArray(0),validator=next),
+            Reply(original.copyOf(127),validator=next,size=original.size.toLong()),
+            Reply(original,validator=next,size=original.size.toLong()-1),
+            Reply(ByteArray(131073),validator=next,size=131072L),
+            Reply("<html>Sign in first</html>".toByteArray(),validator=next),
+            Reply("#EXTM3U\n#EXTINF:7.0".toByteArray(),validator=next,size=-1L))){
+            assertThrows(java.io.IOException::class.java){transfer(dir,response)}
+            assertEquals(tag,response.getRequestProperty("If-Range"))
+            assertArrayEquals(data,prefix.readBytes())
+            assertArrayEquals(ledger,ranges.readBytes())
+        }
+        val tail=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        assertArrayEquals(original,transfer(dir,tail).readBytes())
+        assertEquals("bytes=8128-",tail.getRequestProperty("Range"))
+    }
+
+    @Test fun replacementReplaysInspectedBytesOnceAndNeverAppendsAnOlderPrefix(){
+        for(length in listOf(16384,131072,131131)){
+            stage{dir->
+                interrupted(dir)
+                val fresh=ByteArray(length){(it*11).toByte()}
+                val full=Reply(fresh,validator="\"new\"")
+                assertArrayEquals(fresh,transfer(dir,full).readBytes())
+                assertEquals("bytes=8128-",full.getRequestProperty("Range"))
+            }
+        }
+    }
+
+    @Test fun stoppingAfterPreparingReplacementMetadataRetainsPriorBytesAndProof()=stage{dir->
+        interrupted(dir)
+        val part=File(dir,"native_original.mp4.part")
+        val ledger=File(dir,part.name+".ranges")
+        val originalData=part.readBytes()
+        val originalProof=ledger.readBytes()
+        val journal=DirectRangeJournal(part,DirectRangeJournal.digest(url))
+        journal.recover{false}
+        assertThrows(java.util.concurrent.CancellationException::class.java){
+            journal.begin(url,"\"new\"",original.size.toLong()){throw java.util.concurrent.CancellationException()}
+        }
+        assertArrayEquals(originalData,part.readBytes())
+        assertArrayEquals(originalProof,ledger.readBytes())
+        assertFalse(File(dir,ledger.name+".new").exists())
     }
 
     @Test fun changedRevisionOrTotalCannotAppendEvenWithMatchingOverlap(){
