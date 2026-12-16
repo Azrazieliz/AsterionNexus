@@ -35,8 +35,13 @@ object ResourceDownloads {
         val d=URI(download)
         val s=URI(origin)
         if(d.scheme!="https"||s.scheme!="https")return null
-        val path=if(d.host.equals(s.host,true))s.path.orEmpty().ifBlank{"/"} else "/"
-        URI(s.scheme,null,s.host,s.port,path,null,null).toString()
+        // Do not decode an encoded slash, percent or question mark into
+        // another publisher post. Never include a query or fragment.
+        val same=d.host.equals(s.host,true)&&
+            (d.port.takeIf{it!=-1}?:443)== (s.port.takeIf{it!=-1}?:443)
+        val path=if(same)s.rawPath.orEmpty().ifBlank{"/"} else "/"
+        val authority=URI(s.scheme,null,s.host,s.port,null,null,null).toASCIIString()
+        URI(authority+path).toASCIIString()
     }.getOrNull()
 
     private fun action(a:Activity,title:String,doIt:()->Unit):TextView=

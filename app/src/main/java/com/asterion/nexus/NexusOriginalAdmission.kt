@@ -78,6 +78,10 @@ internal class NexusOriginalAdmission:ViewModel(){
                 return Result(reason.guidance,cloud=reason==NexusDownloadRequirement.ACCOUNT)
             }
             val detail=when(problem.message){
+                "Publisher selection changed. Refresh the catalogue and choose the file again."->
+                    "Publisher selection changed. Refresh the catalogue and choose the file again."
+                "This edition changed or is already being submitted. Check Downloads."->
+                    "This edition changed or is already being submitted. Check Downloads."
                 "Suggestion changed"->"This suggestion changed or was already queued. Refresh before choosing again."
                 "Resume downloads first"->"Downloads are paused. Resume them before selecting again."
                 "The provider is no longer registered",
