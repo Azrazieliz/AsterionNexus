@@ -1467,11 +1467,14 @@ object UnifiedDownloadsUi {
             val mappingNeeded=browser!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
             val providerHold=row.providerHold>System.currentTimeMillis()
             val editionHeld=row.error==NduCloudQueue.EDITION_HOLD
-            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld
+            val nameHeld=phone&&row.error==NduCloudQueue.PHONE_NAME_HOLD
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded||providerHold||permissionNeeded||phone&&!powered||editionHeld||nameHeld
             val state=if(complete)"DONE" else if(browser==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
                 complete&&browser!=null&&pendingCleanup!=null&&(!phone||powered)->"Retry temporary cleanup"
                 complete||row.state=="CANCELLED"->null
+                nameHeld&&(browser==null||!powered||providerHold)->null
+                nameHeld->if(permissionNeeded)"Approve retry" else "Retry this name"
                 browser==null->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 phone&&!powered->if(row.state in setOf("PENDING","VERIFY_PENDING"))"Pause saving" else null
                 row.state=="PAUSED"->"Resume saving"
@@ -1489,6 +1492,8 @@ object UnifiedDownloadsUi {
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
                 phone&&!powered->"Nexus is powered off. The request is retained."
+                nameHeld->NexusPublicationIssue.explain(NduCloudQueue.PHONE_NAME_HOLD)+
+                    if(permissionNeeded)" Retrying renews one-time permission for this file only." else ""
                 editionHeld&&phone&&row.editionLocation==null->
                     "The original selection could not be verified. Reopen the original and choose a different TeraBox filename. Drafts stay local."
                 editionHeld->"On hold. "+NexusPublicationIssue.explain(NduCloudQueue.EDITION_HOLD)

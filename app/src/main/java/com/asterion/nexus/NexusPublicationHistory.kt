@@ -151,7 +151,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 if(busy==null&&pending==null&&renewRequest==null&&!connecting){
                     priorPage=next.page
                     window=next
-                    if(next.powered!=true||next.page.rows.none{it.error!=NduCloudQueue.EDITION_HOLD&&
+                    if(next.powered!=true||next.page.rows.none{!NduCloudQueue.reviewRequired(it.error)&&
                             (it.state=="PENDING"||it.state=="VERIFY_PENDING")})break
                 }
             }catch(cancel:CancellationException){throw cancel}
@@ -230,7 +230,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     NexusPublicationSelection.Operation.PRIMARY->when(row.actionLabel){
                         "Pause saving"->"Saving paused."
                         "Resume saving"->"Resume requested."
-                        "Upload once"->"Upload approval updated."
+                        "Upload once","Approve retry"->"Upload approval updated."
+                        "Retry this name"->"Retry requested for this filename."
                         else->null
                     }
                     NexusPublicationSelection.Operation.OPEN->null
@@ -254,7 +255,8 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
     // Sample one local, ephemeral wire reading. This never polls SQLite
     // or the provider, so a stopped send expires even during a slow page read.
     val watchWire=canAct&&pending==null&&renewRequest==null&&observed?.let{seen->
-        seen.powered==true&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&it.state in setOf("PENDING","VERIFY_PENDING")}
+        seen.powered==true&&seen.page.rows.any{it.obligationKey.startsWith("phone-upload:")&&
+            !NduCloudQueue.reviewRequired(it.error)&&it.state in setOf("PENDING","VERIFY_PENDING")}
     }==true
     var wire by remember(readSignal){mutableStateOf<NduUploadWireMeter.Reading?>(null)}
     LaunchedEffect(readSignal,watchWire){
@@ -388,7 +390,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                 }
                 val time=when{
                     saved.receiptValid&&saved.verifiedAt>0L->"Last checked "+date.format(Date(saved.verifiedAt))
-                    saved.error!=NduCloudQueue.EDITION_HOLD&&saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
+                    !NduCloudQueue.reviewRequired(saved.error)&&saved.state in setOf("PENDING","VERIFY_PENDING")&&saved.retryAt>now->
                         "Retry no earlier than "+date.format(Date(saved.retryAt))
                     else->null
                 }
@@ -407,7 +409,20 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,ex
                     entry.actionLabel?.let{labelText->
                         TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.PRIMARY)}){Text(labelText)}
                     }
-                    if(saved.state in setOf("PENDING","VERIFY_PENDING")&&entry.actionLabel!="Pause saving")
+                    val browser=entry.publicationBrowser
+                    if(saved.error==NduCloudQueue.PHONE_NAME_HOLD&&observed.powered==true&&
+                        saved.providerHold<=now&&browser!=null&&observed.authority.uploadScopes[browser]==saved.scope){
+                        if(saved.editionLocation!=null)
+                            TextButton(enabled=canAct,onClick={
+                                NexusPhoneUploadActions.renameHeld(activity,saved,browser,observed.authority)
+                            }){Text("Choose new name")}
+                        else if(saved.destination!=null&&saved.folderId!=null)
+                            TextButton(enabled=canAct,onClick={
+                                uploadFromPhone(browser,saved.destination,saved.folderId)
+                            }){Text("Reselect and rename")}
+                    }
+                    if(saved.state in setOf("PENDING","VERIFY_PENDING")&&entry.actionLabel!="Pause saving"&&
+                        saved.error!=NduCloudQueue.PHONE_NAME_HOLD)
                         TextButton(enabled=canAct,onClick={act(entry,NexusPublicationSelection.Operation.PAUSE)}){Text("Pause saving")}
                     if(entry.remove!=null)TextButton(enabled=canAct,onClick={pending=entry}){Text("Cancel saving")}
                 }

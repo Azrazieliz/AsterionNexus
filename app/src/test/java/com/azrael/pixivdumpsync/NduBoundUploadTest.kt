@@ -55,6 +55,18 @@ class NduBoundUploadTest {
         NduBoundUpload.copyPart(ByteArrayInputStream(bytes),copied,p.parts.first()){false}
         assertArrayEquals("abcde".toByteArray(),copied.toByteArray())
     }
+    @Test fun onlyAConfirmedSizeOrDigestDifferenceIdentifiesAnOccupiedPhoneName(){
+        val hash="a".repeat(32)
+        fun different(size:Long,digest:String)=NduRemoteProof.differentOriginal(
+            107L,hash,NduRemoteProof.FileMetadata(size,31L,0L),digest)
+        assertFalse(different(107L,hash.uppercase()))
+        assertFalse(different(107L,""))
+        assertFalse(different(107L,"unknown"))
+        assertFalse(different(107L,"x".repeat(32)))
+        assertTrue(different(107L,"b".repeat(32)))
+        assertTrue(different(106L,""))
+        assertTrue(different(108L,hash))
+    }
     @Test fun identicalPrefixCannotStandInForCompleteCloudReadback(){
         val bytes=ByteArray(16384){(it%251).toByte()}
         val plan=NduBoundUpload.scan(ByteArrayInputStream(bytes),bytes.size.toLong(),4096,{false})

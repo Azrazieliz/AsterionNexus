@@ -338,15 +338,16 @@ internal object NexusPhoneUpload {
         return row
     }
 
-    fun review(c:Context,folder:Folder,originals:List<Original>):Request{
+    fun review(c:Context,folder:Folder,originals:List<Original>,stop:()->Boolean={false}):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
-        val guard=batchGuard(c,folder){false}
+        val guard=batchGuard(c,folder,stop)
         guard()
         requirePickedGrants(c,originals)
         if(firstNameToEdit(originals.map{it.name})!=-1)throw Refused("Choose a distinct valid TeraBox filename for each document.")
         val registry=NexusRegistry(c)
         var total=0L
         for(item in originals){
+            active(stop)
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
             requireEditionRoute(registry,item)
             if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder)
@@ -464,7 +465,7 @@ internal object NexusPhoneUpload {
                 if(old!=null){
                     requirePhoneSubject(old,folder.path,editionLocation)
                     if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid||
-                        old.error==NduCloudQueue.EDITION_HOLD)
+                        NduCloudQueue.reviewRequired(old.error))
                         return@withArtworkIntakeLock old
                     if(old.oneOffEpoch!=folder.policy)
                         throw Refused("This transfer needs a new approval. Choose Upload once in Upload history.")

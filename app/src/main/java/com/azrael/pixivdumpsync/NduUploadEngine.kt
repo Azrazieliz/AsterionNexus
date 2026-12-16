@@ -331,6 +331,11 @@ object NduUploadEngine {
                             if(!sourceAllowed())queue.deferSource(job)
                             continue
                         }
+                        if(t is NduRemoteProof.ReviewedNameOccupied){
+                            if(queue.holdPhoneName(job,oneOff))
+                                error=NexusPublicationIssue.explain(NduCloudQueue.PHONE_NAME_HOLD)
+                            continue
+                        }
                         val reason=t.message?:t.javaClass.simpleName
                         error=NexusPublicationIssue.explain(reason)
                         val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs

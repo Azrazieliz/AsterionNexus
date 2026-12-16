@@ -271,16 +271,77 @@ internal object NexusPhoneUploadActions {
         }
     }
 
+    /** A rename is a new, explicit request, not a mutation of a held row.
+     * Reopen only an exact in-place source. A picker upload instead needs
+     * the owner's fresh device selection; its private stage is not a grant. */
+    fun renameHeld(a:Activity,row:NduCloudQueue.NexusPublication,browser:String,shown:NexusCloudAccess.Snapshot){
+        val c=a.applicationContext
+        task(a,"Choose new name","Checking the original and destination…",
+            "The original, request or destination changed. Refresh Upload history or reselect the file.",{stop,_->
+            val directory=NexusCloudAccess(c,true)
+            val power=AppPower.ticket(c)
+            fun current(){
+                check(!stop()&&AppPower.current(c,power)&&shown.sameDownloadSettings(directory.read()))
+                check(shown.uploadScopes[browser]==row.scope&&browser in shown.available)
+                check(row.obligationKey.startsWith("phone-upload:")&&row.error==NduCloudQueue.PHONE_NAME_HOLD&&
+                    row.providerHold<=System.currentTimeMillis()&&row.state in setOf("PENDING","VERIFY_PENDING"))
+                NduCloudQueue(c).use{check(it.publication(row.ledgerId)==row)}
+            }
+            current()
+            val sha=checkNotNull(Uri.parse(row.uri).lastPathSegment)
+            check(NexusLibraryProvider.uriFor(c,sha).toString()==row.uri)
+            val saved=checkNotNull(NexusRegistry(c).findLocation(checkNotNull(row.editionLocation),sha))
+            val uri=NexusLibraryProvider.uriForItem(c,saved)
+            val item=when(saved.sourceKind){
+                "document","torrent-local","device-direct"->NexusPhoneUpload.library(c,uri)
+                else->NexusPhoneUpload.edition(c,uri)
+            }
+            check(NexusRegistry.sameDeviceChoice(saved,checkNotNull(item.registered)))
+            val folder=NexusPhoneUpload.folder(c,browser,checkNotNull(row.destination),checkNotNull(row.folderId))
+            check(folder.upload==row.scope&&folder.policy==shown.epoch)
+            current()
+            folder to item.copy(name=row.name)
+        }){(folder,item)->editAt(a,folder,listOf(item),0,"New TeraBox filename",null)}
+    }
+
+    private data class NameReview(val index:Int,val held:Boolean=false,val request:NexusPhoneUpload.Request?=null)
+
     private fun namedFiles(a:Activity,folder:NexusPhoneUpload.Folder,items:List<NexusPhoneUpload.Original>,onEnqueued:(()->Unit)?=null){
-        val index=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
-        if(index>=0){
-            val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
-            editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}",onEnqueued)
-            return
+        task(a,"Upload to TeraBox","Checking filenames and private storage…",
+            "Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
+            val c=a.applicationContext
+            val guard=NexusPhoneUpload.batchGuard(c,folder,stop)
+            guard()
+            val local=NexusPhoneUpload.firstNameToEdit(items.map{it.name})
+            if(local>=0)NameReview(local) else{
+                val selected=items.indices.associateBy{index->
+                    if(stop())throw java.io.InterruptedIOException()
+                    val item=items[index]
+                    NduCloudQueue.PhoneSubject(item.name,NexusLibraryProvider.uriFor(c,item.sha).toString(),item.libraryId)
+                }
+                val held=NduCloudQueue(c).use{
+                    it.firstHeldPhoneName(folder.upload,folder.path,folder.id,selected,stop)
+                }
+                guard()
+                if(held>=0)NameReview(held,held=true)
+                else NameReview(-1,request=NexusPhoneUpload.review(c,folder,items,stop))
+            }
+        }){result->
+            val index=result.index
+            when{
+                index<0->review(a,checkNotNull(result.request),onEnqueued)
+                result.held->AlertDialog.Builder(a).setTitle("TeraBox name in use")
+                    .setMessage(NexusCloudTreeActions.literal(items[index].name)+" · "+
+                        NexusCloudTreeActions.literal(folder.path)+
+                        "\n\nAn earlier request found a different file here. Edit the new copy's name, or retry the earlier request in Upload history after moving the other file. Nothing was queued.")
+                    .setPositiveButton("Edit name"){_,_->editAt(a,folder,items,index,"New TeraBox filename",onEnqueued)}
+                    .setNegativeButton("Cancel",null).show()
+                else->{
+                    val title=if(NexusPhoneUpload.legalName(items[index].name))"Duplicate TeraBox name" else "Choose a valid TeraBox name"
+                    editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}",onEnqueued)
+                }
+            }
         }
-        task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{_,_->
-            NexusPhoneUpload.review(a.applicationContext,folder,items)
-        }){review(a,it,onEnqueued)}
     }
 
     private fun review(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){
@@ -351,6 +412,7 @@ internal object NexusPhoneUploadActions {
     internal fun summary(row:NduCloudQueue.NexusPublication):String=when{
         row.state=="CANCELLED"->"Previously cancelled · not restarted. Choose a new remote name or folder to send a separate copy."
         row.state=="PAUSED"->"Paused · resume in Upload history"
+        row.error==NduCloudQueue.PHONE_NAME_HOLD->"Name in use · choose another name or retry in Upload history after moving the other file"
         row.error==NduCloudQueue.EDITION_HOLD->"Held · reopen the selected original or approved edition before retrying"
         row.state=="VERIFIED"&&row.receiptValid->"Existing verified receipt"
         row.state=="VERIFIED"||row.state=="VERIFY_PENDING"->"Needs verification"

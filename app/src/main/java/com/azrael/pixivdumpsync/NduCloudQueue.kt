@@ -324,7 +324,9 @@ class NduCloudQueue(context: Context) :
     }
     companion object {
         internal const val EDITION_HOLD="Waiting for edition authorization"
-        private const val ELIGIBLE_EDITION=" AND (last_error IS NULL OR last_error<>'$EDITION_HOLD')"
+        internal const val PHONE_NAME_HOLD="Waiting for review of this TeraBox filename"
+        internal fun reviewRequired(error:String?)=error==EDITION_HOLD||error==PHONE_NAME_HOLD
+        private const val ELIGIBLE_PUBLICATION=" AND (last_error IS NULL OR last_error NOT IN ('$EDITION_HOLD','$PHONE_NAME_HOLD'))"
         internal fun publicationObligation(name:String,destination:String?,folderId:Long?):String {
             require(folderId==null||folderId>0&&destination!=null)
             val key=name+"\n"+destination.orEmpty()+(folderId?.let{"\nfolder-id="+it}.orEmpty())
@@ -340,7 +342,7 @@ class NduCloudQueue(context: Context) :
         val now=System.currentTimeMillis().toString()
         readableDatabase.query("jobs",
             arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key","destination_folder_id","authority_generation","edition_location"),
-            "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND provider_hold<=? AND account_scope=?"+ELIGIBLE_EDITION+
+            "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND provider_hold<=? AND account_scope=?"+ELIGIBLE_PUBLICATION+
                 (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else "")+phoneFilter(oneOff,epoch),
             arrayOf(now,now,scope),null,null,
             "CASE WHEN category='phone-upload' AND attempts=0 THEN 0 WHEN state='VERIFY_PENDING' THEN 1 ELSE 2 END, attempts ASC,category ASC,name ASC",
@@ -353,7 +355,7 @@ class NduCloudQueue(context: Context) :
         }
         return result
     }
-    private val runnable="category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_EDITION
+    private val runnable="category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_PUBLICATION
     private fun worker(job:Job)=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey,job.authority.toString())
     /** Snapshot the resolved existing folder before uploading. A subsequent
      * account or settings change must not redirect an in-flight job. */
@@ -451,7 +453,7 @@ class NduCloudQueue(context: Context) :
         // an explicit pause/cancel committed while that request was running.
         val completed=if(allowCompletion&&phoneLeaseCurrent(job))db.update("jobs",ContentValues().apply{
             put("state","VERIFIED");put("retry_after",0L);putNull("last_error")
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND authority_generation=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')"+ELIGIBLE_PUBLICATION,
             worker(job))==1
         else{
             db.update("jobs",ContentValues().apply{
@@ -502,6 +504,54 @@ class NduCloudQueue(context: Context) :
      * authority, cooldown and history, but stop polling the provider. */
     internal fun holdEdition(job:Job){
         writableDatabase.update("jobs",ContentValues().apply{put("last_error",EDITION_HOLD)},runnable,worker(job))
+    }
+    /** A permanent name collision isn't a connection failure. Keep the
+     * request addressable in Problems, but don't hash it every few hours
+     * or take the name later without the owner's explicit retry. */
+    internal fun holdPhoneName(job:Job,oneOff:Long):Boolean{
+        if(job.category!="phone-upload")return false
+        val path=job.destination?:return false
+        val id=job.destinationFolderId?:return false
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            // Same writer lock for the immutable location and live grant
+            // checks and the exact attempt transition. Never lose a receipt.
+            if(!isRunnable(job,oneOff))return false
+            val changed=db.update("jobs",ContentValues().apply{
+                put("last_error",PHONE_NAME_HOLD)
+                put("attempts",Math.incrementExact(job.attempts))
+                put("retry_after",0L)
+            },runnable+" AND name=? AND destination_folder=? AND destination_folder_id=? AND attempts=? AND state=?"+
+                " AND remote_path IS NULL AND remote_fs_id IS NULL AND receipt_path IS NULL"+phoneFilter(oneOff,job.phoneEpoch),
+                worker(job)+arrayOf(job.name,path,id.toString(),job.attempts.toString(),job.state))
+            if(changed!=1||!phoneLeaseCurrent(job))return false
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
+    internal data class PhoneSubject(val name:String,val uri:String,val location:Long?)
+    /** Hint only, read during name review. A conflict observed for one
+     * request is never evidence about a different file or edition. Stream
+     * the held rows; memory scales with this selection, not the archive. */
+    internal fun firstHeldPhoneName(scope:String,path:String,folder:Long,selection:Map<PhoneSubject,Int>,
+                                    stopped:()->Boolean):Int{
+        require(scope.isNotBlank()&&folder>0L&&path==NduSettings.validateDirectory(path))
+        var first:Int?=null
+        readableDatabase.rawQuery("SELECT name,content_uri,edition_location FROM jobs WHERE category='phone-upload' "+
+            "AND account_scope=? AND destination_folder=? AND destination_folder_id=? "+
+            "AND state IN ('PENDING','VERIFY_PENDING') AND last_error=?",
+            arrayOf(scope,path,folder.toString(),PHONE_NAME_HOLD)).use{c->
+            while(c.moveToNext()){
+                if(stopped()||Thread.currentThread().isInterrupted)
+                    throw java.io.InterruptedIOException("Name review stopped")
+                val subject=PhoneSubject(c.getString(0),c.getString(1),if(c.isNull(2))null else c.getLong(2))
+                val index=selection[subject]?:continue
+                first=minOf(first?:index,index)
+                if(first==0)break
+            }
+        }
+        return first?:-1
     }
     internal fun approvedBook(scope:String,uri:String,name:String,location:Long,unambiguous:Boolean){
         require(scope.isNotBlank()&&location>0L)
@@ -776,7 +826,9 @@ class NduCloudQueue(context: Context) :
             val values=ContentValues()
             when(action){
                 PublicationAction.PAUSE->{
-                    if(!pending)return false
+                    // Already held. A pause followed by resume must not
+                    // discard the collision and silently reclaim this name.
+                    if(!pending||row.error==PHONE_NAME_HOLD)return false
                     values.put("state","PAUSED");values.put("last_error","Publication paused")
                 }
                 PublicationAction.CANCEL->{
@@ -800,6 +852,14 @@ class NduCloudQueue(context: Context) :
                 arrayOf(row.ledgerId.toString(),row.revision.toString(),row.uri,row.scope,row.obligationKey.substringBefore(':'),
                     row.obligationKey.substringAfter(':'),row.state))
             if(updated!=1)return false
+            if(row.error==PHONE_NAME_HOLD&&action==PublicationAction.RETRY){
+                // Even if the policy epoch did not change, a delayed worker
+                // from the conflicting attempt cannot consume this retry.
+                if(!renew||db.update("jobs",ContentValues().apply{
+                        put("authority_generation",Math.incrementExact(row.authorityGeneration))
+                    },"ledger_id=? AND authority_generation=?",
+                    arrayOf(row.ledgerId.toString(),row.authorityGeneration.toString()))!=1)return false
+            }
             if(oneOff!=0L){
                 if(!acceptsPhoneApproval(oneOff))return false
                 db.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
@@ -912,7 +972,7 @@ class NduCloudQueue(context: Context) :
         "SELECT 1 FROM jobs WHERE content_uri=? AND (state<>'VERIFIED' OR "+invalidReceipt("")+") LIMIT 1",arrayOf(uri)
     ).use{it.moveToFirst()}
     internal fun retryUnroutedCategory(scope:String,category:String){
-        writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_EDITION,
+        writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_PUBLICATION,
             arrayOf(scope,category))
     }
     internal data class Waiting(val count:Int,val dueAt:Long?)
@@ -920,7 +980,7 @@ class NduCloudQueue(context: Context) :
      * nextBatchScoped. Neither a pause nor a revoked sibling warrants a wake. */
     internal fun waitingScoped(scope:String,nexusOnly:Boolean,oneOff:Long=0L):Waiting=readableDatabase.rawQuery(
         "SELECT COUNT(*),MIN(CASE WHEN provider_hold>retry_after THEN provider_hold ELSE retry_after END) "+
-            "FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_EDITION+phoneFilter(oneOff)+
+            "FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+ELIGIBLE_PUBLICATION+phoneFilter(oneOff)+
             if(nexusOnly)" AND content_uri LIKE ?" else "",
         if(nexusOnly)arrayOf(scope,"content://"+app.packageName+".library/original/%") else arrayOf(scope)
     ).use{check(it.moveToFirst());Waiting(it.getInt(0),if(it.isNull(1))null else it.getLong(1))}

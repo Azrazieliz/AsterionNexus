@@ -913,7 +913,8 @@ object NexusCloudPublication {
         val plan=if(phoneSource)checkNotNull(localPlan) else NduBoundUpload.scan(context,uri,stop,item.sha256,item.length)
         // On retry, credit a pre-existing final path only if its actual
         // remote whole-file hash matches the original.
-        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource)
+        val reviewedFinal:(()->Unit)?=if(phoneSource)::folderCheck else null
+        val existing=client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource,reviewedPhoneName=reviewedFinal)
         if(existing?.hashVerified==true){
             val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)
             folderCheck()
@@ -941,7 +942,7 @@ object NexusCloudPublication {
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         // A provider MD5 receipt cannot admit a move of unproven bytes.
         verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)
-        val final=finishMove(client,cloud,staged,plan,folder,safeName,browserScope,stop,::folderCheck)
+        val final=finishMove(client,cloud,staged,plan,folder,safeName,browserScope,stop,::folderCheck,reviewedFinal)
         check(final.hashVerified){"Remote final checksum is unavailable"}
         val verifiedAt=verifyRemoteBytes(cloud,account.browserScope,final,plan,stop,observe)
         folderCheck()
@@ -963,7 +964,8 @@ object NexusCloudPublication {
     }
     private fun finishMove(client:NduTeraboxClient,cloud:FgTeraboxClient,staged:NduRemoteReceipt,
                            plan:com.azrael.pixivdumpsync.NduBoundUpload.Plan,folder:String,name:String,
-                           scope:String,stop:()->Boolean,folderCheck:()->Unit={}):NduRemoteReceipt{
+                           scope:String,stop:()->Boolean,folderCheck:()->Unit={},
+                           reviewedFinal:(()->Unit)?=null):NduRemoteReceipt{
         fun active(){
             check(!stop()){"Publication account changed before receipt"}
             cloud.requireScope(scope)
@@ -971,7 +973,7 @@ object NexusCloudPublication {
         }
         var attempted=false
         return reconcileMove({
-            client.verifyPinned(plan,name,folder,stop,settle=attempted)?.also{
+            client.verifyPinned(plan,name,folder,stop,settle=attempted,reviewedPhoneName=reviewedFinal)?.also{
                 check(it.fsId==staged.fsId){"A different remote object occupies the publication destination"}
             }
         },{
