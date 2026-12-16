@@ -8,6 +8,7 @@ class NexusCloudAccessTest {
         val fresh=NexusCloudAccess.Snapshot(emptyList(),epoch=1L)
         assertEquals(NexusCloudAccess.UploadChoice.CONNECT_FIRST,fresh.uploadChoice())
         for(stale in listOf(fresh.copy(epoch=0L),fresh.copy(automatic=true),
+            fresh.copy(uploadScopes=mapOf("manual" to "retained")),
             fresh.copy(previousUpload=true),fresh.copy(publicationScope="previous"),
             fresh.copy(available=setOf("previous")))){
             assertEquals(NexusCloudAccess.UploadChoice.REVIEW_SOURCES,stale.uploadChoice())
@@ -38,6 +39,8 @@ class NexusCloudAccessTest {
         assertTrue(fresh.sameDownloadSettings(fresh.copy()))
         val browserOnly=fresh.copy(epoch=0L)
         assertFalse(browserOnly.sameDownloadSettings(browserOnly))
+        val manual=fresh.copy(available=setOf("browser"),previousUpload=true,uploadScopes=mapOf("browser" to "saved"))
+        assertFalse(manual.sameDownloadSettings(manual.copy(uploadScopes=mapOf("browser" to "changed"))))
         for(changed in listOf(fresh.copy(epoch=6L),fresh.copy(automatic=true),
             fresh.copy(previousUpload=true),fresh.copy(publicationScope="other"),
             fresh.copy(available=setOf("other")))){

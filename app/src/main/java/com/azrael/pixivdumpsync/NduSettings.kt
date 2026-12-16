@@ -289,6 +289,27 @@ object NduSettings {
     }
     internal fun hasAccount(ctx:Context,browserScope:String):Boolean=
         ctx.getSharedPreferences(ACCOUNT_VAULT,0).contains(browserScope+":cipher")
+    /** Opaque routing only. An old manual upload can have a vault namespace
+     * without any automatic destination. Do not finish a pending renewal,
+     * interpret a missing member as "browsing only", or load a credential. */
+    internal class UploadDirectory(val byBrowser:Map<String,String>,val retained:Boolean)
+    @Synchronized internal fun checkedUploadDirectory(ctx:Context,browsers:Collection<String>):UploadDirectory{
+        val vault=ctx.getSharedPreferences(ACCOUNT_VAULT,0)
+        val legacy=ctx.getSharedPreferences(PREF,0)
+        val slots=vault.all.keys.mapTo(hashSetOf()){it.substringBefore(':')}
+        val mapped=linkedMapOf<String,String>()
+        val claimed=hashSetOf<String>()
+        for(browser in browsers){
+            if(browser !in slots)continue
+            val scope=checkNotNull(vault.getString("$browser:scope",null))
+            check(scope.matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))&&
+                !vault.getString("$browser:cipher",null).isNullOrBlank()&&
+                vault.getString("$browser:domain",null) in allowedDomains&&
+                claimed.add(scope)){"A saved upload account is incomplete or ambiguous"}
+            mapped[browser]=scope
+        }
+        return UploadDirectory(mapped,slots.isNotEmpty()||legacy.contains(SECRET)||legacy.contains(ACCOUNT_SCOPE))
+    }
     /** Foreground recovery checks saved opaque pairings only. Do not select
      * an account, access its token or finish a renewal while opening Home. */
     internal fun phoneWakeScopes(ctx:Context):Map<String,String>{

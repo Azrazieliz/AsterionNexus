@@ -22,6 +22,8 @@ internal class SavedTeraBoxBindingChanged:java.io.IOException("Saved TeraBox dow
  */
 object NexusCloudPublication {
     private const val PREF="nexus_cloud_binding"
+    internal fun retainedBinding(context:Context):Boolean =
+        context.getSharedPreferences(PREF,0).let{it.contains("browser")||it.contains("upload")}
     fun canPublish(context:Context):Boolean{
         if(!NduSettings.enabled(context)||!NduSettings.cloudOnly(context))return false
         val scope=NduSettings.currentAccountScope(context)
@@ -147,7 +149,8 @@ object NexusCloudPublication {
      * account and both provider views first. An expired, unbound legacy slot
      * cannot be matched on a path or label and stays held for review. */
     @Synchronized internal fun renewAccount(context:Context,browserScope:String,input:String,
-            publication:Boolean):FgTeraboxClient.Account{
+            expectedUpload:String):FgTeraboxClient.Account{
+        val publication=expectedUpload.isNotEmpty()
         val cloud=FgTeraboxClient.forScope(context,browserScope)
         val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
             ?:throw SavedTeraBoxBindingChanged()
@@ -156,7 +159,8 @@ object NexusCloudPublication {
         if(publication){
             val lease=NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
                 ?:throw SavedTeraBoxBindingChanged()
-            if(!cloud.sameAuthorizedSession(browserScope,lease.token))throw SavedTeraBoxBindingChanged()
+            if(lease.scope!=expectedUpload||!cloud.sameAuthorizedSession(browserScope,lease.token))
+                throw SavedTeraBoxBindingChanged()
             val token=supplied?:lease.token
             val change=cloud.prepareRenewal(browserScope,token)
             NduTeraboxClient(token,lease.host).verifyRenewal(change)

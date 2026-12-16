@@ -82,7 +82,10 @@ internal object AcquisitionRecoverySimulation {
         }
         fun current(account:String,value:String)=reply("check-scoped-reader-v1",account,
             android.os.Bundle().apply{putString("permit",value)}).getBoolean("current")
+        val directoryRead=com.asterion.nexus.NexusCloudAccess(context,true)
+        check(directoryRead.read().firstConnection(true,0))
         set(primary,"before")
+        check(directoryRead.read().accounts.single().primary)
         val before=permit(true)
         check(current(scope,before)&&!current(other,before)&&reply(open,other).isEmpty)
         set(primary,"renewed")
@@ -91,11 +94,23 @@ internal object AcquisitionRecoverySimulation {
         set(named,"renewed")
         check(edit(directory).putString(scope,"fixture").commit())
         check(!current(scope,after)&&reply(open,scope).isEmpty)
+        check(runCatching{directoryRead.read()}.isFailure)
         check(edit(primary).clear().commit())
         val reassigned=permit(false)
         check(!current(scope,after)&&current(scope,reassigned))
+        val vault="nexus_upload_account_vault"
+        check(edit(vault).putString("$scope:scope",other).commit())
+        check(runCatching{directoryRead.read()}.isFailure)
+        check(edit(vault).putString("$scope:cipher","synthetic-only")
+            .putString("$scope:domain","www.terabox.com").commit())
+        val manual=directoryRead.read()
+        check(manual.previousUpload&&!manual.automatic&&manual.uploadScopes==mapOf(scope to other))
         check(edit(directory).clear().commit())
         check(!current(scope,reassigned)&&reply(open,scope).isEmpty)
+        val detached=directoryRead.read()
+        check(detached.accounts.isEmpty()&&detached.previousUpload&&!detached.firstConnection(true,0))
+        check(edit(directory).putString(other,"incomplete named slot").commit())
+        check(runCatching{directoryRead.read()}.isFailure)
     }
     /** Queue contract only. A marker URI here is not file evidence; the
      * provider fixture opens and checks the actual original separately. */
