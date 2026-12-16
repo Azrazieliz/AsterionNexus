@@ -32,6 +32,29 @@ internal object NexusFirstUse {
         else->null
     }
 
+    /** A local learning path is not a request-driven production session.
+     * Each optional production command uses the same verified general pin. */
+    fun phoneIntake(profile:String):Boolean=profile in setOf("E03","E04","E05","E06","E07","E08")
+
+    fun offerWriting(state:State)=state.needsWriting && state.pending
+
+    data class Tool(val title:String,val activity:Class<out Activity>)
+    fun anotherTool(profile:String):Tool?=when(profile){
+        "E03"->Tool("Reconstruct from calibrated views",NexusStereoActivity::class.java)
+        "E08"->Tool("Compare Character appearances",NexusRegionComparisonActivity::class.java)
+        else->null
+    }
+
+    fun learningLabel(profile:String)=when(profile){
+        "E03"->"Choose a geometry study"
+        "E04"->"Choose an animation study"
+        "E05"->"Choose sound studies"
+        "E06"->"Choose speech and singing studies"
+        "E07"->"Write or choose learning examples"
+        "E08"->"Choose an image and mark observations"
+        else->"Learn from approved originals"
+    }
+
     data class Guide(val inputs: String, val output: String)
     fun guide(profile: String): Guide = when (profile) {
         "E01" -> Guide("Starting image, target and marked areas in a prepared, signed drawing lesson.", "Draw or revise an image")
@@ -107,7 +130,7 @@ internal fun NexusFirstUsePanel(
     }
     LaunchedEffect(profile, epoch, completed, NexusPhoneBudget.version(profile), NexusPhoneBudget.version("E07")) {
         try {
-            val state = withContext(Dispatchers.IO) {
+                val state = withContext(Dispatchers.IO) {
                 NexusIntegratedExecutables.firstUse(app, profile) to NexusFirstUse.canLearn(profile)
             }
             saved = state.first
@@ -117,9 +140,8 @@ internal fun NexusFirstUsePanel(
         catch (_: Exception) { saved = null; unavailable = true }
         catch (_: LinkageError) { saved = null; unavailable = true }
     }
-    fun verify(direct: Boolean) {
+    fun verify(selectedForm:Class<out Activity>?) {
         if (active != null || !idle || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-        val selectedForm=if(direct)directTarget?:return else null
         val signal = CancellationSignal()
         active = signal
         problem = ""
@@ -160,12 +182,17 @@ internal fun NexusFirstUsePanel(
     }
     val observed = saved
     val free = idle && active == null
+    val phoneIntake=NexusFirstUse.phoneIntake(profile)
     if (observed != null) {
-        Text(observed.summary, style = MaterialTheme.typography.bodyMedium)
-        if (!observed.edition && !observed.pending && !observed.trial)
+        val fresh=phoneIntake&&!observed.edition&&!observed.pending&&!observed.trial&&observed.learning==null
+        Text(if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
+            else observed.summary,style=MaterialTheme.typography.bodyMedium)
+        if (!inLearning && !observed.edition && !observed.pending && !observed.trial)
             Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (observed.needsWriting) {
-            OutlinedButton(enabled = free, onClick = { learn("E07") }) { Text("Set up Writing") }
+        if (NexusFirstUse.offerWriting(observed)) {
+            OutlinedButton(enabled = free, onClick = { learn("E07") }) {
+                Text(if(phoneIntake)"Prepare Writing for production" else "Set up Writing")
+            }
         }
     } else if (unavailable) {
         Text("The saved state could not be read. Wait for any active operation, then refresh.", color = MaterialTheme.colorScheme.error)
@@ -177,15 +204,21 @@ internal fun NexusFirstUsePanel(
         LinearProgressIndicator(Modifier.fillMaxWidth())
         OutlinedButton(onClick = { active?.cancel() }) { Text("Stop checking edition") }
     } else if (observed?.edition == true || (observed?.pending == true && !observed.needsWriting)) {
-        Button(onClick = { verify(directTarget!=null) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { verify(directTarget) }, enabled = free, modifier = Modifier.fillMaxWidth()) {
             Text(if (observed.edition) "Verify and open · " + guide.output else "Prepare and open · " + guide.output)
         }
-        if (directTarget!=null) OutlinedButton(onClick = { verify(false) }, enabled = free,
+        if(!inLearning && observed.edition)
+            NexusFirstUse.anotherTool(profile)?.let{tool->
+                OutlinedButton(onClick={verify(tool.activity)},enabled=free,modifier=Modifier.fillMaxWidth()){
+                    Text(tool.title)
+                }
+            }
+        if (directTarget!=null) OutlinedButton(onClick = { verify(null) }, enabled = free,
             modifier = Modifier.fillMaxWidth()) {
-            Text("Open workspace · more tools and reviewed routes")
+            Text("Advanced workspace and reviewed routes")
         }
-    } else if (!inLearning) {
-        TextButton(onClick = { verify(false) }, enabled = free) { Text("Check existing editions") }
+    } else if (!inLearning && !phoneIntake) {
+        TextButton(onClick = { verify(null) }, enabled = free) { Text("Check existing editions") }
     }
     if (problem.isNotEmpty()) Text(problem, color = MaterialTheme.colorScheme.error)
     if (!inLearning) {
@@ -195,9 +228,13 @@ internal fun NexusFirstUsePanel(
                 observed?.interrupted == true -> "Resume learning"
                 compatible == false -> "Learning and recovery"
                 profile == "E01" || profile == "E02" -> "Image learning setup"
-                else -> "Learn from approved originals"
+                else -> NexusFirstUse.learningLabel(profile)
             })
         }
+        // Already-issued trusted packs may be recovered, but their tool
+        // never becomes the first or only action on a fresh phone.
+        if(phoneIntake && observed?.edition!=true && observed?.pending!=true && active==null)
+            TextButton(onClick={verify(null)},enabled=free){Text("Check for an existing edition")}
     }
     if (!inLearning || observed?.trial == true || observed?.edition == true || observed?.pending == true || unavailable)
         TextButton(onClick = { activity.startActivity(NexusExecutableResultsActivity.intent(activity, profile, project)) },

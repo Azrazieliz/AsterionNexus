@@ -53,6 +53,10 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     var authored by draft.authored
     var limits by draft.limits
     var storageMiB by draft.storageMiB
+    var limitsVisible by remember{mutableStateOf(false)}
+    val scopeLimits=limits.trim().ifBlank{
+        if(integrated)"Use these four exact examples for private on-phone learning only. This consent does not allow evaluation, sharing or publication." else ""
+    }
     var picking by draft.picking
     var consent by remember { mutableStateOf<WritingConsent?>(null) }
     var checked by remember { mutableStateOf<WritingReview?>(null) }
@@ -118,7 +122,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                 reviewed.selection.maximumStorageBytes != choice.maximum)) return
         val originals = documents.filterNotNull()
         val written = authored
-        val boundaries = limits.trim()
+        val boundaries = scopeLimits
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (originals.distinct().size != Role.entries.size || !NexusFirstWriting.validLimits(boundaries)) return
         val signal = CancellationSignal()
@@ -199,7 +203,7 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
     val idle = active == null && picking == null
     val viewed = checked
     val progress = viewed?.progress
-    val allowed = documents.all { it != null } && NexusFirstWriting.validLimits(limits)&&NexusCreatorSpans.fromMiB(storageMiB)!=null
+    val allowed = documents.all { it != null } && NexusFirstWriting.validLimits(scopeLimits)&&NexusCreatorSpans.fromMiB(storageMiB)!=null
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 18.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -258,14 +262,18 @@ internal fun NexusFirstWritingPage(protect: (Uri) -> Unit, retained: NexusWritin
                         }) { Text((if (uri == null) "Choose " else "Replace ") + role.title.lowercase() + " file") }
                     }
                     item {
-                        OutlinedTextField(value = limits, onValueChange = { if (it.length <= NexusFirstWriting.BOUNDARY_BYTES) limits = it },
-                            modifier = Modifier.fillMaxWidth(), enabled = idle, singleLine = true,
-                            label = { Text("Known limits of these examples") },
-                            supportingText = { Text("One line · " + NexusCorpusProtocol.utf8(limits.trim()).size + " / 2048 UTF-8 bytes") },
-                            isError = limits.isNotEmpty() && !NexusFirstWriting.validLimits(limits))
-                        NexusLearningStorageUi(storageMiB,{storageMiB=it},idle&&consent==null)
-                        Text("To find a previous run, reselect the same files in the same roles and enter the same limits and storage allowance. No automatic resume.",
-                            style = type.bodySmall)
+                        if(integrated) TextButton(enabled=idle&&consent==null,onClick={limitsVisible=!limitsVisible}){
+                            Text(if(limitsVisible)"Hide study options" else "Adjust permission or storage")
+                        }
+                        if(!integrated || limitsVisible){
+                            OutlinedTextField(value=limits,onValueChange={if(it.length<=NexusFirstWriting.BOUNDARY_BYTES)limits=it},
+                                modifier=Modifier.fillMaxWidth(),enabled=idle,singleLine=true,
+                                label={Text(if(integrated)"Optional additional restrictions" else "Known limits of these examples")},
+                                supportingText={Text("One line · "+NexusCorpusProtocol.utf8(limits.trim()).size+" / 2048 UTF-8 bytes")},
+                                isError=limits.isNotEmpty()&&!NexusFirstWriting.validLimits(limits))
+                            NexusLearningStorageUi(storageMiB,{storageMiB=it},idle&&consent==null)
+                            Text("To resume a previous run, keep the same files, roles and limits.",style=type.bodySmall)
+                        }
                     }
                     item {
                         Button(enabled = idle && allowed, onClick = { consent = WritingConsent.INSPECT }) {

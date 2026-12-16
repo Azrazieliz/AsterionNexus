@@ -27,6 +27,8 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
         val scope = rememberCoroutineScope()
         val sources = remember { NexusSpatialIntake.sources(profile) }
         var docs by remember { mutableStateOf(List<Uri?>(sources.size) { null }) }
+        var batch by remember { mutableStateOf<List<Uri>?>(null) }
+        var manual by remember { mutableStateOf(false) }
         var owner by remember { mutableStateOf("") }
         var pick by remember { mutableStateOf<Int?>(null) }
         var reviewed by remember { mutableStateOf<NexusSpatialForeground?>(null) }
@@ -44,7 +46,7 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
         val picker = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
             val index = pick
             pick = null
-            if (index != null && uri != null && active == null && !asking && reviewed == null) {
+            if (index != null && index in docs.indices && uri != null && active == null && !asking && reviewed == null) {
                 if (uri.scheme != "content" || uri.encodedAuthority != "com.android.externalstorage.documents" ||
                     docs.withIndex().any { it.index != index && it.value == uri })
                     status = "Choose a distinct file in device storage."
@@ -55,10 +57,28 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                 }
             }
         }
+        val pickMany=rememberLauncherForActivityResult(NexusCreatorDocuments()){uris->
+            if(pick == -1){
+                pick=null
+                if(uris.isNotEmpty() && active==null && !asking && reviewed==null){
+                    if(uris.size!=sources.size || uris.distinct().size!=uris.size ||
+                        uris.any{it.scheme!="content" || it.encodedAuthority!="com.android.externalstorage.documents"})
+                        status="Choose all ${sources.size} distinct files from device storage."
+                    else{
+                        uris.forEach(protect)
+                        batch=uris.toList()
+                        docs=List(sources.size){null}
+                        manual=false
+                        status=""
+                    }
+                }
+            }
+        }
         fun confirm() {
             if (!asking || active != null || pick != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
             asking = false
-            val selected = docs.filterNotNull()
+            val group=batch
+            val selected = group?:docs.filterNotNull()
             val trusted = owner
             val source = reviewed
             if (selected.distinct().size != sources.size || !NexusCorpusProtocol.sha.matches(trusted)) return
@@ -69,9 +89,12 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                 try {
                     if (source == null) {
                         val checked = withContext(Dispatchers.IO) {
-                            NexusSpatialForeground.inspect(app,profile,selected,trusted,signal)
+                            if(group==null)NexusSpatialForeground.inspect(app,profile,selected,trusted,signal)
+                            else NexusSpatialForeground.inspectBatch(app,profile,group,trusted,signal)
                         }
                         signal.throwIfCanceled()
+                        docs=checked.documents
+                        batch=null
                         reviewed = checked
                         status = "Owner signature and local source hashes match."
                     } else {
@@ -107,18 +130,36 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (profile == "E03") "Geometry · measured surface" else "Animation · digital frames",
                 style = MaterialTheme.typography.titleMedium)
-            Text(if (profile == "E03") "One window: 8 vertices, 4 joints, measured skin, UV, reference and fit-only depth."
-                else "Use original full RGBA frames with timing and editable-region labels. No physical capture or Motion qualification.")
             if (current == null) {
-                OutlinedTextField(owner,{ owner = it.trim().lowercase(); status = "" },
-                    label = { Text("Trusted owner key SHA-256") }, enabled = idle, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(), supportingText = { Text("Use an independent fingerprint, not one copied from the approval.") })
-                sources.forEachIndexed { index, item ->
-                    OutlinedButton(onClick = { pick = index; picker.launch(arrayOf("*/*")) },
-                        enabled = idle, modifier = Modifier.fillMaxWidth()) {
+                Text(if(profile=="E03")"Choose your measured rig, reference, depth and texture with the signed study files."
+                    else "Choose your eight-frame clip and timing notes with the signed study files.")
+                if(!manual)OutlinedButton(enabled=idle,modifier=Modifier.fillMaxWidth(),onClick={
+                    pick=-1
+                    try{pickMany.launch(arrayOf("*/*"))}
+                    catch(_:Exception){pick=null;status="The system picker is unavailable."}
+                }){
+                    Text(if(batch==null)"Choose all ${sources.size} study files" else "Replace selected study files")
+                }
+                if(batch!=null)Text("${sources.size} selected. Nexus checks their roles from the signed scope.",
+                    style=MaterialTheme.typography.bodySmall)
+                TextButton(enabled=idle,onClick={
+                    if(!manual && batch!=null)batch=null
+                    manual=!manual
+                }){Text(if(manual)"Choose as a group" else "Choose files individually")}
+                if(manual)sources.forEachIndexed { index, item ->
+                    OutlinedButton(onClick = {
+                        pick = index
+                        try{picker.launch(arrayOf("*/*"))}
+                        catch(_:Exception){pick=null;status="The system picker is unavailable."}
+                    },enabled = idle, modifier = Modifier.fillMaxWidth()) {
                         Text(item.label + if (docs[index] == null) "" else " · selected")
                     }
                 }
+                OutlinedTextField(owner,{ value->
+                    val clean=value.trim().lowercase(java.util.Locale.ROOT)
+                    if(clean.length<=64&&clean.all{it in "0123456789abcdef"}){owner=clean;status=""}
+                },label = { Text("Trusted owner fingerprint") }, enabled = idle, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), supportingText = { Text("Use the SHA-256 fingerprint you obtained separately.") })
             } else {
                 Text("Signed limits: " + current.reviewed.limits)
                 Text("Approved private learning storage: "+NexusCreatorSpans.label(current.maximumStorageBytes))
@@ -127,11 +168,11 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                 sources.indices.drop(3).forEach { index ->
                     Text(sources[index].role + " · " + current.reviewed.hashes[index].take(16),style = MaterialTheme.typography.bodySmall)
                 }
-                TextButton(onClick = { reviewed = null; complete = false; status = "" },enabled = idle) { Text("Change selection") }
+                TextButton(onClick = { reviewed = null; manual=true; complete = false; status = "" },enabled = idle) { Text("Change selection") }
             }
             if (active != null) OutlinedButton(onClick = ::stop) { Text("Stop") }
-            else if (!complete) Button(onClick = { asking = true }, enabled = idle && docs.all { it != null } &&
-                NexusCorpusProtocol.sha.matches(owner)) {
+            else if (!complete) Button(onClick = { asking = true }, enabled = idle &&
+                (batch!=null || docs.all { it != null }) && NexusCorpusProtocol.sha.matches(owner)) {
                 Text(if (current == null) "Review local sources" else "Start or resume private learning")
             }
             if (status.isNotBlank()) Text(status,style = MaterialTheme.typography.bodyMedium)

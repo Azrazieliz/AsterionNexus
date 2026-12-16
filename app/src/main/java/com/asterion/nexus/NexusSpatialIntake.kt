@@ -128,6 +128,43 @@ internal object NexusSpatialIntake {
         return auth
     }
 
+    /** File-picker order and filenames are not identities. Recover the roles
+     * from the expected digests, then inspect() verifies the same independent
+     * owner key, detached signature, expiry, limits and held-out separation. */
+    fun ordered(profile:String,raw:List<ByteArray>,owner:String,check:()->Unit):List<Int>{
+        val roles=sources(profile)
+        require(raw.size==roles.size && raw.all{it.isNotEmpty()} && p.sha.matches(owner))
+        val digests=raw.map{check();hash(it)}
+        require(digests.distinct().size==digests.size){"Choose each study file only once."}
+        val key=digests.indexOf(owner).also{require(it>=0){"The trusted public key is missing."}}
+        val approvals=raw.indices.mapNotNull{i->
+            check()
+            if(i==key || raw[i].size>checks[1].limit || raw[i][0]!='{'.code.toByte())null
+            else runCatching{document(raw[i])}.getOrNull()
+                ?.takeIf{it.optString("schema")=="nexus.spatial-study-approval/1" &&
+                    it.optString("profile")==profile && it.optString("ownerSpkiPin")==owner}
+                ?.let{ i to it }
+        }
+        val (approval,scope)=approvals.singleOrNull()
+            ?:error("Choose the one signed scope matching this tool and trusted key.")
+        val roster=scope.getJSONArray("selection")
+        require(roster.length()==roles.size-checks.size)
+        val data=roles.drop(checks.size).mapIndexed{i,role->
+            check()
+            val entry=roster.getJSONObject(i)
+            require(entry.getString("role")==role.role)
+            val index=digests.indexOf(entry.getString("sha256"))
+            require(index>=0 && index!=key && index!=approval && raw[index].size<=role.limit){
+                "The exact ${role.role} original is missing or changed."
+            }
+            index
+        }
+        require(data.distinct().size==data.size)
+        val signature=raw.indices.single{it!=key && it!=approval && it !in data}
+        require(raw[signature].size<=checks[2].limit){"The detached signature is missing."}
+        return listOf(key,approval,signature)+data
+    }
+
     fun inspect(profile: String, refs: List<String>, inputs: Map<String, ByteArray>, owner: String, now: Long): Pin {
         val auth = approval(profile, inputs, owner, now)
         require(refs.size == inputs.size && refs.distinct().size == refs.size && refs.all { it.isNotBlank() })

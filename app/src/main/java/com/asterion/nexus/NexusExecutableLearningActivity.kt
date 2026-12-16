@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
@@ -32,6 +33,9 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         val profile = intent.getStringExtra(PROFILE)?.takeIf { it in NexusIntegratedExecutables.profiles }
             ?: run { finish(); return }
         val writing = if (profile == "E07") androidx.lifecycle.ViewModelProvider(this)[NexusWritingDraft::class.java] else null
+        // Learn opens the real authoring form, not a second intermediary
+        // screen. A continued Activity keeps its existing editor state.
+        if(savedInstanceState==null && !intent.getBooleanExtra(PRODUCTION,false))writing?.open?.value=true
         setContent {
             NexusSkin {
                 val protected = remember { mutableSetOf<Uri>() }
@@ -55,21 +59,26 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         if (result != null) completed()
                     }
                 } else Surface(Modifier.fillMaxSize()) {
+                    val compact=profile!="E09"
+                    var advanced by rememberSaveable(profile){mutableStateOf(false)}
                     val scroll = rememberScrollState()
                     LaunchedEffect(completion) { if (completion > 0) scroll.scrollTo(0) }
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll)
                         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
-                        Text("Train " + NexusInitialBaselines.profiles.getValue(profile),
+                        Text((if(compact)"Learn " else "Train ")+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
-                            val host = this@NexusExecutableLearningActivity
-                            host.startActivity(Intent(host, NexusNativeAsterionActivity::class.java)
-                                .setData(NexusPrivateReviewSource.uri(host, usable.binding))
-                                .putExtra("project", project)
-                                .putExtra("title", NexusInitialBaselines.profiles.getValue(profile)))
+                        val next: @Composable () -> Unit = {
+                            NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
+                                val host = this@NexusExecutableLearningActivity
+                                host.startActivity(Intent(host, NexusNativeAsterionActivity::class.java)
+                                    .setData(NexusPrivateReviewSource.uri(host, usable.binding))
+                                    .putExtra("project", project)
+                                    .putExtra("title", NexusInitialBaselines.profiles.getValue(profile)))
+                            }
                         }
-                        NexusEditionBudgetUi(profile)
+                        if(!compact || completion>0)next()
+                        if(!compact)NexusEditionBudgetUi(profile)
                         when (profile) {
                             "E01", "E02" -> NexusVisualIntakeUi(profile, protect, ::completed)
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
@@ -79,18 +88,23 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             "E08" -> NexusRecognitionIntakeUi(protect, ::completed)
                             "E09" -> NexusCreatorIntakeUi(protect, ::completed)
                         }
-                        Text("Learning uses only the originals and limits you approve. A saved checkpoint is not an independent quality assessment.",
-                            style = MaterialTheme.typography.bodySmall)
+                        if(compact && completion==0)next()
                         HorizontalDivider()
-                        Text("Refinement and recovery", style = MaterialTheme.typography.titleMedium)
-                        if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
-                            NexusScopedOperationsUi(profile)
-                        NexusComponentFocus(profile)
-                        NexusArchitectureGrowthUi(profile)
-                        NexusLearningExperimentUi(profile)
-                        NexusPortableLearningUi(profile)
-                        if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
-                        else if(profile!="E07")NexusProbeUi(profile)
+                        if(compact)OutlinedButton(onClick={advanced=!advanced}){
+                            Text(if(advanced)"Hide advanced controls" else "Preparation limits, refinement and recovery")
+                        }
+                        else Text("Refinement and recovery",style=MaterialTheme.typography.titleMedium)
+                        if(!compact || advanced){
+                            if(compact)NexusEditionBudgetUi(profile)
+                            if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
+                                NexusScopedOperationsUi(profile)
+                            NexusComponentFocus(profile)
+                            NexusArchitectureGrowthUi(profile)
+                            NexusLearningExperimentUi(profile)
+                            NexusPortableLearningUi(profile)
+                            if(profile in setOf("E01","E02"))NexusImageComparisonUi(profile)
+                            else if(profile!="E07")NexusProbeUi(profile)
+                        }
                     }
                 }
             }

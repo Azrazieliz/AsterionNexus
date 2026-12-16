@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +39,12 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     var drawing by draft.drawing
     var limits by draft.limits
     var storageMiB by draft.storageMiB
+    var options by remember{mutableStateOf(false)}
+    // The operator may add restrictions. A blank form is the narrower
+    // private local study below, never permission to publish or identify.
+    val boundary=limits.trim().ifBlank{
+        "Use this exact image and observations for private on-phone learning only. No identification decision, evaluation or sharing."
+    }
     var review by remember { mutableStateOf<NexusRecognitionForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var message by remember { mutableStateOf("") }
@@ -99,7 +106,6 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     fun run(approved: NexusRecognitionForeground.Review?) {
         val original = image ?: return
         val annotations = sheet ?: return
-        val boundary = limits
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
         if (approved !== review || active != null || choosing != null || drawing != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
@@ -166,7 +172,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 expected = editor.source to digest
                 protect(document)
                 drawing = null
-                message = "Saved observations verified. Enter retention limits and review both files before learning."
+                message = "Saved observations verified. Review the picture, labels and permission before learning."
             }
         }
     }
@@ -175,7 +181,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
         if (active != null) {
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
-            Text("Select a local PNG, JPEG or WebP up to 480 KiB. Mark two observed regions here or select a corresponding observation sheet up to 32 KiB. No held-out material.")
+            Text("Choose a local PNG, JPEG or WebP up to 480 KiB and mark two regions. Use a picture you can retain and train on, not a held-out test.")
             OutlinedButton(enabled = free, onClick = {
                 choosing = "image"
                 try { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
@@ -185,18 +191,24 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 OutlinedButton(enabled = free, onClick = ::mark) { Text("Open picture and mark regions") }
                 Text("Use recorded depth and uncertainty values. This opens a local preview only; it does not start learning.")
             }
-            OutlinedButton(enabled = free, onClick = {
-                choosing = "sheet"
-                try { picker.launch(arrayOf("application/json", "text/plain")) }
-                catch (_: Exception) { choosing = null; message = "The system picker is unavailable." }
-            }) { Text(if (sheet == null) "Choose observations" else "Change observations") }
-            if (expected != null) Text("Saved from the image grid · exact pair rechecked on inspection")
-            OutlinedTextField(value = limits, onValueChange = { limits = it }, enabled = free, singleLine = true,
-                label = { Text("Permission and retention limits") })
-            NexusLearningStorageUi(storageMiB,{storageMiB=it},free)
-            Button(enabled = free && image != null && sheet != null && limits.isNotBlank()&&
-                NexusCreatorSpans.fromMiB(storageMiB)!=null, onClick = { run(null) }) {
-                Text("Inspect both files")
+            if(sheet!=null)Text(if(expected!=null)"Observations saved from your marked image." else "Observation sheet selected.")
+            Button(enabled=free&&image!=null&&sheet!=null&&NexusCreatorSpans.fromMiB(storageMiB)!=null,
+                onClick={run(null)}){
+                Text("Review image and observations")
+            }
+            TextButton(enabled=free,onClick={options=!options}){
+                Text(if(options)"Hide study options" else "Use an existing sheet or adjust limits")
+            }
+            if(options){
+                OutlinedButton(enabled=free,onClick={
+                    choosing="sheet"
+                    try{picker.launch(arrayOf("application/json","text/plain"))}
+                    catch(_:Exception){choosing=null;message="The system picker is unavailable."}
+                }){Text(if(sheet==null)"Choose observation sheet" else "Replace observation sheet")}
+                OutlinedTextField(limits,{limits=it.take(2048)},enabled=free,singleLine=true,
+                    label={Text("Optional additional restrictions")})
+                Text("Private on-phone learning only. The exact permission appears at review.")
+                NexusLearningStorageUi(storageMiB,{storageMiB=it},free)
             }
         } else {
             Text("Original SHA-256: " + current.pin.original)

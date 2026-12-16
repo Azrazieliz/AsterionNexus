@@ -9,7 +9,7 @@ import java.io.DataInputStream
 /** Reopen local documents by the selected
  * retained SAF grants. Only immutable hashes and route identity survive a read. */
 internal class NexusSpatialForeground private constructor(
-    private val documents: List<Uri>, val reviewed: NexusSpatialIntake.Pin
+    val documents: List<Uri>, val reviewed: NexusSpatialIntake.Pin
 ) : NexusForegroundIntake {
     override val profile = reviewed.profile
     override val job = reviewed.job
@@ -44,8 +44,32 @@ internal class NexusSpatialForeground private constructor(
             require(documents.size == s.sources(profile).size && documents.distinct().size == documents.size)
             require(documents.all { NexusCreatorWriting.local(c,it) })
             documents.forEach { signal.throwIfCanceled(); NexusRetainedRead.retain(c,it) }
-            val inputs = read(c,profile,documents,signal)
-            val reviewed = s.inspect(profile,documents.map(Uri::toString),inputs,owner,System.currentTimeMillis())
+            return admit(c,profile,documents,read(c,profile,documents,signal),owner,signal)
+        }
+
+        /** This is the same inspection as the ordered picker. Check only
+         * exact local document grants after explicit inspection consent. */
+        fun inspectBatch(c:Context,profile:String,selected:List<Uri>,owner:String,
+                         signal:CancellationSignal):NexusSpatialForeground {
+            val roles=s.sources(profile)
+            val maximum=roles.maxOf{it.limit}.toLong()
+            val inputs=selected.toList()
+            require(inputs.size==roles.size && inputs.distinct().size==inputs.size &&
+                inputs.all{NexusCreatorWriting.local(c,it)})
+            val bytes=inputs.map{uri->
+                signal.throwIfCanceled()
+                NexusRetainedRead.retain(c,uri)
+                checkNotNull(NexusCreatorEvidence.read(c,uri,signal,motion=false,remaining=maximum,acquire=true).sample)
+            }
+            val order=s.ordered(profile,bytes,owner,signal::throwIfCanceled)
+            val documents=order.map(inputs::get)
+            val ordered=roles.indices.associate{index->roles[index].role to bytes[order[index]]}
+            return admit(c,profile,documents,ordered,owner,signal)
+        }
+
+        private fun admit(c:Context,profile:String,documents:List<Uri>,inputs:Map<String,ByteArray>,
+                          owner:String,signal:CancellationSignal):NexusSpatialForeground {
+            val reviewed=s.inspect(profile,documents.map(Uri::toString),inputs,owner,System.currentTimeMillis())
             NexusCreatorSpans.review(c,profile,reviewed.job,reviewed.maximumStorageBytes,signal)
             signal.throwIfCanceled()
             return NexusSpatialForeground(documents,reviewed)

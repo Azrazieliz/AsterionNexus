@@ -28,6 +28,23 @@ class NexusAstraExecutablesTest {
         assertFalse(improving.copy(trial = false, learning = null).pending)
     }
 
+    @Test fun localSpecialistLearningIsNotARequestToTrainWriting(){
+        val fresh=NexusFirstUse.State(false,false,null,false,needsWriting=true)
+        val pending=fresh.copy(learning="learned",checkpoint=true)
+        for(profile in listOf("E03","E04","E05","E06","E08")){
+            assertTrue(NexusFirstUse.phoneIntake(profile))
+            assertFalse(NexusFirstUse.offerWriting(fresh))
+            assertFalse(NexusFirstUse.offerWriting(fresh.copy(learning="interrupted")))
+            assertTrue(NexusFirstUse.offerWriting(pending))
+            assertFalse(NexusFirstUse.offerWriting(pending.copy(needsWriting=false)))
+        }
+        assertEquals(NexusStereoActivity::class.java,NexusFirstUse.anotherTool("E03")?.activity)
+        assertEquals(NexusRegionComparisonActivity::class.java,NexusFirstUse.anotherTool("E08")?.activity)
+        assertEquals(NexusWritingSequenceActivity::class.java,NexusFirstUse.directTarget("E07"))
+        assertNull(NexusFirstUse.anotherTool("E07"))
+        assertNull(NexusFirstUse.anotherTool("E09"))
+    }
+
     @Test fun executableWorkspacesMatchAllNineSignedPackRoles() {
         val modes = NexusAstraProfiles.modes("Executables")
         assertEquals(NexusExecutableStream.roles, modes.map { it.profile })

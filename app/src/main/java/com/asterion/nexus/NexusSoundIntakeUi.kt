@@ -41,7 +41,7 @@ internal fun NexusSoundIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit, 
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val type = MaterialTheme.typography
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(integrated) { mutableStateOf(integrated) }
     var owner by remember { mutableStateOf("") }
     var sheet by remember { mutableStateOf<Uri?>(null) }
     var preview by remember(owner, sheet) { mutableStateOf<NexusAudioStudySheet.Preview?>(null) }
