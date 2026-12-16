@@ -420,7 +420,7 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
 @Composable
 internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
     onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0,
-    onSuggestions:()->Unit){
+    onRoute:(String)->Unit,isCurrent:(String,Int)->Boolean){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
@@ -429,9 +429,11 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val lanes=remember{Semaphore(2)}
     val websites=remember(query,mode){RetainedWebsitePages(activity,query,mode,scope)}
     val public=remember(query,mode,session){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes,session)}}
-    var acquisition by remember{mutableStateOf("")}
-    var acquiring by remember{mutableStateOf(false)}
     var filter by rememberSaveable(query,mode,session){mutableStateOf("All sources")}
+    val admission=rememberOriginalAdmission(activity)
+    // Only an opaque display token survives rotation. Never save selected
+    // URLs or reuse a notice for a different query, category or source.
+    val admissionId=rememberSaveable(session,mode,filter){java.util.UUID.randomUUID().toString()}
     var filterMenu by remember{mutableStateOf(false)}
     var showSources by remember(query,mode,session){mutableStateOf(false)}
     var details by remember(query,mode,session){mutableStateOf<OnlinePages?>(null)}
@@ -449,6 +451,8 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     val union=remember(live,websites.rows,includesRetained){
         NexusOnlineFederationPolicy.union(if(includesRetained)websites.rows else emptyList(),live)
     }
+    val displayed by rememberUpdatedState(union)
+    val displayedId by rememberUpdatedState(admissionId)
     val retainedRows=union[-1].orEmpty()
     val resultCount=union.values.sumOf{it.size}
     val retainedInterrupted=includesRetained&&NexusOnlineFederationPolicy.coverageInterrupted(
@@ -485,15 +489,10 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     LaunchedEffect(stopEpoch){
         if(stopEpoch!=observedStop){observedStop=stopEpoch;websites.stop();public.forEach{it.stop()}}
     }
-    fun acquire(item:NexusUnifiedEntry){
-        if(acquiring)return
-        acquiring=true;acquisition="Resolving selected original"
-        scope.launch{
-            try{acquisition=withContext(Dispatchers.IO){acquireNexusEntry(activity,item)};refresh()}
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){acquisition=e.message?:"Selected acquisition unavailable"}
-            finally{acquiring=false}
-        }
+    fun acquire(category:Int,item:NexusUnifiedEntry){
+        admission.submit(scope,activity,NexusOriginalAdmission.Surface.Search,item,searchId=admissionId,
+            stillCurrent={isCurrent(session,mode)&&displayedId==admissionId&&
+                displayed[category]?.contains(item)==true}){refresh()}
     }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
@@ -510,7 +509,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             // Take only the current session's independent public responses,
             // never the merged catalogue cards or a previous search.
             key(session,query,mode){
-                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},live.keys,onSuggestions)
+                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},live.keys){onRoute("Suggestions")}
             }
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -532,7 +531,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
         if(failedPages>0)TextButton(onClick={
             for(group in scopedPublic)retryPlan[group.mode]?.let{group.retry(it)}
         }){Text(if(failedPages==1)"Retry 1 incomplete online page" else "Retry $failedPages incomplete online pages")}
-        if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
+        NexusOriginalNotice(admission,NexusOriginalAdmission.Surface.Search,onRoute,admissionId)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
             if(retainedRows.isNotEmpty()){
@@ -540,7 +539,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     Text("Connected websites · local index",modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
                 }
                 items(retainedRows,key={"retained:"+it.web},span={if(NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusExternalSearchTile(item){acquire(item)}
+                    NexusExternalSearchTile(item){acquire(-1,item)}
                 }
                 if(websites.more)item(key="retained-more",span=StaggeredGridItemSpan.FullLine){
                     TextButton(onClick={websites.load()},enabled=!websites.busy){Text(if(websites.problem.isNotBlank())"Retry catalogue page" else "More connected website results")}
@@ -564,7 +563,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
                     Text(label+" · "+visible.size,modifier=Modifier.padding(8.dp),fontWeight=FontWeight.Medium)
                 }
                 items(visible,key={"public:"+group.mode+":"+it.web},span={if(group.mode<=2||NexusOnlineFederationPolicy.video(it))StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane}){item->
-                    NexusExternalSearchTile(item){acquire(item)}
+                    NexusExternalSearchTile(item){acquire(group.mode,item)}
                 }
                 if(group.continuation!=null)item(key="public-more:"+group.mode,span=StaggeredGridItemSpan.FullLine){
                     TextButton(onClick={group.advance()}){Text("More "+label.lowercase()+" results")}

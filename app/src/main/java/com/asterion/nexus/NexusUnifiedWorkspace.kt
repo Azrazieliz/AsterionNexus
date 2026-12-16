@@ -208,7 +208,7 @@ fun NexusWorkspace(
         // Different saved-state keys and different entry points. A private
         // query cannot become an external draft when switching destinations.
         "Library:Search"->key("library-only"){NexusPrivateSearch(onOpen,onSearchFolder,onCoreRoute)}
-        "Search"->key("external-only"){NexusUnifiedSearch(onLibraryRefresh){onCoreRoute("Suggestions")}}
+        "Search"->key("external-only"){NexusUnifiedSearch(onLibraryRefresh,onCoreRoute)}
         "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
@@ -537,7 +537,7 @@ private fun NexusPrivateSearch(
 }
 
 @Composable
-private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit){
+private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onRoute:(String)->Unit){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     // Keep ordinary text drafts, but never serialize a pasted signed URL.
@@ -572,8 +572,7 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit)
     var creatorFilter by remember{mutableStateOf("")}
     var moreOnline by remember{mutableStateOf(false)}
     var nextPageFailed by remember{mutableStateOf(false)}
-    var acquiring by remember{mutableStateOf(false)}
-    var acquisitionStatus by remember{mutableStateOf("")}
+    val admission=rememberOriginalAdmission(ctx as Activity)
     var providerCursor by remember{mutableStateOf<String?>(null)}
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
@@ -983,6 +982,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit)
         (providerFilter.isBlank()||providerFilter in it.sources) &&
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
+    val requestGeneration=generation.get()
+    val selectionId=remember(requestGeneration,providerFilter,creatorFilter){java.util.UUID.randomUUID().toString()}
+    val visibleSelectionId by rememberUpdatedState(selectionId)
+    val visibleHits by rememberUpdatedState(shown)
     Column(Modifier.fillMaxSize()){
         Text(if(onlineMode==8)"Public web · searches an independent general index; no automatic registration or download." else "Search once · sends this query to online providers. Only watched searches repeat.",
             color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
@@ -1020,11 +1023,10 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit)
                 }})
         }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(status.isNotBlank() || acquisitionStatus.isNotBlank()){
+        if(status.isNotBlank()){
             Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
                     if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
-                    if(acquisitionStatus.isNotBlank())Text(acquisitionStatus,color=C_TEXT,fontSize=12.sp)
                 }
                 if(providerCount>0||providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
             }
@@ -1034,11 +1036,13 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit)
                 key(onlineQuery,onlineRequest,onlineMode,onlineSession){
                     NexusOnlineFederation(onlineQuery,onlineMode,onlineSession,onlineLaunch,onlineStop,
                         onLaunchConsumed={onlineLaunch=false},onBusy={onlineSearching=it},onLibraryRefresh=onLibraryRefresh,
-                        watchRevision=watchRevision,onSuggestions=onSuggestions)
+                        watchRevision=watchRevision,onRoute=onRoute,
+                        isCurrent={id,category->onlineSession==id&&onlineMode==category&&onlineQuery==term.trim()})
                 }
             }
         }
         if(onlineQuery.isBlank()||onlineSession.isBlank()){
+        NexusOriginalNotice(admission,NexusOriginalAdmission.Surface.Search,onRoute,selectionId)
         retainedPublic?.takeIf{onlineMode!=8}?.let{retained->
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
@@ -1086,15 +1090,11 @@ private fun NexusUnifiedSearch(onLibraryRefresh:()->Unit,onSuggestions:()->Unit)
                         }
                     }
                 }else NexusExternalSearchTile(item){
-                    if(!acquiring&&item.web!=null){
-                        acquiring=true;acquisitionStatus="Resolving selected original"
-                        scope.launch{
-                            try{acquisitionStatus=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
-                            catch(e:CancellationException){throw e}
-                            catch(e:Exception){acquisitionStatus=e.message.orEmpty().ifBlank{"Original unavailable"}}
-                            finally{acquiring=false}
-                        }
-                    }
+                    if(item.web!=null)admission.submit(scope,ctx as Activity,NexusOriginalAdmission.Surface.Search,
+                        item,searchId=selectionId,stillCurrent={
+                            generation.get()==requestGeneration&&visibleSelectionId==selectionId&&
+                                onlineSession.isBlank()&&item in visibleHits
+                        }){onLibraryRefresh()}
                 }
             }
             if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span=StaggeredGridItemSpan.FullLine){

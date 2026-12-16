@@ -24,19 +24,29 @@ import kotlinx.coroutines.*
 internal class NexusOriginalAdmission:ViewModel(){
     enum class Surface{Home,Search,Suggestions,Catalogue}
     data class Result(val detail:String,val cloud:Boolean=false)
-    data class Notice(val surface:Surface,val title:String,val result:Result?=null)
+    data class Notice(val surface:Surface,val title:String,val result:Result?=null,val searchId:String?=null){
+        fun belongsTo(target:Surface,session:String?)=surface==target&&searchId==session
+    }
     private var current by mutableStateOf<Notice?>(null)
-    fun at(surface:Surface)=current?.takeIf{it.surface==surface||it.result==null}
+    val pending get()=current?.let{it.result==null}==true
+    fun at(surface:Surface,searchId:String?)=current?.takeIf{it.belongsTo(surface,searchId)}
     fun close(notice:Notice){
         if(current===notice&&notice.result!=null)current=null
     }
 
     fun submit(scope:CoroutineScope,owner:Activity,surface:Surface,entry:NexusUnifiedEntry,
-               suggestionArea:String?=null,
+               suggestionArea:String?=null,searchId:String?=null,stillCurrent:()->Boolean={true},
                onResponse:()->Unit):Boolean{
-        if(current?.let{it.result==null}==true||!scope.isActive||owner.isDestroyed||owner.isFinishing)return false
-        val request=Notice(surface,NexusOnlineFederationPolicy.displayTitle(entry))
+        if(pending||!scope.isActive||owner.isDestroyed||owner.isFinishing||!stillCurrent())return false
+        if(surface==Surface.Search&&searchId.isNullOrBlank())return false
+        val request=Notice(surface,NexusOnlineFederationPolicy.displayTitle(entry),searchId=searchId)
         current=request
+        fun publish(outcome:Result):Boolean{
+            if(current!==request)return false
+            if(!stillCurrent()){current=null;return false}
+            current=request.copy(result=outcome)
+            return true
+        }
         scope.launch(start=CoroutineStart.UNDISPATCHED){
             val result=try{
                 withContext(Dispatchers.IO){
@@ -49,14 +59,13 @@ internal class NexusOriginalAdmission:ViewModel(){
                     acquireNexusEntry(owner,entry)
                 }
             }catch(cancelled:CancellationException){
-                current=request.copy(result=Result("Interrupted. Check Downloads before trying again."))
+                publish(Result("Interrupted. Check Downloads before trying again."))
                 throw cancelled
             }catch(problem:Exception){
-                current=request.copy(result=failure(problem))
+                publish(failure(problem))
                 return@launch
             }
-            current=request.copy(result=response(result))
-            onResponse()
+            if(publish(response(result))&&!owner.isDestroyed&&!owner.isFinishing)onResponse()
         }
         return true
     }
@@ -65,8 +74,9 @@ internal class NexusOriginalAdmission:ViewModel(){
         // Never copy an exception, signed path or provider payload into
         // remembered UI. Only local, known decisions carry specific guidance.
         fun failure(problem:Exception):Result{
-            if(problem is GalleryDestinationDeferred)
-                return Result("Check the selected saving account and destination in TeraBox.",cloud=true)
+            NexusDownloadRecovery.requirement(problem)?.let{reason->
+                return Result(reason.guidance,cloud=reason==NexusDownloadRequirement.ACCOUNT)
+            }
             val detail=when(problem.message){
                 "Suggestion changed"->"This suggestion changed or was already queued. Refresh before choosing again."
                 "Resume downloads first"->"Downloads are paused. Resume them before selecting again."
@@ -101,8 +111,13 @@ internal fun rememberOriginalAdmission(owner:Activity):NexusOriginalAdmission=re
 
 @Composable
 internal fun NexusOriginalNotice(admission:NexusOriginalAdmission,surface:NexusOriginalAdmission.Surface,
-                                onRoute:((String)->Unit)?){
-    val notice=admission.at(surface)?:return
+                                onRoute:((String)->Unit)?,searchId:String?=null){
+    val notice=admission.at(surface,searchId)
+    if(notice==null){
+        if(admission.pending)Text("Another submission is in progress.",fontSize=12.sp,
+            modifier=Modifier.padding(horizontal=10.dp),color=NexusVisual.muted)
+        return
+    }
     val result=notice.result
     Row(Modifier.fillMaxWidth().padding(start=10.dp,end=4.dp,top=3.dp,bottom=3.dp),
         verticalAlignment=Alignment.CenterVertically){
@@ -112,8 +127,9 @@ internal fun NexusOriginalNotice(admission:NexusOriginalAdmission,surface:NexusO
             Text(result?.detail?:"Resolving selected original…",color=NexusVisual.text,fontSize=12.sp)
         }
         if(result!=null){
-            if(onRoute!=null)TextButton(onClick={onRoute(if(result.cloud)"Cloud" else "Transfers")}){
-                Text(if(result.cloud)"TeraBox" else "Downloads")
+            if(onRoute!=null)Column{
+                TextButton(onClick={onRoute("Transfers")}){Text("Downloads")}
+                if(result.cloud)TextButton(onClick={onRoute("CloudConnect")}){Text("Connect")}
             }
             NexusFloatingAction("Close","Close submission message"){admission.close(notice)}
         }
