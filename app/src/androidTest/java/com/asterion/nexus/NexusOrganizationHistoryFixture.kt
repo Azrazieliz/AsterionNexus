@@ -7,6 +7,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 object NexusOrganizationHistoryFixture {
     fun verify(){
         val sourceId=9007199254740993L
+        for(kind in listOf("original-still","book-cover","visible","server-only")){
+            fun preview(md5:String?,path:String="/episode.mp4")=
+                com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity("one",path,
+                    sourceId.toString(),1234L,1700000000L,kind,md5)
+            val old=preview("a".repeat(32))
+            check(old!=preview("b".repeat(32))&&old!=preview(null))
+            check(old==preview("A".repeat(32),"/Archive/episode.mp4"))
+            check(preview(null)==com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity("one",
+                "/episode.mp4",sourceId.toString(),1234L,1700000000000L,kind))
+            check(runCatching{preview("not-a-digest")}.isFailure)
+        }
         val root=NexusAutomaticOrganization.Frame("/Books",sourceId,2,"/Books/Series",true,11)
         val nested=NexusAutomaticOrganization.Frame("/Books/Series",sourceId+1,5,epoch=17)
         val traversal=NexusAutomaticOrganization.encodeTraversal(listOf(root,nested))

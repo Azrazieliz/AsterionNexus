@@ -324,7 +324,7 @@ import kotlinx.coroutines.runInterruptible
                 val account=cloudScopes[row.source.collection]
                 val warm=remember(account,row.source.inventory,e.ordinal){
                     if(account==null||row.source.kind!="terabox"||e.fsId<=0||kind !in setOf("Image","Video","Book"))null
-                    else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book)
+                    else NexusMediaPreviews.cachedCloud(c,account,e.path,e.bytes,modified,e.fsId.toString(),book,e.md5)
                 }
                 NexusSearchOriginal(title,kind,label(row.source),e.path,e.mime,e.bytes,modified,warm,false,
                     onOpen={

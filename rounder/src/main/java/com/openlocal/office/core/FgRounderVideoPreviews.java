@@ -18,7 +18,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.json.JSONObject;
 
 /** Lazy, private preview frames for real local and TeraBox videos. Never downloads whole movies. */
 public final class FgRounderVideoPreviews {
@@ -158,9 +157,10 @@ public final class FgRounderVideoPreviews {
     public static InputStream cloud(Context context,FgTeraboxClient provider,String path)throws Exception{
         if(!isVideo(path)||path==null||!path.startsWith("/"))throw new IOException("Invalid remote video preview path");
         String scope=provider.metadataScope();provider.requireScope(scope);
-        JSONObject details=provider.fileDetails(path);
-        return new FgRounderOriginalPreviews(context,provider).openPreview(path,details.optLong("size",-1L),
-            details.optLong("server_mtime",0L),details.optString("fs_id"),null,-1,true);
+        FgCloudRevision.Selection selected=FgCloudPreviewRevision.observe(provider,scope,path,"",-1L,0L).selection();
+        if(selected==null)throw new IOException("Video preview revision unavailable");
+        return new FgRounderOriginalPreviews(context,provider,selected.md5).openPreview(path,selected.size,
+            selected.modified,Long.toString(selected.objectId),null,-1,true);
     }
     /** Bounded random access lets Android retrieve MP4 headers and keyframes only. */
     private static final class RangedVideo extends MediaDataSource{

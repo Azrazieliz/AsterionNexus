@@ -9,7 +9,6 @@ import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
-import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.ReaderCovers
 
 /** One cover service for the existing native book surfaces. */
@@ -40,17 +39,20 @@ internal object NexusBookCovers{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val client=FgTeraboxClient.forScope(context,file.scope)
         client.requireScope(file.scope)
-        val revision=FgCloudRevision.canonicalMillis(modified)
-        val id=objectId.takeUnless{it.isBlank()||it=="0"}.orEmpty()
-        val indexed=if(revision<=0||id.isEmpty())FgTeraboxSearchIndex.cachedPreviewMetadata(context,client,file.path,size)else null
-        val match=indexed?.takeIf{revision<=0||it.modified==revision}
-        val actualRevision=if(revision>0)revision else match?.modified?:0L
-        val actualId=id.ifEmpty{match?.objectId.orEmpty()}
-        val length=if(size>=0)size else file.size
-        val key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover")
+        val selected=NexusCloudPreviewKey.select(file.path,FgTeraboxDocumentsProvider.revisionForUri(uri),
+            file.size,size,modified,objectId)
+        val indexed=if(selected.modified<=0||selected.objectId.isEmpty())
+            FgTeraboxSearchIndex.cachedPreviewMetadata(context,client,file.path,selected.size)else null
+        val match=indexed?.takeIf{selected.accepts(it.size,it.modified,it.objectId)}
+        val actualRevision=if(selected.modified>0)selected.modified else match?.modified?:0L
+        val actualId=selected.objectId.ifEmpty{match?.objectId.orEmpty()}
+        val length=selected.size
+        val key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover",selected.checksum)
         val generator=FgDerivedPreviewCache.Generator{
-            val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision)
-            val image=NexusRarBook.scopedCloudCover(context,uri).use(::raster)
+            val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,
+                actualId,length,actualRevision,selected.checksum)
+            val source=pin.selection()?.let{FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,it)}?:uri
+            val image=NexusRarBook.scopedCloudCover(context,source).use(::raster)
             try{
                 pin.verify(client)
                 FgDerivedPreviewCache.Produced(image,pin.durable())

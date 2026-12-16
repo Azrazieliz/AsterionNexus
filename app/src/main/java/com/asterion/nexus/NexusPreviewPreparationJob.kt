@@ -135,18 +135,18 @@ internal object NexusPreviewPreparation {
         if(m.modified<=0||m.objectId=="0"||m.objectId.isBlank())throw IOException("Exact provider revision not yet observed")
         client.requireScope(j.scope)
         val current=index.previewExact(j.generation,m.path)
-        if(current==null||current.revision!=item.revision||current.media.objectId!=m.objectId)
+        if(current==null||current.revision!=item.revision||current.media.uri()!=m.uri())
             throw IOException("Preview revision changed before preparation")
         val key=FgDerivedPreviewCache.cloudIdentity(j.scope,m.path,m.objectId,m.size,m.modified,
-            if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible")
+            if(book)"book-cover" else if(m.kind=="image")"original-still" else "visible",m.checksum)
         if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key)){
             if(book)NexusBookCovers.load(c,m.uri(),m.name,m.size,m.modified,m.objectId)
-            else FgRounderOriginalPreviews(c,client).loadPreview(m.path,m.size,m.modified,m.objectId,m.parent,m.page,true)
+            else FgRounderOriginalPreviews(c,client,m.checksum).loadPreview(m.path,m.size,m.modified,m.objectId,m.parent,m.page,true)
             if(!FgDerivedPreviewCache.hasVerifiedDurable(c,key))throw IOException("Durable original-quality preview not available yet")
         }
         client.requireScope(j.scope)
         val confirmed=index.previewExact(j.generation,m.path)
-        if(confirmed==null||confirmed.revision!=item.revision||confirmed.media.objectId!=m.objectId)
+        if(confirmed==null||confirmed.revision!=item.revision||confirmed.media.uri()!=m.uri())
             throw IOException("Preview revision changed")
         return true
     }

@@ -33,7 +33,7 @@ import java.util.concurrent.Semaphore
 
 /** A qualified SAF document is authoritative. An older folder index can
  * fill holes in a legacy selection but must never relabel its pixels. */
-internal data class NexusCloudPreviewKey(val size:Long,val modified:Long,val objectId:String){
+internal data class NexusCloudPreviewKey(val size:Long,val modified:Long,val objectId:String,val checksum:String?=null){
     fun accepts(bytes:Long,time:Long,id:String):Boolean =
         (size<0||size==bytes)&&(modified<=0||modified==com.openlocal.office.core.FgCloudRevision.canonicalMillis(time))&&
             (objectId.isEmpty()||objectId==id)
@@ -50,7 +50,7 @@ internal data class NexusCloudPreviewKey(val size:Long,val modified:Long,val obj
             val id=version.objectId.toString()
             if(version.path!=path||!supplied.accepts(version.size,version.modified,id))
                 throw java.io.IOException("Selected preview revision changed")
-            return NexusCloudPreviewKey(version.size,version.modified,id)
+            return NexusCloudPreviewKey(version.size,version.modified,id,version.md5)
         }
     }
 }
@@ -85,17 +85,17 @@ internal object NexusMediaPreviews {
     /** No disk or network decode in composition. Only an already authorized,
      * fully identified revision may reuse warm pixels synchronously. */
     fun cachedCloud(context:Context,scope:String,path:String,size:Long,modified:Long,
-                    objectId:String,book:Boolean):Bitmap?{
+                    objectId:String,book:Boolean,checksum:String?=null):Bitmap?{
         if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
         return try{
             val cloud=FgTeraboxClient.forScope(context,scope)
             cloud.requireScope(scope)
             val still=!book&&FgTeraboxClient.image(path)
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
-                scope,path,objectId,size,modified,if(book)"book-cover" else if(still)"original-still" else "visible")
+                scope,path,objectId,size,modified,if(book)"book-cover" else if(still)"original-still" else "visible",checksum)
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity)
                 ?: if(book||still)null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
-                    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
+                    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only",checksum))
             cloud.requireScope(scope)
             image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
                 com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
@@ -104,12 +104,12 @@ internal object NexusMediaPreviews {
 
     /** A standalone selection may already have an original-derived thumbnail.
      * Reuse only the exact memory entry; never consult the path index on UI. */
-    fun cachedSelection(context:Context,uri:Uri):Bitmap?{
+    fun cachedSelection(context:Context,uri:Uri,book:Boolean=false):Bitmap?{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return null
         return try{
             val version=FgTeraboxDocumentsProvider.revisionForUri(uri)?:return null
             val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-            cachedCloud(context,file.scope,version.path,version.size,version.modified,version.objectId.toString(),false)
+            cachedCloud(context,file.scope,version.path,version.size,version.modified,version.objectId.toString(),book,version.md5)
         }catch(_:Exception){null}
     }
 
@@ -202,7 +202,7 @@ internal object NexusMediaPreviews {
             val actualSize=if(selected.size>=0)selected.size else compatible?.size?:-1L
             // The common service checks both memory and persistent derived
             // pixels BEFORE opening even a small provider thumbnail.
-            val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
+            val bitmap = FgRounderOriginalPreviews(context,cloud,selected.checksum).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,allowOriginal)
             cloud.requireScope(scope)
             return bitmap
         }

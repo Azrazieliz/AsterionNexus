@@ -33,7 +33,7 @@ internal object NexusPreviewRestoration {
             check(file.path==version.path&&file.size==version.size){"Selected cloud file changed"}
             val pixels=if(kind=="book")
                 NexusBookCovers.load(c,uri,title,version.size,version.modified,version.objectId.toString(),true)
-            else FgRounderOriginalPreviews(c,client).restoreOriginalPreview(
+            else FgRounderOriginalPreviews(c,client,version.md5).restoreOriginalPreview(
                 version.path,version.size,version.modified,version.objectId.toString())
             check(pixels.width>0&&pixels.height>0)
             client.requireScope(file.scope)

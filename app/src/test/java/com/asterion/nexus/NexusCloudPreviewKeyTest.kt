@@ -16,6 +16,16 @@ class NexusCloudPreviewKeyTest {
         assertFalse(standalone.accepts(400L,1700000001L,"7"))
     }
 
+    @Test fun retainedDigestChangesIdentityEvenUnderTheSameObjectAndClock(){
+        fun key(md5:String?)=NexusCloudPreviewKey.select(version.path,
+            FgCloudRevision.Selection(version.path,version.objectId,version.size,version.modified,md5),
+            400L,-1L,0L,"")
+        val first=key("a".repeat(32))
+        assertEquals("a".repeat(32),first.checksum)
+        assertNotEquals(first,key(null))
+        assertNotEquals(first,key("b".repeat(32)))
+    }
+
     @Test fun rejectConflictingBoundSelection(){
         fun select(path:String=version.path,size:Long=400L,time:Long=0L,id:String="") =
             NexusCloudPreviewKey.select(path,version,400L,size,time,id)

@@ -34,7 +34,7 @@ public final class ReaderCovers {
             FgDerivedPreviewCache.identity(kind+"-grant",uri,bytes,stamp,grant);
     }
     private static final class CoverIdentity {
-        final String key,scope,path,objectId;
+        final String key,scope,path,objectId,checksum;
         final long size,modified;
         final FgTeraboxClient cloud;
         final boolean durable;
@@ -48,17 +48,31 @@ public final class ReaderCovers {
             if(cloud!=null){
                 cloud.requireScope(scope);
                 path=FgTeraboxDocumentsProvider.cloudPath(uri);
-                if("0".equals(objectId))objectId="";
+                if(objectId==null||"0".equals(objectId))objectId="";
+                FgCloudRevision.Selection selected=FgTeraboxDocumentsProvider.revisionForUri(uri);
+                long extent=FgTeraboxDocumentsProvider.sizeHint(uri);
+                if(extent>=0&&size>=0&&extent!=size)throw new IOException("Cover extent changed");
+                if(size<0)size=extent;
+                if(selected!=null){
+                    if(!selected.path.equals(path)||selected.size!=size||
+                        modified>0&&modified!=selected.modified||
+                        !objectId.isEmpty()&&!objectId.equals(Long.toString(selected.objectId)))
+                        throw new IOException("Selected cover revision changed");
+                    objectId=Long.toString(selected.objectId);
+                    modified=selected.modified;
+                }
+                checksum=selected==null?null:selected.md5;
                 FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
                     FgTeraboxSearchIndex.cachedPreviewMetadata(ctx,cloud,path,size):null;
-                if(indexed!=null&&(modified<=0||modified==indexed.modified)){
+                if(indexed!=null&&(modified<=0||modified==indexed.modified)&&
+                    (objectId.isEmpty()||objectId.equals(indexed.objectId))){
                     if(modified<=0)modified=indexed.modified;
                     if(objectId.isEmpty())objectId=indexed.objectId;
                     if(size<0)size=indexed.size;
                 }
-                key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
+                key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover",checksum);
             }else{
-                path="";
+                path="";checksum=null;
                 key=deviceKey("book-cover",uri.toString(),size,modified,objectId);
             }
             this.objectId=objectId;this.size=size;this.modified=modified;
@@ -67,8 +81,10 @@ public final class ReaderCovers {
         void verify()throws IOException{if(cloud!=null)cloud.requireScope(scope);}
         FgDerivedPreviewCache.Produced generate(Context ctx,Uri uri,String name)throws Exception{
             FgCloudPreviewRevision pin=cloud==null?null:
-                FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
-            Bitmap bitmap=generateBitmap(ctx,uri,name,size);
+                FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,checksum);
+            FgCloudRevision.Selection selected=pin==null?null:pin.selection();
+            Uri source=selected==null?uri:FgTeraboxDocumentsProvider.uriForAccountSelection(scope,selected);
+            Bitmap bitmap=generateBitmap(ctx,source,name,selected==null?size:selected.size);
             try{
                 if(pin!=null)pin.verify(cloud);
                 return new FgDerivedPreviewCache.Produced(bitmap,pin==null?durable:pin.durable());

@@ -2749,10 +2749,8 @@ private fun NexusCloudContentTile(
     val visual=mime.startsWith("image/")||mime.startsWith("video/")||book
     val revisionKey="${entry.account}:${entry.uri?:entry.path}:${entry.objectId}:${entry.size}:${entry.modified}"
     val uri=entry.uri
-    val warm=remember(revisionKey,book){
-        entry.path?.takeIf{cloud!=null}?.let{
-            NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book)
-        }
+    val warm=remember(revisionKey,book,accountScope,cloud){
+        uri?.takeIf{cloud!=null&&entry.account==accountScope}?.let{NexusMediaPreviews.cachedSelection(ctx,it,book)}
     }
     val state=if(!entry.folder&&visual&&uri!=null){
         homePreview("$uri:$book:$revisionKey",warm){publish,onFailure->

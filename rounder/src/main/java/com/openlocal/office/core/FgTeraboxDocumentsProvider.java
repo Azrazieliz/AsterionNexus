@@ -353,7 +353,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             // Offscreen 720px warmup keeps its cheap server-only policy. A
             // visible HD request shares Nexus/Rounder's bounded source preview.
             boolean detailed=sizeHint!=null&&Math.max(sizeHint.x,sizeHint.y)>=1080;
-            try(java.io.InputStream source=new FgRounderOriginalPreviews(getContext(),selected)
+            try(java.io.InputStream source=new FgRounderOriginalPreviews(getContext(),selected,revision==null?null:revision.md5)
                     .openPreview(cloud,length,modified,objectId,indexed==null?null:indexed.parent,indexed==null?-1:indexed.page,detailed)){
                 if(!(source instanceof java.io.FileInputStream))
                     throw new IOException("Thumbnail was not file backed");

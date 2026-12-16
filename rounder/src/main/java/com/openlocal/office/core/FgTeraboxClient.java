@@ -35,7 +35,7 @@ public final class FgTeraboxClient {
     private static final Object SLOT_CHANGES=new Object();
     private static final String ACCOUNTS_PREFS="fg_terabox_account_slots";
     private static final class ThumbnailHint {
-        final String scope,url,path,id;
+        final String scope,url,path,id,checksum;
         final long size,modified;
         ThumbnailHint(String scope,JSONObject row){
             this.scope=scope;
@@ -43,17 +43,19 @@ public final class FgTeraboxClient {
             id=Long.toString(FgCloudRevision.number(row,"fs_id",0));
             size=FgCloudRevision.number(row,"size",-1);
             modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0));
+            checksum=FgCloudRevision.checksum(row.opt("md5") instanceof String?(String)row.opt("md5"):null);
             url=bestThumbnail(row.optJSONObject("thumbs"));
         }
         boolean versioned(){return modified>0&&size>=0;}
         String revision(){
-            return versioned()?FgDerivedPreviewCache.identity("0".equals(id)?"":id,
-                Long.toString(size),Long.toString(modified)):"";
+            return versioned()?FgDerivedPreviewCache.thumbnailRevision(id,size,modified,checksum):"";
         }
         boolean matches(String expected){
+            // The legacy three-field keys are only for callers which never
+            // had a checksum. A four-field key must match the whole hint.
             return expected==null||expected.isEmpty()||expected.equals(revision())||
-                (versioned()&&expected.equals(FgDerivedPreviewCache.identity("",
-                    Long.toString(size),Long.toString(modified))));
+                (versioned()&&(expected.equals(FgDerivedPreviewCache.thumbnailRevision(id,size,modified,null))||
+                    expected.equals(FgDerivedPreviewCache.thumbnailRevision("",size,modified,null))));
         }
     }
     private final Map<String,ThumbnailHint> thumbUrls=Collections.synchronizedMap(
@@ -1853,7 +1855,7 @@ public final class FgTeraboxClient {
         return "";
     }
     private ThumbnailHint freshThumbnail(String scope,String path,String revision)throws Exception{
-        JSONObject row=fileDetails(path);
+        JSONObject row=selectedFileDetails(path);
         requireScope(scope);
         ThumbnailHint hint=new ThumbnailHint(scope,row);
         if(!path.equals(hint.path)||!hint.matches(revision))

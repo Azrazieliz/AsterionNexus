@@ -40,10 +40,15 @@ public final class FgRounderOriginalPreviews {
     private static final AtomicInteger WRITES=new AtomicInteger();
     private final Context context;
     private final FgTeraboxClient cloud;
+    private final String checksum;
 
     public FgRounderOriginalPreviews(Context context,FgTeraboxClient cloud){
+        this(context,cloud,null);
+    }
+    public FgRounderOriginalPreviews(Context context,FgTeraboxClient cloud,String checksum){
         this.context=context.getApplicationContext();
         this.cloud=cloud;
+        this.checksum=checksum;
     }
 
     /** A slot stays locked until its viewer and all native tile reads have finished. */
@@ -178,8 +183,7 @@ public final class FgRounderOriginalPreviews {
         if(size>0&&selected!=null){
             try{
                 Bitmap result=decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),
-                    FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,
-                        Long.toString(selected.objectId),selected.modified)));
+                    FgTeraboxDocumentsProvider.uriForAccountSelection(scope,selected)));
                 try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception unavailable){cloud.requireScope(scope);}
@@ -191,7 +195,7 @@ public final class FgRounderOriginalPreviews {
     }
     private FgDerivedPreviewCache.Produced produceOriginal(String scope,String path,String objectId,
             long size,long modified,boolean video)throws Exception{
-        FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
+        FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified,checksum);
         FgCloudRevision.Selection selected=pin.selection();
         long[] duration={-1L};
         Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,pin.observedSize(),selected,ms->duration[0]=ms):
@@ -215,8 +219,7 @@ public final class FgRounderOriginalPreviews {
         boolean still=FgTeraboxClient.image(path)&&!path.toLowerCase(Locale.ROOT).endsWith(".gif");
         boolean video=FgRounderVideoPreviews.isVideo(path);
         String revision=modified>0&&size>=0?
-            FgDerivedPreviewCache.identity("0".equals(objectId)?"":objectId,Long.toString(size),
-                Long.toString(FgCloudRevision.canonicalMillis(modified))):"";
+            FgDerivedPreviewCache.thumbnailRevision(objectId,size,modified,checksum):"";
         // A visible upgrade must reuse the attributable already cached
         // server preview, not fetch it again. Own any bitmap we may recycle.
         Bitmap quick=retainedQuick==null||retainedQuick.isRecycled()?null:
@@ -289,7 +292,7 @@ public final class FgRounderOriginalPreviews {
         }finally{if(quick!=null)quick.recycle();}
     }
     private String previewIdentity(String scope,String path,String objectId,long size,long modified,boolean allowOriginal){
-        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,allowOriginal?"visible":"server-only");
+        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,allowOriginal?"visible":"server-only",checksum);
     }
     private void recordUpgrade(String identity,long retryAt){
         try{FgDerivedPreviewCache.recordUpgradeFailure(context,identity,retryAt);}
@@ -306,7 +309,7 @@ public final class FgRounderOriginalPreviews {
     private static boolean hd(Bitmap image){return image!=null&&Math.max(image.getWidth(),image.getHeight())>=1080;}
 
     private String stillIdentity(String scope,String path,String objectId,long size,long modified){
-        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"original-still");
+        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"original-still",checksum);
     }
     /** The source-derived lane is deliberately distinct from a publisher
      * preview, even if the publisher image is large enough to look like HD.

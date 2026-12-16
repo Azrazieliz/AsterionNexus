@@ -1346,7 +1346,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
     val restored=NexusPreviewRestoration.version(uri)
     val warm=remember(identity,restored){
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
-            entry.objectId,entry.kind in setOf("book","comic","pdf"))
+            entry.objectId,entry.kind in setOf("book","comic","pdf"),entry.checksum)
     }
     val state=homePreview(identity+":$restored",warm){publish,onFailure->
         if(entry.kind in setOf("book","comic","pdf")){
@@ -1494,7 +1494,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     val modified=revision?.get(3)?.toLongOrNull()?:0L
     val objectId=revision?.get(1).orEmpty()
     val warm=remember(entry.identity(),uri){
-        cloudFile?.let{NexusMediaPreviews.cachedCloud(context,it.scope,it.path,it.size,modified,objectId,!video)}
+        cloudFile?.let{NexusMediaPreviews.cachedSelection(context,uri,!video)}
     }
     val state=homePreview(entry.identity()+":"+uri,warm){publish,onFailure->
         if(cloudFile!=null&&video){

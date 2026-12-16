@@ -1168,7 +1168,7 @@ private fun folderPreview(
     }
     if(onlyWarm)return warm?.let{entry->
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
-            entry.objectId,NexusFolderPolicy.visible("Books",entry.path,entry.mime,false))
+            entry.objectId,NexusFolderPolicy.visible("Books",entry.path,entry.mime,false),entry.checksum)
     }
     val sample by key(folder.version,samples,allowNetwork){produceState<CloudMedia?>(warm,folder.version,samples,allowNetwork){
         if(warm!=null)return@produceState
@@ -1323,7 +1323,7 @@ private fun cloudPreviewState(
     val context = LocalContext.current
     val restored=NexusPreviewRestoration.version(item.uri)
     val warm=remember(item.version,book,restored){
-        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
+        NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book,item.checksum)
     }
     val state=homePreview("cloud:$book:$allowOriginal:${item.version}:$restored",warm){publish,onFailure->
         if(book){

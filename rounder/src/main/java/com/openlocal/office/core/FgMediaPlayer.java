@@ -747,7 +747,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                 cloud.requireScope(file.scope);
                 for(String quality:new String[]{"visible","server-only"}){
                     String key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,
-                        Long.toString(revision.objectId),file.size,revision.modified,quality);
+                        Long.toString(revision.objectId),file.size,revision.modified,quality,revision.md5);
                     android.graphics.Bitmap image=FgDerivedPreviewCache.loadValidated(app,key,null,
                         "server-only".equals(quality),FgRounderVideoPreviews::usableFrame);
                     cloud.requireScope(file.scope);

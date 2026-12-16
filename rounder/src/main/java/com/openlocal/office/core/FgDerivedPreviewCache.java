@@ -84,16 +84,37 @@ public final class FgDerivedPreviewCache {
         return out.toString();
     }
     public static String cloudIdentity(String scope,String path,String objectId,long size,long modified,String kind){
+        return cloudIdentity(scope,path,objectId,size,modified,kind,null);
+    }
+    public static String cloudIdentity(String scope,String path,String objectId,long size,long modified,String kind,
+                                       String checksum){
         // Invalidate only the old video-poster identities, preserving all
         // existing artwork/book cache entries and the source library.
         String versionedKind=FgRounderVideoPreviews.isVideo(path)&&
             ("visible".equals(kind)||"server-only".equals(kind))?kind+"-video-quality-v2":kind;
         long revision=FgCloudRevision.canonicalMillis(modified);
+        if(checksum!=null&&!checksum.isEmpty()){
+            // A known digest cannot consume an old path alias or an
+            // object-only cache entry, even at the same clock and extent.
+            String md5=FgCloudRevision.checksum(checksum);
+            if(md5==null||scope==null||scope.isEmpty()||objectId==null||!objectId.matches("[1-9][0-9]*")||
+                revision<=0||size<0)throw new IllegalArgumentException("Incomplete cloud preview revision");
+            return identity("cloud-object-md5",scope,objectId,Long.toString(size),Long.toString(revision),
+                versionedKind,md5);
+        }
         String legacy=identity("cloud",scope,path,objectId,Long.toString(size),Long.toString(revision),versionedKind);
         if(scope==null||scope.isEmpty()||objectId==null||!objectId.matches("[1-9][0-9]*")||size<0||revision<=0)
             return legacy;
         return identity("cloud-object",scope,objectId,Long.toString(size),Long.toString(revision),versionedKind)
             +LEGACY_ALIAS+legacy;
+    }
+    static String thumbnailRevision(String objectId,long size,long modified,String checksum){
+        String id="0".equals(objectId)?"":objectId;
+        String bytes=Long.toString(size),clock=Long.toString(FgCloudRevision.canonicalMillis(modified));
+        if(checksum==null||checksum.isEmpty())return identity(id,bytes,clock);
+        String md5=FgCloudRevision.checksum(checksum);
+        if(md5==null)throw new IllegalArgumentException("Invalid thumbnail checksum");
+        return identity(id,bytes,clock,md5);
     }
     private static String hex(byte[] bytes){
         StringBuilder out=new StringBuilder(bytes.length*2);
