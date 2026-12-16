@@ -54,15 +54,26 @@ internal object NexusImageComparison {
         if(goal.getJSONArray("parts").length()>0)row.put("sceneBrief",brief)
         row.put("brief",instruction.trim()).put("purpose",if(diagnostic)"diagnostic" else if(preserve)"preserve" else "novel")
         require(row.getString("rgba").chunked(8).all{it.endsWith("ff")}){"Opaque references required"}
-        return store.updateImageReview(c,profile,baseline.binding.sha){spec->
-            val cases=spec.getJSONArray("cases")
-            require(!spec.optBoolean("automatic")){"The comparison is already frozen"}
-            val used=spec.optJSONArray("used")?.texts()?.toSet().orEmpty()
-            require(keys(row).none{it in used}){"Previously measured references and instructions cannot be reserved as new works"}
-            require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
-                it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(instruction)}){"Duplicate comparison case"}
-            cases.put(row)
-            NexusComparisonRecord.admit(spec,profile)
+        // The signed study may have arrived first in a different profile.
+        // Capture, verify and project outside the lease. Only the exact file
+        // hash crosses into custody, never the projected pixels or brief.
+        val original=file.nameWithoutExtension
+        require(original==row.getString("sha256"))
+        return NexusLessonCustody.enroll(c,signal){
+            val held=setOf(original)
+            NexusCreatorPersonalVault.enforceBoundaries(c,emptySet(),held,signal)
+            NexusVisualLessonVault.enforceBoundaries(c,emptySet(),held,signal)
+            store.updateImageReview(c,profile,baseline.binding.sha){spec->
+                val cases=spec.getJSONArray("cases")
+                require(!spec.optBoolean("automatic")){"The comparison is already frozen"}
+                val used=spec.optJSONArray("used")?.texts()?.toSet().orEmpty()
+                require(keys(row).none{it in used}){"Previously measured references and instructions cannot be reserved as new works"}
+                require(cases.rows().none{it.getString("sha256")==row.getString("sha256")||
+                    it.getString("rgba")==row.getString("rgba")||normalized(it.getString("brief"))==normalized(instruction)}){"Duplicate comparison case"}
+                cases.put(row)
+                NexusComparisonRecord.admit(spec,profile)
+                signal.throwIfCanceled()
+            }
         }
     }
     fun configure(c:Context,profile:String,spec:JSONObject,freeze:Boolean,approveCanvases:Boolean=false)=store.updateImageReview(c,profile,spec.getString("baseline")){current->
