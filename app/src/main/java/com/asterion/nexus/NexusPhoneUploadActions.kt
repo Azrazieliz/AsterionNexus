@@ -133,10 +133,12 @@ internal object NexusPhoneUploadActions {
         }){item->chooseName(a,item)}
     }
 
-    fun offerLibrary(a:Activity,uri:Uri){
+    fun offerLibrary(a:Activity,uri:Uri,expected:NexusRegistry.Item){
         task(a,"Upload to TeraBox","Checking the selected local original…",
             "The selected original changed. Reopen this file from the Library.",{_,_->
-            NexusPhoneUpload.library(a.applicationContext,uri)
+            NexusPhoneUpload.library(a.applicationContext,uri).also{item->
+                check(NexusRegistry.sameDeviceChoice(expected,checkNotNull(item.registered)))
+            }
         }){item->chooseName(a,item)}
     }
 
@@ -168,7 +170,7 @@ internal object NexusPhoneUploadActions {
             setText(initial.removeSuffix(suffix));setSelection(text.length)
             hint="Remote filename"
         }
-        val source=item.pickedName?.let{NexusCloudTreeActions.literal(it)+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
+        val source=(item.pickedName?:item.registered?.displayName)?.let{NexusCloudTreeActions.literal(it)+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
         val help=if(suffix.isEmpty())"Only the new remote copy uses this name."
             else "Enter the name without $suffix. Nexus keeps the extension and the original file."
         val dialog=AlertDialog.Builder(a).setTitle(title)

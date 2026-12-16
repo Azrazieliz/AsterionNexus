@@ -4,8 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -21,8 +19,6 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     private var drawWidth = 0f
     private var drawHeight = 0f
     private var detail: NexusPageDetailSession? = null
-    private val destination = RectF()
-    private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
     private var reading = false
     private var scaledInGesture = false
     private var readingZoom = 2f
@@ -143,6 +139,8 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
         }
     }
 
+    private fun drawOverview(canvas:Canvas) = super.onDraw(canvas)
+
     override fun onDraw(canvas: Canvas) {
         val pixels = detail?.tile
         if (pixels == null) {
@@ -151,17 +149,7 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
         }
         // A retained tile tracks the very same transform during a pan.
         // Never setImageBitmap with the crop or re-fit a changing viewport.
-        val src = pixels.source
-        destination.set(left + drawWidth * src.left / pixels.sourceWidth,
-            top + drawHeight * src.top / pixels.sourceHeight,
-            left + drawWidth * src.right / pixels.sourceWidth,
-            top + drawHeight * src.bottom / pixels.sourceHeight)
-        val saved = canvas.save()
-        try {
-            canvas.clipOutRect(destination) // transparent art must not composite twice
-            super.onDraw(canvas)
-        } finally { canvas.restoreToCount(saved) }
-        canvas.drawBitmap(pixels.bitmap, null, destination, filter)
+        pixels.draw(canvas,left,top,drawWidth,drawHeight) { drawOverview(canvas) }
     }
 
     override fun onAttachedToWindow() {

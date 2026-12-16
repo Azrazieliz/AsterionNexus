@@ -33,8 +33,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +56,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -105,6 +104,8 @@ internal class NexusContinuousReader(
     private val displayedPages=mutableStateMapOf<Int,Boolean>()
     private var detailNotice by mutableStateOf<Int?>(null)
     private var detailAttempt by mutableIntStateOf(0)
+    private var foregroundReading by mutableStateOf(false)
+    fun setReadingActive(active:Boolean){foregroundReading=active}
     private val initialIndex=initial.coerceIn(0,count-1)
     private val relativeRestore=NexusReaderPagePolicy.normalizedAnchor(initialFraction)
     private val list = LazyListState(initialIndex, if(relativeRestore)0 else initialOffset.coerceAtLeast(0))
@@ -216,7 +217,7 @@ internal class NexusContinuousReader(
                     // fill its two immediate neighbours. Scrolling cancels
                     // the obsolete request instead of occupying the decoder.
                     snapshotFlow {
-                        if(list.isScrollInProgress)null else displayedIndex()
+                        if(!foregroundReading||list.isScrollInProgress)null else displayedIndex()
                     }.collectLatest{selected->
                         if(selected==null||viewportPixels<=0)return@collectLatest
                         delay(250L)
@@ -315,7 +316,7 @@ internal class NexusContinuousReader(
         val overviewCross=if(horizontal)bitmap?.height else bitmap?.width
         if(comicDetail!=null&&overviewCross!=null&&overviewCross<viewportPixels){
             LaunchedEffect(index,bitmap,viewportPixels,detailAttempt){
-                snapshotFlow{navigationSettled&&displayedIndex()==index}.collectLatest{focused->
+                snapshotFlow{foregroundReading&&navigationSettled&&displayedIndex()==index}.collectLatest{focused->
                     if(!focused){
                         tile=null
                         if(detailNotice==index)detailNotice=null
@@ -328,13 +329,18 @@ internal class NexusContinuousReader(
                         snapshotFlow{visibleComicWindow(index,viewportPixels,overviewCross,horizontal)}.collectLatest window@{visible->
                             if(visible==null||visible==last||notSharper)return@window
                             delay(180L)
+                            var pending:NexusComicPageDetail.Tile?=null
                             try{
-                                val rendered=runInterruptible(Dispatchers.IO){
+                                runInterruptible(Dispatchers.IO){
                                     val exact=source?:comicDetail.open(index,overviewCross,horizontal).also{source=it}
-                                    if(exact==null){notSharper=true;null}else exact.read(visible)
+                                    if(exact==null)notSharper=true else pending=exact.read(visible)
                                 }
-                                tile=rendered
-                                if(!notSharper)detailNotice=if(rendered==null)index else null
+                                currentCoroutineContext().ensureActive()
+                                if(!foregroundReading || displayedIndex()!=index ||
+                                    visible!=visibleComicWindow(index,viewportPixels,overviewCross,horizontal))return@window
+                                tile=pending
+                                pending=null
+                                if(!notSharper)detailNotice=if(tile==null)index else null
                                 last=visible
                             }catch(cancelled:CancellationException){throw cancelled}
                             catch(_:Exception){
@@ -346,9 +352,11 @@ internal class NexusContinuousReader(
                             }catch(_:LinkageError){
                                 currentCoroutineContext().ensureActive()
                                 tile=null;detailNotice=index;last=visible
-                            }
+                            }finally{pending?.discardUnpublished()}
                         }
                     }finally{
+                        tile=null
+                        if(detailNotice==index)detailNotice=null
                         withContext(NonCancellable+Dispatchers.IO){
                             try{source?.close()}
                             catch(cancelled:CancellationException){throw cancelled}
@@ -372,18 +380,12 @@ internal class NexusContinuousReader(
             when {
                 bitmap != null -> {
                     Image(bitmap.asImageBitmap(),"Page ${index + 1}",
-                        modifier=Modifier.fillMaxSize().clickable(onClick={onTap.run()}),
+                        modifier=Modifier.fillMaxSize().clickable(onClick={onTap.run()}).drawWithContent{
+                            val exact=tile
+                            if(exact==null)drawContent() else
+                                exact.draw(drawContext.canvas.nativeCanvas,0f,0f,size.width,size.height){drawContent()}
+                        },
                         contentScale=if(comicDetail==null)ContentScale.Fit else ContentScale.FillBounds)
-                    tile?.let{detail->
-                        val pixels=remember(detail){detail.bitmap.asImageBitmap()}
-                        Canvas(Modifier.matchParentSize()){
-                            val x=(size.width*detail.source.left/detail.sourceWidth).roundToInt()
-                            val y=(size.height*detail.source.top/detail.sourceHeight).roundToInt()
-                            val right=(size.width*detail.source.right/detail.sourceWidth).roundToInt()
-                            val bottom=(size.height*detail.source.bottom/detail.sourceHeight).roundToInt()
-                            if(right>x&&bottom>y)drawImage(pixels,dstOffset=IntOffset(x,y),dstSize=IntSize(right-x,bottom-y))
-                        }
-                    }
                 }
                 result?.isFailure == true -> TextButton(onClick = { retries++ }) {
                     Text("Retry page ${index + 1}", color = NexusVisual.silver)

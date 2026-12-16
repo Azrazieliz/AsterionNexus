@@ -66,7 +66,8 @@ object NexusFileDetails {
         fun promote(labels:Set<String>){
             remaining.filter{it.text.toString() in labels}.forEach{button->body.addView(button);remaining.remove(button)}
         }
-        promote(setOf("Organize selected file","Move or rename","Add to collection","Local storage and cloud copy"))
+        promote(setOf("Organize selected file","Move or rename","Add to collection","Upload to TeraBox"))
+        promote(setOf("Local storage and cloud copy"))
         promote(primary)
         fun group(label:String,labels:Set<String>){
             val children=remaining.filter{it.text.toString() in labels}
@@ -99,8 +100,53 @@ object NexusFileDetails {
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
         group(if(embedded)"Related" else "Related files and integrations",setOf(NexusCardMarker.ACTION,"Send to specialist","Related editions and outputs","Find similar artwork","Find native visual matches"))
-        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Upload to TeraBox","Local storage and cloud copy","Verify or recover original","Restore native preview"))
+        group(if(embedded)"Storage" else "Storage and integrity",setOf("Verify cloud identity","Pin offline","Verify or recover original","Restore native preview"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
+    }
+
+    /** Local eligibility is independent of whether a destination account
+     * is connected. Don't publish a cloud pin as a local upload choice or
+     * mistake an unreadable private copy for an account problem. */
+    private fun bindUpload(activity:Activity,uri:Uri,button:android.widget.Button,
+                           reads:kotlinx.coroutines.CoroutineScope,visible:()->Boolean,close:()->Unit){
+        val receipt=uri.getQueryParameter("localReceipt")=="1"
+        fun current()=!activity.isFinishing&&!activity.isDestroyed&&visible()
+        fun checkCopy(){
+            if(!current())return
+            button.isEnabled=false
+            button.text="Checking local copy…"
+            reads.launch{
+                try{
+                    val selected=NexusMetadataRead.read{
+                        checkNotNull(NexusPhoneUpload.library(activity.applicationContext,uri).registered)
+                    }
+                    if(!current())return@launch
+                    button.text="Upload to TeraBox"
+                    button.setOnClickListener{
+                        if(current()){
+                            close()
+                            NexusPhoneUploadActions.offerLibrary(activity,uri,selected)
+                        }
+                    }
+                    button.isEnabled=true
+                    button.visibility=android.view.View.VISIBLE
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(refused:NexusPhoneUpload.Refused){
+                    if(current()&&receipt){
+                        button.text="Why upload is unavailable"
+                        button.setOnClickListener{if(current())NexusPhoneUploadActions.notice(activity,refused.reason)}
+                        button.isEnabled=true
+                    }
+                }catch(_:Exception){
+                    if(current()&&receipt){
+                        button.text="Couldn’t check local copy · Retry"
+                        button.setOnClickListener{checkCopy()}
+                        button.isEnabled=true
+                    }
+                }
+            }
+        }
+        checkCopy()
     }
 
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null,
@@ -354,6 +400,7 @@ object NexusFileDetails {
         fun ratingControls(enabled:Boolean){
             slider.isEnabled=enabled;decrease.isEnabled=enabled;increase.isEnabled=enabled
         }
+        var uploadButton:android.widget.Button?=null
         if(!ratingOnly){
         if(panel==null)section(body,"File actions")
         if(NexusCardMarker.possible(type,title.orEmpty()))body.addView(android.widget.Button(activity).apply{
@@ -442,18 +489,14 @@ object NexusFileDetails {
             })
         }
         if(NexusArchiveOperation.available(activity,uri)){
-            if(uri.getQueryParameter("location")!=null){
+            if(uri.getQueryParameter("location")!=null&&!NexusLibraryProvider.retainedPin(activity,uri)){
                 val upload=android.widget.Button(activity).apply{
-                    text="Upload to TeraBox";visibility=android.view.View.GONE
-                    setOnClickListener{closeSheet();NexusPhoneUploadActions.offerLibrary(activity,uri)}
+                    text="Upload to TeraBox"
+                    isEnabled=false
+                    if(uri.getQueryParameter("localReceipt")!="1")visibility=android.view.View.GONE
                 }
+                uploadButton=upload
                 body.addView(upload)
-                worker.execute{
-                    val available=runCatching{NexusPhoneUpload.library(activity.applicationContext,uri)}.isSuccess
-                    if(available)activity.runOnUiThread{
-                        if(!activity.isFinishing&&!activity.isDestroyed)upload.visibility=android.view.View.VISIBLE
-                    }
-                }
             }
             body.addView(android.widget.Button(activity).apply{
                 text="Local storage and cloud copy"
@@ -797,6 +840,7 @@ object NexusFileDetails {
             }
         }
         fun startWatching(save:android.widget.Button,neutral:android.widget.Button){
+            uploadButton?.let{bindUpload(activity,uri,it,reads,::visible,::closeSheet)}
             if(panel==null&&!ratingOnly)reads.launch{
                 try{info.text=NexusMetadataRead.read{describe(activity,uri,type)}}
                 catch(cancelled:CancellationException){throw cancelled}

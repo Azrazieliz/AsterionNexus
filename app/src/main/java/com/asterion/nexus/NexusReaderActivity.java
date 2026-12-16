@@ -1635,6 +1635,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             },this::toggleReaderChrome,()->{if(!renderFailed)setReaderChrome(false);},
             ()->{if(!renderFailed&&layoutMode!=0&&generation==renderGeneration)scheduleReadingPosition();});
         continuous=reader;
+        reader.setReadingActive(!progressPaused);
         view.addView(reader.getView(),view.indexOfChild(web),new LinearLayout.LayoutParams(-1,0,1));
     }
 
@@ -1855,12 +1856,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(readerClosed)return;
         progressPaused=false;
         if(image!=null)image.setReadingActive(true);
+        if(continuous!=null)continuous.setReadingActive(true);
         if(textOpening!=null)textOpening.refresh(false);
         scheduleReadingPosition();
     }
     @Override protected void onPause(){
         progressPaused=true;
         if(image!=null)image.setReadingActive(false);
+        if(continuous!=null)continuous.setReadingActive(false);
         if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}

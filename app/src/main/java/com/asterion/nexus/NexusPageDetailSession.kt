@@ -76,7 +76,7 @@ internal class NexusPageDetailSession(
                         if(!failed)pending=null
                         retry.visibility=if(failed)View.VISIBLE else View.GONE
                         redraw()
-                    }finally{pending?.bitmap?.recycle()}
+                    }finally{pending?.discardUnpublished()}
                 }
             }finally{
                 withContext(NonCancellable+Dispatchers.IO){

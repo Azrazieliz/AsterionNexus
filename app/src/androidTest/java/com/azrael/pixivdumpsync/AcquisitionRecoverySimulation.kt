@@ -21,7 +21,7 @@ import java.util.UUID
 /** Real durable state transitions in isolated databases/preferences. This
  * never starts libtorrent, reboots a device or changes owner safety state. */
 internal object AcquisitionRecoverySimulation {
-    private class IsolatedContext(base:Context):ContextWrapper(base){
+    internal class IsolatedContext(base:Context):ContextWrapper(base){
         private val prefix="acquisition-recovery-test-"+UUID.randomUUID()+"-"
         private val root=File(base.cacheDir,prefix).apply{check(mkdirs())}
         private val preferences=linkedSetOf<String>()
@@ -140,6 +140,8 @@ internal object AcquisitionRecoverySimulation {
         try{com.asterion.nexus.NexusDirectBookReceiptFixture.run(books)}finally{books.dispose()}
         val reader=IsolatedContext(instrumentation.targetContext)
         try{readerGeneration(reader)}finally{reader.dispose()}
+        val upgrade=IsolatedContext(instrumentation.targetContext)
+        try{SavedOwnerUpgradeSimulation.run(upgrade)}finally{upgrade.dispose()}
         val context=IsolatedContext(instrumentation.targetContext)
         try{
             batteryAndIncidentHold(context)
