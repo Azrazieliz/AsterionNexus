@@ -906,15 +906,19 @@ class NduCloudQueue(context: Context) :
     }
     /** Multiple destinations can share one library URI. Cleanup must name
      * the actual remote object in a valid readback receipt for this scope. */
-    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,oneOff:Long=0L):Boolean{
+    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,
+                                     phoneOwned:Boolean,oneOff:Long=0L):Boolean{
         if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
             uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
-        val phoneOwned=com.asterion.nexus.NexusRegistry(app).phoneOwnedStage(remote.sha256,remote.account,scope)
         if(oneOff!=0L&&!phoneOwned)return false
-        val owner=if(phoneOwned)" AND category='phone-upload'" else " AND category<>'phone-upload'"
+        // Only a picker intake can authorize staging cleanup. An in-place
+        // Library or edition receipt is not a grant over identical bytes.
+        val owner=if(phoneOwned)" AND category='phone-upload' AND edition_location IS NULL" else " AND category<>'phone-upload'"
         return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
             " AND remote_fs_id=? AND remote_path=? AND remote_size=? AND lower(remote_md5)=? AND remote_sha256=?"+
-            " AND NOT ("+invalidReceipt("")+")"+owner+phoneFilter(oneOff)+" LIMIT 1",
+            " AND NOT ("+invalidReceipt("")+")"+owner+phoneFilter(oneOff)+
+            " AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND "+
+            "(pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) LIMIT 1",
             arrayOf(uri,scope,remote.fsId.toString(),remote.path,remote.length.toString(),remote.md5,remote.sha256)).use{it.moveToFirst()}
     }
     /** A manual selection is never silently reported as a new transfer if

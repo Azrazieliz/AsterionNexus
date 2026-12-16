@@ -134,10 +134,10 @@ object NexusCloudRetention{
 
     internal fun evictLocked(context:Context,proof:Proof,stop:()->Boolean){
         if(stop())throw InterruptedIOException("Local cleanup stopped")
-        evict(context,proof,false,stop)
+        evict(context,proof,null,stop)
     }
 
-    private fun evict(context:Context,proof:Proof,stagingOnly:Boolean,stop:()->Boolean={false}){
+    private fun evict(context:Context,proof:Proof,approval:NexusRegistry.StagingAuthorization?,stop:()->Boolean){
         val registry=NexusRegistry(context)
         val item=registry.find(proof.sha)?:error("Original not registered")
         check(registry.localPresent(item)&&FgTeraboxClient.scopeActive(context,proof.remote.account)&&
@@ -146,20 +146,29 @@ object NexusCloudRetention{
             ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
         ReadBinding(context,candidate,proof.revision)
-        registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly,BooleanSupplier{
+        registry.evictAfterReadback(item,candidate,proof.verifiedAt,approval,BooleanSupplier{
             !stop()&&FgTeraboxClient.scopeActive(context,candidate.account)
         })
     }
-    internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean,canRelease:()->Boolean={true}){
-        if(stop()||!NexusRegistry(context).isPublicationStaging(location.sha256))return
+    internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean,
+                                approval:NexusRegistry.StagingAuthorization){
+        if(stop())return
         val registry=NexusRegistry(context)
-        val item=registry.find(location.sha256)?:error("Original not registered")
-        val interrupted=!registry.localPresent(item)
-        val proof=verify(context,location,stop,interrupted)
-        NexusCloudPublication.withArtworkIntakeLock(context){
-            if(!stop()&&canRelease()){
-                if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt)
-                else evict(context,proof,true,stop)
+        // Use the same folder → intake order as explicit owner release.
+        // A pending organization move cannot race the selected survivor.
+        val folder=location.path.substringBeforeLast('/').ifEmpty{"/"}
+        NexusPublicationLock.withFolderLock(context.filesDir,location.account,folder,{stop()}){
+            if(!registry.canReleaseStaging(location,approval)||
+                NexusCloudTreeOrganization.conflicts(context,location.account,listOf(location.path)))return@withFolderLock Unit
+            val item=registry.find(location.sha256)?:error("Original not registered")
+            val interrupted=!registry.localPresent(item)
+            val proof=verify(context,location,stop,interrupted)
+            NexusCloudPublication.withArtworkIntakeLock(context){
+                if(!stop()&&registry.canReleaseStaging(proof.remote,approval)){
+                    if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt,approval,
+                        BooleanSupplier{!stop()&&FgTeraboxClient.scopeActive(context,proof.remote.account)})
+                    else evict(context,proof,approval,stop)
+                }
             }
         }
     }

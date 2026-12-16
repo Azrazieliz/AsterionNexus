@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.app.Instrumentation
 import android.content.Context
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.azrael.pixivdumpsync.NduSettings
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -154,6 +155,7 @@ object NexusArtworkStorageSimulation {
             check(NexusPhoneUpload.pickerSource(registry,job.copy(destination="/Renamed"),browser,sha))
         }
         registeredApproval(context,lease)
+        cleanupRevocation(context,lease)
     }
 
     /** No provider, scheduler or account access. Stop after the writes,
@@ -229,6 +231,71 @@ object NexusArtworkStorageSimulation {
             check(!guard.current(true)&&registry.phoneUploadSource(other))
             check(queue.publication(row.ledgerId)==retried)
             check(queue.command(retried,NduCloudQueue.PublicationAction.CANCEL))
+        }
+    }
+
+    /** Local fixture only. Inject the receipt, withdraw its exact approval
+     * after PREPARED and assert both unlink and journal completion refuse. */
+    private fun cleanupRevocation(context:Context,lease:NduSettings.UploadAccount){
+        val registry=NexusRegistry(context)
+        val text="Cleanup revocation fixture "+UUID.randomUUID()
+        val bytes=text.toByteArray()
+        val sha=NexusOriginalStore.sourceKey(text)
+        val uri=NexusLibraryProvider.uriFor(context,sha)
+        val upload=lease.scope
+        val browser=lease.browserScope
+        val name="Cleanup fixture.bin"
+        val path="/Review"
+        val folder=729L
+        val remoteId=812L
+        val epoch=NduSettings.policyEpoch(context)
+        val source=NexusPhoneUpload.source(browser,upload,path,folder,name,bytes.size.toLong(),sha)
+        registry.reservePhoneUpload(source,browser,upload,path,folder)
+        val item=registry.ingestForPublication(bytes.inputStream(),name,"application/octet-stream",
+            NexusPhoneUpload.KIND,upload,source,bytes.size.toLong(),sha)
+        val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
+        val at=System.currentTimeMillis()
+        val hash="a".repeat(32)
+        val remotePath="$path/$name"
+        registry.bindReadbackRemote(item,browser,remoteId,remotePath,item.length,hash,at)
+        NduCloudQueue(context).use{queue->
+            check(registry.cleanupCandidate(sha,browser,remoteId)==null)
+            queue.approvePhoneUpload(upload,uri,name,path,folder,epoch)
+            queue.enqueueScoped(NexusPhoneUpload.CATEGORY,name,uri,upload,path,folder)
+            registry.markGalleryRouteQueued(route,item.locationId)
+            val job=queue.nextBatchScoped(upload,10,true).single{it.uri==uri.toString()}
+            check(queue.completed(job,NduRemoteReceipt(remotePath,item.length,remoteId,hash,at).withReadback(sha,at)))
+            val remote=checkNotNull(registry.cleanupCandidate(sha,browser,remoteId))
+            val prefs=context.getSharedPreferences("nocturne_ndus_cloud",0)
+            var checks=0
+            fun grant(expected:Long,before:()->Unit={})=NexusRegistry.StagingAuthorization(remote,upload){phoneOwned,required->
+                check(phoneOwned&&required==setOf(upload))
+                before()
+                NduSettings.uploadBindingCurrent(context,lease)&&NduSettings.policyEpoch(context)==expected&&
+                    queue.exactStagingReceipt(uri.toString(),upload,remote,phoneOwned)
+            }
+            val old=grant(epoch){
+                if(++checks==3)check(prefs.edit().putLong("publication-epoch",epoch+1L).remove("confirmed-phone-wake").commit())
+            }
+            check(registry.canReleaseStaging(remote,old))
+            val denial=runCatching{NexusCloudPublication.withArtworkIntakeLock(context){
+                registry.evictAfterReadback(item,remote,at,old){true}
+            }}.exceptionOrNull()
+            check(denial is InterruptedIOException&&checks==3&&registry.verifyOriginal(item))
+            check(!registry.canReleaseStaging(remote,old))
+            check(!queue.exactStagingReceipt(uri.toString(),upload,remote,true))
+            check(queue.receiptForScoped(uri.toString(),upload)?.fullReadbackVerified==true)
+            // Simulate death after unlink but before updating the journal,
+            // on this fixture's bytes only. A stale approval can't finish it.
+            check(registry.original(item).delete())
+            fun stillPrepared()=registry.stagedLocations(browser,remoteId-1L,remoteId,1).singleOrNull()?.fsId==remoteId
+            check(stillPrepared())
+            check(runCatching{registry.completeInterruptedEviction(item,remote,at,old){true}}.exceptionOrNull() is InterruptedIOException)
+            check(stillPrepared())
+            val saved=checkNotNull(queue.phonePublication(uri.toString(),upload,name,folder))
+            check(queue.renewPhoneCleanup(saved,epoch+1))
+            registry.completeInterruptedEviction(item,remote,System.currentTimeMillis(),grant(epoch+1)){true}
+            check(!stillPrepared()&&queue.phonePublication(uri.toString(),upload,name,folder)?.receiptValid==true)
         }
     }
 

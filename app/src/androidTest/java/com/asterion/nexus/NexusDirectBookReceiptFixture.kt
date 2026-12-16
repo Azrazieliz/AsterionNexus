@@ -34,6 +34,21 @@ import java.util.zip.ZipOutputStream
  * The application owns the format/byte checks, intake, outbox, projection,
  * exact Library open, release proof and interrupted-cleanup recovery. */
 internal object NexusDirectBookReceiptFixture {
+    /** The isolated provider is a file, but eviction still requires the
+     * exact ledger proof and every other obligation for the same bytes. */
+    private fun release(context:Context,registry:NexusRegistry,item:NexusRegistry.Item,upload:String,
+                        remote:NexusRegistry.RemoteLocation,at:Long){
+        val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        NduCloudQueue(context).use{queue->
+            val approval=NexusRegistry.StagingAuthorization(remote,upload){phoneOwned,required->
+                !phoneOwned&&required.all{it==upload}&&
+                    queue.exactStagingReceipt(uri,upload,remote,phoneOwned)&&!queue.hasPendingPublication(uri)
+            }
+            check(registry.canReleaseStaging(remote,approval))
+            registry.evictAfterReadback(item,remote,at,approval){!Thread.currentThread().isInterrupted}
+        }
+    }
+
     fun run(isolated:Context){
         val context=object:ContextWrapper(isolated){
             override fun getApplicationContext():Context=this
@@ -117,7 +132,7 @@ internal object NexusDirectBookReceiptFixture {
             check(queue.completed(job,proof))
         }
         val remote=checkNotNull(registry.remote(browser,proof.fsId))
-        registry.evictAfterReadback(item,remote,now,true)
+        release(context,registry,item,upload,remote,now)
         check(!registry.localPresent(item)&&temporary.isFile)
         check(runCatching{handoff.verifyRetained(context,request)}.isFailure)
         // The only account's opaque upload ID is not the browser slot.
@@ -219,7 +234,7 @@ internal object NexusDirectBookReceiptFixture {
             val saved=db.list().single{it.url==remote}
             check(saved.state=="DONE"&&saved.scope==upload&&saved.folder==939L&&saved.pending==null)
             read(checkNotNull(NovelPublication.evidence(context,db,saved).local),staged)
-            registry.evictAfterReadback(staged,checkNotNull(registry.remote(browser,proof.fsId)),now,true)
+            release(context,registry,staged,upload,checkNotNull(registry.remote(browser,proof.fsId)),now)
             val released=NovelPublication.evidence(context,db,saved)
             check(released.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&released.publication?.fsId==proof.fsId)
             registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Other/"+staged.displayName,file.length(),manifest.md5)
@@ -277,7 +292,7 @@ internal object NexusDirectBookReceiptFixture {
                 check(zip.nextEntry.name=="chapter-01/001.png"&&zip.readBytes().contentEquals(png))
                 check(zip.nextEntry==null)
             }
-            registry.evictAfterReadback(item,checkNotNull(registry.remote(browser,proof.fsId)),now,true)
+            release(context,registry,item,upload,checkNotNull(registry.remote(browser,proof.fsId)),now)
             val evidence=ChapterPublication.evidence(context,db,row)
             check(evidence.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&evidence.publication?.folderId==720L)
             check(runCatching{ChapterPublication.evidence(context,db,row.copy(lease=row.lease+1))}.isFailure)

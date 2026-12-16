@@ -146,8 +146,9 @@ object NduUploadEngine {
         // A quick OFF/ON must not revive the old pass, including the gap
         // before an HTTP body is bound or while reading a part reply.
         val power=AppPower.ticket(context)
+        val policy=NduSettings.policyEpoch(context)
         fun cancelled()=stop()||Thread.currentThread().isInterrupted||
-            !NduSettings.allowsPass(context,oneOff,power)
+            policy!=NduSettings.policyEpoch(context)||!NduSettings.allowsPass(context,oneOff,power)
         if(cancelled()||expired())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
         if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
@@ -353,7 +354,7 @@ object NduUploadEngine {
             fun reconsiderAt(time:Long){nextDueAt=minOf(time,nextDueAt?:time)}
             for(account in accounts){
                 if(cancelled()||expired()){continuation=true;break}
-                fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
+                fun stopped()=cancelled()||!NduSettings.uploadBindingCurrent(context,account)
                 if(stopped())continue
                 val sweepOwner=if(oneOff==0L)account.browserScope else "phone:"+account.browserScope
                 var sweep=queue.sweep(NduCloudQueue.RecoveryKind.STAGING,sweepOwner){
@@ -370,19 +371,21 @@ object NduUploadEngine {
                     sweep=queue.advance(sweep,location.fsId)
                     if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
-                    fun allReceiptsVerified():Boolean =
-                        location.account==account.browserScope&&NduSettings.browserForReceipt(context,account.scope)==location.account&&
-                            queue.exactStagingReceipt(uri,account.scope,location,oneOff)&&!queue.hasPendingPublication(uri)&&
-                            registry.recordedPublicationAccounts(location.sha256).all{scope->
+                    val approval=com.asterion.nexus.NexusRegistry.StagingAuthorization(location,account.scope){phoneOwned,required->
+                        !stopped()&&location.account==account.browserScope&&
+                            NduSettings.browserForReceipt(context,account.scope)==location.account&&
+                            !queue.hasPendingPublication(uri)&&
+                            required.all{scope->
                                 val receipt=queue.receiptForScoped(uri,scope)
                                 receipt!=null&&receipt.fullReadbackVerified&&receipt.size==location.length&&
                                     receipt.readbackSha256==location.sha256
-                            }
-                    if(location.sha256 in inspected||!allReceiptsVerified())continue
+                            }&&queue.exactStagingReceipt(uri,account.scope,location,phoneOwned,oneOff)&&!stopped()
+                    }
+                    if(location.sha256 in inspected||!registry.canReleaseStaging(location,approval))continue
                     inspected+=location.sha256
                     try{
                         if(oneOff==0L)videos.markPublished(uri,account.scope)
-                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
+                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,approval)
                     }catch(failure:Exception){
                         if(stopped()||failure is InterruptedException||Thread.currentThread().isInterrupted){
                             interrupted=true;break
