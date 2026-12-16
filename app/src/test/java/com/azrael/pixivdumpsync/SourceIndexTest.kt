@@ -316,7 +316,11 @@ class SourceIndexTest {
           <aside><a href="/api/e" download="related.zip">Other series</a></aside>
           <a href="/api/f">Title alone.zip</a>
         </main>"""
-        val file=SourceIndexParser.detailOriginals(Jsoup.parse(html,page),source,123L).single()
+        val originals=SourceIndexParser.detailOriginals(Jsoup.parse(html,page),source,123L)
+        assertEquals(2,originals.size)
+        assertTrue(originals.any{it.url.endsWith("?token=temporary")})
+        assertNull(SourceIndexParser.publisherBookName(originals.single{it.url.endsWith("?token=temporary")}))
+        val file=originals.mapNotNull(SourceIndexParser::publicCard).single()
         assertEquals("https://example.org/post/a%2Fb?files=3&files=1",file.url)
         assertEquals("Chapter 12.zip",file.filename)
         assertEquals("Chapter 12.zip",SourceIndexParser.publisherBookName(file))
@@ -336,6 +340,19 @@ class SourceIndexTest {
         assertTrue(long.length<=100&&long.endsWith(".motion3.json"))
         val unicode=original("本".repeat(150)+".epub","Novel","epub")
         assertTrue(unicode.startsWith("本")&&unicode.endsWith(".epub")&&unicode.toByteArray().size<=180)
+    }
+
+    @Test fun privatePreviewsAndCaptionsDoNotTurnIntoCatalogueReceipts(){
+        val selected=IndexedItem("https://example.org/post/7?choice=1&choice=2",
+            "Caption https://example.org/media?id=3&access_token=temporary",
+            "https://example.org/preview.jpg?X-Amz-Signature=temporary","https://example.org/series",
+            "ARTWORK","artwork",77L,false)
+        val saved=checkNotNull(SourceIndexParser.publicCard(selected))
+        assertEquals(selected.url,saved.url)
+        assertNull(saved.preview)
+        assertFalse(saved.title.contains("temporary"))
+        assertNull(SourceIndexParser.publicCard(selected.copy(url=selected.url+"&sig=temporary")))
+        assertNull(SourceIndexParser.publicCard(selected.copy(url=selected.url+"&%2574oken=temporary")))
     }
 
     @Test fun galleriesWithHundredsOfOriginalsAreNotSilentlyTruncatedAt150(){

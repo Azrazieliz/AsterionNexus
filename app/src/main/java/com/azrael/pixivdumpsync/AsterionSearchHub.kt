@@ -49,7 +49,7 @@ object AsterionSearchHub {
     // A non-address prefix is not permission to send that link to every
     // index, store it as a search draft or keep an unattended watch.
     internal fun publicDraft(text:String)=text.length<=180&&publicText(text)
-    private fun publicText(text:String):Boolean{
+    internal fun publicText(text:String):Boolean{
         var inspected=text
         repeat(3){
             if(privateLocator.containsMatchIn(inspected)||inspected.any{it.isISOControl()})return false
@@ -308,7 +308,7 @@ object AsterionSearchHub {
         })
     }
 
-    private fun stablePublicLink(url:String)=SourceIndexParser.safe(url)&&
+    internal fun stablePublicLink(url:String)=SourceIndexParser.safe(url)&&
         com.azrael.galleryflow.GalleryListing.retainable(url)&&publicText(url.substringAfter('?',""))
 
     private fun publicLabel(value:String)=publicText(value)||stablePublicLink(value)

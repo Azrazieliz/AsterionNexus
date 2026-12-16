@@ -41,7 +41,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val area:String,val kind:String,val discoveredAt:Long,val queued:Boolean,
     val filename:String?=null,val referer:String?=null,val providerName:String?=null,
     val discoveryQuery:String?=null,val creators:List<String> = emptyList(),
-    val publisherBook:PublisherBookOffer?=null)
+    val publisherBook:PublisherBookOffer?=null,val reviewCurrentPost:Boolean=false)
 
 class SourceIndexDb(context:Context):
     SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,18) {
@@ -1143,6 +1143,17 @@ class SourceIndexDb(context:Context):
         "SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",arrayOf(source,page)
     ).use{it.moveToFirst()}
 
+    /** Classify outside the write transaction. Large catalogue responses
+     * must remain interruptible during URL and nested-caption checks too. */
+    private fun publicEntries(items:List<IndexedItem>,active:()->Boolean):List<IndexedItem>?{
+        val retained=ArrayList<IndexedItem>(items.size)
+        for((position,item) in items.withIndex()){
+            if(position%32==0&&!active())return null
+            SourceIndexParser.publicCard(item)?.let{retained.add(it)}
+        }
+        return retained
+    }
+
     /** Commit catalogue rows and the exact next history cursor together.
      * A stale fetch following a reset or another worker cannot advance it. */
     internal fun commitListingPage(source:IndexedSource,items:List<IndexedItem>,
@@ -1150,6 +1161,9 @@ class SourceIndexDb(context:Context):
         require(!AdaptiveProviderActions.isRegistration(source.adapter))
         require(!blocked||step!=null&&step.next==null)
         require(items.all{it.source==source.url&&it.area==source.area})
+        val retained=if(source.adapter=="generic"){publicEntries(items,active)?:return false}else items
+        val withheld=retained.size!=items.size||source.adapter=="generic"&&step!=null&&
+            (!AsterionSearchHub.stablePublicLink(step.current)||step.next?.let{!AsterionSearchHub.stablePublicLink(it)}==true)
         if(step!=null){
             require(step.epoch==source.historyEpoch&&SourceIndexParser.safe(step.current)&&
                 SourceIndexParser.sameSite(source.url,step.current))
@@ -1175,28 +1189,39 @@ class SourceIndexDb(context:Context):
                 }
             }
             var fresh=0
-            for((position,item) in items.withIndex()){
+            for((position,item) in retained.withIndex()){
                 if(position%32==0&&!active())return false
                 if(upsertRow(db,item))fresh++
             }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),source.url))
-            if(blocked){
+            if(withheld){
+                // A signed listing row has no stable post to re-open.
+                // Keep the safe siblings but not a cursor past that row.
+                db.execSQL("UPDATE sources SET error=? WHERE url=?",
+                    arrayOf(SourceIndexParser.TEMPORARY_LISTING,source.url))
+            }else if(blocked){
                 // Keep useful cards, but do not consume the page, advance
                 // its cursor, or report exhaustion on an unknown control.
                 db.execSQL("UPDATE sources SET error=? WHERE url=?",
                     arrayOf(SourceIndexParser.UNVERIFIED_CONTINUATION,source.url))
             }else if(step!=null){
-                rememberPage(db,source.url,step.current,items,step)
+                rememberPage(db,source.url,step.current,retained,step)
                 db.update("sources",ContentValues().apply{
                     if(step.next==null)putNull("cursor")else put("cursor",step.next)
                     put("history_complete",if(step.next==null)1 else 0);putNull("error")
                 },"url=?",arrayOf(source.url))
+            }else if(actual.complete){
+                // Only a complete fresh head can supersede a temporary
+                // head warning. Do not clear a hold at an older cursor.
+                db.execSQL("UPDATE sources SET error=NULL WHERE url=? AND error=?",
+                    arrayOf(source.url,SourceIndexParser.TEMPORARY_LISTING))
             }
             if(!active())return false
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         DownloadStateSignals.changed(signalContext);DownloadStateSignals.catalogChanged(signalContext)
+        if(withheld&&step!=null)throw IllegalStateException(SourceIndexParser.TEMPORARY_LISTING)
         return true
     }
 
@@ -1205,6 +1230,8 @@ class SourceIndexDb(context:Context):
         require(item.source==source.url&&item.area==source.area&&source.adapter=="generic")
         require(files.all{it.source==item.source&&it.area==item.area})
         require(!selectedVideo||files.isEmpty()&&item.area in setOf("VIDEOS","ADULT","HENTAI","CREATORS"))
+        val retained=publicEntries(files,active)?:return false
+        val review=retained.size!=files.size
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -1212,7 +1239,10 @@ class SourceIndexDb(context:Context):
             val args=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString(),
                 source.historyEpoch.toString())
             val changed=db.update("entries",ContentValues().apply{
-                put("detail_checked",1);putNull("detail_error");put("detail_retry_after",0L)
+                // 0 = uninspected/retry, 1 = durable results, 2 = selected
+                // post requires owner review. Do not poll for signed links.
+                put("detail_checked",if(review)2 else 1);put("detail_retry_after",0L)
+                if(review)put("detail_error",SourceIndexParser.TEMPORARY_ORIGINAL)else putNull("detail_error")
                 // Recognize a selectable provider page without applying
                 // ambient website permission as an individual file request.
                 if(selectedVideo)put("kind","video")
@@ -1220,7 +1250,8 @@ class SourceIndexDb(context:Context):
                 AND detail_checked=0 AND EXISTS(SELECT 1 FROM sources s WHERE s.url=entries.source
                 AND s.area=entries.area AND s.adapter='generic' AND s.history_epoch=?)""",args)
             if(changed!=1)return false
-            for(file in files){
+            for((position,file) in retained.withIndex()){
+                if(position%32==0&&!active())return false
                 upsertRow(db,file)
                 val name=SourceIndexParser.publisherBookName(file)?:continue
                 // Do not adopt another registration's canonical row or
@@ -1337,7 +1368,7 @@ class SourceIndexDb(context:Context):
     internal data class Dispatch(val item:IndexedItem,val token:String)
     private fun identity(item:IndexedItem)=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString(),
         item.publisherBook?.name.orEmpty(),(item.publisherBook?.epoch?:-1L).toString())
-    private val directIdentity="""url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0
+    private val directIdentity="""url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0 AND detail_checked<>2
         AND COALESCE(publisher_file,'')=? AND (publisher_file IS NULL OR EXISTS (SELECT 1 FROM sources s
             WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic' AND s.history_epoch=?))"""
     internal fun claimDirect(item:IndexedItem):Dispatch?{
@@ -1385,13 +1416,13 @@ class SourceIndexDb(context:Context):
     fun forSource(source:String,limit:Int=48):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         readableDatabase.rawQuery(
-            "SELECT url,title,preview,source,area,kind,discovered_at,queued "+
+            "SELECT url,title,preview,source,area,kind,discovered_at,queued,$bookColumns "+
               "FROM entries WHERE source=? ORDER BY discovered_at DESC LIMIT ?",
             arrayOf(source,limit.coerceIn(1,300).toString())
         ).use{c->
-            while(c.moveToNext())out+=IndexedItem(c.getString(0),c.getString(1),
+            while(c.moveToNext())out+=bookProjection(c,8,IndexedItem(c.getString(0),c.getString(1),
                 c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getLong(6),c.getInt(7)==1)
+                c.getLong(6),c.getInt(7)==1))
         }
         return out
     }
@@ -1400,11 +1431,14 @@ class SourceIndexDb(context:Context):
      * bounded batch forever, or make unresolved eligible rows disappear. */
     private fun manualDirect(item:IndexedItem):Boolean=
         item.kind!="video"&&SourceIndexParser.autoOriginal(item)
-    private val bookColumns="""publisher_file,CASE WHEN publisher_file IS NOT NULL THEN
+    private val bookColumns="""publisher_file,CASE WHEN publisher_file IS NOT NULL OR detail_checked=2 THEN
         (SELECT s.history_epoch FROM sources s WHERE s.url=entries.source AND s.area=entries.area
-         AND s.adapter='generic' AND entries.discovery_only=0) END"""
+         AND s.adapter='generic' AND entries.discovery_only=0) END,detail_checked"""
     private fun bookProjection(c:android.database.Cursor,index:Int,item:IndexedItem):IndexedItem{
-        if(c.isNull(index)||c.isNull(index+1))return item
+        if(c.isNull(index+1))return item
+        if(c.getInt(index+2)==2)return item.copy(filename=null,referer=item.source,providerName=null,
+            discoveryQuery=null,reviewCurrentPost=true)
+        if(c.isNull(index))return item
         val name=c.getString(index)
         val row=item.copy(title=name,filename=name,referer=item.source,providerName=null,discoveryQuery=null)
         if(SourceIndexParser.publisherBookName(row)!=name)return item
@@ -1423,7 +1457,7 @@ class SourceIndexDb(context:Context):
             while(out.size<limit&&c.moveToNext()){
                 val item=bookProjection(c,9,IndexedItem(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                     c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1))
-                if(!c.isNull(9)&&item.publisherBook==null)continue
+                if(item.reviewCurrentPost||!c.isNull(9)&&item.publisherBook==null)continue
                 if(if(details)!manualDirect(item) else manualDirect(item))out.add(item to c.getLong(8))
             }
         }
@@ -1577,6 +1611,20 @@ class SourceIndexDb(context:Context):
 }
 
 internal object SourceIndexParser {
+    const val TEMPORARY_ORIGINAL="Temporary links. Review this publisher page to choose current files."
+    const val TEMPORARY_LISTING="Temporary file links were not saved. Open the publisher for current access; catalogue history held."
+
+    /** Generic catalogue rows persist in clear local SQLite. A temporary
+     * link may be resolved in memory but never becomes a durable entry,
+     * thumbnail, automatic grant or cause to substitute a stripped URL. */
+    internal fun publicCard(item:IndexedItem):IndexedItem?{
+        if(!AsterionSearchHub.stablePublicLink(item.source)||!AsterionSearchHub.stablePublicLink(item.url))return null
+        if(item.filename!=null&&item.area in setOf("BOOKS","COMICS")&&publisherBookName(item)==null)return null
+        val title=item.title.takeIf(AsterionSearchHub::publicText)?:checkNotNull(URI(item.url).host)
+        val preview=item.preview?.takeIf(AsterionSearchHub::stablePublicLink)
+        return if(item.title==title&&item.preview==preview)item else item.copy(title=title,preview=preview)
+    }
+
     const val UNVERIFIED_CONTINUATION="Visible items indexed. Next page unverified; retry this catalogue page."
     internal fun sameCataloguePage(requested:String,landing:String)=
         safe(landing)&&GalleryListing.retainable(landing)&&
@@ -1642,7 +1690,7 @@ internal object SourceIndexParser {
     /** Only extensionless, stable, explicitly named controls qualify.
      * An archive of another type, transient token, title or watch cannot
      * turn a series page into a ZIP download. */
-    internal fun publisherBookName(item:IndexedItem):String?{
+    private fun offeredBookName(item:IndexedItem):String?{
         val suffix=when{
             item.area=="COMICS"&&item.kind=="archive"->".zip"
             item.area=="BOOKS"&&item.kind=="epub"->".epub"
@@ -1651,6 +1699,10 @@ internal object SourceIndexParser {
         val name=item.filename?.takeIf{plainName(it)&&it.endsWith(suffix,true)}?:return null
         val target=AdaptiveProviderUrl.parse(item.url)?.pathSegments?.lastOrNull()?:return null
         if(target.isBlank()||target.any{it in "./\\"})return null
+        return name
+    }
+    internal fun publisherBookName(item:IndexedItem):String?{
+        val name=offeredBookName(item)?:return null
         if(!listOf(item.source,item.url).all{safe(it)&&!ProviderRetirement.isRetired(it)&&GalleryListing.retainable(it)&&
                 AsterionSearchHub.publicDraft(it.substringAfter('?',""))})return null
         return name
@@ -1688,7 +1740,7 @@ internal object SourceIndexParser {
      * thumbnails to a generic download: native provider adapters resolve those.
      * Books remain EPUB-only; comics remain ZIP-only; videos use VideoFlow.
      */
-    internal fun autoOriginal(item:IndexedItem):Boolean=when(item.area){
+    internal fun autoOriginal(item:IndexedItem):Boolean=!item.reviewCurrentPost&&when(item.area){
         "BOOKS"->(item.kind=="epub"&&
             (runCatching{URI(item.url).path.endsWith(".epub",true)}.getOrDefault(false)||
                 item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
@@ -1925,7 +1977,7 @@ internal object SourceIndexParser {
                     (verticalOriginal && type=="image"))"original" else type,
                 clock,false,filename=named.takeIf{opaque&&source.area in setOf("BOOKS","COMICS")})
             if(candidate.filename!=null&&(!AdaptiveProviderUrl.sameSelection(source.url,doc.location())||
-                    publisherBookName(candidate)==null))return
+                    offeredBookName(candidate)==null))return
             val previous=results.putIfAbsent(url,candidate)
             require(previous==null||previous.filename==candidate.filename){
                 "Conflicting publisher download names on the same original"
@@ -2818,7 +2870,7 @@ object SourceIndex {
                         SourceIndexParser.detailOriginals(doc,item,clock))
                         .distinctBy{it.url}
                         .filter{file->
-                            SourceIndexParser.publisherBookName(file)!=null||IndexedMediaQuality.isMedia(
+                            file.filename!=null&&file.area in setOf("BOOKS","COMICS")||IndexedMediaQuality.isMedia(
                                 file.url,file.title,file.preview,file.area) ||
                             (file.kind in setOf("original","epub","archive",
                                 "model","video","image","torrent") &&

@@ -76,6 +76,7 @@ internal object AcquisitionRecoverySimulation {
             galleryReceipts(context)
             listingMigration(context)
             registeredBookOffer(context)
+            temporaryOriginals(context)
             nativeGalleryTerminal(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
@@ -138,6 +139,41 @@ internal object AcquisitionRecoverySimulation {
                 check(db.owns(claim,true)&&!db.owns(claim,false)&&db.claimDirect(fresh)==null)
                 check(db.markQueued(claim)&&db.pendingForSource(site,false).isEmpty())
                 check(db.nexusCatalogueSlice("",null,site,null,10).entries.single{it.url==link}.queued)
+            }
+        }finally{isolated.dispose()}
+    }
+
+    private fun temporaryOriginals(context:IsolatedContext){
+        val isolated=IsolatedContext(context)
+        val source="https://books.example.org/catalogue"
+        val post=IndexedItem(source+"/book/5","Collected works",source+"/cover.jpg?sig=temporary",
+            source,"BOOKS","books",5L,false)
+        val stable=post.copy(url=source+"/sample.epub",title="Public edition",kind="epub")
+        val temporary=post.copy(url=source+"/file.epub?token=temporary",title="Expiring edition",kind="epub")
+        try{
+            SourceIndexDb(isolated).use{db->
+                db.add(source,"Books","BOOKS","generic")
+                val site=checkNotNull(db.exactSource(source))
+                val step=SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,source,source+"?page=2")
+                val held=runCatching{db.commitListingPage(site,listOf(post,temporary),step,true){true}}
+                check(held.exceptionOrNull()?.message==SourceIndexParser.TEMPORARY_LISTING)
+                check(!db.visitedListing(source,source)&&db.exactSource(source)?.cursor==null)
+                val current=db.nexusCatalogueSlice("",null,source,null,10).entries.single()
+                check(current.url==post.url&&current.preview==null)
+                check(db.commitResolvedDetails(current,listOf(stable,temporary),site,false){true})
+            }
+            SourceIndexDb(isolated).use{db->
+                val visible=db.nexusCatalogueSlice("",null,source,null,10).entries
+                val review=visible.single{it.reviewCurrentPost}
+                check(review.url==post.url&&review.preview==null&&db.claimDirect(review)==null)
+                check(db.forSource(source).single{it.reviewCurrentPost}.url==post.url)
+                check(visible.size==2&&visible.any{it.url==stable.url&&it.preview==null})
+                check(db.pendingForSource(source,true).isEmpty())
+                check(db.pendingForSource(source,false).single().url==stable.url)
+                db.readableDatabase.rawQuery("""SELECT COUNT(*) FROM entries WHERE url LIKE '%temporary%'
+                    OR title LIKE '%temporary%' OR preview LIKE '%temporary%' OR publisher_file LIKE '%temporary%'""",null).use{
+                    check(it.moveToFirst()&&it.getLong(0)==0L)
+                }
             }
         }finally{isolated.dispose()}
     }
