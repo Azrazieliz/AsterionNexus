@@ -1642,7 +1642,11 @@ public final class NexusRegistry {
     public boolean phoneOwnedStage(String sha,String browser,String upload){
         requireRatingIdentity(sha);
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery(
+        try{return phoneOwnedStage(helper.getReadableDatabase(),sha,browser,upload);}
+        finally{helper.close();}
+    }
+    private boolean phoneOwnedStage(SQLiteDatabase db,String sha,String browser,String upload){
+        try(Cursor c=db.rawQuery(
             "SELECT 1 FROM publication_staging s JOIN locations l ON l.sha256=s.sha256 "+
             "JOIN gallery_routes r ON r.origin_key=l.origin_key AND r.account_scope=l.account_key "+
             "JOIN phone_upload_folders f ON f.origin_key=r.origin_key "+
@@ -1652,21 +1656,53 @@ public final class NexusRegistry {
             "WHERE other.sha256=s.sha256 AND other.source_kind NOT IN ('cloud-verified','downloader/phone-upload')) LIMIT 1",
             new String[]{sha,browser,upload})){
             return c.moveToFirst();
-        }finally{helper.close();}
+        }
     }
     /** Publication account bindings are independent of byte deduplication. */
     public Set<String> recordedPublicationAccounts(String sha){
-        Set<String> out=new java.util.HashSet<>();
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery(
+        try{return recordedPublicationAccounts(helper.getReadableDatabase(),sha);}
+        finally{helper.close();}
+    }
+    private Set<String> recordedPublicationAccounts(SQLiteDatabase db,String sha){
+        Set<String> out=new java.util.HashSet<>();
+        try(Cursor c=db.rawQuery(
             "SELECT DISTINCT account_key FROM locations WHERE sha256=? AND (source_kind LIKE 'downloader/%' OR source_kind='downloader-direct')",
             new String[]{sha})){
             while(c.moveToNext()){
                 String account=c.getString(0);
                 if(account!=null&&account.matches("[0-9a-f-]{36}"))out.add(account);
             }
-        }finally{helper.close();}
+        }
         return out;
+    }
+    /** The outbox gate may read only its own ledger and local settings. All
+     * Registry facts are projected on this connection, never by reopening
+     * Registry while an eviction writer already owns its transaction. */
+    @FunctionalInterface public interface StagingGate {
+        boolean allows(boolean phoneOwned,Set<String> requiredAccounts);
+    }
+    public record StagingAuthorization(RemoteLocation selected,String uploadScope,StagingGate gate){
+        public StagingAuthorization{
+            if(selected==null||uploadScope==null||!uploadScope.matches("[0-9a-f-]{36}")||gate==null)
+                throw new IllegalArgumentException("Missing exact staging authorization");
+        }
+    }
+    public boolean canReleaseStaging(RemoteLocation remote,StagingAuthorization approval){
+        Database helper=new Database(app);
+        try{return canReleaseStaging(helper.getReadableDatabase(),remote,approval);}
+        finally{helper.close();}
+    }
+    private boolean releasableStage(SQLiteDatabase db,String sha){
+        return isPublicationStaging(db,sha)&&publicationEdition(db,sha)==0L;
+    }
+    private boolean canReleaseStaging(SQLiteDatabase db,RemoteLocation remote,StagingAuthorization approval){
+        RemoteLocation selected=approval.selected();
+        return selected.fsId==remote.fsId&&selected.length==remote.length&&selected.account.equals(remote.account)&&
+            selected.path.equals(remote.path)&&selected.md5.equals(remote.md5)&&selected.sha256.equals(remote.sha256)&&
+            releasableStage(db,remote.sha256)&&
+            approval.gate().allows(phoneOwnedStage(db,remote.sha256,remote.account,approval.uploadScope()),
+                recordedPublicationAccounts(db,remote.sha256));
     }
     public boolean isPublicationStaging(String sha){
         Database helper=new Database(app);
@@ -1799,25 +1835,28 @@ public final class NexusRegistry {
     /** The caller independently read back the complete remote SHA-256.
      * Prepare is committed before unlink so crash recovery can reopen the
      * known surviving remote identity. No physical donor file is touched. */
-    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
-        evictAfterReadback(item,remote,verifiedAt,false);
-    }
-
-    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly)throws IOException{
-        evictAfterReadback(item,remote,verifiedAt,stagingOnly,()->true);
-    }
-    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly,
-                            java.util.function.BooleanSupplier authorized)throws IOException{
+    private void requireEvictionIdentity(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
         if(item==null||remote==null||!item.sha256.equals(remote.sha256)||remote.length!=item.length||
             !remote.md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
+    }
+    private boolean canFinishEviction(SQLiteDatabase db,RemoteLocation remote,long verifiedAt,
+            StagingAuthorization approval,java.util.function.BooleanSupplier active){
+        return !Thread.currentThread().isInterrupted()&&active.getAsBoolean()&&
+            (approval==null||canReleaseStaging(db,remote,approval))&&
+            Math.abs(System.currentTimeMillis()-verifiedAt)<=300000L&&active.getAsBoolean();
+    }
+    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,StagingAuthorization approval,
+                            java.util.function.BooleanSupplier active)throws IOException{
+        requireEvictionIdentity(item,remote,verifiedAt);
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransaction();
             try{
-                if(stagingOnly&&(!isPublicationStaging(db,item.sha256)||publicationEdition(db,item.sha256)!=0L))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
+                if(!canFinishEviction(db,remote,verifiedAt,approval,active))
+                    throw new java.io.InterruptedIOException("Cleanup authorization changed; original kept");
                 if(!verifyOriginal(item))throw new IOException("Local bytes failed verification");
                 ContentValues row=new ContentValues();
                 row.put("sha256",item.sha256);row.put("account",remote.account);row.put("fs_id",remote.fsId);
@@ -1827,10 +1866,10 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
             db.beginTransaction();
             try{
-                if(stagingOnly&&(!isPublicationStaging(db,item.sha256)||publicationEdition(db,item.sha256)!=0L))throw new IOException("Device copy must be retained");
+                if(approval!=null&&!releasableStage(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
                 if(!NexusOriginalStore.evictVerified(privateRoot,item.length,item.sha256,
-                    ()->Math.abs(System.currentTimeMillis()-verifiedAt)<=300000L&&authorized.getAsBoolean()))
+                    ()->canFinishEviction(db,remote,verifiedAt,approval,active)))
                     throw new IOException("Local original disappeared");
                 db.execSQL("UPDATE local_evictions SET state='EVICTED' WHERE sha256=? AND account=? AND fs_id=?",new Object[]{item.sha256,remote.account,remote.fsId});
                 db.delete("staging_cleanup","sha256=?",new String[]{item.sha256});
@@ -1841,9 +1880,10 @@ public final class NexusRegistry {
     /** Complete a PREPARED journal after a process died between unlink and
      * the final SQLite commit. The caller has freshly read back the remote
      * bytes and rechecked every applicable publication obligation. */
-    void completeInterruptedEviction(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
-        if(item==null||remote==null||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
-            throw new IOException("Fresh complete cloud readback required");
+    void completeInterruptedEviction(Item item,RemoteLocation remote,long verifiedAt,StagingAuthorization approval,
+                                     java.util.function.BooleanSupplier active)throws IOException{
+        requireEvictionIdentity(item,remote,verifiedAt);
+        if(approval==null)throw new IOException("Exact cleanup authorization required");
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
@@ -1851,6 +1891,8 @@ public final class NexusRegistry {
                 if(localPresent(item)||!isPublicationStaging(db,item.sha256))throw new IOException("Cleanup recovery eligibility changed");
                 checkEviction(db,item,remote);
                 ContentValues row=new ContentValues();row.put("state","EVICTED");row.put("verified_at",verifiedAt);
+                if(!canFinishEviction(db,remote,verifiedAt,approval,active))
+                    throw new java.io.InterruptedIOException("Cleanup authorization changed; receipt retained");
                 int changed=db.update("local_evictions",row,"sha256=? AND account=? AND fs_id=? AND state='PREPARED' AND bytes=? AND remote_md5=?",
                         new String[]{item.sha256,remote.account,Long.toString(remote.fsId),Long.toString(item.length),remote.md5});
                 if(changed!=1)throw new IOException("No matching interrupted cleanup journal");

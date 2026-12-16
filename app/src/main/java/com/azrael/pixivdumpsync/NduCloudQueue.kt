@@ -783,10 +783,10 @@ class NduCloudQueue(context: Context) :
     }
     /** Multiple destinations can share one library URI. Cleanup must name
      * the actual remote object in a valid readback receipt for this scope. */
-    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,oneOff:Long=0L):Boolean{
+    internal fun exactStagingReceipt(uri:String,scope:String,remote:com.asterion.nexus.NexusRegistry.RemoteLocation,
+                                     phoneOwned:Boolean,oneOff:Long=0L):Boolean{
         if(scope.isBlank()||remote.fsId<=0L||remote.length<=0L||
             uri!=com.asterion.nexus.NexusLibraryProvider.uriFor(app,remote.sha256).toString())return false
-        val phoneOwned=com.asterion.nexus.NexusRegistry(app).phoneOwnedStage(remote.sha256,remote.account,scope)
         if(oneOff!=0L&&!phoneOwned)return false
         val owner=if(phoneOwned)" AND category='phone-upload'" else " AND category<>'phone-upload'"
         return readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND state='VERIFIED'"+
