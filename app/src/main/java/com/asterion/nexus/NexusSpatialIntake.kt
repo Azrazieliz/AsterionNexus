@@ -184,25 +184,46 @@ internal object NexusSpatialIntake {
         val profile = approved.profile
         val inputs = raw.mapValues { it.value.clone() }
         require(inspect(profile,refs,inputs,approved.owner,now) == approved)
+        return compile(asset, profile, inputs, approved.job, approved.binding, approved.limits,
+            approved.maximumStorageBytes, approved.hashes.drop(checks.size), check)
+    }
+
+    /** The ordinary app lesson has its own local consent receipt. It must not
+     * impersonate a detached owner signature or manufacture held-out work.
+     * Both routes use the same production sample compiler and native checks. */
+    internal fun guidedRequest(asset: ByteArray, profile: String, inputs: Map<String, ByteArray>,
+                               job: String, binding: String, limits: String, maximum: Long,
+                               originals: List<String>, check: () -> Unit): JSONObject {
+        require(profile in setOf("E03", "E04") && p.uuid.matches(job) && p.sha.matches(binding))
+        require(originals.size in 2..4 && originals.distinct().size == originals.size && originals.all(p.sha::matches))
+        require(limits.isNotBlank())
+        NexusCreatorSpans.range(maximum)
+        return compile(asset, profile, inputs, job, binding, limits, maximum, originals, check)
+    }
+
+    private fun compile(asset: ByteArray, profile: String, inputs: Map<String, ByteArray>, job: String,
+                        binding: String, limits: String, maximum: Long, originals: List<String>,
+                        check: () -> Unit): JSONObject {
+        check()
         require(asset.size in 1..(512 shl 10) && hash(asset) == template(profile))
         val t = JSONObject(text(asset))
         val stages = t.getJSONArray("stages")
         val arch = t.getJSONObject("architecture")
         val assets = JSONObject().put("tokenizer",JSONObject().put("merges",JSONArray()))
         val samples = when (profile) {
-            "E03" -> NexusGeometryIntake.project(inputs, assets, approved.limits, stages, check)
-            "E04" -> NexusAnimationIntake.project(inputs, assets, approved.limits, stages, check)
+            "E03" -> NexusGeometryIntake.project(inputs, assets, limits, stages, check)
+            "E04" -> NexusAnimationIntake.project(inputs, assets, limits, stages, check)
             else -> error("Unsupported spatial profile")
         }
-        arch.getJSONObject("source").put("approvalBinding",approved.binding).put("ownedAssets",assets)
+        arch.getJSONObject("source").put("approvalBinding",binding).put("ownedAssets",assets)
         val plan = JSONObject().put("steps",16).put("checkpoint_every",4).put("seed",SEED)
             .put("learning_rate",.001).put("weight_decay",.01).put("gradient_clip",1)
             .put("maximum_sample_bytes",1 shl 20).put("device","cpu").put("stages",stages)
         val authority = JSONObject().put("partition","construction").put("learningAllowed",true)
-            .put("sealedTruth",false).put("originals",JSONArray(approved.hashes.drop(checks.size)))
-            .put("maximumStorageBytes",approved.maximumStorageBytes)
+            .put("sealedTruth",false).put("originals",JSONArray(originals))
+            .put("maximumStorageBytes",maximum)
         check()
-        return JSONObject().put("schema","asterion.initial-native-acquisition/1").put("job",approved.job)
+        return JSONObject().put("schema","asterion.initial-native-acquisition/1").put("job",job)
             .put("profile",profile).put("authority",authority).put("samples",samples)
             .put("proposal",JSONObject().put("architecture",arch).put("acquisition",plan))
     }

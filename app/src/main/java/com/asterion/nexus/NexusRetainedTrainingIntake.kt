@@ -39,17 +39,22 @@ internal object NexusRetainedTrainingIntake {
     fun restore(c:Context,row:JSONObject,signal:CancellationSignal):NexusForegroundIntake{
         val profile=row.getString("profile")
         require(profile in supported)
-        val source=if(profile in setOf("E01","E02"))NexusVisualForeground.restore(c,row,signal)else{
-            require(row.get("schema")==SCHEMA&&p.uuid.matches(row.getString("job"))&&p.sha.matches(row.getString("binding")))
-            val refs=documents(c,row,signal)
-            val context=row.getString("context")
-            when(profile){
-                "E03","E04"->NexusSpatialForeground.restore(c,profile,refs,context,signal)
-                "E05"->NexusSoundForeground.restore(c,refs,context,signal)
-                "E06"->NexusVoiceForeground.restore(c,refs,context,signal)
-                "E08"->NexusRecognitionForeground.restore(c,refs,context,row.getLong("maximum"),signal)
-                "E09"->NexusCreatorForeground.restore(c,refs,context,signal)
-                else->error("The exact foreground intake is required.")
+        val source=when{
+            profile in setOf("E01","E02")->NexusVisualForeground.restore(c,row,signal)
+            profile in setOf("E03","E04")&&row.optString("context")==NexusGuidedSpatialForeground.CONTEXT->
+                NexusGuidedSpatialForeground.restore(c,row,signal)
+            else->{
+                require(row.get("schema")==SCHEMA&&p.uuid.matches(row.getString("job"))&&p.sha.matches(row.getString("binding")))
+                val refs=documents(c,row,signal)
+                val context=row.getString("context")
+                when(profile){
+                    "E03","E04"->NexusSpatialForeground.restore(c,profile,refs,context,signal)
+                    "E05"->NexusSoundForeground.restore(c,refs,context,signal)
+                    "E06"->NexusVoiceForeground.restore(c,refs,context,signal)
+                    "E08"->NexusRecognitionForeground.restore(c,refs,context,row.getLong("maximum"),signal)
+                    "E09"->NexusCreatorForeground.restore(c,refs,context,signal)
+                    else->error("The exact foreground intake is required.")
+                }
             }
         }
         require(source.profile==profile&&p.same(source.continuation(),row)){"Retained construction scope changed."}

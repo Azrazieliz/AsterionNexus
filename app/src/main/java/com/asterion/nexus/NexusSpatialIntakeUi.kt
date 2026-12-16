@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 /** Local inspection cannot start a run. Re-entry, rotation or a fresh
  * document selection never carries an old confirmation over to new bytes. */
 @Composable
-internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit) {
+private fun NexusSignedSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit) {
     key(profile) {
         val app = LocalContext.current.applicationContext
         val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -183,5 +183,21 @@ internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcq
                 else "Confirm you hold the training rights. Retain the selected construction studies and run up to 16 updates on this device. No held-out media, publication or quality acceptance.") },
             confirmButton = { TextButton(onClick = ::confirm) { Text(if (current == null) "Inspect" else "Authorize") } },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } })
+    }
+}
+
+/** Ordinary authoring and approval lead the screen; the preserved detached
+ * signed-study importer remains available for an existing advanced study. */
+@Composable
+internal fun NexusSpatialIntakeUi(profile: String, protect: (Uri) -> Unit, onAcquired: () -> Unit) {
+    var imported by androidx.compose.runtime.saveable.rememberSaveable(profile) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (imported) {
+            TextButton(onClick = { imported = false }) { Text("‹  Create a lesson in Nexus") }
+            NexusSignedSpatialIntakeUi(profile, protect, onAcquired)
+        } else {
+            NexusGuidedSpatialLessonUi(profile, protect, onAcquired)
+            TextButton(onClick = { imported = true }) { Text("Import an existing signed study") }
+        }
     }
 }
