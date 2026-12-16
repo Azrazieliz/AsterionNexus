@@ -40,9 +40,9 @@ public final class FgTeraboxClient {
         ThumbnailHint(String scope,JSONObject row){
             this.scope=scope;
             path=row.optString("path","");
-            id=Long.toString(Math.max(0L,row.optLong("fs_id",0L)));
-            size=row.optLong("size",-1);
-            modified=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0));
+            id=Long.toString(FgCloudRevision.number(row,"fs_id",0));
+            size=FgCloudRevision.number(row,"size",-1);
+            modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0));
             url=bestThumbnail(row.optJSONObject("thumbs"));
         }
         boolean versioned(){return modified>0&&size>=0;}
@@ -754,7 +754,7 @@ public final class FgTeraboxClient {
         try{response=postCloud("/api/create",query,form);}
         finally{invalidateCloudFolder(safeParent);}
         requireScope(scope);
-        long id=response.optLong("fs_id",-1L);
+        long id=FgCloudRevision.number(response,"fs_id",-1L);
         if(id<=0||!target.equals(response.optString("path","")))
             throw new IOException("Folder creation response lacks exact new object identity");
         return id;
@@ -796,15 +796,15 @@ public final class FgTeraboxClient {
         JSONObject readBack=fileDetails(target);
         if(!target.equals(readBack.optString("path","")))
             throw new IOException("Move response unverified: destination path");
-        long remoteSize=readBack.optLong("size",-1);
+        long remoteSize=FgCloudRevision.number(readBack,"size",-1);
         if(expectedSize>=0&&remoteSize!=expectedSize)
             throw new IOException("Move response unverified: destination size");
         if(expectedId>0)requireMovedIdentity(readBack,target,expectedSize,expectedId,expectedMd5);
         if(!scope.isEmpty())requireScope(scope);
     }
     private static void requireMovedIdentity(JSONObject row,String path,long size,long id,String md5)throws IOException{
-        if(!path.equals(row.optString("path"))||row.optInt("isdir",-1)!=0||
-            row.optLong("fs_id",-1)!=id||row.optLong("size",-1)!=size||
+        if(!path.equals(row.optString("path"))||FgCloudRevision.number(row,"isdir",-1)!=0||
+            FgCloudRevision.number(row,"fs_id",-1)!=id||FgCloudRevision.number(row,"size",-1)!=size||
             (md5!=null&&!md5.isEmpty()&&!md5.equalsIgnoreCase(row.optString("md5"))))
             throw new IOException("Selected remote object changed or could not be verified");
     }
@@ -1314,8 +1314,8 @@ public final class FgTeraboxClient {
             JSONArray info=response.optJSONArray("info");
             JSONObject row=FgDirectoryEvidence.exactMetadataRow(info,folder);
             if(row!=null){
-                if(row.optInt("isdir",-1)!=1)throw new IOException("Destination is not a directory");
-                long id=row.optLong("fs_id",-1L);
+                if(FgCloudRevision.number(row,"isdir",-1)!=1)throw new IOException("Destination is not a directory");
+                long id=FgCloudRevision.number(row,"fs_id",-1L);
                 if(id>0){requireScope(expectedScope);return id;}
             }
         }catch(MetadataFailure rejected){if(rejected.sessionExpired)throw rejected;}
@@ -1329,8 +1329,8 @@ public final class FgTeraboxClient {
             if(directoryEditedAt(expectedScope,parent)!=editedAt)throw new DirectoryChanged();
             JSONObject row=FgDirectoryEvidence.checkedChildPage(rows,parent,folder,seen);
             if(row!=null){
-                long id=row.optLong("fs_id",-1L);
-                if(row.optInt("isdir",-1)!=1||id<=0)throw new IOException("Directory identity unavailable");
+                long id=FgCloudRevision.number(row,"fs_id",-1L);
+                if(FgCloudRevision.number(row,"isdir",-1)!=1||id<=0)throw new IOException("Directory identity unavailable");
                 requireScope(expectedScope);return id;
             }
             if(rows.length()<pageSize())throw new IOException("The reserved directory is unavailable");
@@ -1984,9 +1984,11 @@ public final class FgTeraboxClient {
         String name=source.optString("server_filename","");
         String path=source.optString("path","");
         if(name.isEmpty()||path.isEmpty())throw new IOException("Cloud item missing name/path");
-        boolean folder=source.optInt("isdir",0)!=0;
-        long size=source.optLong("size",-1);
-        long modified=FgCloudRevision.fromProviderSeconds(source.optLong("server_mtime",0));
+        long type=FgCloudRevision.number(source,"isdir",-1);
+        if(type!=0&&type!=1)throw new IOException("Cloud entry type unavailable");
+        boolean folder=type==1;
+        long size=FgCloudRevision.number(source,"size",-1);
+        long modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(source,"server_mtime",0));
         return new JSONObject().put("id",path).put("path",path)
             .put("name",name).put("title",name).put("folder",folder)
             .put("size",size).put("modified",modified)

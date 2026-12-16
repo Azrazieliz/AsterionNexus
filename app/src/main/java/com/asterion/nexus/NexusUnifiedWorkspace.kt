@@ -292,6 +292,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
             TextButton(onClick={NexusTranslationBrowser.show(activity)}){Text("All jobs")}
         }
+        TextButton(onClick={NexusTranslationBrowser.show(activity,index=true)}){Text("Private book index · coverage and gaps")}
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
         else if(translations.isEmpty())Text("No active books here. Open a book’s file actions to check its language and private index.",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->

@@ -4,8 +4,56 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 
 internal object NexusTranslationLocationFixture {
+    private fun coverage(){
+        SQLiteDatabase.create(null).use{db->
+            db.execSQL("ATTACH DATABASE ':memory:' AS registry")
+            db.setCustomScalarFunction("nexus_fold_name"){com.openlocal.office.core.FgFilenameSearch.fold(it)}
+            db.execSQL("CREATE TABLE registry.originals(sha256 TEXT PRIMARY KEY,mime TEXT,byte_length INTEGER)")
+            db.execSQL("""CREATE TABLE registry.locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,
+                source_kind TEXT DEFAULT 'local',account_key TEXT DEFAULT 'device')""")
+            for(key in "abcdefghi"){
+                val mime=if(key=='f')"audio/aac" else "text/plain"
+                db.execSQL("INSERT INTO registry.originals VALUES(?,?,4096)",arrayOf(key.toString(),mime))
+            }
+            db.execSQL("""INSERT INTO registry.locations(id,sha256,display_name) VALUES
+                (1,'a','Earlier'),(2,'a','Ｔｏｋｙｏ Stories'),(3,'b','Working'),(4,'c','Unrecorded'),
+                (5,'d','Lost projection'),(6,'e','Different copy'),(7,'f','Audio'),(8,'g','Twin'),
+                (9,'g','Twin'),(10,'h','OCR'),(11,'i','Pending')""")
+            db.execSQL("""CREATE TABLE books(sha TEXT PRIMARY KEY,source_location INTEGER,title TEXT,state TEXT,
+                next_chapter INTEGER,chapter_count INTEGER)""")
+            db.execSQL("""INSERT INTO books VALUES('a',2,'Chosen','complete',1,1),('b',3,'Working','running',1,2),
+                ('d',5,'Lost projection','complete',1,1),('e',99,'Original','complete',1,1),
+                ('g',NULL,'Twin','complete',1,1),('h',10,'OCR','partial',1,1),('i',11,'Pending','complete',1,1)""")
+            db.execSQL("""CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,coverage TEXT,
+                characters INTEGER,cjk_ready INTEGER)""")
+            db.execSQL("""INSERT INTO chapters VALUES(1,'a',0,'native_text',5,1),(2,'d',0,'native_text',5,1),
+                (3,'i',0,'native_text',5,0)""")
+            db.execSQL("CREATE VIRTUAL TABLE book_text USING fts4(body)")
+            db.execSQL("INSERT INTO book_text(docid,body) VALUES(1,'ready'),(3,'ready')")
+            db.execSQL("CREATE TABLE book_plain_pending(right_id INTEGER PRIMARY KEY)")
+            fun page(filter:NexusBookCoverage.Filter=NexusBookCoverage.Filter.ALL,query:String="",
+                     key:Long=0L,newer:Boolean=false,limit:Int=12)=
+                NexusBookCoverage.page(db,filter,query,key,newer,limit,android.os.CancellationSignal())
+            val all=page()
+            check(all.totals==NexusBookCoverage.Totals(8,1,2,2,1))
+            check(all.rows.size==8&&all.rows.none{it.sha=="f"})
+            check(page(query="stories TOKYO").rows.single().location==2L)
+            check(page(query="Earlier").rows.isEmpty()&&page(query="Different copy").rows.isEmpty())
+            val gaps=page(NexusBookCoverage.Filter.GAPS).rows
+            check(gaps.map{it.sha}.toSet()==setOf("c","d","e","g","h"))
+            check(gaps.single{it.sha=="d"}.state=="partial")
+            check(gaps.filter{it.sha in setOf("g","e")}.all{it.location==0L})
+            check(page(NexusBookCoverage.Filter.NOT_QUEUED).rows.single().sha=="c")
+            val first=page(limit=2)
+            val later=page(key=first.rows.last().key,limit=2)
+            check(first.older&&later.newer&&later.rows.none{it in first.rows})
+            check(page(key=later.rows.first().key,newer=true,limit=2).rows==first.rows)
+        }
+    }
+
     fun checkAliases(context:Context){
         NexusProcessingScratchFixture.checkLeases(context)
+        coverage()
         // Use the upgrade callback only on this private in-memory fixture,
         // never the application's actual translation database.
         SQLiteDatabase.create(null).use{db->
@@ -30,6 +78,9 @@ internal object NexusTranslationLocationFixture {
             db.setCustomScalarFunction("nexus_fold_name"){com.openlocal.office.core.FgFilenameSearch.fold(it)}
             db.execSQL("CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT)")
             db.execSQL("INSERT INTO locations VALUES(1,'x','Earlier'),(2,'x','Chosen'),(3,'y','Legacy')")
+            check(NexusBookIndex.legacySource(db,"x","unknown")==0L)
+            check(NexusBookIndex.legacySource(db,"x","Chosen")==2L)
+            check(NexusBookIndex.legacySource(db,"y","unknown")==3L)
             val rows=listOf("x" to 2L,"y" to 0L)
             fun find(query:String)=NexusTranslationBrowser.sourceTitles(db,rows,query)
             check(find("")==mapOf("x" to (2L to "Chosen"),"y" to (3L to "Legacy")))

@@ -599,7 +599,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
-                    long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
+                    long remoteId=raw.isNull("fs_id")?0L:FgCloudRevision.number(raw,"fs_id",-1L);
+                    if(remoteId<0L)throw new IncompleteListing();
                     long size=row.optLong("size",-1),modified=row.optLong("modified",0);
                     int previewMissing=FgTeraboxClient.previewUnavailable(raw)?1:0;
                     boolean exists=false,same=false;
@@ -1221,7 +1222,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
-                    long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
+                    long remoteId=raw.isNull("fs_id")?0L:FgCloudRevision.number(raw,"fs_id",-1L);
+                    if(remoteId<0L)throw new IncompleteListing();
                     boolean previewKnown=!receiptOnly||raw.has("nexus_preview_unavailable");
                     int missing=receiptOnly?(raw.optBoolean("nexus_preview_unavailable",false)?1:0):(FgTeraboxClient.previewUnavailable(raw)?1:0);
                     boolean exists=false,same=false;
@@ -1797,8 +1799,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     String name=row.optString("server_filename",child);
                     String kind=category(name);
                     if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))continue;
-                    long size=row.optLong("size",-1),modified=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0));
-                    long id=row.optLong("fs_id",0);
+                    long size=FgCloudRevision.number(row,"size",-1),modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0));
+                    long id=FgCloudRevision.number(row,"fs_id",0);
                     if(size<=0||modified<=0||id<=0)continue;
                     matches.put(path,new HomeMedia(scope,path,name,kind,size,modified,Long.toString(id),folder,page));
                     missing.remove(homeShelf(kind));

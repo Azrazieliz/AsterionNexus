@@ -7,6 +7,25 @@ package com.openlocal.office.core;
 public final class FgCloudRevision {
     private FgCloudRevision(){}
 
+    /** Android JSONObject.optLong parses quoted digits via double. That can
+     * silently turn a selected provider object into an adjacent one above
+     * 2^53 or even saturate an overflowing integer at Long.MAX_VALUE. */
+    public static long number(org.json.JSONObject row,String key,long unavailable){
+        Object raw=row.opt(key);
+        if(raw instanceof Long||raw instanceof Integer){
+            long value=((Number)raw).longValue();
+            return value<0L?unavailable:value;
+        }
+        if(!(raw instanceof String))return unavailable;
+        String text=(String)raw;
+        if(text.isEmpty()||text.length()>19)return unavailable;
+        for(int i=0;i<text.length();i++){
+            char digit=text.charAt(i);
+            if(digit<'0'||digit>'9')return unavailable;
+        }
+        try{return Long.parseLong(text);}catch(NumberFormatException overflow){return unavailable;}
+    }
+
     /** Provider revision evidence, not a byte digest or immutable CDN lease.
      * Retain both the object identity and the precise observed metadata. */
     public static final class IncompleteInitialRange extends java.io.IOException {
@@ -38,15 +57,11 @@ public final class FgCloudRevision {
         public boolean matchesChecksum(String actual){
             return md5==null||actual!=null&&md5.equalsIgnoreCase(actual);
         }
-        private static long integer(org.json.JSONObject details,String name){
-            try{return Long.parseLong(details.optString(name,""));}
-            catch(NumberFormatException malformed){return -1L;}
-        }
         public void requireDetails(org.json.JSONObject details)throws java.io.IOException{
             Object checksum=details.opt("md5");
-            if(integer(details,"isdir")!=0||
-                !matches(details.optString("path"),integer(details,"fs_id"),
-                    integer(details,"size"),integer(details,"server_mtime"))||
+            if(number(details,"isdir",-1L)!=0||
+                !matches(details.optString("path"),number(details,"fs_id",-1L),
+                    number(details,"size",-1L),number(details,"server_mtime",-1L))||
                 !matchesChecksum(checksum instanceof String?(String)checksum:null))
                 throw new java.io.IOException("Selected cloud original changed or cannot be verified; reopen the folder");
         }
