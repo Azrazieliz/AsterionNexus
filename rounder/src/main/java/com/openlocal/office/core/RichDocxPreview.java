@@ -28,6 +28,17 @@ public final class RichDocxPreview {
     private final Map<String,String> images=new HashMap<>();
     private final Map<String,String> numberFormats=new HashMap<>();
 
+    /** Word translation and preview use the same strict UTF decoding, DTD
+     * rejection before DOM construction and mandatory rejecting resolver.
+     * No fallback to an unguarded parser on a vendor-specific SAX error. */
+    public static Document parsePart(byte[] bytes)throws Exception{
+        return XmlUtil.parse(bytes);
+    }
+    public static boolean fitsCompletePackage(int members,long expanded){
+        return members>0&&members<=ZipPackage.MAX_ENTRIES&&expanded>0&&
+            expanded<=ZipPackage.DEFAULT_MAX_UNCOMPRESSED_BYTES;
+    }
+
     private RichDocxPreview(byte[] bytes)throws Exception{
         this(ZipPackage.read(bytes),null);
     }
@@ -41,7 +52,7 @@ public final class RichDocxPreview {
         this.pkg=pkg;projection=source;
         byte[] data=xml("word/document.xml");
         if(data==null)throw new IllegalArgumentException("DOCX has no document body");
-        Document document=XmlUtil.parse(data);
+        Document document=parsePart(data);
         NodeList bodies=document.getElementsByTagNameNS(W,"body");
         if(bodies.getLength()==0)throw new IllegalArgumentException("DOCX has no Word body");
         gather((Element)bodies.item(0),blocks);

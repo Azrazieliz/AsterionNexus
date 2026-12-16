@@ -1,17 +1,18 @@
 package com.asterion.nexus
 
 import android.util.AtomicFile
+import android.os.ParcelFileDescriptor
 import com.openlocal.office.core.RichDocxPreview
+import com.openlocal.office.core.SeekableDocxPreview
+import org.jsoup.Jsoup
+import org.json.JSONArray
 import java.io.*
-import java.security.MessageDigest
 import java.util.zip.*
-import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.OutputKeys
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 import org.w3c.dom.*
-import org.xml.sax.InputSource
 import org.json.JSONObject
 
 /** A translated draft edits only readable w:t runs in a separate DOCX.
@@ -24,6 +25,71 @@ internal object NexusDocxEdition{
         init{require(count in 1..RichDocxPreview.MAX_BLOCKS&&index in 0 until count)}
         val page get()=index/RichDocxPreview.BLOCKS_PER_PAGE
     }
+    data class Wording(val english:String,val location:Block?)
+    private val spaces=Regex("[\\s\\p{Z}]+")
+    private fun normal(text:String)=text.replace(spaces," ").trim()
+    /** The same word in a list number, alt text, or a different block does
+     * not establish that Reader shows a particular translated occurrence. */
+    internal class VisibleBody(private val extent:Int,private val next:()->Wording?){
+        private var target=next()
+        private var seen=0
+        private var matched=0
+        fun visit(index:Int,html:String){
+            check(index==seen&&index<extent){"Word reading order changed."}
+            seen++
+            val body=Jsoup.parseBodyFragment(html).body()
+            body.select(".fg-docx-marker,.fg-docx-image-fallback,img").remove()
+            val text=normal(body.wholeText())
+            var from=0
+            while(true){
+                val expected=target?:break
+                val slot=expected.location
+                if(slot!=null){
+                    check(slot.count==extent&&slot.index>=index){"Word passage moved."}
+                    if(slot.index!=index)break
+                }
+                val phrase=normal(expected.english)
+                check(phrase.isNotBlank())
+                val found=text.indexOf(phrase,from)
+                if(found<0){
+                    check(slot==null){"The selected passage is missing from its Word block."}
+                    // Historical entries had no locator. Check actual text in
+                    // order without inventing or saving a page for them.
+                    break
+                }
+                from=found+phrase.length
+                matched++
+                target=next()
+            }
+        }
+        fun finish(){
+            check(seen==extent&&target==null&&matched>0){
+                "The Word draft did not reopen with the captured body wording. The original was retained."
+            }
+        }
+    }
+    fun verifyBody(out:File,review:NexusProseReview.Recorder,stop:()->Boolean){
+        if(stop())throw InterruptedException()
+        SeekableDocxPreview.open(ParcelFileDescriptor.open(out,ParcelFileDescriptor.MODE_READ_ONLY),
+            out.length(),true,java.util.concurrent.atomic.AtomicBoolean()).use{reader->
+            val count=reader.blockCount()
+            val size=RichDocxPreview.BLOCKS_PER_PAGE
+            review.readWordBody{next->
+                val visible=VisibleBody(count,next)
+                for(first in 0 until count step size){
+                    if(stop())throw InterruptedException()
+                    val page=JSONArray(reader.window(first,size))
+                    check(page.length()==minOf(size,count-first))
+                    for(i in 0 until page.length()){
+                        if(stop())throw InterruptedException()
+                        val block=page.getJSONArray(i)
+                        visible.visit(block.getInt(0),block.getString(1))
+                    }
+                }
+                visible.finish()
+            }
+        }
+    }
     private const val W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     private const val STRICT_W="http://purl.oclc.org/ooxml/wordprocessingml/main"
     private const val XML="http://www.w3.org/XML/1998/namespace"
@@ -32,26 +98,8 @@ internal object NexusDocxEdition{
     private fun supported(n:Node)=n.namespaceURI in setOf(W,STRICT_W)
     private fun document(bytes:ByteArray):Document{
         require(bytes.size in 1..MAX_PART){"Word XML part exceeds budget"}
-        // Only XML encodings used by normal OOXML documents. Block DTDs and
-        // entity declarations before parsing, independently of SAX flags.
-        val charset=when{
-            bytes.size>=2&&((bytes[0].toInt() and 255)==255&&(bytes[1].toInt() and 255)==254||
-                (bytes[0].toInt() and 255)==254&&(bytes[1].toInt() and 255)==255)->Charsets.UTF_16
-            bytes.size>=2&&bytes[0]==0.toByte()&&bytes[1]==60.toByte()->Charsets.UTF_16BE
-            bytes.size>=2&&bytes[0]==60.toByte()&&bytes[1]==0.toByte()->Charsets.UTF_16LE
-            else->Charsets.UTF_8
-        }
-        val text=charset.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
-        require('\u0000' !in text&&!text.contains("<!DOCTYPE")&&!text.contains("<!ENTITY")){"Unsafe Word XML"}
-        val f=DocumentBuilderFactory.newInstance()
-        f.isNamespaceAware=true
-        f.isExpandEntityReferences=false
-        f.setFeature("http://xml.org/sax/features/external-general-entities",false)
-        f.setFeature("http://xml.org/sax/features/external-parameter-entities",false)
-        val b=f.newDocumentBuilder()
-        b.setEntityResolver{_,_->throw org.xml.sax.SAXException("External entities prohibited")}
-        return b.parse(InputSource(StringReader(text)))
+        return try{RichDocxPreview.parsePart(bytes)}
+        catch(e:Exception){throw IllegalArgumentException("Word XML is invalid or protected",e)}
     }
     private fun elements(parent:Node):List<Element>{
         val list=ArrayList<Element>()
@@ -144,10 +192,18 @@ internal object NexusDocxEdition{
             }
         }
         val factory=TransformerFactory.newInstance()
+        factory.setURIResolver{_,_->throw javax.xml.transform.TransformerException("External Word references prohibited")}
         val transformer=factory.newTransformer()
         transformer.setOutputProperty(OutputKeys.ENCODING,"UTF-8")
         transformer.setOutputProperty(OutputKeys.INDENT,"no")
-        val out=ByteArrayOutputStream()
+        val out=object:ByteArrayOutputStream(){
+            private fun room(length:Int){
+                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Word processing stopped")
+                require(length in 0..(MAX_PART-size())){"Translated Word XML exceeds budget"}
+            }
+            override fun write(bytes:ByteArray,offset:Int,length:Int){room(length);super.write(bytes,offset,length)}
+            override fun write(value:Int){room(1);super.write(value)}
+        }
         transformer.transform(DOMSource(doc),StreamResult(out))
         val result=out.toByteArray()
         require(result.size<=MAX_PART){"Translated Word XML exceeds budget"}
@@ -165,20 +221,25 @@ internal object NexusDocxEdition{
         }
         return result
     }
-    private fun sha(input:InputStream):String{
-        val md=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(65536)
-        while(true){val n=input.read(buffer);if(n<0)break;if(n>0)md.update(buffer,0,n)}
-        return md.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    internal fun member(zip:ZipFile,part:NexusZipExtraction.Entry,stop:()->Boolean,
+                        write:(ByteArray,Int)->Unit):String{
+        val name=part.originalPath
+        val entry=zip.getEntry(name)?:throw IOException("Missing Word member")
+        return zip.getInputStream(entry).use{input->
+            NexusTranslationCheckpoint.member(entry,name,part.length,part.crc,input,stop,write)
+        }
     }
-    private fun sha(file:File)=file.inputStream().use{sha(it)}
     private fun atomic(file:File,data:ByteArray){
+        check(NexusPhoneBudget.spendable(checkNotNull(file.parentFile))>=data.size){
+            "Free phone storage to resume. Earlier Word parts have been kept."
+        }
         val f=AtomicFile(file);val out=f.startWrite()
         try{out.write(data);f.finishWrite(out)}catch(e:Exception){f.failWrite(out);throw e}
     }
     fun step(source:File,work:File,next:Int,sourceSha:String,model:String,stop:()->Boolean,
              translate:(String)->String,checkpoint:(Int,Int)->Unit,
              begin:(Int,String)->Unit,seal:()->Unit,locate:(Block?)->Unit):File?{
-        val plan=NexusZipExtraction.inspect(source)
+        val plan=NexusZipExtraction.open(source){stop()}.use{it.plan}
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
         require(selected.any{it.path=="word/document.xml"}&&next in 0..selected.size){"Word document part missing"}
@@ -192,15 +253,20 @@ internal object NexusDocxEdition{
                 if(retained(i)!=null){checkpoint(i+1,selected.size);continue}
                 val part=selected[i]
                 require(part.length in 1..MAX_PART.toLong()){"Word XML part exceeds budget"}
-                val bytes=zip.getInputStream(zip.getEntry(part.path)).use{it.readBytes()}
-                require(bytes.size.toLong()==part.length){"Word XML length changed"}
+                val bytes=ByteArray(part.length.toInt())
+                var position=0
+                member(zip,part,stop){buffer,n->
+                    buffer.copyInto(bytes,position,0,n)
+                    position+=n
+                }
                 begin(i,part.path)
                 val rewritten=rewriteLocated(bytes,stop,if(part.path==BODY)locate else null,translate)
                 seal()
                 val file=File(work,"docx-"+i+".xml")
                 atomic(file,rewritten)
+                val digest=file.inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}
                 atomic(File(work,"docx-"+i+".json"),JSONObject().put("source",sourceSha).put("model",model)
-                    .put("part",part.path).put("sha256",sha(file)).toString().toByteArray(Charsets.UTF_8))
+                    .put("part",part.path).put("sha256",digest).toString().toByteArray(Charsets.UTF_8))
                 checkpoint(i+1,selected.size)
             }
             if(end<selected.size)return null
@@ -213,23 +279,34 @@ internal object NexusDocxEdition{
             }
             val out=File(work,"edition.docx")
             NexusDraftHandoff.archive(out,stop).use{dest->
-                for(part in plan.files){
+                for((index,part) in plan.files.withIndex()){
                     if(stop())throw InterruptedException()
-                    dest.putNextEntry(NexusDraftHandoff.entry(part.path))
+                    dest.putNextEntry(NexusDraftHandoff.entry(part.originalPath))
                     val changed=changes[part.path]
-                    if(changed!=null)changed.inputStream().use{it.copyTo(dest)}
-                    else zip.getInputStream(zip.getEntry(part.path)).use{it.copyTo(dest)}
+                    if(changed!=null){
+                        val length=changed.length()
+                        require(length in 1..MAX_PART.toLong())
+                        changed.inputStream().use{input->
+                            NexusTranslationCheckpoint.verifyAndCopy(index,input,dest,length,hashes.getValue(part.path),stop)
+                        }
+                    }else hashes[part.path]=member(zip,part,stop){buffer,n->dest.write(buffer,0,n)}
                     dest.closeEntry()
                 }
             }
-            val verified=NexusZipExtraction.inspect(out)
-            require(verified.files.map{it.path}.toSet()==plan.files.map{it.path}.toSet()){"Word package member mismatch"}
+            val verified=NexusZipExtraction.open(out){stop()}.use{it.plan}
+            require(verified.files.size==plan.files.size){"Word package inventory mismatch"}
+            if(out.length()<=24L*1024*1024)
+                check(RichDocxPreview.fitsCompletePackage(verified.files.size,verified.bytes)){
+                    "The expanded Word edition exceeds the complete package reader budget."
+                }
             ZipFile(out).use{result->
-                for(part in plan.files){
+                for((index,part) in verified.files.withIndex()){
                     if(stop())throw InterruptedException()
-                    val changed=changes[part.path]
-                    val expected=if(changed!=null)hashes.getValue(part.path)else zip.getInputStream(zip.getEntry(part.path)).use{NexusTranslationCheckpoint.sha(it,stop)}
-                    require(result.getInputStream(result.getEntry(part.path)).use{NexusTranslationCheckpoint.sha(it,stop)}==expected){"Word package readback mismatch"}
+                    val sourcePart=plan.files[index]
+                    val length=changes[part.path]?.length()?:sourcePart.length
+                    check(part.originalPath==sourcePart.originalPath&&part.length==length){"Word package member changed"}
+                    val actual=member(result,part,stop){_,_->}
+                    require(actual==hashes.getValue(part.path)){"Word package readback mismatch"}
                 }
             }
             return out

@@ -4,6 +4,8 @@ import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.*
 import java.security.MessageDigest
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
 
 /** A durable translation cursor is not proof of its part bytes. A part and
  * its exact source/revision receipt must both be committed before progress
@@ -17,6 +19,30 @@ internal object NexusTranslationCheckpoint {
     class Invalid(val index:Int,detail:String,cause:Throwable?=null):IOException(detail,cause)
 
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){b->"%02x".format(b.toInt() and 255)}
+    /** A normalized catalog label never addresses a ZIP stream. Both EPUB
+     * and Word retain the exact entry name plus its inspected extent/CRC. */
+    fun member(entry:ZipEntry,exactName:String,length:Long,crc:Long,input:InputStream,
+               stop:()->Boolean,write:(ByteArray,Int)->Unit):String {
+        check(length>=0&&entry.name==exactName&&entry.size==length&&crc>=0&&entry.crc==crc&&!entry.isDirectory){
+            "The selected document member changed."
+        }
+        val sha=MessageDigest.getInstance("SHA-256")
+        val checksum=CRC32()
+        val block=ByteArray(65536)
+        var read=0L
+        while(true){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+            val n=input.read(block)
+            if(n<0)break
+            check(n>0&&n<=length-read){"Document member exceeded its inspected extent."}
+            checksum.update(block,0,n)
+            sha.update(block,0,n)
+            write(block,n)
+            read+=n
+        }
+        check(read==length&&checksum.value==crc){"Document member is incomplete or changed."}
+        return hex(sha.digest())
+    }
     private fun data(work:File,id:Identity)=AtomicFile(File(work,"part-"+id.index))
     private fun receipt(work:File,id:Identity)=AtomicFile(File(work,"part-"+id.index+".receipt.json"))
     private fun atomic(file:AtomicFile,bytes:ByteArray){

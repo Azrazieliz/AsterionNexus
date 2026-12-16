@@ -1037,7 +1037,9 @@ class NexusTranslationQueue(context:Context){
                     "text/plain"->txt(item,work,current,engine,memory,shouldStop,review)
                     NexusDocxEdition.MIME->slice.input.file(app,registry,item,shouldStop){file->
                         NexusDocxEdition.step(file,work,current.next,job.sha,revision,shouldStop,
-                            ::passage,::checkpoint,review::begin,review::seal,review::wordBlock)
+                            ::passage,::checkpoint,review::begin,review::seal,review::wordBlock)?.also{
+                            NexusDocxEdition.verifyBody(it,review,shouldStop)
+                        }
                     }
                     "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,
                         shouldStop,::passage,::checkpoint,review)

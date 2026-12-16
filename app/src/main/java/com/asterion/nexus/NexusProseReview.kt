@@ -257,6 +257,28 @@ internal object NexusProseReview {
             }
         }
 
+        /** Consume one exact body occurrence at a time. Never compare a
+         * repeated translation to a matching header, note or prior block. */
+        fun readWordBody(inspect:(()->NexusDocxEdition.Wording?)->Unit) {
+            current()
+            db.rawQuery("""SELECT s.part,s.sequence,s.address,s.original,s.english,s.word_block,s.word_extent
+                FROM prose_segments s JOIN prose_parts p ON p.run=s.run AND p.part=s.part
+                WHERE s.run=? AND s.member=? ORDER BY s.part,s.sequence""",
+                arrayOf(run,NexusDocxEdition.BODY)).use { row->
+                inspect {
+                    if(!row.moveToNext())null else {
+                        check(row.getString(2)==address(source,language,row.getInt(0),NexusDocxEdition.BODY,
+                            row.getInt(1),row.getString(3))){"Word passage evidence no longer matches."}
+                        check(row.isNull(5)==row.isNull(6))
+                        val position=if(row.isNull(5))null else NexusDocxEdition.Block(row.getInt(5),row.getInt(6))
+                        NexusDocxEdition.Wording(row.getString(4),position)
+                    }
+                }
+                check(!row.moveToNext()){"Word body readback is incomplete."}
+            }
+            current()
+        }
+
         override fun close()=helper.close()
     }
 

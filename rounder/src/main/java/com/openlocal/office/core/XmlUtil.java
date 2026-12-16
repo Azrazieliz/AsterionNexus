@@ -31,7 +31,9 @@ final class XmlUtil {
     if(text.indexOf('\0')>=0||text.contains("<!DOCTYPE")||text.contains("<!ENTITY"))
         throw new IOException("External or internal XML entity declarations prohibited");
     DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
-    f.setNamespaceAware(true);f.setExpandEntityReferences(false);
+    f.setNamespaceAware(true);f.setValidating(false);f.setExpandEntityReferences(false);f.setXIncludeAware(false);
+    if(!f.isNamespaceAware()||f.isValidating()||f.isExpandEntityReferences())
+        throw new IOException("Required Office parser settings unavailable");
     try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
@@ -40,6 +42,7 @@ final class XmlUtil {
     try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD","");}catch(Exception ignored){}
     try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema","");}catch(Exception ignored){}
     DocumentBuilder builder=f.newDocumentBuilder();
+    if(builder.isValidating()||!builder.isNamespaceAware())throw new IOException("Invalid Office XML parser");
     builder.setEntityResolver((publicId,systemId)->{throw new org.xml.sax.SAXException("External XML entities prohibited");});
     return builder.parse(new InputSource(new StringReader(text)));
   }

@@ -3,6 +3,12 @@ package com.asterion.nexus
 import org.junit.Test
 import org.junit.Assert.*
 import javax.xml.parsers.DocumentBuilderFactory
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 class NexusDocxEditionTest{
     private val ns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -45,5 +51,50 @@ class NexusDocxEditionTest{
             NexusDocxEdition.rewrite(("<!DOCTYPE w:document [<!ENTITY x 'unsafe'>]>"+xml("<w:p/>")).toByteArray(),{false}){it}
             fail("DTD accepted")
         }catch(_:IllegalArgumentException){}
+    }
+    @Test fun utf16DeclarationNeverReachesTheParser(){
+        val input="<!DOCTYPE w:document SYSTEM 'urn:no-external-document'>"+xml("<w:p/>")
+        val bytes=input.toByteArray(Charsets.UTF_16)
+        assertTrue(runCatching{NexusDocxEdition.rewrite(bytes,{false}){it}}.exceptionOrNull() is IllegalArgumentException)
+    }
+    @Test fun readbackRequiresEachActualWordBodyOccurrence(){
+        fun proof(first:String,second:String):Boolean{
+            val queue=listOf(0,1).map{NexusDocxEdition.Wording("Rain",NexusDocxEdition.Block(it,2))}.iterator()
+            val seen=NexusDocxEdition.VisibleBody(2){if(queue.hasNext())queue.next() else null}
+            return runCatching{
+                seen.visit(0,first);seen.visit(1,second);seen.finish()
+            }.isSuccess
+        }
+        assertTrue(proof("<p><b>Rain</b></p>","<table><tr><td>Rain</td></tr></table>"))
+        assertFalse(proof("<p>Rain Rain</p>","<img alt='Rain'>"))
+        assertFalse(proof("<p>Rain</p>","<p><span class='fg-docx-marker'>Rain</span></p>"))
+        assertFalse(proof("<p>Other</p>","<p>Rain Rain</p>"))
+    }
+    @Test fun imageSpellingExtentChecksumAndCancellation(){
+        val file=File.createTempFile("word-",".zip")
+        val path="word/media/e\u0301.png"
+        val data=byteArrayOf(1,2,3,4,5)
+        try{
+            ZipOutputStream(file.outputStream()).use{zip->
+                zip.putNextEntry(ZipEntry(path));zip.write(data);zip.closeEntry()
+            }
+            val part=NexusZipExtraction.open(file){false}.use{it.plan.files.single()}
+            assertEquals("word/media/é.png",part.path)
+            assertEquals(path,part.originalPath)
+            ZipFile(file).use{zip->
+                val decoded=ByteArrayOutputStream()
+                NexusDocxEdition.member(zip,part,{false}){bytes,n->decoded.write(bytes,0,n)}
+                assertArrayEquals(data,decoded.toByteArray())
+                assertTrue(runCatching{NexusDocxEdition.member(zip,part,{true}){_,_->}}.exceptionOrNull() is InterruptedException)
+                val entry=zip.getEntry(path)
+                val crc=CRC32().apply{update(data)}.value
+                fun rejected(payload:ByteArray)=runCatching{
+                    NexusTranslationCheckpoint.member(entry,path,part.length,crc,payload.inputStream(),{false}){_,_->}
+                }.isFailure
+                assertTrue(rejected(data.copyOf(3)))
+                assertTrue(rejected(data.copyOf(6)))
+                assertTrue(rejected(data.copyOf().apply{set(1,9)}))
+            }
+        }finally{file.delete()}
     }
 }
