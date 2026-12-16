@@ -2469,7 +2469,7 @@ private fun NexusUnifiedTransfers(){
             items(visible,key={it.key}){item->
                 val pending=item.key in pendingCommands||savingTask==item.key
                 val enabled=latestReadOk&&!pending&&(item.publicationId==null||savingTask==null)
-                val canOpen=item.canOpenPublication||(!item.savedUri.isNullOrBlank()&&item.state=="DONE")
+                val canOpen=item.canOpenPublication||(!item.exactReceipt&&!item.savedUri.isNullOrBlank()&&item.state=="DONE")
                 Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     HorizontalDivider(color=C_BORDER)
                     Spacer(Modifier.height(12.dp))
@@ -2541,7 +2541,7 @@ private fun NexusUnifiedTransfers(){
                             TextButton(enabled=enabled,onClick={savingAction(item,NexusPublicationSelection.Operation.OPEN)}){
                                 Text(if(pending)"Checking…" else "Open")
                             }
-                        }else if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
+                        }else if(!item.exactReceipt&&item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                             TextButton(enabled=enabled,onClick={
                                 performDownloadAction("Could not open this downloaded file."){
                                     check(currentRecord(item)!=null)

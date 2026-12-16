@@ -643,12 +643,16 @@ class MediaStoreFiles @JvmOverloads constructor(
             record.state==TransferState.COMPLETE){"No matching saved archive"}
         val hash=record.sha256?.takeIf{it.matches(Regex("[a-fA-F0-9]{64}"))}
             ?:throw AdapterException("Saved archive has no verified SHA-256 receipt")
-        val uri=Uri.parse(requireNotNull(record.contentUri))
-        require(uri.scheme=="content"){"Invalid saved archive URI"}
-        val name=record.filename.orEmpty()
-        val mime=context.contentResolver.getType(uri).orEmpty()
+        val saved=GallerySavedOriginal.saved(context,record.source.wireName,record.mediaId)
+            ?:throw com.asterion.nexus.NexusSavedOriginal.Changed()
+        check(saved.galleryId==record.galleryId&&saved.uri==record.contentUri&&saved.sha==record.sha256)
+        val read={
+            if(!checkpoint())throw SyncCancelledException()
+            GallerySavedOriginal.current(context,saved)
+        }
+        val uri=com.asterion.nexus.NexusSavedOriginal.checkedUri(context,read(),android.os.CancellationSignal(),read)
         val parent=NexusRegistry(context).galleryRoute(sourceIdentity(archive))
-        return restoreMembers(archive,DownloadResult(uri.toString(),name,mime,0L,hash,null),parent)
+        return restoreMembers(archive,DownloadResult(uri.toString(),saved.name,saved.mime,saved.bytes,hash,null),parent)
     }
 
     private fun copyArchiveToTemp(open:()->java.io.InputStream,temp:File,expectedHash:String?){

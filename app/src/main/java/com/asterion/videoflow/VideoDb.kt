@@ -368,10 +368,8 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
 
     internal fun verifiedLocalVideoUriForUrl(url:String):String? {
         val normalized=WebDiscovery.normalize(url)?:return null
-        val uriValue=readableDatabase.rawQuery(
-            "SELECT saved_uri FROM videos WHERE url=? AND state='done' LIMIT 1",
-            arrayOf(normalized)).use{c->if(c.moveToFirst())c.getString(0)else null}
-            ?:return null
+        val receipt=completedStorage(normalized,true)?:return null
+        val uriValue=receipt.local?.uri?.toString()?:return null
         if(!savedFileReadable(uriValue))return null
         val uri=Uri.parse(uriValue)
         if(uri.scheme!="content")return null
@@ -573,29 +571,16 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     internal fun publicationAllowed(job:com.azrael.pixivdumpsync.NduCloudQueue.Job):Boolean=
         VideoPublication.allowed(this,job)
 
-    fun hasPublishedNexusOriginal(context:Context,url:String):Boolean {
-        val saved=verifiedLocalVideoUriForUrl(url) ?: return false
-        val uri=android.net.Uri.parse(saved)
-        if(uri.authority!=context.packageName+".library")return false
-        val sha=uri.lastPathSegment ?: return false
-        val normalized=WebDiscovery.normalize(url)?:return false
-        val registry=com.asterion.nexus.NexusRegistry(context)
-        return readableDatabase.rawQuery(
-            """SELECT publication_scope,publication_location,publication_name,publication_destination,
-                publication_folder_id FROM videos WHERE url=? AND saved_uri=? AND state='done'""",
-            arrayOf(normalized,saved)).use record@{c->
-            if(!c.moveToFirst())return@record false
-            val folderId=c.getLong(4).takeIf{it>0}
-            val item=if(c.getLong(1)>0)registry.findLocation(c.getLong(1),sha)
-                else registry.findSourceIdentity("downloader/videos","device",normalized)
-            if(item==null||item.sha256!=sha)return@record false
-            com.azrael.pixivdumpsync.NduCloudQueue(context).use receipt@{queue->
-                val scope=c.getString(0)?:queue.publicationScopes(saved,"videos",item.displayName)
-                    .singleOrNull()?:return@receipt false
-                val proof=queue.receiptForPublication(saved,scope,"videos",item.displayName,c.getString(3),folderId)
-                VideoPublication.accepts(proof,sha,item.length)
-            }
-        }
+    fun hasPublishedNexusOriginal(context:Context,url:String):Boolean =
+        context.packageName==appContext.packageName&&WebDiscovery.normalize(url)?.let{
+            completedStorage(it,false)?.state==com.asterion.nexus.NexusSavedOriginal.State.CLOUD_RECEIPT
+        }==true
+
+    private fun completedStorage(normalized:String,preferLocal:Boolean)=readableDatabase.rawQuery(
+        "SELECT id,lease,saved_uri FROM videos WHERE url=? AND state='done' LIMIT 1",
+        arrayOf(normalized)).use{c->
+        if(c.moveToFirst())SavedVideoEvidence.selection(appContext,this,c.getLong(0),normalized,c.getLong(1),c.getString(2),preferLocal)
+        else null
     }
     fun listVideos(limit: Int = 100): List<Video> {
         val out=ArrayList<Video>()
@@ -796,7 +781,8 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             val uri=Uri.parse(savedUri)
             if(uri.authority==appContext.packageName+".library"){
                 val registry=com.asterion.nexus.NexusRegistry(appContext)
-                val item=registry.find(uri.lastPathSegment)?:return@runCatching false
+                val location=uri.getQueryParameter("location")?.toLongOrNull()?:return@runCatching false
+                val item=registry.findLocation(location,uri.lastPathSegment)?:return@runCatching false
                 if(!registry.localPresent(item)||!registry.verifyOriginal(item))return@runCatching false
             }
             when(uri.scheme){

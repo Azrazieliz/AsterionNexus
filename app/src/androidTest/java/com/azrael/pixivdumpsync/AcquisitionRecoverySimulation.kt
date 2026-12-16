@@ -61,6 +61,7 @@ internal object AcquisitionRecoverySimulation {
             selectedQueues(context)
             episodeQueue(context)
             missingVideoEvidence(context)
+            savedReceiptRecovery(context)
             directProjection(context)
             selectedAttemptRecovery(context)
             galleryShortResume(context)
@@ -620,6 +621,36 @@ internal object AcquisitionRecoverySimulation {
             check(db.missingSavedCount()==1&&db.acknowledgeAllMissingSaved()==1)
             check(db.missingSavedCount()==0&&kept.length()==3L)
             check(db.listVideos().any{it.savedUri==denied&&it.status=="done"})
+        }
+    }
+    private fun savedReceiptRecovery(context:IsolatedContext){
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        val source="https://example.org/saved-video-receipt.mp4"
+        val data="synthetic original".toByteArray()
+        val item=registry.ingestForPublication(data.inputStream(),"exact.mp4","video/mp4",
+            "downloader/videos","device",source,data.size.toLong(),null)
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
+        val original=registry.original(item)
+        val first=UUID.randomUUID().toString()
+        val second=UUID.randomUUID().toString()
+        com.asterion.videoflow.VideoDb(context).use{db->
+            db.writableDatabase.execSQL("INSERT INTO videos(url,title,state,saved_uri,lease,updated) VALUES(?,'Saved proof fixture','done',?,20,100)",
+                arrayOf(source,uri.toString()))
+            val row=db.listVideos().single{it.url==source}
+            check(db.savedEvidence(row)==com.asterion.videoflow.SavedVideoEvidence.ON_DEVICE)
+            // Fixture removes only its private synthetic bytes. A pending
+            // or ambiguous old saving row is never eligible for reacquisition.
+            check(original.delete())
+            NduCloudQueue(context).use{queue->
+                queue.enqueueScoped("videos",item.displayName,uri,first,"/Videos")
+                check(db.savedEvidence(row)==com.asterion.videoflow.SavedVideoEvidence.PENDING)
+                queue.enqueueScoped("videos",item.displayName,uri,second,"/Videos")
+                check(db.savedEvidence(row)==com.asterion.videoflow.SavedVideoEvidence.UNAVAILABLE)
+                check(queue.savedOriginalPublication(uri.toString(),first,"videos",item.displayName,"/Videos",null)?.scope==first)
+                check(queue.savedOriginalPublication(uri.toString(),first,"videos",item.displayName,"/Different",null)==null)
+            }
+            check(!db.retryMissingSaved(row)&&!db.acknowledgeMissingSaved(row.id,row))
+            check(db.listVideos().single{it.url==source}.status=="done")
         }
     }
     private fun episodeQueue(context:IsolatedContext){

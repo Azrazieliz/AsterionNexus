@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.Context
 import android.net.Uri
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
@@ -31,19 +32,19 @@ internal object NexusPublicationSelection {
             .also{it.requireDetails(details)}
     }
 
-    private fun resolve(activity:Activity,row:NduCloudQueue.NexusPublication,browser:String):Uri{
-        val registry=NexusRegistry(activity)
+    internal fun resolve(context:Context,row:NduCloudQueue.NexusPublication,browser:String):Uri{
+        val registry=NexusRegistry(context)
         val path=checkNotNull(row.path)
         val fsId=checkNotNull(row.fsId)
         val sha=checkNotNull(row.sha256)
         val md5=checkNotNull(row.md5).lowercase(Locale.ROOT)
         fun bound(){
-            check(row.state=="VERIFIED"&&row.receiptValid&&row.uri==NexusLibraryProvider.uriFor(activity,sha).toString())
-            check(NduSettings.browserForReceipt(activity,row.scope)==browser)
+            check(row.state=="VERIFIED"&&row.receiptValid&&row.uri==NexusLibraryProvider.uriFor(context,sha).toString())
+            check(NduSettings.browserForReceipt(context,row.scope)==browser)
             check(registry.hasVerifiedCloudLocation(browser,fsId,path,row.size,md5,sha))
         }
         bound()
-        val client=FgTeraboxClient.forScope(activity,browser)
+        val client=FgTeraboxClient.forScope(context,browser)
         client.requireScope(browser)
         val pin=pin(row,client.selectedFileDetails(path))
         client.requireScope(browser)

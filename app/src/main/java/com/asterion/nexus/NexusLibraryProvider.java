@@ -43,6 +43,13 @@ public final class NexusLibraryProvider extends ContentProvider {
             catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
         }else item=registry.find(sha);
         if(item==null)throw new IllegalArgumentException("Unknown verified original");
+        if(uri.getQueryParameter("localReceipt")!=null){
+            // A receipt that was verified on the phone cannot later fall
+            // through to any cloud copy that happens to share its digest.
+            if(location==null||!uri.equals(uriForLocalReceipt(context,item))||
+                    "cloud-verified".equals(item.sourceKind)||!registry.localPresent(item))
+                throw new IllegalArgumentException("The selected local receipt is no longer available");
+        }
         if(uri.getQueryParameter("localPin")!=null){
             if(location==null||uri.getQueryParameters("localPin").size()!=1||!"1".equals(uri.getQueryParameter("localPin")))
                 throw new IllegalArgumentException("Invalid retained pin");
@@ -90,9 +97,9 @@ public final class NexusLibraryProvider extends ContentProvider {
                     return opened;
                 }catch(Exception closed){opened.close();throw closed;}
             }
-            // This explicit local-only selection never falls through to another
+            // These explicit local-only selections never fall through to another
             // account, a hash-equivalent cloud object or a network request.
-            if("1".equals(uri.getQueryParameter("localPin"))){
+            if(localOnly(getContext(),uri)){
                 ParcelFileDescriptor opened=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
                 try{
                     NexusRegistry.Item confirmed=selectedOriginal(getContext(),uri);
@@ -136,6 +143,14 @@ public final class NexusLibraryProvider extends ContentProvider {
     static boolean retainedPin(android.content.Context context,Uri uri){
         return uri!=null&&"content".equals(uri.getScheme())&&(context.getPackageName()+".library").equals(uri.getAuthority())&&
             "1".equals(uri.getQueryParameter("localPin"));
+    }
+    static boolean localOnly(android.content.Context context,Uri uri){
+        return retainedPin(context,uri)||(uri!=null&&"content".equals(uri.getScheme())&&
+            (context.getPackageName()+".library").equals(uri.getAuthority())&&
+            "1".equals(uri.getQueryParameter("localReceipt")));
+    }
+    static Uri uriForLocalReceipt(android.content.Context context,NexusRegistry.Item item){
+        return uriForItem(context,item).buildUpon().appendQueryParameter("localReceipt","1").build();
     }
     static Uri uriForCollection(android.content.Context context,String sha,long location,boolean retainedPin){
         if(location<=0)throw new IllegalArgumentException("Selected location required");

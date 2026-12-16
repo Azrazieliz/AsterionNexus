@@ -715,8 +715,7 @@ class SyncEngine(private val context: Context) {
                             ?:TagExclusions.firstBlocked(meta.tags,exclusions)
                         if (blockedPost != null) {
                             val saved = db.media(media.source, media.stableId)
-                            if (saved?.state != TransferState.COMPLETE ||
-                                !files.hasSavedReceipt(saved,media)) {
+                            if(saved?.state!=TransferState.COMPLETE&&saved?.contentUri.isNullOrBlank()){
                                 db.setMediaState(media.source, media.stableId,
                                     TransferState.SKIPPED)
                             }
@@ -730,8 +729,16 @@ class SyncEngine(private val context: Context) {
                             allComplete=false
                             continue
                         }
-                        if (existing != null && existing.state == TransferState.COMPLETE &&
-                            files.hasSavedReceipt(existing,media)) {
+                        if(existing!=null&&(existing.state==TransferState.COMPLETE||!existing.contentUri.isNullOrBlank())){
+                            // Storage access can be temporarily unavailable
+                            // even for completed acquisitions. Keep the
+                            // old row exactly as recorded; never reinterpret
+                            // that uncertainty as a new publisher request.
+                            if(existing.state!=TransferState.COMPLETE||!files.hasSavedReceipt(existing,media)){
+                                allComplete=false
+                                transferError="Saved receipt retained. Check access from Downloads."
+                                continue
+                            }
                             // A saved archive and its extracted member receipts
                             // are distinct. Repair missing members from the
                             // existing verified local archive, never download a
@@ -764,10 +771,8 @@ class SyncEngine(private val context: Context) {
                             }
                             continue
                         }
-                        // A completed record reached here only if its own
-                        // durable receipt is missing or no longer matches.
-                        // Do not open the remote file a second time before
-                        // entering the existing retained-original recovery.
+                        // Only unfinished acquisitions without a saved
+                        // receipt may enter the transfer path here.
                         SyncControl.updateMessage(meta.title + " • " +
                             (position + 1) + "/" + mediaItems.size)
                         db.markMediaDownloading(media)

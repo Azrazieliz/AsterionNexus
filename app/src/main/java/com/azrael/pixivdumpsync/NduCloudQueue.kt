@@ -791,6 +791,21 @@ class NduCloudQueue(context: Context) :
         return rows.singleOrNull()
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
+    /** Look up the retained obligation of a saved Gallery/Video row, not
+     * the newest upload sharing its digest. Older rows without a destination
+     * or scope may recover only when the exact original has one candidate. */
+    internal fun savedOriginalPublication(uri:String,scope:String?,category:String,name:String,
+                                         destination:String?,folderId:Long?):NexusPublication?{
+        require(folderId==null||folderId>0&&destination!=null)
+        val filters=buildList{
+            add("content_uri" to uri);add("category" to category);add("name" to name)
+            scope?.let{add("account_scope" to it)}
+            if(folderId!=null)add("destination_folder_id" to folderId.toString())
+            else destination?.let{add("destination_folder" to NduSettings.validateDirectory(it))}
+        }
+        return publicationRows(filters.joinToString(""){" AND "+it.first+"=?"}+" AND edition_location IS NULL",
+            filters.map{it.second},false,2).singleOrNull()
+    }
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
                                            destination:String?=null,folderId:Long?=null):Boolean{
         require(folderId==null||folderId>0&&destination!=null)

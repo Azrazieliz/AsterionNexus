@@ -169,7 +169,7 @@ internal fun NexusVideoHistory(activity:Activity){
                 }
                 if(row.transferred>0)Text(NexusDownloadMeter.size(row.transferred)+" retained",style=MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(row.state=="DONE"&&row.savedUri!=null)TextButton(enabled=!busy,onClick={
+                    if(row.state=="DONE"&&row.savedUri!=null&&!row.exactReceipt)TextButton(enabled=!busy,onClick={
                         checked(record){current->NexusFileOpen.openSaved(activity,Uri.parse(checkNotNull(current.savedUri)),
                             current.mime,current.title)}
                     }){Text("Open")}

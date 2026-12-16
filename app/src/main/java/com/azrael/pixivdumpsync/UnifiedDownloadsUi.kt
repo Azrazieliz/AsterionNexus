@@ -12,6 +12,9 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 import com.asterion.nexus.NexusDownloadBoardPolicy
+import com.asterion.nexus.NexusSavedOriginal
+import com.asterion.nexus.NexusSavedOriginalAccess
+import com.azrael.galleryflow.GallerySavedOriginal
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.SavedVideoEvidence
 import com.asterion.videoflow.DirectTransferIndex
@@ -156,7 +159,8 @@ object UnifiedDownloadsUi {
         val reportedProgress:Int?=null,
         val receivingOriginal:Boolean=false,
         val routeSite:String?=null,
-        val video:com.asterion.videoflow.Video?=null
+        val video:com.asterion.videoflow.Video?=null,
+        val exactReceipt:Boolean=false
     )
     private fun open(a:Activity,uri:String,mime:String,title:String){
         runCatching{
@@ -197,9 +201,10 @@ object UnifiedDownloadsUi {
             // previously saved bytes and diagnostic history, but do not
             // recreate their failed, paused or saved cards in Downloads.
             if(ProviderRetirement.isRetired(item.url))continue
-            val evidence=if(item.status=="done")db.savedEvidence(item)else null
-            val uncertain=evidence==SavedVideoEvidence.UNAVAILABLE
-            val present=evidence==SavedVideoEvidence.ON_DEVICE||evidence==SavedVideoEvidence.CLOUD_RECEIPT
+            val receipt=if(item.status=="done")SavedVideoEvidence.selection(a,db,item.id,item.url,item.lease,item.savedUri)else null
+            val missing=receipt?.state==NexusSavedOriginal.State.MISSING
+            val uncertain=receipt!=null&&!receipt.openable&&!missing
+            val present=receipt?.openable==true
             // A failed HLS extraction must not make received original
             // bytes disappear from the UI. The durable stage journal
             // survives both retry_wait and user pause.
@@ -240,11 +245,10 @@ object UnifiedDownloadsUi {
                     reason.contains("file hoster",ignoreCase=true)
                 }
             val info=when(state){
-                State.DONE->if(evidence==SavedVideoEvidence.CLOUD_RECEIPT)
-                    "Video · Verified TeraBox receipt. Open to check current access." else "Video · Saved on device"
-                State.FAILED->"Video · "+(item.error?:"Saved file is missing")
+                State.DONE->"Video · "+checkNotNull(receipt).detail
+                State.FAILED->"Video · "+(if(missing)receipt?.detail else item.error).orEmpty().ifBlank{"Transfer failed"}
                 State.HELD->{
-                    val reason=if(uncertain)"Storage access unavailable. Check the original source or reconnect TeraBox. Receipt kept."
+                    val reason=if(uncertain)checkNotNull(receipt).detail
                     else if(item.status=="running")
                         "Worker stopped or lease expired · retry this retained job"
                     else if(item.status=="retry_wait")
@@ -281,13 +285,27 @@ object UnifiedDownloadsUi {
             }
             val publicName=item.title.substringBefore('?').substringBefore('#').trimEnd('/')
                 .substringAfterLast('/').ifBlank{"Video job "+item.id}
-            rows+=Row("Video",fileName(a,if(present)item.savedUri else null,publicName),
+            val thumb=receipt?.local?.uri?.takeIf{it.authority==android.provider.MediaStore.AUTHORITY}?.toString()
+            val displayName=receipt?.publication?.name?:fileName(a,receipt?.local?.uri?.toString(),publicName)
+            rows+=Row("Video",displayName,
                 com.asterion.videoflow.VideoDiagnosticsReport.sanitize(info),state,
                 if(state==State.ACTIVE)hlsCompletion else null,item.updated,{
-                    if(!uncertain&&(!retired || state==State.DONE))when(state){
-                        State.DONE->item.savedUri?.let{open(a,it,"video/*",publicName)}
+                    if(receipt!=null&&!missing){
+                        val app=a.applicationContext
+                        NexusSavedOriginalAccess.show(a,displayName,"video/*"){
+                            VideoDb(app).use{current->
+                                val exact=try{VideoHistory.reopen(current,item)}catch(_:IllegalStateException){
+                                    throw NexusSavedOriginal.Changed()
+                                }
+                                if(("video:"+item.id) in hiddenPrefs(a).getStringSet("keys",emptySet()).orEmpty())
+                                    throw NexusSavedOriginal.Changed()
+                                SavedVideoEvidence.selection(app,current,exact.id,exact.url,exact.lease,exact.savedUri)
+                            }
+                        }
+                    }else if(!retired)when(state){
+                        State.DONE->Unit
                         State.FAILED,State.HELD->{
-                            if(evidence==SavedVideoEvidence.MISSING){
+                            if(missing){
                                 kotlin.concurrent.thread(name="nexus-recheck-video-location"){
                                     val app=a.applicationContext
                                     val accepted=runCatching{VideoDb(app).use{it.retryMissingSaved(item)}}.getOrDefault(false)
@@ -334,15 +352,15 @@ object UnifiedDownloadsUi {
                         State.ACTIVE,State.QUEUED->if(!publishing)VideoEngine.pauseVideo(a,item)
                         State.PAUSED->VideoEngine.resumeVideo(a,item)
                     }
-                },if(present)item.savedUri else null,mime="video/*",
+                },thumb,mime="video/*",
                 receivedBytes=bytes,video=item,
                 actionText=when(state){
                     State.ACTIVE->"PAUSE"
                     State.QUEUED->if(publishing)null else "HOLD"
                     State.PAUSED->if(item.error==PerformerQueueGrant.HELD)"REQUEST THIS VIDEO" else "RESUME"
-                    State.HELD->if(uncertain)null else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                    State.FAILED->if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
-                    else->null
+                    State.HELD->if(uncertain)"Check access" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.FAILED->if(missing)"Retry original" else if(verifySelectedHoster)"VERIFY FILE HOST" else "RETRY"
+                    State.DONE->"Open"
                 },
                 onRemove=if(publishing||uncertain)null else if(state==State.DONE) ({
                     android.app.AlertDialog.Builder(a)
@@ -372,7 +390,7 @@ object UnifiedDownloadsUi {
                             }
                         }.show()
                 }) else ({
-                    if(evidence==SavedVideoEvidence.MISSING){
+                    if(missing){
                         kotlin.concurrent.thread(name="nexus-dismiss-video-location"){
                             val app=a.applicationContext
                             val changed=runCatching{VideoDb(app).use{it.acknowledgeMissingSaved(item.id,item)}}.getOrDefault(false)
@@ -385,11 +403,11 @@ object UnifiedDownloadsUi {
                             }
                         }
                     }else VideoEngine.cancelVideo(a.applicationContext,item)
-                }),hasPrimaryAction=!publishing&&!uncertain&&(!retired || state==State.DONE),
+                }),hasPrimaryAction=!publishing&&(!retired || state==State.DONE),
                 key="video:"+item.id,
                 transferStage=journal?.stage,
                 transferUpdated=journal?.updated?:0L,
-                posterPage=item.url,
+                posterPage=item.url.takeUnless{receipt!=null},exactReceipt=receipt!=null&&!missing,
                 // Project only the publisher key, never the signed address.
                 routeSite=if(!retired && item.status!="done" &&
                     (state==State.FAILED || state==State.HELD))
@@ -429,6 +447,7 @@ object UnifiedDownloadsUi {
 
     private fun collect(a:Activity,sources:NexusDownloadBoardPolicy.Sources?=null):List<Row>{
         val rows=ArrayList<Row>()
+        val recordedGalleryUris=hashSetOf<String>()
         fun source(name:String,optional:Boolean=false,block:()->Unit){
             when{
                 sources!=null->sources.append(name,rows,block)
@@ -675,7 +694,8 @@ object UnifiedDownloadsUi {
                         m.updated_at,m.media_index,m.mime_type,g.title,g.last_error,e.display_name
                         FROM media m LEFT JOIN galleries g ON g.source=m.source AND g.gallery_id=m.gallery_id
                         LEFT JOIN entities e ON e.source=m.source AND e.entity_id=m.entity_id
-                        WHERE $selection ORDER BY m.updated_at DESC LIMIT $limit""",null).use{cursor->
+                        WHERE $selection AND (m.content_uri IS NULL OR COALESCE(m.bytes,0)<=0)
+                        ORDER BY m.updated_at DESC LIMIT $limit""",null).use{cursor->
                         while(cursor.moveToNext()){
                             val publisher=cursor.getString(0).orEmpty()
                             val mediaId=cursor.getString(1).orEmpty()
@@ -714,32 +734,19 @@ object UnifiedDownloadsUi {
                         }
                     }
                 }
-                // The native receipt may point to a retained or cloud-backed
-                // original outside the historical MediaStore folder names.
-                store.readableDatabase.query("media",
-                    arrayOf("source","media_id","filename","content_uri","mime_type","bytes","updated_at","gallery_id","sha256"),
-                    "state='complete' AND content_uri IS NOT NULL AND bytes>0",
-                    null,null,null,"updated_at DESC","100").use{cursor->
-                    while(cursor.moveToNext()){
-                        val publisher=cursor.getString(0).orEmpty()
-                        val id=cursor.getString(1).orEmpty()
-                        val saved=cursor.getString(3).orEmpty()
-                        val name=cursor.getString(2).orEmpty().ifBlank{"Saved artwork"}
-                        val mime=cursor.getString(4).orEmpty().ifBlank{"image/*"}
-                        val hash=cursor.getString(8)
-                        val identity=publisher+":"+cursor.getString(7)+":"+id
-                        val recorded=hash?.let{
-                            com.asterion.nexus.NexusCloudPublication.galleryReceiptRecorded(a,identity,it,cursor.getLong(5))
-                        }
-                        val present=recorded?:readable(a,saved)
-                        rows+=Row("Gallery",name,
-                            if(present)"Gallery · "+publisher+" · Original receipt" else "Saved receipt · original access unavailable",
-                            if(present)State.DONE else State.HELD,null,cursor.getLong(6),{
-                                if(present)open(a,saved,mime,name)
-                            },saved.takeIf{present},mime=mime,hasPrimaryAction=false,
-                            receivedBytes=if(present)cursor.getLong(5) else 0L,
-                            key="gallery:"+publisher+":"+id)
-                    }
+                // Show the exact device or verified cloud receipt instead
+                // of probing an unscoped digest through a proxy on scroll.
+                for(saved in GallerySavedOriginal.recent(store)){
+                    recordedGalleryUris+=saved.uri
+                    val receipt=GallerySavedOriginal.inspect(a.applicationContext,saved)
+                    rows+=Row("Gallery",saved.name,"Gallery · "+saved.publisher+" · "+receipt.detail,
+                        if(receipt.openable)State.DONE else State.HELD,null,saved.at,{
+                            val app=a.applicationContext
+                            NexusSavedOriginalAccess.show(a,saved.name,saved.mime){GallerySavedOriginal.current(app,saved)}
+                        },receipt.local?.uri?.toString(),mime=saved.mime,
+                        actionText=if(receipt.openable)"Open" else "Check access",
+                        receivedBytes=if(receipt.openable)saved.bytes else 0L,
+                        key="gallery:"+saved.publisher+":"+saved.mediaId,exactReceipt=true)
                 }
             }
         }
@@ -777,7 +784,7 @@ object UnifiedDownloadsUi {
                         android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         c.getLong(0)).toString()
                     val source=if(path.contains("gallery",true))"Gallery" else "Pixiv"
-                    if(rows.any{it.saved==uri})continue
+                    if(uri in recordedGalleryUris||rows.any{it.saved==uri})continue
                     rows+=Row(source,name,source+" · Saved on device",
                         State.DONE,null,c.getLong(4)*1000L,{
                             open(a,uri,"image/*",name)
@@ -1409,14 +1416,14 @@ object UnifiedDownloadsUi {
         val routeSite:String?=null,val routeBlocked:Boolean=false,
         val destination:String?=null,val revision:Long=0L,
         val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null,
-        val reconnectPublication:Boolean=false,val recordedAt:Long=0L
+        val reconnectPublication:Boolean=false,val recordedAt:Long=0L,val exactReceipt:Boolean=false
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
         fun sameSubject(other:NexusQueueEntry):Boolean =
             key==other.key && revision==other.revision && state==other.state && savedUri==other.savedUri &&
                 publicationId==other.publicationId && publicationBrowser==other.publicationBrowser && cleanupRetryAt==other.cleanupRetryAt &&
-                reconnectPublication==other.reconnectPublication &&
+                reconnectPublication==other.reconnectPublication && exactReceipt==other.exactReceipt &&
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
@@ -1658,7 +1665,7 @@ object UnifiedDownloadsUi {
                 if(row.hasPrimaryAction && row.actionText!=null &&
                     row.actionText!="COOLDOWN")row.action else null,
                 row.onRemove,row.saved,row.mime,row.receivingOriginal,routeSite=row.routeSite,
-                recordedAt=maxOf(row.updated,row.transferUpdated)
+                recordedAt=maxOf(row.updated,row.transferUpdated),exactReceipt=row.exactReceipt
             )
 
     /** Preserve each state's recent records independently. A large saved

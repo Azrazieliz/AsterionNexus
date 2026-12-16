@@ -141,6 +141,9 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                 catch(_:ChangedPublication){
                     problem="The selected request changed. Close this dialog and refresh the saving history."
                 }
+                catch(_:NexusSavedOriginal.Changed){
+                    problem="This saved original or its account changed. Close the dialog and reopen the saved record."
+                }
                 catch(_:NduSettings.InvalidSessionFormat){
                     problem="Paste one NDUS value or one Cookie line. Don’t include other HTTP headers."
                 }

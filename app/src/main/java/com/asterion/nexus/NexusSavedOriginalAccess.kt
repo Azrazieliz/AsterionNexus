@@ -1,0 +1,107 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.os.CancellationSignal
+import android.view.ViewGroup
+import androidx.activity.ComponentDialog
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.openlocal.office.core.FgProviderRateGate
+import com.openlocal.office.core.FgTeraboxClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+
+/** A completed receipt has a read/reconnect path, not a transfer retry.
+ * Used from both Downloads and the paged Video history. */
+internal object NexusSavedOriginalAccess {
+    fun show(owner:Activity,title:String,mime:String,current:()->NexusSavedOriginal.Evidence){
+        if(owner.isFinishing||owner.isDestroyed)return
+        val sheet=ComponentDialog(owner).apply{setOwnerActivity(owner)}
+        sheet.setContentView(ComposeView(owner).apply{
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent{NexusSkin{Review(owner,sheet,title,mime,current)}}
+        })
+        sheet.show()
+        val metrics=owner.resources.displayMetrics
+        sheet.window?.setLayout(minOf((metrics.widthPixels*.92f).toInt(),(metrics.density*480).toInt()),
+            ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    @Composable private fun Review(owner:Activity,sheet:ComponentDialog,title:String,mime:String,
+                                    current:()->NexusSavedOriginal.Evidence){
+        val app=owner.applicationContext
+        var check by remember{mutableIntStateOf(1)}
+        var busy by remember{mutableStateOf(true)}
+        var message by remember{mutableStateOf("Checking the selected original…")}
+        var account by remember{mutableStateOf<FgTeraboxClient.Account?>(null)}
+        var renewal by remember{mutableStateOf<NexusSavedOriginal.Binding?>(null)}
+        var reconnect by remember{mutableStateOf(false)}
+        val signal=remember(check){CancellationSignal()}
+        DisposableEffect(signal){onDispose{signal.cancel()}}
+        LaunchedEffect(check){
+            try{
+                val evidence=runInterruptible(Dispatchers.IO){current()}
+                val slot=evidence.binding
+                account=if(slot==null)null else runInterruptible(Dispatchers.IO){
+                    FgTeraboxClient.accounts(app).singleOrNull{it.scope==slot.browser}
+                }
+                renewal=slot
+                message=evidence.detail
+                if(evidence.openable){
+                    val uri=runInterruptible(Dispatchers.IO){NexusSavedOriginal.checkedUri(app,evidence,signal,current)}
+                    if(!owner.isFinishing&&!owner.isDestroyed&&sheet.isShowing&&!signal.isCanceled){
+                        NexusFileOpen.openSaved(owner,uri,mime,title)
+                        sheet.dismiss()
+                    }
+                }
+            }catch(cancel:CancellationException){throw cancel}
+            catch(_:NexusSavedOriginal.Changed){
+                account=null;renewal=null
+                message="The saved selection changed. Close this check and reopen its record. Nothing was removed."
+            }catch(e:FgTeraboxClient.MetadataFailure){
+                message=if(e.sessionExpired)"TeraBox rejected this session. Reconnect the original account. Receipt kept."
+                    else "TeraBox could not check this copy (code ${e.providerCode}). Receipt kept."
+            }catch(_:FgProviderRateGate.RateLimitedException){
+                message="TeraBox is limiting checks. Try again later. Receipt kept."
+            }catch(_:Exception){
+                message=if(renewal!=null)"Could not read the exact TeraBox copy. Check the connection or reconnect its account. Receipt kept."
+                    else "Could not read the exact saved original. No other copy was opened. Receipt kept."
+            }finally{busy=false}
+        }
+        Surface(shape=MaterialTheme.shapes.large){
+            Column(Modifier.fillMaxWidth().heightIn(max=480.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Text("Saved original",style=MaterialTheme.typography.titleLarge)
+                Text(title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
+                Text(message,style=MaterialTheme.typography.bodyMedium)
+                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(!busy)Text("Checking access does not download the publisher original again.",
+                    style=MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    TextButton(onClick={sheet.dismiss()}){Text(if(busy)"Cancel" else "Close")}
+                    if(!busy)TextButton(onClick={busy=true;message="Checking the selected original…";check++}){Text("Check again")}
+                }
+                if(!busy&&account!=null&&renewal!=null)OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}
+            }
+        }
+        if(reconnect){
+            val selected=checkNotNull(account)
+            val expected=checkNotNull(renewal)
+            BrowseReconnect(selected,{reconnect=false},recheck={
+                if(current().binding!=expected||selected.scope!=expected.browser)throw NexusSavedOriginal.Changed()
+            }){
+                reconnect=false
+                message="Account verified. Check this saved copy again. No download was started."
+            }
+        }
+    }
+}
