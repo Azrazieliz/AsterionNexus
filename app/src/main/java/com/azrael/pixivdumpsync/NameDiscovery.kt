@@ -225,13 +225,17 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
             ROW_NUMBER() OVER(PARTITION BY nexus_watch_key(name),source ORDER BY enabled DESC,id) AS chosen,
             COUNT(*) OVER(PARTITION BY nexus_watch_key(name),source) AS spellings
         FROM name_watches) """
+    // "active" is the legacy directory availability count, NOT a recurring
+    // grant. A migrated, saved name can be available for one-off review only.
     internal data class Page(val rows:List<NameWatch>,val total:Int,val active:Int,val index:Int,
-                             val variants:Set<Long>)
+                             val variants:Set<Long>,val liveSelected:Int)
     internal fun page(index:Int,size:Int=12):Page {
         val limit=size.coerceIn(1,40)
-        val (total,active)=readableDatabase.rawQuery(projected+
-            "SELECT COUNT(*),COALESCE(SUM(enabled),0) FROM watches WHERE chosen=1",null)
-            .use{it.moveToFirst();it.getInt(0) to it.getInt(1)}
+        val (total,active,liveSelected)=readableDatabase.rawQuery(projected+
+            """SELECT COUNT(*),COALESCE(SUM(enabled),0),
+                COALESCE(SUM(CASE WHEN enabled=1 AND live=1 THEN 1 ELSE 0 END),0)
+                FROM watches WHERE chosen=1""",null)
+            .use{it.moveToFirst();Triple(it.getInt(0),it.getInt(1),it.getInt(2))}
         val actual=index.coerceIn(0,(total-1).coerceAtLeast(0)/limit)
         val rows=ArrayList<NameWatch>()
         val variants=HashSet<Long>()
@@ -243,7 +247,7 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
                 if(c.getInt(14)>1)variants.add(c.getLong(0))
             }
         }
-        return Page(rows,total,active,actual,variants)
+        return Page(rows,total,active,actual,variants,liveSelected)
     }
 
     internal fun pageFor(watch:NameWatch,size:Int):Int=readableDatabase.rawQuery(projected+

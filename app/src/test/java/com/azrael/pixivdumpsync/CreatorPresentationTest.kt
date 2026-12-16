@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorPresentationTest {
+    @Test fun availableManualNamesAreNotRecurringChecks(){
+        val saved=NameWatch(7L,"Jane Example","",true,0L,null)
+        assertEquals("2 saved · New checks off",CreatorPresentation.summary(2,0,true))
+        assertEquals("New checks off",CreatorPresentation.newChecks(saved,true,true,true))
+        val recurring=saved.copy(live=true)
+        assertEquals("New checks paused · Downloads off",CreatorPresentation.newChecks(recurring,false,true,true))
+        assertEquals("New checks paused · Website off",CreatorPresentation.newChecks(recurring,true,true,false))
+        assertEquals("Paused",CreatorPresentation.newChecks(recurring.copy(enabled=false),true,true,true))
+        assertEquals("New checks · Every 6 hours",CreatorPresentation.newChecks(recurring,true,true,true))
+    }
+
+    @Test fun publisherReferenceDoesNotOpenUnrelatedTitles(){
+        val name=NameWatch(7L,"Jane Example","",true,0L,null)
+        assertFalse(CreatorPresentation.referenceOnly(name))
+        val source=name.copy(source="https://wpb.shueisha.co.jp/gravure/20260906-132709/")
+        assertTrue(CreatorPresentation.referenceOnly(source))
+        assertTrue(CreatorPresentation.reviewScope(source).contains("across sites"))
+        assertFalse(CreatorPresentation.referenceOnly(name.copy(source="https://www.pornhub.com/model/jane-example")))
+    }
     @Test fun noPosterIsNotAHiddenOrLoadingPoster(){
         assertEquals("Previews hidden",CreatorPresentation.preview(null))
         assertEquals("Loading preview",CreatorPresentation.preview(RemotePreviewState.LOADING))

@@ -73,6 +73,7 @@ internal object SearchEvidenceSimulation {
                 check(id==blank.id && !db.current(blank,true) && !db.change(blank,null))
                 check(!db.report(blank,"stale check") && db.current(assigned,true))
                 check(assigned.live&&!assigned.history)
+                check(db.page(0,1).liveSelected==1) // the whole directory, not just this UI page
                 check(db.lanes(assigned,history=true))
                 val history=checkNotNull(db.row(id))
                 check(history.history&&!db.lanes(assigned,live=false))
@@ -96,6 +97,7 @@ internal object SearchEvidenceSimulation {
                 check(db.add("Tina","https://www.pornhub.com/model/tina"))
                 val directory=db.page(0,12)
                 check(directory.total==4 && directory.active==3 && directory.variants.size==2)
+                check(directory.liveSelected==0) // saved manual rows + one paused profile
                 check(db.list().size==6 && db.activeIds().size==3)
                 val tina=directory.rows.single{it.name=="Tina" && it.source.isEmpty()}
                 val spellings=db.spellings(tina)

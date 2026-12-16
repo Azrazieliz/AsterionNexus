@@ -22,6 +22,29 @@ import java.util.concurrent.TimeoutException
 /** Use actual available width, including split-screen, not the display size. */
 internal object CreatorPresentation {
     data class Geometry(val columns:Int,val posterDp:Int,val stack:Boolean)
+    fun summary(total:Int,selected:Int,power:Boolean):String=when{
+        total==0->"No saved names yet"
+        selected==0->"$total saved · New checks off"
+        !power->"$total saved · Downloads paused"
+        else->"$total saved · New checks selected for $selected"
+    }
+
+    fun newChecks(watch:NameWatch,power:Boolean,permitted:Boolean,site:Boolean):String=when{
+        !watch.enabled->"Paused"
+        !permitted->"Verify this name or source"
+        !watch.live->"New checks off"
+        !power->"New checks paused · Downloads off"
+        !site->"New checks paused · Website off"
+        else->"New checks · Every 6 hours"
+    }
+
+    fun referenceOnly(watch:NameWatch)=PublicCreatorEvidence.isPublisherPage(watch.source)&&
+        !PerformerIdentity.isProfileUrl(watch.name,watch.source)
+
+    fun reviewScope(watch:NameWatch):String=if(watch.source.isBlank())
+        "Title matches across sites. Review each before downloading."
+    else "Titles across sites. Neither the publisher nor the name proves who appears in these videos."
+
     fun measure(widthDp:Int,fontScale:Float,large:Boolean):Geometry {
         val size=fontScale.coerceAtLeast(1f)
         val minimum=(if(large)330 else 285)+(110*(size-1f)).toInt()
@@ -144,8 +167,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 return@readWhileAttached
             }
             index=page.index
-            subtitle.text=if(page.total==0)"No saved names yet"
-                else page.active.toString()+" active · "+(page.total-page.active)+" paused"
+            subtitle.text=CreatorPresentation.summary(page.total,page.liveSelected,AppPower.enabled(app))
             if(page.total==0 && entry.childCount==0)form()
             for(watch in page.rows)card(watch,watch.id==focus,watch.id in page.variants)
             if(page.total>perPage)pager(feed,index,(index+1)*perPage<page.total){directory(it)}
@@ -275,7 +297,24 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         val profile=PerformerIdentity.isProfileUrl(watch.name,watch.source) &&
             !ProviderRetirement.isRetired(watch.source)
         val retired=ProviderRetirement.isRetired(watch.source)
+        val power=AppPower.enabled(app)
+        val permitted=!retired&&PerformerFollowPolicy.permittedName(watch.name)&&
+            (profile||PublicCreatorEvidence.isPublisherPage(watch.source)||
+                watch.source.isBlank()&&PerformerFollowPolicy.canTrackUnverified(watch.name))
+        val site=!profile||SiteControls.sync(app,watch.source,default=true)
         val source=CreatorPresentation.source(watch)
+        fun offerNewChecks(){
+            show(box,AlertDialog.Builder(a).setTitle("Turn on new checks?")
+                .setMessage((if(profile)"Check this profile about every six hours and queue only the new videos it attributes to this name."
+                    else "Search titles across enabled sites about every six hours. Matches stay for manual review. Nothing is downloaded.")+
+                    when{
+                        !power->" Checks will wait until you resume downloads."
+                        !site->" Checks will wait until you enable this website."
+                        else->""
+                    })
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Turn on"){_,_->changeLanes(watch,actions,live=true)})
+        }
         val name=column().apply{
             minimumHeight=px(48)
             gravity=Gravity.CENTER_VERTICAL
@@ -297,26 +336,28 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         }
         val lines=buildList{
             add(status)
-            if(!retired){
-                add(if(watch.live)"New checks on" else "New checks off")
+            if(watch.enabled&&!retired){
+                add(CreatorPresentation.newChecks(watch,power,permitted,site))
                 if(profile&&(watch.history||watch.pages>0L)){
                     val history=when{
                         watch.exhausted->"End of history"
-                        !watch.history->"History paused"
+                        !watch.history||!power||!SiteControls.backfill(app,watch.source,default=true)->"History paused"
                         watch.historyError!=null->"History incomplete"
-                        else->"Checking history"
+                        else->"Older checks selected"
                     }
                     add(history+" · "+watch.pages+" pages")
                 }
             }
         }
         val meta=label(lines.joinToString("\n"),12f)
-        val open=button(if(profile)"Videos" else "Review"){
+        val reference=CreatorPresentation.referenceOnly(watch)
+        val openLabel=when{profile->"Videos";reference->"Reference";else->"Review"}
+        val open=button(openLabel){
             name.performClick()
         }
         fun close(){
             detail.removeAllViews()
-            open.text=if(profile)"Videos" else "Review"
+            open.text=openLabel
             open.contentDescription="Open results for "+watch.name
             name.contentDescription=watch.name+", "+source+", "+status+". Open results"
             if(expanded===detail){expanded=null;expandedId=null;closeExpanded=null}
@@ -329,7 +370,13 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
             open.text="Hide"
             open.contentDescription="Hide results for "+watch.name
             name.contentDescription=watch.name+", "+source+", "+status+". Hide results"
-            results(watch,detail,profile,0)
+            if(reference){
+                // A reference identifies a name. Never populate its first
+                // view with cross-site cached titles or load their posters.
+                detail.addView(label("This publisher confirms the name only.",12.5f),ui.lp(a,6))
+                detail.addView(button("Open publisher reference"){visit(watch.source)},ui.lp(a,4))
+                detail.addView(button("Review titles across sites"){results(watch,detail,false,0)},ui.lp(a,4))
+            }else results(watch,detail,profile,0)
         }
         name.setOnClickListener{if(expanded===detail)close() else expand()}
         close()
@@ -348,13 +395,9 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 }
                 if(watch.enabled&&!retired){
                     if(profile)item("Search titles once"){checkSource(watch,actions,true)}
-                    item(if(watch.live)"Stop new checks" else "Check for new results"){
+                    if(watch.live||permitted)item(if(watch.live)"Stop new checks" else "Turn on new checks"){
                         if(watch.live)changeLanes(watch,actions,live=false)
-                        else show(box,AlertDialog.Builder(a).setTitle("Check for new results?")
-                            .setMessage(if(profile)"Every six hours, check this profile and queue its eligible new videos."
-                                else "Search the enabled online indexes and providers by name every six hours. Matches stay for manual review.")
-                            .setNegativeButton("Cancel",null)
-                            .setPositiveButton("Start"){_,_->changeLanes(watch,actions,live=true)})
+                        else offerNewChecks()
                     }
                     if(profile){
                         if(watch.history)item("Pause older downloads"){
@@ -377,7 +420,11 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 }
                 if(variants)item("Manage saved spellings"){
                     read(actions,"Opening spellings…",{NameWatchDb(app).use{it.spellings(watch)}}){rows->
-                        val labels=rows.map{it.name+(if(it.enabled)" · Active" else " · Paused")}.toTypedArray()
+                        val labels=rows.map{it.name+when{
+                            !it.enabled->" · Paused"
+                            it.live->" · New checks selected"
+                            else->" · New checks off"
+                        }}.toTypedArray()
                         show(box,AlertDialog.Builder(a).setTitle("Saved spellings")
                             .setItems(labels){_,position->
                                 val chosen=rows[position]
@@ -413,6 +460,8 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         footer.addView(open)
         box.addView(headline,ui.lp(a))
         box.addView(footer,ui.lp(a,4))
+        if(watch.enabled&&!watch.live&&permitted)
+            box.addView(button("Turn on new checks"){offerNewChecks()},ui.lp(a,4))
         if(watch.enabled&&!retired){
             // Do not echo legacy provider exception text or locator data.
             if(watch.lastError!=null)box.addView(label(
@@ -482,10 +531,10 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
         if(profile){
             val tabs=ui.weighted(a,
                 ui.chip(a,"Profile videos",attributed){results(watch,detail,true,0)},
-                ui.chip(a,"Title matches",!attributed){results(watch,detail,false,0)})
+                ui.chip(a,"All-site titles",!attributed){results(watch,detail,false,0)})
             detail.addView(tabs,ui.lp(a,8))
         }
-        if(!attributed)detail.addView(label("Title matches only. Review each before downloading.",12.5f),ui.lp(a,8))
+        if(!attributed)detail.addView(label(CreatorPresentation.reviewScope(watch),12.5f),ui.lp(a,8))
         val body=column()
         detail.addView(body)
         read(body,"Reading saved results…",{
@@ -557,7 +606,7 @@ internal class CreatorFollowingPanel(private val a:Activity,private val retry:()
                 val context=when{
                     hit.queued->"Previously queued"
                     attributed->"From profile"
-                    else->"Review"
+                    else->"Title only"
                 }
                 val text=column()
                 text.addView(label(hit.title,14f,true).apply{
