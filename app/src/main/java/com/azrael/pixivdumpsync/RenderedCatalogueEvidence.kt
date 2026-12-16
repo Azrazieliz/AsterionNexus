@@ -109,6 +109,39 @@ internal object RenderedCatalogueEvidence {
             const keys=['@id','@type','@graph','@list','url','mainEntity',
                 'mainEntityOfPage','image','associatedMedia','contentUrl',
                 'name','width','numberOfItems'];
+            // JSON.parse keeps just the last occurrence of a repeated
+            // key. Inspect names before the projection can lose that
+            // conflict. Values never leave the normal field whitelist.
+            function uniqueFields(raw){
+                const stack=[];
+                let i=0;
+                while(i<raw.length){
+                    const ch=raw[i++];
+                    if(ch==='{'||ch==='['){
+                        if(stack.length>=48)return false;
+                        stack.push(ch==='{'?new Set():null);
+                    }else if(ch==='}'||ch===']'){
+                        if(!stack.length||(stack.pop()===null)!==(ch===']'))return false;
+                    }else if(ch==='"'){
+                        const start=i-1;
+                        while(i<raw.length&&raw[i]!=='"'){
+                            if(raw[i]==='\\')i++;
+                            i++;
+                        }
+                        if(i>=raw.length)return false;
+                        const end=++i;
+                        while(i<raw.length&&/\s/.test(raw[i]))i++;
+                        if(raw[i]!==':')continue;
+                        const seen=stack[stack.length-1];
+                        const key=JSON.parse(raw.slice(start,end));
+                        if(!seen||seen.has(key))return false;
+                        if((key==='@list'&&seen.size>(seen.has('@index')?1:0))||
+                           (seen.has('@list')&&key!=='@index'))return false;
+                        seen.add(key);
+                    }
+                }
+                return stack.length===0;
+            }
             let allowance=12*200000;
             for(const el of document.querySelectorAll('script[type="application/ld+json" i]:not([src])')){
                 if(el.closest(rejected+',nav,header,footer,.preview,.trailer,.teaser'))continue;
@@ -117,6 +150,7 @@ internal object RenderedCatalogueEvidence {
                 allowance-=raw.length;
                 if(allowance<0||raw.length>200000)return null;
                 try{
+                    if(!uniqueFields(raw))return {invalid:true};
                     const data=JSON.stringify(JSON.parse(raw),keys).replace(/</g,'\\u003c');
                     extra+='<script type="application/ld+json">'+data+'</script>';
                 }catch(_){return {invalid:true};}

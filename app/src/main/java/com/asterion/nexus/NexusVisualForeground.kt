@@ -21,6 +21,7 @@ internal class NexusVisualForeground private constructor(
     override val binding = review.pin.binding
     override val maximumStorageBytes = review.pin.maximumStorageBytes
     val approvalScope get()=review.pin.scope
+    internal val imported get() = personal == null
     override fun continuation():JSONObject=personal?.locator() ?: JSONObject().put("schema","nexus.visual-continuation/1")
         .put("profile",profile).put("job",job).put("binding",binding).put("scope",review.pin.scope)
         .put("maximum",maximumStorageBytes).put("roster",review.roster).put("boundaries",review.boundaries)

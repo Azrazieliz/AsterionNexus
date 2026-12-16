@@ -79,7 +79,11 @@ internal object NexusVisualLessonVault {
     /** Where a manual import or prior comparison supplies a usable history,
      * enforce its actual boundaries as well as the local declaration. */
     private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal,
-                         recipe: Recipe? = null) {
+                         recipe: Recipe? = null, imported: NexusLessonCustody.Imported? = null) {
+        require(recipe == null || imported == null)
+        fun overlaps(row: JSONObject, pins: Set<String>) = row.getString("sha256") in pins ||
+            row.getJSONArray("lineage").texts().any { it in pins } ||
+            (imported != null && listOf("source", "identity", "work").any { row.getString(it) in pins })
         fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
@@ -89,13 +93,20 @@ internal object NexusVisualLessonVault {
                 require(p.digest(raw) == acquired.getString("approvalBinding"))
                 val scope = JSONObject(raw)
                 for (row in scope.getJSONArray("heldOut").rows())
-                    if (row.getString("sha256") in study || row.getJSONArray("lineage").texts().any { it in study }) deny()
+                    if (overlaps(row, study)) deny()
                 for (row in scope.getJSONArray("selection").rows())
-                    if (row.getString("sha256") in held || row.getJSONArray("lineage").texts().any { it in held }) deny()
+                    if (overlaps(row, held)) deny()
             }
             val suite = store.imageReview(c, mode.code)
-            val same = recipe?.profile == mode
-            val frozen = if (same) recipe?.frozen else null
+            val same = recipe?.profile == mode || imported?.profile == mode.code
+            // A signed work/group/ancestor can veto reuse, never stand in
+            // for the PNG named by a frozen comparison. Historical cases
+            // keep their prior purposes and do not count as novel.
+            val frozen = when {
+                !same -> null
+                imported != null -> Frozen.capture(suite, imported.directReferences)
+                else -> recipe?.frozen
+            }
             if (suite == null) {
                 if (frozen != null) throw Problem("The frozen comparison is unavailable. Check the saved references.")
                 continue
@@ -202,6 +213,49 @@ internal object NexusVisualLessonVault {
                 throw Problem("This lesson is already closed. Check Results before creating a new review.")
             }
         }
+    }
+
+    /**
+     * Only after the full admission and a fresh, exact signature/byte
+     * recheck. Not called by inspection, projected requests or browsing.
+     * The same index as private lessons closes the reverse-order race.
+     * An imported row never has `active` or `trusted`: it cannot reopen a
+     * personal lesson or vouch for a previously measured phone reference.
+     */
+    internal fun enrollImport(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal) {
+        val pins = when (intake) {
+            is NexusVisualForeground -> if (intake.imported)
+                NexusLessonCustody.Imported.visual(intake.profile, intake.binding, intake.approvalScope) else return
+            is NexusCreatorForeground -> if (intake.personal == null)
+                NexusLessonCustody.Imported.creator(intake.approval) else return
+            else -> return
+        }
+        signal.throwIfCanceled()
+        require(pins.profile == intake.profile && p.uuid.matches(intake.job) && p.sha.matches(intake.binding))
+        val row = JSONObject().put("schema", SCHEMA).put("origin", "signed-import")
+            .put("profile", intake.profile).put("job", intake.job).put("binding", intake.binding)
+            .put("study", JSONArray(pins.study.sorted())).put("reserved", JSONArray(pins.reserved.sorted()))
+        try {
+            NexusLessonCustody.enroll(c, signal) {
+                creator(c, pins.study, pins.reserved, signal)
+                existing(c, pins.study, pins.reserved, signal, imported = pins)
+                locked(c) { dir ->
+                    disjoint(dir, pins.study, pins.reserved, signal)
+                    val prior = NexusPhoneReview.load(file(dir, intake.job))
+                    signal.throwIfCanceled()
+                    require(pins.current(System.currentTimeMillis()))
+                    if (prior == null) write(dir, row) else require(p.same(prior, row))
+                }
+            }
+        } catch (e: Problem) {
+            if (intake is NexusCreatorForeground)
+                throw NexusCreatorLessonSet.Problem("These signed lessons could not be separated from protected originals. Check the selection and any active save.")
+            throw e
+        } catch (e: NexusLessonCustody.Busy) {
+            if (intake is NexusCreatorForeground) throw NexusCreatorLessonSet.Problem(checkNotNull(e.message))
+            throw e
+        }
+        signal.throwIfCanceled()
     }
 
     fun keep(c: Context, approval: Approved, input: NexusVisualRights.Open, signal: CancellationSignal) {

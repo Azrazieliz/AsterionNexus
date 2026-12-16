@@ -217,7 +217,8 @@ private fun VisualSelection(mode: Profile, draft: NexusSignedVisualLessonDraft, 
             catch (failure: Exception) {
                 status = when {
                     signal.isCanceled -> "Stopped. Use the same files and permission to resume at a verified checkpoint."
-                    failure is NexusCreatorSpans.StorageUnavailable -> checkNotNull(failure.message)
+                    failure is NexusCreatorSpans.StorageUnavailable || failure is NexusVisualLesson.Problem ||
+                        failure is NexusLessonCustody.Busy -> checkNotNull(failure.message)
                     approved == null -> "Couldn’t match this lesson. Check the selected originals, their permissions and the verified owner fingerprint."
                     else -> "Couldn’t start or resume this lesson. Check that the signed approval matches these exact files, limits and dates."
                 }

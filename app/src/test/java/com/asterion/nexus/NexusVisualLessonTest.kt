@@ -181,6 +181,28 @@ class NexusVisualLessonTest {
         reject { NexusVisualLesson.Recipe.read(JSONObject(recipe.wire().toString()).put("profile", "E02")) }
     }
 
+    @Test fun signedFamilyPinsCanExcludeButOnlyExplicitHeldBytesCanSupplyAReference() {
+        val inspected = recipe.inspect(pixels, owner)
+        val family = p.digest("ancestor of reserved original")
+        val held = inspected.selection.heldOut.single().copy(lineage = listOf(family))
+        val next = inspected.selection.copy(heldOut = listOf(held))
+        val pin = NexusVisualIntake.inspect(next, owner)
+        val protection = NexusLessonCustody.Imported.visual("E01", pin.binding, pin.scope)
+        assertTrue(protection.study.contains(recipe.original))
+        assertTrue(protection.study.containsAll(next.originals.map { it.provenance.sha256 }))
+        assertTrue(protection.reserved.containsAll(listOf(family, held.sha256, held.source, held.identity, held.work)))
+        assertEquals(setOf(held.sha256), protection.directReferences)
+        assertFalse(protection.study.contains(held.receipt))
+        assertTrue(protection.current(recipe.start))
+        assertFalse(protection.current(recipe.expires))
+        reject { NexusLessonCustody.Imported.visual("E02", pin.binding, pin.scope) }
+        reject { NexusLessonCustody.Imported.visual("E01", inspected.pin.binding, pin.scope) }
+        val tampered = JSONObject(pin.scope)
+        tampered.getJSONArray("heldOut").getJSONObject(0).put("work", recipe.original)
+        val raw = p.canonical(tampered)
+        reject { NexusLessonCustody.Imported.visual("E01", p.digest(raw), raw) }
+    }
+
     @Test fun onlyAnUnusedProspectiveSameProfileCaseMayBeEnrolledAsNewReserve() {
         val sha = recipe.reserved.single()
         val suite = JSONObject().put("automatic", true)

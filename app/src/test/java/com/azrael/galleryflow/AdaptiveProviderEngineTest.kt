@@ -590,6 +590,32 @@ class AdaptiveProviderEngineTest {
         assertEquals(listOf(first),evidence.renderRequests)
     }
 
+    @Test fun orderedMainEntitiesRequireUniqueCompleteImageClaims(){
+        val one="""{"@type":"ImageObject","@id":"#one","contentUrl":"/one.jpg"}"""
+        val two="""{"@type":"ImageObject","@id":"#two","contentUrl":"/two.jpg"}"""
+        fun page(selected:String,count:Int=2)="""<script type="application/ld+json">
+            {"@type":"WebPage","url":"$first","numberOfItems":$count,"mainEntity":$selected}
+            </script><main><img data-full="/cover.jpg"></main>"""
+        for(invalid in listOf(
+            page("[$one,$two]",3),page("""{"@list":$one}"""),
+            page("""{"@list":[$one,$two],"@id":"#unrelated"}"""),
+            page("""[$one,{"@type":"Thing","name":"unknown"}]"""),
+            page("[$one,$two]".replace("#two","#one")),
+            page("[$one,$two]".replace("#two","$second#two")),
+            page("[$one,$two]".replace("\"ImageObject\"","""["ImageObject","VideoObject"]""")),
+            page("[$one,$two]".replace("\"/two.jpg\"","\"/two.jpg\",\"content\\u0055rl\":\"/third.jpg\"")),
+            page("""{"@type":"ImageGallery","url":"$second","associatedMedia":[$one,$two]}""")
+        )){
+            evidence.pages[first]=invalid
+            assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        }
+        assertTrue(evidence.probed.isEmpty())
+        evidence.pages[first]=page("""{"@list":[$two,$one]}""")
+        assertEquals(listOf(root+"two.jpg",root+"one.jpg"),
+            engine.album(first,first,emptyList()).originals.map{it.candidate.url})
+        assertEquals(setOf(first),evidence.requests.toSet())
+    }
+
     @Test fun videoClaimsBeyondTheOldSampleCannotCreateFalseSingleSelection(){
         fun video(id:String)="""<script type="application/ld+json">{"@type":"VideoObject","@id":"#$id",
             "contentUrl":"/$id.mp4","mainEntityOfPage":{"@id":"#page"}}</script>"""

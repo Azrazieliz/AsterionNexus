@@ -1184,6 +1184,7 @@ internal object NexusCreatorTraining {
             val expected = NexusFullAcquisition.manifest(reviewed,signal::throwIfCanceled)
             if(creatorStart!=null)require(sha(expected)==creatorStart.getString("request"))
             authorize()
+            NexusVisualLessonVault.enrollImport(c,intake,signal)
             NexusNativeHost.initialize(c)
             drafts.open(binding)
             if (journal.head() == null) {

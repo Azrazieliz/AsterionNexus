@@ -28,22 +28,57 @@ internal object AdaptiveStructuredMedia {
         (it as? String)?.removePrefix("https://schema.org/")?.removePrefix("http://schema.org/")
     }.toSet()
 
-    // Do not hand arbitrarily deep documents to Android's recursive JSON
-    // reader, even when they fit the HTTP page budget.
-    private fun checkDepth(data:String){
-        var quote='\u0000'
-        var escape=false
-        var depth=0
-        for(ch in data){
-            if(quote!='\u0000'){
-                if(escape)escape=false else if(ch=='\\')escape=true else if(ch==quote)quote='\u0000'
-            }else when(ch){
-                '"','\''->quote=ch
-                '[','{'->if(++depth>48)incomplete()
-                ']','}'->if(--depth<0)incomplete()
+    private fun mediaType(record:JSONObject):String?{
+        val kinds=types(record).filter{it=="ImageObject"||it=="ImageGallery"||it=="VideoObject"}
+        if(kinds.size>1||kinds.isNotEmpty()&&values(record.opt("@type")).any{it !is String})incomplete()
+        return kinds.singleOrNull()
+    }
+
+    private fun slots(value:Any?):List<Any?>{
+        if(value !is JSONObject||!value.has("@list"))return values(value)
+        // A list wrapper is not itself an alternative original or a
+        // reference to another list. Do not select one of two claims.
+        if(value.keys().asSequence().any{it!="@list"&&it!="@index"})incomplete()
+        val list=value.opt("@list") as? JSONArray?:incomplete()
+        if(list.length()==0)incomplete()
+        return values(list)
+    }
+
+    // Android's JSON reader can silently overwrite repeated object keys.
+    // Check decoded names before that loss, and bound recursive parsing.
+    private fun checkShape(data:String){
+        val stack=mutableListOf<MutableSet<String>?>()
+        var index=0
+        while(index<data.length){
+            when(val ch=data[index++]){
+                '"'->{
+                    val start=index-1
+                    while(index<data.length&&data[index]!='"'){
+                        if(data[index]=='\\')index++
+                        index++
+                    }
+                    if(index>=data.length)incomplete()
+                    index++
+                    val end=index
+                    while(index<data.length&&data[index].isWhitespace())index++
+                    if(index<data.length&&data[index]==':'){
+                        val keys=stack.lastOrNull()?:incomplete()
+                        val raw=data.substring(start+1,end-1)
+                        val key=if('\\' !in raw)raw else
+                            JSONTokener(data.substring(start,end)).nextValue() as? String?:incomplete()
+                        if(!keys.add(key))incomplete()
+                        index++
+                    }
+                }
+                '[','{'->{
+                    if(stack.size>=48)incomplete()
+                    stack.add(if(ch=='{')hashSetOf() else null)
+                }
+                ']','}'->if(stack.isEmpty()||(stack.removeAt(stack.lastIndex)==null)!=(ch==']'))incomplete()
+                ':','\'','/','#','=',';','\u0000'->incomplete()
             }
         }
-        if(quote!='\u0000'||depth!=0)incomplete()
+        if(stack.isNotEmpty())incomplete()
     }
 
     fun read(page:String,scripts:Sequence<String>,limit:Int,
@@ -54,8 +89,8 @@ internal object AdaptiveStructuredMedia {
             if(data.isBlank())continue
             budget-=data.length
             if(budget<0||data.length>200_000)incomplete()
-            checkDepth(data)
             val parsed=try{
+                checkShape(data)
                 val tokenizer=JSONTokener(data)
                 tokenizer.nextValue().also{if(tokenizer.nextClean()!='\u0000')incomplete()}
             }catch(_:org.json.JSONException){incomplete()}
@@ -77,6 +112,7 @@ internal object AdaptiveStructuredMedia {
         val declarations=records.filter{it.has("@type")||it.has("contentUrl")||it.has("associatedMedia")||
             it.has("image")||it.has("mainEntity")}
             .mapNotNull{row->localId(row.optString("@id"))?.let{it to row}}.groupBy({it.first},{it.second})
+        val inlineIds=hashMapOf<String,JSONObject>()
         fun selected(row:JSONObject):Boolean{
             val parent=row.opt("mainEntityOfPage")
             val url=when(parent){
@@ -91,12 +127,13 @@ internal object AdaptiveStructuredMedia {
                 types(row).none{it=="WebPage"||it=="ItemPage"||it=="VideoObject"&&!url.startsWith('#')})
                 return false
             val fragment=localId(url)
+            if(parent is JSONObject&&parent.has("url")&&
+                AdaptiveProviderUrl.resolve(page,parent.optString("url"))!=page)return false
             if(parent!=null&&fragment!=null){
-                if(parent is JSONObject&&parent.has("url")&&
-                    AdaptiveProviderUrl.resolve(page,parent.optString("url"))!=page)return false
                 val owner=declarations[fragment]
                 if(owner!=null){
                     val target=owner.singleOrNull()?:incomplete()
+                    if(types(target).none{it=="WebPage"||it=="ItemPage"||it=="ImageGallery"})return false
                     if(target.has("url")&&AdaptiveProviderUrl.resolve(page,target.optString("url"))!=page)return false
                 }else if(url.startsWith('#'))return false
             }
@@ -111,7 +148,10 @@ internal object AdaptiveStructuredMedia {
             }
             val id=localId(key)
             if(row!=null&&(row.has("contentUrl")||row.has("associatedMedia")||row.has("image"))){
-                if(id!=null&&declarations.containsKey(id))incomplete()
+                if(id!=null){
+                    val previous=inlineIds.put(id,row)
+                    if(declarations.containsKey(id)||previous!=null&&previous!==row)incomplete()
+                }else if('#' in key&&mediaType(row)!=null)incomplete()
                 return row
             }
             if(row!=null&&(key.isBlank()||row.has("@type")&&types(row).none{
@@ -123,7 +163,14 @@ internal object AdaptiveStructuredMedia {
         }
         val images=linkedMapOf<String,AdaptiveCandidate>()
         val videos=linkedMapOf<String,AdaptiveCandidate>()
+        val claims=hashMapOf<String,JSONObject>()
         var gallery:List<AdaptiveCandidate>?=null
+        fun register(item:JSONObject,original:AdaptiveCandidate):String{
+            val identity=AdaptiveProviderEngine.mediaIdentity(original.url)
+            val previous=claims.put(identity,item)
+            if(previous!=null&&previous!==item)incomplete()
+            return identity
+        }
         fun original(item:JSONObject,kind:MediaKind):AdaptiveCandidate{
             val raw=item.opt("contentUrl") as? String?:incomplete()
             if('#' in raw||item.has("mainEntityOfPage")&&!selected(item))incomplete()
@@ -132,21 +179,22 @@ internal object AdaptiveStructuredMedia {
                 else result
         }
         fun accept(item:JSONObject,main:Boolean=false){
-            val kinds=types(item)
+            val kind=mediaType(item)?:return
+            val id=localId(item.optString("@id"))
+            if(id!=null&&declarations[id].orEmpty().size>1)incomplete()
             if(main&&item.has("mainEntityOfPage")&&!selected(item))incomplete()
-            if(kinds.count{it=="ImageGallery"||it=="ImageObject"||it=="VideoObject"}>1)incomplete()
-            if(main&&("ImageObject" in kinds||"VideoObject" in kinds)&&!item.has("contentUrl"))incomplete()
+            if(main&&kind!="ImageGallery"&&!item.has("contentUrl"))incomplete()
             when{
-                "ImageGallery" in kinds->{
+                kind=="ImageGallery"->{
+                    if(item.has("url")&&AdaptiveProviderUrl.resolve(page,item.optString("url"))!=page)incomplete()
                     // image often names a cover. Only fall back to it when
                     // no explicit associatedMedia sequence was published.
                     val field=if(item.has("associatedMedia"))"associatedMedia" else "image"
-                    val members=item.opt(field)
-                    val slots=values(if(members is JSONObject&&members.has("@list"))members.opt("@list") else members)
-                    if(slots.isEmpty()||slots.size>limit)incomplete()
-                    val declared=slots.map{entry->
+                    val members=slots(item.opt(field))
+                    if(members.isEmpty()||members.size>limit)incomplete()
+                    val declared=members.map{entry->
                         val row=resolve(entry)
-                        if("ImageObject" !in types(row))incomplete()
+                        if(mediaType(row)!="ImageObject")incomplete()
                         original(row,MediaKind.IMAGE)
                     }
                     if(declared.distinctBy{AdaptiveProviderEngine.mediaIdentity(it.url)}.size!=declared.size||
@@ -154,16 +202,16 @@ internal object AdaptiveStructuredMedia {
                         gallery!=null&&gallery!=declared)incomplete()
                     gallery=declared
                 }
-                "ImageObject" in kinds&&item.has("contentUrl")->{
+                kind=="ImageObject"&&item.has("contentUrl")->{
                     val image=original(item,MediaKind.IMAGE)
-                    images[AdaptiveProviderEngine.mediaIdentity(image.url)]=image
+                    images[register(item,image)]=image
                     if(images.size>limit)incomplete()
                 }
-                "VideoObject" in kinds&&item.has("contentUrl")->{
+                kind=="VideoObject"&&item.has("contentUrl")->{
                     val name=item.optString("name")
                     if(name.contains("trailer",true)||name.contains("preview",true))return
                     val video=original(item,MediaKind.VIDEO)
-                    videos[AdaptiveProviderEngine.mediaIdentity(video.url)]=video
+                    videos[register(item,video)]=video
                     if(videos.size>1)incomplete()
                 }
             }
@@ -172,11 +220,13 @@ internal object AdaptiveStructuredMedia {
             if(!selected(row))continue
             val kinds=types(row)
             if("WebPage" in kinds||"ItemPage" in kinds){
-                val entities=values(row.opt("mainEntity")).map{resolve(it)}
-                val sequence=entities.filter{"ImageObject" in types(it)}
-                if(sequence.isNotEmpty()){
-                    if(sequence.size>limit)incomplete()
-                    val photos=sequence.map{original(it,MediaKind.IMAGE)}
+                val entities=slots(row.opt("mainEntity")).map{resolve(it)}
+                val roles=entities.map(::mediaType)
+                if(entities.size>1&&roles.any{it!=null}&&roles.any{it!="ImageObject"})incomplete()
+                if("ImageObject" in roles){
+                    if(entities.size>limit||row.has("numberOfItems")&&
+                        row.optString("numberOfItems").toIntOrNull()!=entities.size)incomplete()
+                    val photos=entities.map{original(it,MediaKind.IMAGE)}
                     if(photos.distinctBy{AdaptiveProviderEngine.mediaIdentity(it.url)}.size!=photos.size||
                         gallery!=null&&gallery!=photos)incomplete()
                     gallery=photos
@@ -185,6 +235,10 @@ internal object AdaptiveStructuredMedia {
             }
             if("ImageObject" in kinds||"VideoObject" in kinds||"ImageGallery" in kinds)accept(row)
         }
-        return Selection(gallery?:images.values.toList(),videos.values.toList(),gallery!=null)
+        gallery?.let{declared->
+            val members=declared.mapTo(hashSetOf()){AdaptiveProviderEngine.mediaIdentity(it.url)}
+            if(images.keys.any{it !in members})incomplete()
+        }
+        return Selection(gallery?:images.values.toList(),videos.values.toList(),gallery!=null||images.size>1)
     }
 }
