@@ -43,16 +43,26 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
             declared("InitialAcquisition","genesis0",privateNative,bytes,bytes,bytes,bytes,long,bytes,long,long,bytes,
                 OutputStream::class.java,Array<ByteArray>::class.java)
         }
+        private fun pairWriter(){
+            declared("InitialAcquisition","checked",Modifier.STATIC,bytes,bytes,Integer.TYPE,PublicKey::class.java)
+            declared("InitialResolverBinding","lower0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
+                bytes,bytes,bytes,OutputStream::class.java)
+        }
         /** Presence of the read-only resolver is not a private lowering capability.
          * Never initialize either class. Linked symbols are independently checked at AAR admission. */
         fun pairAvailable(lowering:Boolean)=available()&&supports{
             pairMethod("inspectPairedStored")
             if(lowering){
                 pairMethod("lowerPairedStored",OutputStream::class.java)
-                declared("InitialAcquisition","checked",Modifier.STATIC,bytes,bytes,Integer.TYPE,PublicKey::class.java)
-                declared("InitialResolverBinding","lower0",privateNative,bytes,bytes,bytes,long,bytes,bytes,bytes,long,
-                    bytes,bytes,bytes,OutputStream::class.java)
+                pairWriter()
             }
+        }
+        /** The embedded E09 uses a signed operational scope, checked
+         * journals and the paired writer. It neither consumes nor produces
+         * a first-edition Motion witness. Probe that exact entry point. */
+        fun operationalCreatorAvailable()=available()&&supports {
+            pairMethod("lowerOperationalCreatorStored",OutputStream::class.java)
+            pairWriter()
         }
         fun pairVerificationAvailable()=pairAvailable(true)&&supports{
             pairMethod("verifyPairedStored",bytes,bytes,bytes,bytes)
@@ -216,7 +226,7 @@ internal class NexusGenesisInput(private val request:ByteArray,private val reque
         pairMethod("lowerPairedStored",OutputStream::class.java)
             .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
     fun lowerOperationalCreator(resolver:NexusGenesisInput,scope:ByteArray,signature:ByteArray,operator:PublicKey,pack:OutputStream):ByteArray {
-        require(profile=="E09"&&resolver.profile=="E07")
+        require(profile=="E09"&&resolver.profile=="E07"&&operationalCreatorAvailable())
         return pairMethod("lowerOperationalCreatorStored",OutputStream::class.java)
             .invoke(null,*args(),*resolver.args(),scope,signature,operator,pack) as ByteArray
     }

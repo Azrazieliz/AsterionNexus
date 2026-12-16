@@ -1,10 +1,21 @@
 package com.asterion.nexus
 
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduBoundUpload
 import org.junit.Assert.*
 import org.junit.Test
 
 class NexusPhoneUploadTest {
+    @Test fun reusableStorageStillNeedsAPartAndAtomicJournalReplacement(){
+        val journal=2L*NduBoundUpload.MAX_JOURNAL_BYTES
+        val mib=1024L*1024L
+        assertEquals(journal+13L,NduBoundUpload.transferRoom(13L))
+        assertEquals(journal+4*mib,NduBoundUpload.transferRoom(4096*mib))
+        assertEquals(journal+8*mib,NduBoundUpload.transferRoom(4096*mib+1))
+        assertEquals(journal+128*mib,NduBoundUpload.transferRoom(128*1024*mib))
+        assertTrue(runCatching{NduBoundUpload.transferRoom(128*1024*mib+1)}.isFailure)
+    }
+
     @Test fun pickerReportsOnlyIndividualFailuresAndNeverKeepsASubsetAfterAccessLoss(){
         val result=NexusPhoneUpload.inspectPicked(4,{}){
             when(it){

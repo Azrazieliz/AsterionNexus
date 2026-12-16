@@ -439,12 +439,19 @@ internal object AcquisitionRecoverySimulation {
         check(!NduSettings.enabled(context))
         NduCloudQueue(context).use{queue->
             queue.enqueueScoped("originals",name,uri,scope,"/Films",40L)
-            queue.enqueueScoped("phone-upload",name,uri,scope,"/Films",40L)
             queue.enqueueScoped("phone-upload",name,uri,scope,"/Other",41L)
             queue.enqueueScoped("phone-upload","Not this.mp4",uri,scope,"/Films",40L)
             queue.enqueueScoped("phone-upload",name,uri,other,"/Films",40L)
             check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
+            var reads=0
+            check(runCatching{queue.approvePhoneUpload(scope,uri,name,"/Films",40L,epoch){
+                if(++reads==2)throw SecurityException("Approval interrupted before commit")
+            }}.exceptionOrNull() is SecurityException)
+            check(!queue.approvedIntake(scope,uri,name,"/Films",40L,epoch))
             queue.approvePhoneUpload(scope,uri,name,"/Films",40L,epoch)
+            check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty())
+            queue.enqueueScoped("phone-upload",name,uri,scope,"/Films",40L)
+            check(runCatching{queue.approvePhoneUpload(scope,uri,name,"/Films",40L,epoch)}.isFailure)
             check(NduSettings.allowsPass(context,epoch)&&!NduSettings.enabled(context))
             val approved=queue.nextBatchScoped(scope,10,true,epoch).single()
             val first=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))

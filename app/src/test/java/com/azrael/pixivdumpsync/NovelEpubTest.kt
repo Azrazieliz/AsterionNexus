@@ -96,6 +96,34 @@ class NovelEpubTest {
         assertEquals(source+"?page=2",
             NovelEpubParser.nextIndex(doc,source,setOf(source)))
     }
+    @Test fun novelIndexDoesNotTreatAnUnprovenContinuationAsFinished(){
+        for(fragment in listOf(
+            "<div data-has-more=true></div>",
+            "<button>Load more</button>",
+            "<nav class=pager><a href='?page=3'>3</a></nav>",
+            "<a rel=next href='?page=2'>Next</a><a rel=next href='?page=3'>Next</a>"
+        )){
+            assertThrows(Exception::class.java){
+                NovelEpubParser.nextIndex(Jsoup.parse(fragment,source),source,setOf(source))
+            }
+        }
+        val end=Jsoup.parse("<nav class=pager><button disabled>Next</button></nav>",source)
+        assertNull(NovelEpubParser.nextIndex(end,source,setOf(source)))
+    }
+
+    @Test fun unresolvedReaderAdvanceCannotSilentlyTruncateTheBook(){
+        val current=source+"/chapter-7"
+        fun next(markup:String)=NovelEpubParser.nextReader(Jsoup.parse(markup,current),source,current)
+        assertEquals(source+"/chapter-8",next("<a id=next_url href='$source/chapter-8'>›</a>"+
+            "<aside><a rel=next href='$source/chapter-9'>Other chapter</a></aside>"))
+        assertNull(next("<a id=next_url disabled href='#'>Next Chapter</a>"))
+        for(broken in listOf(
+            "<a id=next_url href='#'>Next Chapter</a>",
+            "<button id=next_url>Next chapter</button>",
+            "<a id=next_url href='$current'>Next chapter</a>",
+            "<a id=next_url href='$source/chapter-8'>›</a><a rel=next href='$source/chapter-10'>Next</a>"
+        ))assertThrows(IllegalStateException::class.java){next(broken)}
+    }
     @Test fun freewebnovelActualReaderArticleAndNextIdAreParsed() {
         val current="https://freewebnovel.com/novel/i-am-the-fated-villain/chapter-1"
         val doc=Jsoup.parse("""<h1>I Am the Fated Villain</h1>

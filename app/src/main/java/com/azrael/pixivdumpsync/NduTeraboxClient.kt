@@ -377,7 +377,13 @@ class NduTeraboxClient(private val ndus: String,
                     if(index<accepted)NduBoundUpload.copyPart(stream,null,part,cancelled)
                     else{
                         active()
-                        require(context.cacheDir.usableSpace>part.bytes.toLong()+32L*1024*1024){"Insufficient temporary part space"}
+                        // An older queued transfer can outlive the space
+                        // estimate made at intake. Recheck the real part
+                        // and the journal replacement before each write.
+                        require(context.cacheDir.usableSpace>part.bytes.toLong()+32L*1024*1024&&
+                            (session==null||NduBoundUpload.freeAfterTransfer(context,part.bytes+NduBoundUpload.JOURNAL_ROOM)>=0L)){
+                            "Insufficient temporary part space"
+                        }
                         val cache=session?.partFile()?:File.createTempFile("asterion-cloud-part-",".tmp",context.cacheDir)
                         try{
                             FileOutputStream(cache).buffered().use{output->NduBoundUpload.copyPart(stream,output,part,cancelled)}

@@ -217,7 +217,7 @@ object NovelEpubService {
     private data class ReaderWalk(
         val title:String,
         val visible:String,
-        val expected:Int,
+        var expected:Int,
         val chapters:LinkedHashMap<String,NovelChapter>,
         var next:String?,
         var finished:Boolean
@@ -232,11 +232,14 @@ object NovelEpubService {
         if(root.optInt("schema")!=2 || root.optString("source")!=url)
             return null
         val entries=LinkedHashMap<String,NovelChapter>()
+        val known=hashSetOf<String>()
         val items=root.getJSONArray("chapters")
+        if(items.length()>10000)return null
         for(i in 0 until items.length()){
             val ch=items.getJSONObject(i)
             val address=ch.getString("url")
-            if(!NovelEpubParser.chapterAddress(url,address)||entries.containsKey(address))return null
+            if(!NovelEpubParser.chapterAddress(url,address)||
+                !known.add(checkNotNull(NovelEpubParser.pageIdentity(address))))return null
             entries[address]=NovelChapter(ch.getDouble("number"),ch.getString("title"),address)
         }
         val next=root.optString("next").takeIf{it.isNotBlank()}
@@ -274,7 +277,7 @@ object NovelEpubService {
                                      cache:NovelRoutedChapters):Discovery {
         val landing=indexPage(context,url,url,stop)
         val indexed=NovelEpubParser.chapters(landing,url)
-        val indexedByUrl=indexed.associateBy{it.url.trimEnd('/')}
+        val indexedByUrl=indexed.associateBy{checkNotNull(NovelEpubParser.pageIdentity(it.url))}
         val first=indexed.minWithOrNull(compareBy<NovelChapter>{it.number}
             .thenBy{it.url})
             ?:error("FreeWebNovel chapter list has no numbered starting chapter")
@@ -285,6 +288,18 @@ object NovelEpubService {
         val saved=readWalk(cache.directory,url)
         val state= saved ?: ReaderWalk(title,visible,expected,
             LinkedHashMap(),first.url,false)
+        state.expected=maxOf(state.expected,expected,indexed.size)
+        check(state.expected<=10000){"The index exceeds the EPUB writer’s chapter capacity"}
+        val witnessed=state.chapters.values.associateByTo(LinkedHashMap<String,NovelChapter>()){
+            checkNotNull(NovelEpubParser.pageIdentity(it.url))
+        }
+        fun requireComplete(){
+            check(witnessed.size>=state.expected&&indexedByUrl.all{(key,chapter)->
+                witnessed[key]?.number==chapter.number
+            }){
+                "The reader didn’t reach every listed chapter; previous progress was kept and no EPUB was saved."
+            }
+        }
         if(state.finished){
             // A fingerprint of the first listing page cannot prove that no
             // chapters were appended to the end of a long-running series.
@@ -293,28 +308,18 @@ object NovelEpubService {
                 ?:error("Completed novel catalogue has no reader chapters")
             val tail=transport.load(last.url)
             val fresh=NovelEpubParser.nextReader(tail,url,last.url)
-            if(fresh!=null && !state.chapters.containsKey(fresh)){
+            if(fresh!=null && checkNotNull(NovelEpubParser.pageIdentity(fresh)) !in witnessed){
                 state.next=fresh
                 state.finished=false
                 saveWalk(cache.directory,url,state)
             }else if(fresh==null){
-                if(state.chapters.size<indexed.size ||
-                    (expected>0 && state.chapters.size<expected)){
-                    error("Previously completed EPUB lacks published chapters; "+
-                        "only "+state.chapters.size+" of at least "+
-                        maxOf(indexed.size,expected)+" recorded")
-                }
-                // Reuse only if all persisted actual chapter texts survive.
-                if(state.chapters.isNotEmpty() &&
-                    state.chapters.values.all{cache.exists(it)})
-                    return Discovery(title,state.chapters.values.sortedWith(
+                requireComplete()
+                // The verified linked roster and the staged bodies are
+                // separate. Final assembly reads every record and repairs
+                // only missing bodies over the authorized chapter route.
+                return Discovery(title,state.chapters.values.sortedWith(
                     compareBy<NovelChapter>{it.number}.thenBy{it.url}),
                     visible,true)
-                // Missing chapter cache must never be mistaken for a completed
-                // book; recover by replaying the actual published reader links.
-                state.chapters.clear()
-                state.next=first.url
-                state.finished=false
             }else{
                 error("FreeWebNovel reader navigation loops back into history")
             }
@@ -324,15 +329,18 @@ object NovelEpubService {
         var processed=0
         while(!stop() && processed<64 &&
             android.os.SystemClock.elapsedRealtime()-started<100_000L){
-            if(state.chapters.containsKey(next))
-                error("Reader chapter cursor loops before end of series")
+            val key=checkNotNull(NovelEpubParser.pageIdentity(next))
+            check(key !in witnessed){"Reader chapter cursor loops before end of series"}
+            check(witnessed.size<10000){"The index exceeds the EPUB writer’s chapter capacity"}
             val page=transport.load(next)
-            val chapter=NovelEpubParser.readerChapter(
-                page,next,indexedByUrl[next.trimEnd('/')])
+            val listed=indexedByUrl[key]
+            val chapter=NovelEpubParser.readerChapter(page,next,listed)
+            check(listed==null||listed.number==chapter.number){"The reader no longer matches the selected chapter listing"}
             val text=NovelEpubParser.chapterText(page)
             val continuation=NovelEpubParser.nextReader(page,url,next)
             cache.keep(chapter,page.location(),text,transport::requireActive)
             state.chapters[next]=chapter
+            witnessed[key]=chapter
             state.next=continuation
             state.finished=state.next==null
             saveWalk(cache.directory,url,state)
@@ -345,12 +353,7 @@ object NovelEpubService {
             // create a false-complete EPUB or discard completed chapter text.
             throw ContinueNovel(state.chapters.size)
         }
-        if(state.chapters.size<indexed.size ||
-            (expected>0 && state.chapters.size<expected)){
-            error("FreeWebNovel reader ended early: "+
-                state.chapters.size+" of at least "+
-                maxOf(indexed.size,expected)+" published chapters")
-        }
+        requireComplete()
         return Discovery(title,state.chapters.values.sortedWith(
             compareBy<NovelChapter>{it.number}.thenBy{it.url}),
             visible,false)
@@ -378,7 +381,14 @@ object NovelEpubService {
             if(seen.size==1){
                 visible=fingerprint(onPage)
             }
-            for(item in onPage)found.putIfAbsent(item.url,item)
+            val before=found.size
+            for(item in onPage){
+                val key=checkNotNull(NovelEpubParser.pageIdentity(item.url))
+                val previous=found.putIfAbsent(key,item)
+                check(previous==null||previous.number==item.number){"The index lists conflicting numbers for one chapter"}
+                check(found.size<=10000){"The index exceeds the EPUB writer’s chapter capacity"}
+            }
+            check(found.size>before){"The novel index page didn’t add any new chapters; no EPUB was saved."}
             // Index links identify observed chapters, not a definitive total.
             current=NovelEpubParser.nextIndex(doc,url,seen)
         }

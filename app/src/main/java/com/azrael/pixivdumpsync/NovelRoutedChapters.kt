@@ -32,9 +32,6 @@ internal class NovelRoutedChapters(context:Context,private val source:String,pri
         }.getOrNull()
     }
 
-    fun exists(chapter:NovelChapter):Boolean=
-        receipt(chapter.url).let{it.isFile&&it.length() in 1..LIMIT}
-
     fun keep(chapter:NovelChapter,received:String,text:NovelText,active:()->Unit){
         active()
         check(NovelEpubParser.sameReaderPage(java.net.URI(chapter.url).toASCIIString(),received))

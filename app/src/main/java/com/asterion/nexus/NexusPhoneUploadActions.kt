@@ -179,7 +179,7 @@ internal object NexusPhoneUploadActions {
             NexusPhoneUpload.inspectPicked(uris.size,guard){index->
                 val heading="Checking file ${index+1} of ${uris.size} on this phone"
                 status(heading+"…")
-                NexusPhoneUpload.inspect(c,uris[index],stop){bytes,total->
+                NexusPhoneUpload.inspect(c,uris[index],folder,stop){bytes,total->
                     guard()
                     val extent=if(total>0L)" / "+NexusDownloadMeter.size(total) else " checked"
                     status(heading+"\n"+NexusDownloadMeter.size(bytes)+extent)
@@ -609,9 +609,10 @@ internal object NexusPhoneUploadActions {
                 guard()
                 val display=NexusCloudTreeActions.literal(item.name)
                 try{
-                    val result=NexusPhoneUpload.prepare(c,request.folder,item,interrupted){bytes->
+                    val result=NexusPhoneUpload.prepare(c,request.folder,item,interrupted){bytes,checkingCopy->
                         guard()
-                        status("Preparing "+(index+1)+" of "+items.size+" · "+display+"\n"+
+                        val phase=if(checkingCopy)"Verifying private copy " else "Preparing "
+                        status(phase+(index+1)+" of "+items.size+" · "+display+"\n"+
                             NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
                     }
                     NexusUploadRequestLink.capture(result,request.folder.browser)?.let{requests[rows.size]=it}

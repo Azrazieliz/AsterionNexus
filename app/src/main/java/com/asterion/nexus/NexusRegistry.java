@@ -1152,6 +1152,77 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
+    /** A size match only permits hashing a large selection above the
+     * scratch allowance. It is not proof of bytes, ownership or consent. */
+    boolean phoneStageSizeHint(String browser,String upload,long length){
+        if(length<=0L)return false;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM publication_staging s JOIN originals o ON s.sha256=o.sha256 "+
+            "JOIN locations l ON l.sha256=s.sha256 JOIN phone_upload_folders f ON f.origin_key=l.origin_key "+
+            "JOIN gallery_route_outbox q ON q.location_id=l.id AND q.queued_at>0 "+
+            "WHERE o.byte_length=? AND f.browser_scope=? AND l.account_key=? "+
+            "AND l.source_kind='downloader/phone-upload' LIMIT 1",
+            new String[]{Long.toString(length),browser,upload})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
+    /** Only already queued private phone bytes under this sole account
+     * can avoid another full-size scratch allocation. Never turn a pin,
+     * Library original, derivative or unresolved eviction into scratch. */
+    boolean reusablePhoneStage(String browser,String upload,String sha,long length){
+        requireRatingIdentity(sha);
+        File file=new File(new File(privateRoot,"originals"),sha);
+        if(length<=0L||!java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)||
+                file.length()!=length)return false;
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            if(!phoneOwnedStage(db,sha,browser,upload)||publicationEdition(db,sha)!=0)return false;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM originals o WHERE o.sha256=? AND o.byte_length=? "+
+                    "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256) "+
+                    "AND NOT EXISTS(SELECT 1 FROM locations l LEFT JOIN phone_upload_folders f ON f.origin_key=l.origin_key "+
+                    "LEFT JOIN gallery_routes g ON g.origin_key=f.origin_key AND g.account_scope=l.account_key AND g.category='phone-upload' "+
+                    "LEFT JOIN gallery_route_outbox q ON q.location_id=l.id AND q.queued_at>0 "+
+                    "WHERE l.sha256=o.sha256 AND ((l.source_kind='cloud-verified' AND l.account_key<>?) OR "+
+                    "(l.source_kind='downloader/phone-upload' AND (l.account_key<>? OR f.browser_scope IS NULL OR f.browser_scope<>? "+
+                    "OR g.origin_key IS NULL OR q.location_id IS NULL)))) "+
+                    "AND NOT EXISTS(SELECT 1 FROM remote_locations r WHERE r.sha256=o.sha256 AND "+
+                    "(r.account<>? OR r.pinned<>0))",new String[]{sha,Long.toString(length),browser,upload,browser,browser})){
+                return c.moveToFirst();
+            }
+        }finally{helper.close();}
+    }
+    /** The caller independently re-read the owner's selected input to EOF.
+     * Reopen the private file too, under the same lock as publication and
+     * eviction. Register a separate route and recovery hold, not a second
+     * physical file, a copied approval or a borrowed receipt. */
+    Item reusePhoneStage(String browser,String upload,String path,long folder,
+                         String name,String mime,long length,String sha,Runnable authorize,
+                         java.util.function.LongConsumer progress)
+            throws IOException {
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            String key=NexusOriginalStore.sourceKey(NexusPhoneUpload.source(browser,upload,path,folder,name,length,sha));
+            Database helper=new Database(app);
+            try{
+                if(phoneUploadFolder(helper.getReadableDatabase(),key,browser,upload,path)!=folder)
+                    throw new IOException("Phone upload destination changed");
+            }finally{helper.close();}
+            if(!reusablePhoneStage(browser,upload,sha,length))
+                throw new IOException("Phone upload copy unavailable");
+            File file=new File(new File(privateRoot,"originals"),sha);
+            if(!NexusOriginalStore.matches(file,length,sha,read->{if(read<length)progress.accept(read);})||
+                    !reusablePhoneStage(browser,upload,sha,length))
+                throw new IOException("Phone upload copy changed");
+            progress.accept(length);
+            // No old receipt or outstanding intake is reauthorized by the
+            // byte lookup. A fresh grant belongs only to the new route,
+            // after both full reads and before this route can be recovered.
+            authorize.run();
+            return registerVerified(new NexusOriginalStore.VerifiedFile(sha,length,file,false),name,registeredMime(name,mime),
+                "downloader/phone-upload",upload,key,true,null,null,null);
+        });
+    }
     private static long phoneUploadFolder(SQLiteDatabase db,String key,String browser,String upload,String path){
         try(Cursor c=db.rawQuery("SELECT f.folder_id FROM phone_upload_folders f JOIN gallery_routes r ON r.origin_key=f.origin_key "+
             "WHERE r.origin_key=? AND f.browser_scope=? AND r.category='phone-upload' AND r.account_scope=? AND r.destination=?",

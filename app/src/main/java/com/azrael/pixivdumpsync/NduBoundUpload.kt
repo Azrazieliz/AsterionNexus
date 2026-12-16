@@ -1,6 +1,7 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
+import com.asterion.nexus.NexusPhoneBudget
 import android.net.Uri
 import android.util.AtomicFile
 import org.json.JSONArray
@@ -16,7 +17,25 @@ import java.util.Locale
  * alone never counts as final publication. No original bytes or login
  * cookies are kept in the journal. */
 internal object NduBoundUpload {
+    internal const val MAX_JOURNAL_BYTES=256*1024
     internal const val MAX_SOURCE_BYTES=128L*1024*1024*1024
+    internal const val JOURNAL_ROOM=2L*MAX_JOURNAL_BYTES
+    /** Private stage bytes and upload scratch are different resources.
+     * Even when the original is already staged we need the largest single
+     * part and headroom for the journal and its atomic replacement. */
+    internal fun transferRoom(length:Long):Long{
+        require(length in 1..MAX_SOURCE_BYTES)
+        return minOf(length,NduTeraboxClient.chunkSizeFor(length).toLong())+JOURNAL_ROOM
+    }
+    internal fun freeAfterTransfer(c:Context,room:Long):Long{
+        require(room>JOURNAL_ROOM)
+        // Android generally puts these under one private volume. Also
+        // check the actual scratch and journal roots if they differ.
+        if(NexusPhoneBudget.spendable(c.cacheDir)<room||
+            NexusPhoneBudget.spendable(c.noBackupFilesDir)<JOURNAL_ROOM)return -1L
+        return NexusPhoneBudget.spendable(c.filesDir)-room
+    }
+
     data class Part(val bytes:Int,val md5:String,val sha256:String)
     data class Plan(val bytes:Long,val md5:String,val sha256:String,val parts:List<Part>){
         init{
@@ -172,8 +191,21 @@ internal object NduBoundUpload {
         private val lease:FileLock,private val plan:Plan,private val binding:String,private val scratch:File):Closeable{
         private var value:JSONObject?=load()
         private fun load():JSONObject?{
-            val bytes=try{record.readFully()}catch(_:FileNotFoundException){return null}
-            require(bytes.size in 1..256*1024){"Invalid retained upload journal"}
+            // Check the exact opened inode before allocating. A missing
+            // file can begin a session; a failed read of an existing
+            // checkpoint or its atomic backup cannot.
+            val input=try{record.openRead()}catch(e:FileNotFoundException){
+                if(record.baseFile.exists()||File(record.baseFile.path+".bak").exists())throw e
+                return null
+            }
+            val bytes=input.use{
+                val size=it.channel.size()
+                require(size in 1L..MAX_JOURNAL_BYTES.toLong()){"Invalid retained upload journal"}
+                val data=ByteArray(size.toInt())
+                DataInputStream(it).readFully(data)
+                require(it.read()==-1){"Upload journal changed during recovery"}
+                data
+            }
             // Invalid existing receipts are not permission to discard them
             // and allocate a different provider session.
             return validateState(JSONObject(bytes.toString(Charsets.UTF_8)),plan,binding)
@@ -195,8 +227,13 @@ internal object NduBoundUpload {
         }
         private fun persist(next:JSONObject){
             validateState(next,plan,binding)
+            val bytes=next.toString().toByteArray(Charsets.UTF_8)
+            require(bytes.size in 1..MAX_JOURNAL_BYTES)
+            require(NexusPhoneBudget.spendable(checkNotNull(record.baseFile.parentFile))>=MAX_JOURNAL_BYTES){
+                "Insufficient space for the upload checkpoint"
+            }
             val stream=record.startWrite()
-            try{stream.write(next.toString().toByteArray(Charsets.UTF_8));record.finishWrite(stream)}
+            try{stream.write(bytes);record.finishWrite(stream)}
             catch(e:Exception){record.failWrite(stream);throw e}
             value=next
         }

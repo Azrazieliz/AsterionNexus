@@ -3,14 +3,16 @@ package com.asterion.nexus
 import android.net.Uri
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -39,7 +41,9 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
     var drawing by draft.drawing
     var limits by draft.limits
     var storageMiB by draft.storageMiB
-    var options by remember{mutableStateOf(false)}
+    var options by remember { mutableStateOf(false) }
+    var step by remember { mutableIntStateOf(0) }
+    val available = remember { NexusFirstUse.canLearn("E08") }
     // The operator may add restrictions. A blank form is the narrower
     // private local study below, never permission to publish or identify.
     val boundary=limits.trim().ifBlank{
@@ -66,7 +70,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 message = "Choose two different files from device storage."
             } else {
                 if (role == "image") {
-                    if (image != uri && expected != null) {
+                    if (image != uri) {
                         sheet = null
                         expected = null
                     }
@@ -76,6 +80,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                     expected = null
                 }
                 protect(uri)
+                step = 0
                 message = ""
             }
         }
@@ -83,7 +88,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
 
     fun mark() {
         val selected = image ?: return
-        if (active != null || drawing != null || choosing != null || review != null ||
+        if (!available || active != null || drawing != null || choosing != null || review != null ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
@@ -99,7 +104,7 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
             } catch (cancelled: CancellationException) { signal.cancel(); throw cancelled }
             catch (_: Exception) {
                 message = "Choose an accessible local still image up to 480 KiB and 16,777,216 pixels. You can also use an existing observation sheet."
-            } finally { if (active === signal) active = null }
+            } finally { signal.cancel(); if (active === signal) active = null }
         }
     }
 
@@ -107,7 +112,8 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
         val original = image ?: return
         val annotations = sheet ?: return
         val maximum=NexusCreatorSpans.fromMiB(storageMiB)?:return
-        if (approved !== review || active != null || choosing != null || drawing != null ||
+        if (!available || approved !== review || active != null || choosing != null || drawing != null ||
+            (approved != null && step == 16) ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         val signal = CancellationSignal()
         active = signal
@@ -138,11 +144,15 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                     require(result.get("profile") == "E08" && result.get("job") == approved.pin.job &&
                         result.get("approvalBinding") == approved.pin.binding && result.get("packageCreated") == false &&
                         result.get("qualityVerified") == false && result.get("accepted") == false)
-                    if (result.get("complete") == true) {
-                        message = "16 steps retained. This is a private checkpoint, not a signed Executable."
+                    val saved = result.getInt("step")
+                    require(saved in 4..16 && saved % 4 == 0 && result.get("complete") == (saved == 16))
+                    step = saved
+                    review = approved
+                    if (saved == 16) {
+                        message = "All 16 updates saved. This is a private checkpoint, not an independently reviewed edition."
                         onAcquired()
                     } else {
-                        message = "Paused at step " + result.getInt("step") + " of 16. Review the same inputs to resume."
+                        message = "Saved $saved of 16 updates. Resume with these same observations."
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -172,53 +182,80 @@ internal fun NexusRecognitionIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> 
                 expected = editor.source to digest
                 protect(document)
                 drawing = null
+                step = 0
                 message = "Saved observations verified. Review the picture, labels and permission before learning."
             }
         }
     }
-    Column {
-        Text("Identification · One original and its measured observations")
-        if (active != null) {
-            OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
-        } else if (current == null) {
-            Text("Choose a local PNG, JPEG or WebP up to 480 KiB and mark two regions. Use a picture you can retain and train on, not a held-out test.")
-            OutlinedButton(enabled = free, onClick = {
-                choosing = "image"
-                try { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
-                catch (_: Exception) { choosing = null; message = "The system picker is unavailable." }
-            }) { Text(if (image == null) "Choose original" else "Change original") }
-            if (image != null) {
-                OutlinedButton(enabled = free, onClick = ::mark) { Text("Open picture and mark regions") }
-                Text("Use recorded depth and uncertainty values. This opens a local preview only; it does not start learning.")
-            }
-            if(sheet!=null)Text(if(expected!=null)"Observations saved from your marked image." else "Observation sheet selected.")
-            Button(enabled=free&&image!=null&&sheet!=null&&NexusCreatorSpans.fromMiB(storageMiB)!=null,
-                onClick={run(null)}){
-                Text("Review image and observations")
-            }
-            TextButton(enabled=free,onClick={options=!options}){
-                Text(if(options)"Hide study options" else "Use an existing sheet or adjust limits")
-            }
-            if(options){
-                OutlinedButton(enabled=free,onClick={
-                    choosing="sheet"
-                    try{picker.launch(arrayOf("application/json","text/plain"))}
-                    catch(_:Exception){choosing=null;message="The system picker is unavailable."}
-                }){Text(if(sheet==null)"Choose observation sheet" else "Replace observation sheet")}
-                OutlinedTextField(limits,{limits=it.take(2048)},enabled=free,singleLine=true,
-                    label={Text("Optional additional restrictions")})
-                Text("Private on-phone learning only. The exact permission appears at review.")
-                NexusLearningStorageUi(storageMiB,{storageMiB=it},free)
-            }
-        } else {
-            Text("Original SHA-256: " + current.pin.original)
-            Text("Observation sheet SHA-256: " + current.pin.labels)
-            Text("Your limits: " + current.limits)
-            Text("Private learning storage: "+NexusCreatorSpans.label(current.pin.maximumStorageBytes))
-            Text("Approve local learning and private retention for 16 steps, including masks, shape, cue and correction labels. No identity assignment or publication.")
-            Button(onClick = { run(current) }) { Text("Approve and acquire E08") }
-            OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
+    fun pick(role: String) {
+        if (!available || !free || current != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        choosing = role
+        try {
+            picker.launch(if (role == "image") arrayOf("image/png", "image/jpeg", "image/webp")
+                else arrayOf("application/json", "text/plain", "application/octet-stream"))
+        } catch (_: Exception) {
+            choosing = null
+            message = "The local document picker is unavailable."
         }
-        if (message.isNotBlank()) Text(message)
+    }
+
+    var evidence by remember(current?.pin?.job) { mutableStateOf(false) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Teach Identification", style = MaterialTheme.typography.titleMedium)
+            if (!available) {
+                Text("This build can’t start Identification learning. Your retained results are separate.")
+            } else if (active != null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                OutlinedButton(onClick = { active?.cancel() }) { Text("Stop at checkpoint") }
+            } else if (current == null) {
+                Text("Choose an original picture and mark two regions. These are your observations, not a decision about anyone’s identity.")
+                OutlinedButton(enabled = free, onClick = { pick("image") }) {
+                    Text(if (image == null) "Choose a picture" else "Change picture")
+                }
+                image?.let { Text(localVisualFileLabel(it), style = MaterialTheme.typography.bodySmall) }
+                if (image != null && sheet == null) {
+                    Button(enabled = free, onClick = ::mark) { Text("Mark observations") }
+                    Text("Bring recorded depth and uncertainty values. Do not guess missing measurements.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (image != null && sheet != null) {
+                    Text(if (expected != null) "Marked observations saved." else "An existing observation sheet is selected.")
+                    Button(enabled = free && NexusCreatorSpans.fromMiB(storageMiB) != null, onClick = { run(null) }) {
+                        Text("Review picture and observations")
+                    }
+                    TextButton(enabled = free, onClick = ::mark) { Text("Mark the picture again") }
+                }
+                TextButton(enabled = free, onClick = { options = !options }) {
+                    Text(if (options) "Hide study options" else "Advanced study options")
+                }
+                if (options) {
+                    Text("Local still PNG, JPEG or WebP up to 480 KiB, up to 16.7 million pixels.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(enabled = free, onClick = { pick("sheet") }) {
+                        Text(if (sheet == null) "Use an existing observation sheet" else "Replace observation sheet")
+                    }
+                    OutlinedTextField(limits, { limits = it.take(2048) }, enabled = free, singleLine = true,
+                        label = { Text("Optional additional restrictions") })
+                    NexusLearningStorageUi(storageMiB, { storageMiB = it }, free)
+                }
+            } else {
+                Text("Picture and observations matched", style = MaterialTheme.typography.titleSmall)
+                Text(current.limits)
+                Text("Approved private storage: " + NexusCreatorSpans.label(current.pin.maximumStorageBytes))
+                Text("Up to 16 local learning updates. No identity assignment or publishing.")
+                TextButton(onClick = { evidence = !evidence }) {
+                    Text(if (evidence) "Hide technical details" else "Show technical details")
+                }
+                if (evidence) SelectionContainer {
+                    Text("Original SHA-256: " + current.pin.original + "\nObservation sheet SHA-256: " + current.pin.labels,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (step < 16) Button(onClick = { run(current) }) {
+                    Text(if (step > 0) "Resume Identification" else "Approve and learn Identification")
+                }
+                TextButton(onClick = { review = null; step = 0; message = "" }) { Text("Edit inputs") }
+            }
+            if (message.isNotBlank()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
     }
 }

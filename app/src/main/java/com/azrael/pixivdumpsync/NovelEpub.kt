@@ -1,5 +1,6 @@
 package com.azrael.pixivdumpsync
 
+import com.azrael.galleryflow.AdaptiveProviderEngine
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.OutputStream
@@ -21,6 +22,11 @@ object NovelEpubParser {
     private val readerHosts=setOf(
         "freewebnovel.com","novelbuddy.com","novelbuddy.me","readnovelfull.com")
     private val unsafePathEscape=Regex("(?i)%(?:2f|5c|00)")
+    private const val NON_CHAPTER="[hidden],aside,.related,.related-posts,.recommendations,"+
+        ".recommended,.ads,.ad,.advertisement,[data-ad],.carousel,.slider"
+    private const val READER_NAV=".chapter-nav,.chapter-navigation,.chapter-controls,.reader-nav"
+    private val nextCaption=Regex("""(?i)^next\s*(chapter)?\s*[→»›]?$""")
+    private val nextClass=Regex("(?i)(?:btn[-_])?(?:next(?:[-_]chapter)?|chapter[-_]next)")
     private fun canonicalReaderHost(host:String?):String{
         val normalized=host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
         return if(normalized=="novelbuddy.com")"novelbuddy.me" else normalized
@@ -61,11 +67,14 @@ object NovelEpubParser {
         return supportedSeries(source)&&sameReaderHost(series.host,item.host)&&
             item.rawPath.startsWith(prefix)&&item.rawPath.removePrefix(prefix).trimEnd('/').isNotBlank()
     }
+    internal fun pageIdentity(address:String):String?{
+        val uri=readerAddress(address)?.toASCIIString()?.let(::URI)?:return null
+        return canonicalReaderHost(uri.host)+uri.rawPath.removeSuffix("/")+
+            (uri.rawQuery?.let{"?$it"}.orEmpty())
+    }
     internal fun sameReaderPage(expected:String,actual:String):Boolean{
-        val left=readerAddress(expected)?:return false
-        val right=readerAddress(actual)?:return false
-        return sameReaderHost(left.host,right.host)&&left.rawPath.removeSuffix("/")==right.rawPath.removeSuffix("/")&&
-            left.rawQuery==right.rawQuery
+        val selected=pageIdentity(expected)?:return false
+        return selected==pageIdentity(actual)
     }
     /** Never silently package only the visible page of a paginated chapter list. */
     fun chapterCountHint(doc:Document):Int {
@@ -86,69 +95,73 @@ object NovelEpubParser {
     fun chapters(doc:Document,source:String):List<NovelChapter>{
         if(!indexAddress(source,doc.location()))return emptyList()
         val index=URI(doc.location())
-        val found=LinkedHashMap<String,NovelChapter>()
-        for(a in doc.select("a[href]").take(10000)){
+        val found=LinkedHashMap<String,Pair<NovelChapter,Boolean>>()
+        for(a in doc.select("a[href]")){
+            if(a.closest(NON_CHAPTER)!=null)continue
             val url=runCatching{index.resolve(a.attr("href"))}.getOrNull()?:continue
             if(!chapterAddress(source,url.toString()))continue
             // The displayed chapter number may differ from the provider's URL ID.
             // FreeWebNovel uses chapter-1596 for a displayed Chapter 1314.
-            val n=parseChapterNumber(a.text())?:parseChapterNumber(url.path)?:continue
+            val label=parseChapterNumber(a.text())
+            val n=label?:parseChapterNumber(url.path)?:continue
             if(n<0.0 || n>100000.0 || !n.isFinite())continue
             val title=a.text().trim().ifBlank{"Chapter "+n}
-            found.putIfAbsent(url.toString(),NovelChapter(n,title.take(180),url.toString()))
+            val id=checkNotNull(pageIdentity(url.toString()))
+            val previous=found[id]
+            check(previous==null||!previous.second||label==null||previous.first.number==n){
+                "The index lists conflicting numbers for one chapter"
+            }
+            if(previous==null||!previous.second&&label!=null)
+                found[id]=NovelChapter(n,title.take(180),url.toString()) to (label!=null)
+            check(found.size<=10000){"The index exceeds the EPUB writer’s chapter capacity"}
         }
-        return found.values.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
+        return found.values.map{it.first}.sortedWith(compareBy<NovelChapter>{it.number}.thenBy{it.url})
     }
     fun nextIndex(doc:Document,source:String,visited:Set<String>):String?{
-        fun resolveLink(href:String):URI {
-            // java.net.URI.resolve("?page=2") drops the final path segment,
-            // incorrectly turning /novel/book into /novel/?page=2.
-            val base=URI(doc.location())
-            return if(href.startsWith("?"))URI(base.toString().substringBefore('?')+href)
-                else base.resolve(href)
+        check(indexAddress(source,doc.location())){"The publisher returned another novel index"}
+        // Use the existing exact-cursor checks: numeric gaps, competing Next
+        // links and script-only load-more must not prove a complete book.
+        val host=URI(source).host
+        val proof=AdaptiveProviderEngine.continuation(doc,false,{address->
+            readerAddress(address)?.let{sameReaderHost(host,it.host)}==true
+        },native=true)
+        check(!proof.blocked){"The publisher’s chapter index continuation is incomplete; no EPUB was saved."}
+        val next=proof.address?:return null
+        check(indexAddress(source,next)&&visited.none{sameReaderPage(it,next)}){
+            "The publisher repeated or changed this novel’s index page; no EPUB was saved."
         }
-        val candidates=doc.select("a[rel=next][href],.chapter-list a.next[href],"+
-            ".pagination a.next[href],a.page-numbers.next[href],"+
-            ".chapter-pagination a.next[href]")
-        for(a in candidates) {
-            val url=runCatching{resolveLink(a.attr("href"))}.getOrNull()
-                ?:continue
-            if(indexAddress(source,url.toString()) &&
-                url.toString() !in visited)return url.toString()
-        }
-        // Some providers expose page links without a rel=next class. Follow
-        // only explicit same-series pagination URLs; never synthesize endpoints.
-        val currentPage=Regex("""(?:^|[?&])page=(\d+)""")
-            .find(URI(doc.location()).rawQuery?.let{"?"+it}.orEmpty())
-            ?.groupValues?.get(1)?.toIntOrNull()?:1
-        val links=doc.select("a[href]").mapNotNull{a->
-            val next=runCatching{resolveLink(a.attr("href"))}
-                .getOrNull()?:return@mapNotNull null
-            if(!indexAddress(source,next.toString()) ||
-                next.toString() in visited)return@mapNotNull null
-            val page=Regex("""(?:^|[?&])page=(\d+)""")
-                .find(next.rawQuery?.let{"?"+it}.orEmpty())
-                ?.groupValues?.get(1)?.toIntOrNull()?:return@mapNotNull null
-            if(page>currentPage)page to next.toString() else null
-        }
-        return links.minByOrNull{it.first}?.second
+        return next
     }
     /** Follow a provider's actual Next Chapter href rather than guessing IDs. */
     fun nextReader(doc:Document,source:String,current:String):String? {
-        for(a in doc.select("a[href]")){
-            val label=a.text().trim()
-            val next=a.id()=="next_url" ||
-                label.matches(Regex("""(?i)^next\s*(chapter)?\s*[→»›]?$""")) ||
-                a.attr("rel").equals("next",true) ||
-                a.classNames().any{it.contains("next",true)}
-            if(!next)continue
-            val dest=runCatching{URI(doc.location()).resolve(a.attr("href"))}
-                .getOrNull()?:continue
-            if(chapterAddress(source,dest.toString()) &&
-                parseChapterNumber(dest.path)!=null &&
-                dest.toString()!=current)return dest.toString()
+        check(chapterAddress(source,current)&&sameReaderPage(current,doc.location())){
+            "The publisher returned another chapter; no EPUB was saved."
         }
-        return null
+        val targets=linkedMapOf<String,String>()
+        var unresolved=false
+        for(a in doc.select("a,button,link[rel],#next_url,[role=button],[data-next-chapter]")){
+            if(a.closest(NON_CHAPTER)!=null||
+                a.closest("[disabled],.disabled,[aria-disabled=true]")!=null)continue
+            val nav=a.closest(READER_NAV)!=null
+            val explicit=a.id()=="next_url"||a.hasAttr("data-next-chapter")||
+                a.attr("rel").split(Regex("""\s+""")).any{it.equals("next",true)}
+            val next=explicit||nextCaption.matches(a.text().trim())||nextCaption.matches(a.attr("aria-label").trim())||
+                a.classNames().any{nextClass.matches(it)||nav&&it.contains("next",true)}
+            if(!next)continue
+            val link=a.attr("href").trim()
+            val dest=if(link.isBlank()||link.startsWith('#'))null else
+                runCatching{URI(doc.location()).resolve(link).toString()}.getOrNull()
+            if(dest!=null&&chapterAddress(source,dest)&&parseChapterNumber(URI(dest).path)!=null){
+                val identity=checkNotNull(pageIdentity(dest))
+                if(sameReaderPage(current,dest))unresolved=true else targets.putIfAbsent(identity,dest)
+            }else if(explicit||nav||dest.isNullOrBlank()){
+                unresolved=true
+            }
+        }
+        check(!unresolved&&targets.size<=1){
+            "The next chapter is unresolved or conflicting. Previous chapters were kept; no EPUB was saved."
+        }
+        return targets.values.singleOrNull()
     }
     /** The visible title is authoritative: chapter-N URLs can use different IDs. */
     fun readerChapter(doc:Document,address:String,listed:NovelChapter?=null):NovelChapter {

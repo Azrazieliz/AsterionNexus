@@ -130,14 +130,19 @@ class NduCloudQueue(context: Context) :
     }
     /** A private picker intake may have to recover before its first job
      * exists. It must not issue a new grant for an in-place Library row. */
-    internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
+    internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long,
+                                    newIntakeGuard:()->Unit={}){
         beginPhoneApproval(scope,uri,name,path,folder,epoch)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            check(phonePublication(uri.toString(),scope,name,folder)?.editionLocation==null)
+            // A fresh picker intake never acts as Retry, Resume or
+            // renewed approval for an old or concurrent publication.
+            check(phonePublication(uri.toString(),scope,name,folder)==null){"Upload history changed"}
+            newIntakeGuard()
             writePhoneApproval(db,scope,uri,name,path,folder,epoch)
             check(acceptsPhoneApproval(epoch))
+            newIntakeGuard()
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }

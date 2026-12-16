@@ -159,6 +159,11 @@ class NexusCreatorRuntimeContractTest {
         // Pre-verification pins cannot prepare Sound.
         assertEquals(verification, NexusGenesisJobs.pairPreparationAvailable())
         assertEquals(creator, NexusGenesisInput.creatorAvailable())
+        val embedded=pair?.declaredMethods?.any{it.name=="lowerOperationalCreatorStored"}==true
+        if(consumer.getString("nexusPinnedRuntime")=="d6c1a8a137ec8083833874dce36d94831122c11f")
+            assertTrue("The phone runtime must include embedded Creator, not just historical issuance",embedded)
+        assertEquals(embedded,NexusGenesisInput.operationalCreatorAvailable())
+        assertEquals(embedded && NexusCreatorTraining.fullAvailable(),NexusCreatorTraining.fullAvailable("E09"))
         if (!component) return
         val bytes = ByteArray::class.java
         val long = java.lang.Long.TYPE
@@ -196,6 +201,7 @@ class NexusCreatorRuntimeContractTest {
             assertEquals(name, verification, pair.declaredMethods.any { it.name == name })
         if (!lowering) return
         method(pair, "lowerPairedStored", publicFlags, *journal, *journal, bytes, bytes, key, output)
+        if(embedded)method(pair,"lowerOperationalCreatorStored",publicFlags,*journal,*journal,bytes,bytes,key,output)
         method(pair, "lower0", nativeFlags, bytes, bytes, bytes, long, bytes, bytes, bytes, long, bytes, bytes, bytes, output)
         for (name in listOf("lowerCreatorStored", "verifyCreatorStored", "creator0"))
             assertEquals(name, creator, pair.declaredMethods.any { it.name == name })
