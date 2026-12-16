@@ -859,7 +859,9 @@ internal object RuntimeOutputMapper {
         outputs: Map<String, List<Float>>,
         result: MutableMap<String, Any>,
     ) {
-        if (taskType == "similarity_search") ArtworkPairRanking.checkNumeric(contract,request.payload)
+        // Both decoders emit one score per ordered candidate. A duplicate
+        // model with only a query image cannot identify another original.
+        ArtworkPairRanking.checkNumeric(contract,request.payload)
         val candidates = (request.payload["candidates"] as? List<*>)
             ?.mapNotNull { item -> item as? Map<*, *> }
             ?: throw ModelInferenceContractException("$taskType requires candidates whose scores are produced by the model")
@@ -882,6 +884,7 @@ internal object RuntimeOutputMapper {
             .take(contract.outputDecoder.maxResults)
             .mapIndexed { index, entry -> entry + mapOf("rank" to (index + 1)) }
         if (taskType == "duplicate_detection") {
+            result["evidence"] = "model_similarity_only"
             result["duplicate_pairs"] = matches
             result["groups"] = emptyList<Map<String, Any>>()
         } else {

@@ -7693,6 +7693,16 @@ object StandaloneRuntime {
     private fun withPreparedImage(
         payload: Map<String, Any>, run: (Map<String, Any>) -> Map<String, Any>,
     ): Map<String, Any> {
+        // A selected image and its tags are not a matrix of candidate
+        // vectors. Reject unsupported comparisons before any source I/O.
+        val task=AiTaskTypes.normalize(extractPipelineTaskType(payload))
+        if(task=="similarity_search"||task=="duplicate_detection"){
+            try{ArtworkPairRanking.checkVectors(payload)}
+            catch(_:IllegalArgumentException){
+                return mapOf("ok" to false,"status" to "incompatible","message" to
+                    "Comparison requires an ordered vector for each other artwork. Use Find similar artwork or Find exact copies in file details.")
+            }
+        }
         val id = payload["image_id"].toIntOrNullValue()
             ?: return run(prepareAiPipelinePayload(payload, null, null))
         val selected = nexusRatingSource(id) ?: return automationFingerprintSourceChanged()
@@ -7759,35 +7769,8 @@ object StandaloneRuntime {
             }
         }
 
-        val normalizedTaskType = extractPipelineTaskType(prepared)
-        if (normalizedTaskType in setOf("similarity_search", "duplicate_detection")) {
-            val existingCandidates = (prepared["candidates"] as? List<*>)
-                ?.mapNotNull { (it as? Map<*, *>)?.toStringAnyMap() }
-                ?: emptyList()
-            if (existingCandidates.isEmpty()) {
-                val candidateLimit = prepared["candidate_limit"].toIntOrNullValue()?.coerceIn(1, 2_000)
-                    ?: if (normalizedTaskType == "duplicate_detection") 800 else 600
-                val candidateImageIds = (prepared["image_ids"] as? List<*>)
-                    ?.mapNotNull { it.toIntOrNullValue() }
-                    ?.distinct()
-                    ?: emptyList()
-
-                val candidateRows = if (candidateImageIds.isNotEmpty()) {
-                    candidateImageIds.mapNotNull { id -> repository.searchByImageId(id) }
-                } else {
-                    val options = prepared.toQueryOptions().copy(
-                        query = null,
-                        fullText = null,
-                        sortBy = "import_order",
-                        sortDirection = "desc",
-                        page = 1,
-                        pageSize = 0,
-                    )
-                    repository.searchImages(options)
-                }
-                prepared["candidates"] = candidateRows.take(candidateLimit).mapNotNull { row -> row.toSemanticCandidatePayloadOrNull() }
-            }
-        }
+        // Preserve caller-supplied tensors and their exact candidate order.
+        // The ordinary Library routes use the fingerprint or visual index.
 
         return prepared
     }

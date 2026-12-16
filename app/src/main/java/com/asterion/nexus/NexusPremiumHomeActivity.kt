@@ -445,7 +445,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 val previewRenderer:com.ailm.android.ui.screens.NexusArtworkPreviewRenderer={raw,title,modifier,scale,retry,aspect->
                     NexusSharedArtworkPreview(raw,title,modifier,scale,retry,aspect)
                 }
+                val comparison=com.ailm.android.ui.screens.NexusArtworkComparison{id,source,exact->
+                    if(exact)showNexusExactComparison(owner,id,source)
+                    else showNexusVisualComparison(owner,id,source)
+                }
                 CompositionLocalProvider(com.ailm.android.ui.screens.LocalNexusArtworkOpener provides opener,
+                    com.ailm.android.ui.screens.LocalNexusArtworkComparison provides comparison,
                     com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer,
                     com.ailm.android.ui.screens.LocalNexusArtworkPreviewRenderer provides previewRenderer){
                 NexusHome(

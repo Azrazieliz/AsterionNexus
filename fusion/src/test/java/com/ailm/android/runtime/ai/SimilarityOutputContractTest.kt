@@ -43,6 +43,30 @@ class SimilarityOutputContractTest {
                 mapOf("image_id" to 8,"embedding" to listOf(2f)))))
     }
 
+    @Test fun duplicateDecoderRequiresRealOrderedVectorsAndExcludesTheQuery(){
+        val selected=contract.copy(taskType="duplicate_detection")
+        val inputs=mapOf("image_id" to 3,"query_embedding" to listOf(0.5f),
+            "candidate_embeddings" to listOf(0.1f,0.7f),
+            "candidates" to listOf(mapOf("image_id" to 7,"embedding" to listOf(0.1f)),
+                mapOf("image_id" to 9,"embedding" to listOf(0.7f))))
+        fun result(input:Map<String,Any>,spec:ModelInferenceContract=selected):Map<*,*> {
+            val answer=RuntimeOutputMapper.toResult(
+                AiExecutionRequest("fixture","fixture","duplicate_detection",model.modelId,"1","onnx",1,0L,input),
+                model,spec,mapOf("scores" to listOf(0.1f,0.9f)),"numeric-fixture")
+            return answer.details["result"] as Map<*,*>
+        }
+        val ranked=result(inputs)
+        assertEquals("model_similarity_only",ranked["evidence"])
+        assertEquals(9,((ranked["duplicate_pairs"] as List<*>).first() as Map<*,*>)["image_id"])
+        assertTrue((ranked["groups"] as List<*>).isEmpty())
+        assertTrue(runCatching{result(inputs,selected.copy(inputs=selected.inputs.take(1)))}.isFailure)
+        for(bad in listOf(inputs-"candidate_embeddings",inputs-"candidates",inputs+("image_id" to 7),
+                inputs+("image_id" to "009"),inputs+("candidate_embeddings" to listOf(0.7f,0.1f)),
+                inputs+("candidates" to listOf(mapOf("image_id" to 7),mapOf("image_id" to 9))))){
+            assertTrue(runCatching{result(bad)}.isFailure)
+        }
+    }
+
     @Test fun reorderKeepsScoresBoundToTheSameDocumentTensors() {
         val pair = contract.copy(taskType="text_reranking",tokenizer=TokenizerContract(
             "unigram",listOf("<s>","<pad>","</s>","<unk>","▁query","▁red","▁blue"),

@@ -547,7 +547,7 @@ internal class ModelInputPreprocessor(
         contract: ModelInferenceContract,
         payload: Map<String, Any>,
     ): List<PreparedInferenceTensor> {
-        if (contract.taskType == "similarity_search") ArtworkPairRanking.checkNumeric(contract, payload)
+        if (contract.outputDecoder.type=="similarity") ArtworkPairRanking.checkNumeric(contract,payload)
         val encodedText = contract.inputs.any { it.source in setOf("text_ids", "attention_mask", "token_type_ids") }
             .takeIf { it }
             ?.let { tokenizer ->

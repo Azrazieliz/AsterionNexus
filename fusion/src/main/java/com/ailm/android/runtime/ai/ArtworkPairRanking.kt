@@ -72,22 +72,38 @@ internal object ArtworkPairRanking {
     /** Flat numeric search is admitted only if its tensor is derived from these
      * exact, ordered candidate vectors. Query-only graphs cannot score artwork. */
     fun checkNumeric(contract:ModelInferenceContract,payload:Map<String,Any>) {
-        val keys=contract.inputs.filter { it.source=="numeric" && it.dataType=="float32" }
-            .map { it.payloadKey.ifBlank { it.name } }
-        require("candidate_embeddings" in keys && "query_embedding" in keys) {
-            "The selected model does not read candidate embeddings. Use a text-pair reranker for descriptions."
+        val inputs=contract.inputs.filter { it.source=="numeric" && it.dataType=="float32" }
+        val candidateInput=inputs.singleOrNull{it.payloadKey.ifBlank{it.name}=="candidate_embeddings"}
+        val queryInput=inputs.singleOrNull{it.payloadKey.ifBlank{it.name}=="query_embedding"}
+        require(candidateInput!=null && queryInput!=null && candidateInput.name!=queryInput.name) {
+            "The selected model does not read separate query and candidate vectors."
         }
+        checkVectors(payload)
+    }
+
+    /** Validate before staging an image and again at tensor preparation and
+     * score decoding. Never fill an absent candidate list from row order. */
+    fun checkVectors(payload:Map<String,Any>) {
         val query=requireNotNull(payload["query_embedding"] as? List<*>)
         val values=requireNotNull(payload["candidate_embeddings"] as? List<*>)
         val candidates=requireNotNull(payload["candidates"] as? List<*>)
         require(candidates.isNotEmpty() && query.isNotEmpty() &&
             query.all { (it as? Number)?.toFloat()?.isFinite()==true } &&
             values.size.toLong()==candidates.size.toLong()*query.size)
+        fun identity(raw:Any?):String{
+            val text=requireNotNull(raw).toString()
+            require(raw is String||raw is Int||raw is Long)
+            require(text.isNotBlank()&&text==text.trim())
+            return text.toLongOrNull()?.toString()?:text
+        }
+        fun imageKey(raw:Any?):String=identity(raw).also{require((it.toIntOrNull()?:0)>0)}
+        val reference=payload["image_id"]?.let{imageKey(it)}
         val ids=hashSetOf<String>()
         candidates.forEachIndexed { index,raw ->
             val row=requireNotNull(raw as? Map<*,*>)
-            val id=requireNotNull(row["image_id"] ?: row["id"]).toString()
-            require(id.isNotBlank() && ids.add(id))
+            val id=row["image_id"]?.let{imageKey(it)}?:identity(row["id"])
+            if(row["id"]!=null)require(identity(row["id"])==id)
+            require(id!=reference && ids.add(id))
             val vector=requireNotNull(row["embedding"] as? List<*>)
             require(vector.size==query.size)
             vector.forEachIndexed { column,value ->

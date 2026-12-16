@@ -630,6 +630,7 @@ fun ScreenScaffold(
 
         AppDestination.RecognitionResults -> RecognitionWorkbenchScreen(
             state = state,
+            comparisonSource = appViewModel.comparisonSource(),
             onRefreshAi = appViewModel::refreshLocalAiState,
             onDetectHardware = appViewModel::detectAiHardwareProfile,
             onValidateInfrastructure = appViewModel::validateLocalAiInfrastructure,
@@ -4238,6 +4239,7 @@ private fun ReviewQueueScreen(
 @Composable
 private fun RecognitionWorkbenchScreen(
     state: AppUiState,
+    comparisonSource: StandaloneRuntime.NexusRatingSource?,
     onRefreshAi: () -> Unit,
     onDetectHardware: () -> Unit,
     onValidateInfrastructure: () -> Unit,
@@ -4278,12 +4280,10 @@ private fun RecognitionWorkbenchScreen(
         "metadata_extraction" to "Metadata",
         "prompt_generation" to "Prompt",
         "embedding_generation" to "Embedding",
-        "duplicate_detection" to "Duplicates",
         "classification" to "Classification",
         "detection" to "Detection",
         "face_feature_extraction" to "Face Features",
         "knowledge_pack_execution" to "Knowledge Pack",
-        "similarity_search" to "Similarity",
     )
     val backendTasks = state.aiBackends
         .flatMap { backend -> (backend["supported_tasks"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList() }
@@ -4366,6 +4366,19 @@ private fun RecognitionWorkbenchScreen(
                     }
                     Text("Image #$selectedId")
                     Text(selectedName)
+                    val compare=LocalNexusArtworkComparison.current
+                    if(compare!=null){
+                        Text("Compare saved artwork without running a model. A visual resemblance is not a duplicate.",
+                            style=MaterialTheme.typography.bodySmall)
+                        val source=comparisonSource?.takeIf{it.uri==selected["uri"]}
+                        if(source!=null){
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                TextButton(onClick={compare.open(selectedId,source,true)}){Text("Find exact copies")}
+                                TextButton(onClick={compare.open(selectedId,source,false)}){Text("Find similar artwork")}
+                            }
+                        }else Text("The original must be verified first. Reopen it in the Library if unavailable.",
+                            style=MaterialTheme.typography.bodySmall)
+                    }else TextButton(onClick={onNavigate(AppDestination.ReviewQueue)}){Text("Exact matches in Review")}
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Open Library") }
