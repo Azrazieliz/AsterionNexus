@@ -2594,7 +2594,7 @@ object SourceIndex {
                         "Provider HTTP "+response.statusCode()+
                             "; account or source unavailable"
                     }
-                    check(response.bodyAsBytes().size<=3_000_000){"Provider page exceeds the inspection limit"}
+                    DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
                     val body=response.body()
                     // 4KGirl currently returns HTTP 200 with a 403 Forbidden
                     // HTML shell. Treating it as a valid listing indexed zero

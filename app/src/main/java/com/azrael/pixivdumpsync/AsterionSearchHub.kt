@@ -6,7 +6,6 @@ import android.net.Uri
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
-import org.jsoup.Jsoup
 import java.net.URLEncoder
 import kotlin.concurrent.thread
 import com.asterion.videoflow.VideoDb
@@ -144,10 +143,8 @@ object AsterionSearchHub {
             SearchRanking.videoDiscoveryCandidate(RankedHit(hit.title,hit.url,hit.source,
                 hit.detail,thumbnail=hit.thumbnail,videoEvidence=hit.videoEvidence))
 
-    private fun peertube(term:String,page:Int):List<Found> {
-        val url=PeerTubeResultPolicy.peerTubeSearchUrl(term,page)
-        val json=JSONObject(Jsoup.connect(url).ignoreContentType(true).timeout(18000)
-            .maxBodySize(2500000).execute().body()).getJSONArray("data")
+    private fun peertube(context:Context,term:String,page:Int):List<Found> {
+        val json=KeywordSources.peerTubePage(context,term,page).getJSONArray("data")
         return (0 until minOf(json.length(),30)).mapNotNull{i->
             val hit=json.optJSONObject(i)?:return@mapNotNull null
             val link=hit.optString("url")
@@ -207,7 +204,7 @@ object AsterionSearchHub {
         try{
             if(mode==0)
                 peerFuture=workers.submit(java.util.concurrent.Callable{
-                    peertube(term,indexPage)
+                    peertube(ctx,term,indexPage)
                 })
             val completion=java.util.concurrent.ExecutorCompletionService<
                 Triple<VideoSearchArea,SearchOutcome?,String?>>(workers)

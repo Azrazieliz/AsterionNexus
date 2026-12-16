@@ -63,6 +63,17 @@ internal object NexusPhoneUpload {
         if(!AppPower.enabled(c)||!NduSettings.cloudOnly(c))throw Refused("Nexus is powered off. Turn it back on before uploading.")
         return account
     }
+    /** This closure is confined to the foreground task. No credential,
+     * document grant or subset choice is persisted for automatic reuse. */
+    internal fun batchGuard(c:Context,folder:Folder,stop:()->Boolean):()->Unit{
+        val power=AppPower.ticket()
+        val owner=account(c,folder.browser)
+        return {
+            active(stop)
+            if(!AppPower.current(c,power)||!NduSettings.cloudOnly(c)||owner.scope!=folder.upload||NduSettings.policyEpoch(c)!=folder.policy||
+                !NduSettings.stillAuthorized(c,owner))throw SecurityException("Upload authorization changed")
+        }
+    }
     internal fun offline(c:Context):Boolean=runCatching{
         checkNotNull(c.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork==null
     }.getOrDefault(false)
@@ -100,12 +111,25 @@ internal object NexusPhoneUpload {
             "com.android.providers.media.documents"->null
             else->return false
         }
-        if(c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false
+        requireReadGrant(c,uri)
         val info=c.packageManager.resolveContentProvider(authority,0)?:return false
         val flags=info.applicationInfo?.flags?:return false
         return (pkg==null||info.packageName==pkg)&&
             flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0
+    }
+
+    private fun requireReadGrant(c:Context,uri:Uri){
+        if(c.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw SecurityException("Selected document permission changed")
+    }
+    internal fun requirePickedGrants(c:Context,items:List<Original>){
+        for(item in items)if(item.pickedName!=null)requireReadGrant(c,item.uri)
+    }
+    internal fun requireSelectionGrants(c:Context,uris:List<Uri>){
+        // Include excluded selections: a revoked permission may be reported
+        // as a missing file instead of throwing SecurityException.
+        for(uri in uris)if(uri.scheme=="content")requireReadGrant(c,uri)
     }
 
     internal enum class Origin { VOLUME, MEDIA_ROW, DOWNLOAD_ROW }
@@ -147,7 +171,7 @@ internal object NexusPhoneUpload {
         val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_FLAGS)
         val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null)?.use{
-            check(it.moveToFirst())
+            if(!it.moveToFirst())throw Refused("The selected document is no longer available on this phone.")
             val id=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
             val flags=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
             val source=origin(checkNotNull(uri.authority),checkNotNull(id),flags?.toIntOrNull()?:-1)
@@ -198,10 +222,33 @@ internal object NexusPhoneUpload {
         return count to NduBoundUpload.hex(sha.digest())
     }
 
+    internal data class Inspection<T>(val ready:List<T>,val unavailable:Map<Int,String>)
+    /** Only an excluded individual document can be offered for omission.
+     * A lost read grant, cancellation or shared authority failure invalidates
+     * the whole review. Provider diagnostics may contain private paths. */
+    internal fun <T> inspectPicked(count:Int,guard:()->Unit,read:(Int)->T):Inspection<T>{
+        require(count>0)
+        val ready=mutableListOf<T>()
+        val unavailable=linkedMapOf<Int,String>()
+        guard()
+        repeat(count){index->
+            try{ready.add(read(index))}
+            catch(e:InterruptedIOException){throw e}
+            catch(e:Refused){unavailable[index+1]=e.reason}
+            catch(e:java.io.IOException){
+                if(e.cause is SecurityException||e.cause is InterruptedIOException)throw e
+                unavailable[index+1]="Couldn’t read this file completely. Reopen it from device storage."
+            }
+            guard()
+        }
+        return Inspection(ready,unavailable)
+    }
+
     fun inspect(c:Context,uri:Uri,stopped:()->Boolean,progress:(Long,Long)->Unit={_,_->}):Original{
         active(stopped)
         val doc=document(c,uri)
-        val fd=checkNotNull(c.contentResolver.openFileDescriptor(uri,"r"))
+        val fd=c.contentResolver.openFileDescriptor(uri,"r")
+            ?:throw Refused("Couldn’t open this local file. Choose it again.")
         val (bytes,sha)=android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
             val extent=fd.statSize
             if(extent<0&&doc.origin==Origin.DOWNLOAD_ROW)
@@ -255,6 +302,9 @@ internal object NexusPhoneUpload {
 
     fun review(c:Context,folder:Folder,originals:List<Original>):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
+        val guard=batchGuard(c,folder){false}
+        guard()
+        requirePickedGrants(c,originals)
         if(firstNameToEdit(originals.map{it.name})!=-1)throw Refused("Choose a distinct valid TeraBox filename for each document.")
         val registry=NexusRegistry(c)
         var total=0L
@@ -270,6 +320,7 @@ internal object NexusPhoneUpload {
         }
         if(total>NexusPhoneBudget.spendable(c.filesDir))
             throw Refused("Not enough private space above the phone reserve for these files. Choose fewer files or free space first.")
+        guard()
         return Request(folder,originals.toList())
     }
 

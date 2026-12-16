@@ -90,16 +90,32 @@ internal object NexusPhoneUploadActions {
 
     fun selected(a:Activity,folder:NexusPhoneUpload.Folder,uris:List<Uri>,onEnqueued:(()->Unit)?){
         task(a,"Review files","Checking selected phone files. Nothing has been sent.",
-            "Could not read the complete selection. Choose non-empty local documents and try again.",{stop,status->
-            uris.mapIndexed{index,uri->
+            "The selection or access changed. Reopen the folder and choose the files again. Nothing was queued.",{stop,status->
+            val c=a.applicationContext
+            val guard=NexusPhoneUpload.batchGuard(c,folder,stop)
+            NexusPhoneUpload.inspectPicked(uris.size,guard){index->
                 val heading="Checking file ${index+1} of ${uris.size} on this phone"
                 status(heading+"…")
-                NexusPhoneUpload.inspect(a.applicationContext,uri,stop){bytes,total->
+                NexusPhoneUpload.inspect(c,uris[index],stop){bytes,total->
+                    guard()
                     val extent=if(total>0L)" / "+NexusDownloadMeter.size(total) else " checked"
                     status(heading+"\n"+NexusDownloadMeter.size(bytes)+extent)
                 }
+            }.also{NexusPhoneUpload.requireSelectionGrants(c,uris);guard()}
+        }){checked->
+            if(checked.unavailable.isEmpty())namedFiles(a,folder,checked.ready,onEnqueued)
+            else{
+                val reasons=checked.unavailable.entries.joinToString("\n\n"){(ordinal,reason)->"File $ordinal · $reason"}
+                val count=checked.ready.size
+                val dialog=AlertDialog.Builder(a).setTitle("$count of ${uris.size} available")
+                    .setMessage("Nothing has been queued. These selections cannot be included:\n\n"+reasons)
+                    .setNegativeButton(if(count==0)"Close" else "Cancel",null)
+                if(count>0)dialog.setPositiveButton("Review $count available"){_,_->
+                    namedFiles(a,folder,checked.ready,onEnqueued)
+                }
+                dialog.show()
             }
-        }){namedFiles(a,folder,it,onEnqueued)}
+        }
     }
 
     /** Caller passes an owned final publication, not an arbitrary content
@@ -236,20 +252,27 @@ internal object NexusPhoneUploadActions {
         task(a,"Preparing uploads","Keeping your originals in place…",
             "Preparation stopped. Check Upload history before retrying.",{stop,status->
             val items=request.originals
+            val c=a.applicationContext
+            val guard=NexusPhoneUpload.batchGuard(c,request.folder,stop)
+            guard()
+            NexusPhoneUpload.requirePickedGrants(c,items)
             buildList{
                 for((index,item) in items.withIndex()){
-                    if(stop())break
+                    guard()
                     val display=NexusCloudTreeActions.literal(item.name)
                     try{
-                        val result=NexusPhoneUpload.prepare(a.applicationContext,request.folder,item,stop){bytes->
+                        val result=NexusPhoneUpload.prepare(c,request.folder,item,stop){bytes->
+                            guard()
                             status("Preparing ${index+1} of ${items.size} · $display\n"+
                                 NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
                         }
                         add(display+"\n"+summary(result))
                     }catch(e:Exception){
+                        if(e is SecurityException||e is java.io.InterruptedIOException)throw e
+                        guard()
+                        NexusPhoneUpload.requirePickedGrants(c,items)
                         add(display+"\n"+((e as? NexusPhoneUpload.Refused)?.reason?:
                             "Could not confirm admission. Check Upload history before retrying."))
-                        if(stop())break
                     }
                 }
             }

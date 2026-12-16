@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusPhoneUploadTest {
+    @Test fun pickerReportsOnlyIndividualFailuresAndNeverKeepsASubsetAfterAccessLoss(){
+        val result=NexusPhoneUpload.inspectPicked(4,{}){
+            when(it){
+                1->throw NexusPhoneUpload.Refused("Virtual document")
+                2->throw java.io.IOException("/private/provider/path")
+                else->it
+            }
+        }
+        assertEquals(listOf(0,3),result.ready)
+        assertEquals(listOf(2,3),result.unavailable.keys.toList())
+        assertEquals("Virtual document",result.unavailable[2])
+        assertFalse(result.unavailable.values.any{it.contains("private")})
+        for(error in listOf(SecurityException(),java.io.InterruptedIOException(),IllegalStateException())){
+            assertSame(error,runCatching{NexusPhoneUpload.inspectPicked(3,{}){if(it==1)throw error else it}}.exceptionOrNull())
+        }
+        var scanned=0
+        val lost=runCatching{NexusPhoneUpload.inspectPicked(3,{if(scanned>0)throw SecurityException()}){scanned++}}
+        assertTrue(lost.exceptionOrNull() is SecurityException)
+        assertEquals(1,scanned)
+    }
+
     @Test fun onlyConcreteCompleteLocalDocumentLineagesAreInspected(){
         val storage="com.android.externalstorage.documents"
         val downloads="com.android.providers.downloads.documents"

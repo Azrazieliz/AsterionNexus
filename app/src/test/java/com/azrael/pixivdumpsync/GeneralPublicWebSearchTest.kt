@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun clippedOrPartialBodiesCannotBeSuccessfulSearchPages(){
+        fun valid(status:Int=200,range:String?=null,length:String?=null,encoding:String?=null,bytes:Int=300)=
+            DiscoveryPageBody.complete(status,range,length,encoding,bytes,300)
+        assertTrue(valid())
+        assertTrue(valid(length="300",encoding="identity"))
+        assertTrue(valid(length="103",encoding="gzip"))
+        assertFalse(valid(status=206))
+        assertFalse(valid(range="bytes 0-299/600"))
+        assertFalse(valid(length="600"))
+        assertFalse(valid(length="300,600"))
+        assertFalse(valid(bytes=0))
+        assertFalse(valid(bytes=301,encoding="gzip"))
+    }
+
     @Test fun publicRestartRowsKeepResolverInputsButNotTemporarySelectionOrPosterSecrets(){
         val selected="https://public.example/item?id=9&id=3"
         val page="https://public.example/books/"

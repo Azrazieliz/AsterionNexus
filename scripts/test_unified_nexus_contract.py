@@ -53,10 +53,17 @@ def check():
     assert 'onSaveInstanceState(outState:Bundle)' in shell
     assert 'GridCells.Fixed(2)' in workspace and 'StaggeredGridCells.Fixed(2)' in workspace
     assert 'routeHistory.removeAt(routeHistory.lastIndex)' in shell and 'onReturn=::returnToPrevious' in shell
-    cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
+    cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusUnifiedOrganize(",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
-    assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
+    assert 'if(addingAccount)ConnectNexusAccount(accountLabel,false,' in cloud_body, "Connection credentials must be contextual"
     assert 'TeraBox session (ndus)' not in cloud_body
+    session=(APP/"java/com/asterion/nexus/NexusBrowseSession.kt").read_text(encoding="utf-8")
+    dialog=session.split('fun ConnectNexusAccount(',1)[1].split('private class DownloadAccounts',1)[0]
+    assert 'AlertDialog(' in dialog and 'PasswordVisualTransformation()' in dialog
+    assert 'var session by remember{mutableStateOf("")}' in dialog and 'rememberSaveable' not in dialog
+    assert dialog.index('val token=session.trim()') < dialog.rindex('session=""') < dialog.index('submit(label.trim(),token,automatic)')
+    assert 'offerAutomatic:Boolean=false' in dialog and 'var enable by remember{mutableStateOf(false)}' in dialog
+    assert 'val automatic=selectForDownloads||offerAutomatic&&enable' in dialog
     assert 'navGlyph' not in shell
     assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
@@ -92,12 +99,31 @@ def check():
     assert 'TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}' not in cloud_media
     assert 'BrowseReconnectAction(eligible,enabled=!connecting)' in cloud_body
     # Manage, reconnect and add-account are distinct owner actions.
-    reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('if(showSources)AlertDialog(',1)[0]
+    reconnect=cloud_body.split('BrowseReconnectAction(eligible,enabled=!connecting)',1)[1].split('confirmStop?.let{',1)[0]
     assert 'NexusCloudPublication' not in reconnect and 'accountScope=verified.scope' in reconnect
+    # Enrollment alone is neither destination selection nor send permission.
+    enrollment=cloud_body.split('if(addingAccount)ConnectNexusAccount(',1)[1].split('if(selectedTree==null&&accounts.isNotEmpty())Row(',1)[0]
+    assert 'offerAutomatic=publicationScope.isBlank()' in enrollment
+    assert enrollment.index('NexusCloudPublication.addAccount(ctx,label,token,firstOnly=first)') < enrollment.index('if(automatic){')
+    selection='NexusCloudPublication.selectAccount(ctx,account.scope,activeAtSelection)'
+    assert enrollment.count(selection)==1 and selection in enrollment.split('if(automatic){',1)[1].split('}else{',1)[0]
+    assert 'NduSettings.enabled(ctx)||accounts.none{NexusCloudPublication.hasUploadAccount(ctx,it.scope)}' in cloud_body
+    history=(APP/"java/com/asterion/nexus/NexusPublicationHistory.kt").read_text(encoding="utf-8")
+    manual=history.split('if(connecting)ConnectNexusAccount("Primary",false,',1)[1].split('fun act(',1)[0]
+    assert 'NexusCloudPublication.addAccount(activity.applicationContext,name,session,firstOnly=true)' in manual
+    assert 'if(displayed==generation)chooseFolder()' in manual and 'offerAutomatic' not in manual
+    assert not any(effect in manual for effect in ('selectAccount(', 'setEnabled(', 'enqueue(', 'approvePhoneUpload('))
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
-    add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
+    add=publication.split('fun addAccount(',1)[1].split('internal fun stopAutomatic(',1)[0]
     assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
+    assert 'if(firstOnly)check(FgTeraboxClient.accounts(context).isEmpty())' in add
+    assert not any(effect in add for effect in ('activateAccount(', 'selectAccount(', 'setEnabled(', 'requestImmediate('))
+    stop_auto=publication.split('internal fun stopAutomatic(',1)[1].split('fun selectAccount(',1)[0]
+    assert stop_auto.index('expectedPolicy==NduSettings.policyEpoch(context)') < stop_auto.index('publicationScope(context)==expectedBrowser') < stop_auto.index('NduSettings.setEnabled(context,false)')
     select=publication.split('fun selectAccount(',1)[1].split('fun connect(',1)[0]
+    assert 'expectedActive==null||expectedActive==publicationScope(context)' in select
+    assert 'NduSettings.stillAuthorized(context,account)' in select and 'browser.sameAuthorizedSession(browserScope,account.token)' in select
+    assert 'current() NduTeraboxClient(account.token,account.host).connect() current()' in ' '.join(select.split())
     assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('NduSettings.activateAccount(context,browserScope)')
     assert select.index('NexusPublicationFolders.migrateLegacy') < select.index('NduSettings.activateAccount(context,browserScope)')
     assert 'binding.edit().clear()' not in select, "Preserve previous binding until activation succeeds"
@@ -130,11 +156,16 @@ def check():
     registered=publication.split('private fun publishRegisteredLocked(',1)[1].split('internal fun <T:Any> reconcileMove(',1)[0]
     donor=publication.split('private fun publishDonorLocked(',1)[1].split('private fun recordLocation(',1)[0]
     assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,' in registered
-    assert 'destinationFolderId,safeName,::folderCheck)' in registered
+    assert 'destinationFolderId,safeName,::folderCheck,if(phoneSource) ::privateOriginal else null)' in registered
+    assert 'check(!phoneSource)' in registered and 'val plan=if(phoneSource)checkNotNull(localPlan)' in registered
+    assert 'check(registry.localPresent(item))' in registered and 'return registry.original(item).inputStream()' in registered
     assert 'client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,folderId,safeName,::folderCheck)' in donor
-    assert 'client.verifyPinned(plan,safeName,folder,stop)' in registered and 'client.verifyPinned(plan,safeName,folder,stop)' in donor
-    assert 'verifyRemoteBytes(context,cloud,browserScope,staged,plan,stop)' in registered
-    assert 'verifyRemoteBytes(context,cloud,account.browserScope,final,plan,stop)' in registered
+    assert 'client.verifyPinned(plan,safeName,folder,stop,settle=!phoneSource)' in registered and 'client.verifyPinned(plan,safeName,folder,stop)' in donor
+    assert 'verifyRemoteBytes(cloud,account.browserScope,existing,plan,stop,observe)' in registered
+    stage=registered.index('verifyRemoteBytes(cloud,browserScope,staged,plan,stop,observe,TransferPhase.STAGE)')
+    final=registered.index('verifyRemoteBytes(cloud,account.browserScope,final,plan,stop,observe)')
+    assert stage < registered.index('val final=finishMove(') < final < registered.index('folderCheck()',final) < registered.index('recordLocation(context,item,account.browserScope,final,verifiedAt)')
+    assert 'NduBoundUpload.verifyMeasured(input,plan,' in publication and 'return final.withReadback(plan.sha256,verifiedAt)' in registered
     assert 'folderCheck()' in registered and 'folderCheck();return at' in donor
     assert "runCatching{client.verifyPinned" not in publication
     uploader=(APP/"java/com/azrael/pixivdumpsync/NduTeraboxClient.kt").read_text(encoding="utf-8")

@@ -18,6 +18,28 @@ import java.util.Locale
  */
 enum class VideoSearchArea { HENTAI, PORN, PIRACY_DARKWEB, GENERAL }
 
+/** Jsoup returns the prefix at maxBodySize, even for an HTTP 200 page.
+ * The transport must allow one additional byte, never admit that byte,
+ * and only compare Content-Length to decoded bytes on identity bodies. */
+internal object DiscoveryPageBody {
+    const val PROVIDER=4_000_000
+    const val INDEX=3_000_000
+    fun complete(status:Int,range:String?,length:String?,encoding:String?,bytes:Int,limit:Int):Boolean{
+        if(status!=200||range!=null||bytes !in 1..limit)return false
+        if(length==null)return true
+        val extent=length.trim().toLongOrNull()?.takeIf{it>0L}?:return false
+        return (!encoding.isNullOrBlank()&&!encoding.trim().equals("identity",true))||extent==bytes.toLong()
+    }
+    fun checked(response:org.jsoup.Connection.Response,limit:Int):org.jsoup.Connection.Response{
+        check(response.statusCode()==200){"Search provider HTTP "+response.statusCode()}
+        check(complete(response.statusCode(),response.header("Content-Range"),response.header("Content-Length"),
+            response.header("Content-Encoding"),response.bodyAsBytes().size,limit)){
+            "Incomplete or oversized provider page. Retry the same page."
+        }
+        return response
+    }
+}
+
 object KeywordSources {
     private const val PREFS="asterion_keyword_sources"
     // The owner explicitly rejected these publishers. Discovery across the
@@ -151,11 +173,20 @@ object KeywordSources {
             "Enable a running local SOCKS5/Tor proxy for .onion search sources"
         }
         val call=Jsoup.connect(url).timeout(SEARCH_SOURCE_TIMEOUT_MS)
-            .maxBodySize(4_000_000)
+            .maxBodySize(DiscoveryPageBody.PROVIDER+1)
             .followRedirects(true).userAgent("Mozilla/5.0 (Linux; Android 16; Mobile)")
         // Do not silently fall back to an unproxied request when the proxy is enabled.
         if(route!=null)call.proxy(route)
         return call
+    }
+
+    private fun htmlDocument(context:Context,url:String):Document =
+        DiscoveryPageBody.checked(connection(context,url).execute(),DiscoveryPageBody.PROVIDER).parse()
+
+    internal fun peerTubePage(context:Context,query:String,page:Int):JSONObject{
+        val response=connection(context,PeerTubeResultPolicy.peerTubeSearchUrl(query,page))
+            .followRedirects(false).ignoreContentType(true).timeout(18_000).maxBodySize(2_500_001).execute()
+        return JSONObject(DiscoveryPageBody.checked(response,2_500_000).body())
     }
     internal fun federatedIndexUrl(base:String,keyword:String,page:Int):String {
         require(page>=0){"Negative search page"}
@@ -168,10 +199,7 @@ object KeywordSources {
                       page:Int=0):List<RankedHit> {
         val address=federatedIndexUrl(provider.url,keyword,page)
         val response=connection(context,address).ignoreContentType(true).execute()
-        require(response.statusCode() in 200..299){
-            "Search provider returned HTTP ${response.statusCode()}"
-        }
-        val found=JSONObject(response.body()).optJSONArray("results")
+        val found=JSONObject(DiscoveryPageBody.checked(response,DiscoveryPageBody.PROVIDER).body()).optJSONArray("results")
             ?:error("Search index did not return JSON results")
         val results=ArrayList<RankedHit>()
         for(i in 0 until minOf(found.length(),250)){
@@ -227,14 +255,11 @@ object KeywordSources {
             .requestBody(request.toString())
             .method(org.jsoup.Connection.Method.POST)
             .execute()
-        require(response.statusCode() in 200..299) {
-            "Hanime search endpoint returned HTTP "+response.statusCode()
-        }
-        return parseHanimeSearch(response.body())
+        return parseHanimeSearch(DiscoveryPageBody.checked(response,DiscoveryPageBody.PROVIDER).body())
     }
     private fun sukebeiRss(context:Context,url:String):List<RankedHit>{
         val doc=connection(context,url).ignoreContentType(true).execute()
-        require(doc.statusCode() in 200..299){"Sukebei RSS HTTP "+doc.statusCode()}
+        DiscoveryPageBody.checked(doc,DiscoveryPageBody.PROVIDER)
         val xml=Jsoup.parse(doc.body(),url,org.jsoup.parser.Parser.xmlParser())
         return xml.select("item").take(200).mapNotNull { item->
             val title=item.selectFirst("title")?.text()?.trim().orEmpty()
@@ -288,10 +313,10 @@ object KeywordSources {
         val encoded=URLEncoder.encode(keyword,"UTF-8")
         val url=provider.url.replace("{query}",encoded).replace("{name}",encoded)
         if(!provider.url.contains("{query}") && !provider.url.contains("{name}")){
-            val page=connection(context,url).get()
+            val page=htmlDocument(context,url)
             val searchUrl=searchFormUrl(page.outerHtml(),page.location(),keyword)
                 ?:error("No searchable GET form on this source; site-specific adapter needed")
-            val results=connection(context,searchUrl).get()
+            val results=htmlDocument(context,searchUrl)
             return htmlPageHits(results,searchUrl,provider,keyword,area)
         }
         if(area==VideoSearchArea.HENTAI && provider.label=="Hanime"){
@@ -301,7 +326,7 @@ object KeywordSources {
             // Older integrations use an API host that may no longer resolve.
             // Try the actual website HTML before declaring this source unavailable.
             val fallback="https://hanime.tv/search?query="+encoded
-            val page=runCatching{connection(context,fallback).get()}
+            val page=runCatching{htmlDocument(context,fallback)}
             if(page.isFailure)
                 throw IllegalStateException("Hanime API and HTML search unavailable: "+
                     (page.exceptionOrNull()?.message?:direct.exceptionOrNull()?.message))
@@ -309,7 +334,7 @@ object KeywordSources {
         }
         if(area==VideoSearchArea.PIRACY_DARKWEB && provider.label=="Sukebei")
             return sukebeiRss(context,url)
-        val doc=connection(context,url).get()
+        val doc=htmlDocument(context,url)
         return htmlPageHits(doc,url,provider,keyword,area)
     }
     internal fun htmlPageHits(doc:Document,url:String,provider:SearchProvider,
@@ -567,14 +592,14 @@ object KeywordSources {
     internal fun generalWeb(context:Context,query:String,first:Long):GeneralWebPage{
         val address=generalWebAddress(query,first)
         val response=connection(context,address).followRedirects(false).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(12_000).execute()
-        require(response.statusCode() in 200..299){"Public web index unavailable (HTTP "+response.statusCode()+")"}
+            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(12_000).execute()
+        DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
         val results=publicWebPage(response.body(),query,first)
         if(results.hits.isNotEmpty()||results.nextFirst!=null)return results
         check(first==1L){"No additional organic page could be read"}
         val fallback=connection(context,address+"&format=rss").followRedirects(false)
-            .ignoreHttpErrors(true).maxBodySize(3_000_000).timeout(10_000).execute()
-        require(fallback.statusCode() in 200..299){"Public web index unavailable"}
+            .ignoreHttpErrors(true).maxBodySize(DiscoveryPageBody.INDEX+1).timeout(10_000).execute()
+        DiscoveryPageBody.checked(fallback,DiscoveryPageBody.INDEX)
         val rss=parseGeneralWeb(fallback.body(),address,true)
         check(rss.isNotEmpty()){"No organic results could be verified from the index response"}
         return GeneralWebPage(rss,null,incomplete=true)
@@ -600,10 +625,8 @@ object KeywordSources {
         // Both normal and fallback requests must fit the shared route
         // deadline, rather than letting the second request always expire.
         val response=connection(context,url).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(12_000).execute()
-        require(response.statusCode() in 200..299){
-            "Web index HTTP "+response.statusCode()
-        }
+            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(12_000).execute()
+        DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX)
         val htmlHits=parseWebIndex(
             response.body(),response.url().toString(),"Bing Web")
         if(htmlHits.isNotEmpty())return WebIndexPage(htmlHits,true)
@@ -614,10 +637,8 @@ object KeywordSources {
         check(page==0){"Bing returned no parseable organic page "+(page+1)}
         val rssUrl=webIndexUrl(keyword,area,0)+"&format=rss"
         val rss=connection(context,rssUrl).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(10_000).execute()
-        require(rss.statusCode() in 200..299){
-            "Bing RSS HTTP "+rss.statusCode()
-        }
+            .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(10_000).execute()
+        DiscoveryPageBody.checked(rss,DiscoveryPageBody.INDEX)
         val rssHits=parseBingRss(rss.body())
         check(rssHits.isNotEmpty()){
             "Bing returned no parseable publisher links in HTML or RSS"
