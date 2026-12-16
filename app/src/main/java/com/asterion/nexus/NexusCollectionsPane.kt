@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteException
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -478,8 +480,30 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             finally{busy=false}
         }
     }
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var foreground by remember(lifecycle){mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))}
+    var actionRevision by remember{mutableIntStateOf(0)}
+    var opening by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    fun cancelOpening(){
+        actionRevision++
+        opening?.cancel()
+        opening=null
+    }
+    fun onPage(item:CollectionMedia)=foreground&&selected!=null&&!pager.isScrollInProgress&&
+        pager.currentPage==pager.settledPage&&entries.getOrNull(pager.settledPage)==item&&
+        lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    fun stillSelected(item:CollectionMedia):()->Boolean{
+        val revision=actionRevision;val generation=viewGeneration
+        val collection=selected
+        val core=coreStamp;val local=localStamp
+        return {revision==actionRevision&&generation==viewGeneration&&selected==collection&&
+            core==coreStamp&&local==localStamp&&onPage(item)}
+    }
+    // A swipe away and back is a new choice even for an unchanged page key.
+    LaunchedEffect(pager.isScrollInProgress){if(pager.isScrollInProgress)cancelOpening()}
     fun changeCover(c:FusionSmartCollections.Collection,item:CollectionMedia?){
-        if(busy||c.kind!="manual")return
+        val current=item?.let{stillSelected(it)}
+        if(busy||selected!=c||c.kind!="manual"||current?.invoke()==false)return
         val expectedCore=coreStamp;val expectedLocal=localStamp
         busy=true
         scope.launch{
@@ -491,7 +515,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     requireCollectionView(ctx,expectedCore,expectedLocal,false)
                     pin
                 }
-                if(selected!=c||item!=null&&item !in entries)return@launch
+                if(selected!=c||current?.invoke()==false)return@launch
                 runInterruptible(Dispatchers.IO){
                     val pref=coverPreferences(ctx)
                     synchronized(pref){
@@ -507,7 +531,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     }
                 }
                 previewEpoch++
-                if(selected==c)android.widget.Toast.makeText(ctx,if(item==null)"Automatic cover" else "Collection cover saved",
+                if(foreground&&selected==c)android.widget.Toast.makeText(ctx,if(item==null)"Automatic cover" else "Collection cover saved",
                     android.widget.Toast.LENGTH_SHORT).show()
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){if(selected==c)status="Couldn’t save a cover. Try an accessible picture, video or book with a confirmed preview."}
@@ -515,15 +539,12 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }
     }
     fun playCollectionVideo(item:CollectionMedia,rule:Pair<String,String>){
-        val id=selected?.id?:return
-        if(busy)return
+        val current=stillSelected(item)
+        if(busy||!current())return
         val expectedCore=coreStamp;val expectedLocal=localStamp
-        val generation=viewGeneration
         val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
-        fun current()=selected?.id==id&&generation==viewGeneration&&item in entries&&
-            expectedCore==coreStamp&&expectedLocal==localStamp
         busy=true
-        scope.launch{
+        opening=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
                 val (video,token,partial)=runInterruptible(Dispatchers.IO){
                     requireCollectionView(ctx,expectedCore,expectedLocal,false)
@@ -550,15 +571,12 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }
     }
     fun resumeVideo(item:CollectionMedia,record:NexusRegistry.Continuation){
-        val id=selected?.id?:return
-        if(busy)return
+        val current=stillSelected(item)
+        if(busy||!current())return
         val expectedCore=coreStamp;val expectedLocal=localStamp
-        val generation=viewGeneration
         val original=NexusFileOpen.PlaybackItem(record.uri(),record.mime(),record.name(),record.identity())
-        fun current()=selected?.id==id&&generation==viewGeneration&&item in entries&&
-            expectedCore==coreStamp&&expectedLocal==localStamp
         busy=true
-        scope.launch{
+        opening=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
                 val saved=collectionQuery{
                     requireCollectionView(ctx,expectedCore,expectedLocal,true)
@@ -582,12 +600,12 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }
     }
     fun withCurrent(item:CollectionMedia,action:(Uri)->Unit){
-        val id=selected?.id?:return
-        if(busy)return
+        val current=stillSelected(item)
+        if(busy||!current())return
         val expectedCore=coreStamp;val expectedLocal=localStamp
         val continued=item.continuation!=null
         busy=true
-        scope.launch{
+        opening=scope.launch(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED){
             try{
                 val exact=collectionQuery{
                     requireCollectionView(ctx,expectedCore,expectedLocal,continued)
@@ -595,16 +613,17 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     requireCollectionView(ctx,expectedCore,expectedLocal,continued)
                     uri
                 }
-                if(selected?.id==id&&item in entries&&expectedCore==coreStamp&&expectedLocal==localStamp)action(exact)
+                if(current())action(exact)
             }catch(cancelled:CancellationException){throw cancelled}
-            catch(e:Exception){if(selected?.id==id)expireSelection()}
+            catch(e:Exception){if(current())expireSelection()}
             finally{busy=false}
         }
     }
-    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle){
         val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE){foreground=false;cancelOpening()}
             if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME){
+                foreground=true
                 previewEpoch++
                 val id=selected?.id
                 val expected=coreStamp;val expectedLocal=localStamp
@@ -620,22 +639,33 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer)}
     }
+    fun leaveCollection(){
+        cancelOpening()
+        viewGeneration++
+        selected=null;entries=emptyList();status="";retryRead=false
+        orderMenu=false;filterDialog=false
+    }
     BackHandler(enabled=selected!=null||folders){
-        if(selected!=null){selected=null;entries=emptyList();status=""}else folders=false
+        if(selected!=null)leaveCollection() else folders=false
     }
     if(folders){
-        Box(Modifier.fillMaxSize()){
-            com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)
-            NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
+        Column(Modifier.fillMaxSize()){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 NexusFloatingAction("Back","Back to collections"){folders=false}
+                Text("Artwork collections",style=MaterialTheme.typography.titleMedium)
             }
+            Box(Modifier.fillMaxWidth().weight(1f)){com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)}
         }
         return
     }
     val chosen=selected
-    var collectionOptions by remember{mutableStateOf(false)}
-    Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
+        if(chosen!=null)key(chosen.id){
+            CollectionHeader(chosen,busy,metadata.active,previewEpoch,
+                if(order=="Collection order"&&chosen.rule?.kind in setOf("continue_reading","continue_watching"))"Last opened" else order,
+                back=::leaveCollection,refresh={load(true)},sort={orderMenu=true},filter={filterDialog=true},
+                restore={changeCover(chosen,null)})
+        }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(status.isNotEmpty()){
             Text(status,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
@@ -651,21 +681,18 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     TextButton(enabled=ready&&moreDefs&&saved.isNotEmpty(),onClick={refresh(saved.last())}){Text("Next")}
                 }
             }
-            OutlinedTextField(finding,{text->
-                if(text.length<=100&&text.none{it.isISOControl()}){finding=text;refresh()}
-            },modifier=Modifier.fillMaxWidth().statusBarsPadding().padding(
-                start=if(LocalNexusChromeVisible.current)72.dp else 8.dp,end=8.dp),
-                singleLine=true,label={Text("Find collections")},trailingIcon={
-                    if(finding.isNotEmpty())TextButton(onClick={finding="";refresh()}){Text("Clear")}
-                })
+            CollectionDirectoryHeader(finding,!busy,
+                search={text->if(text.length<=100&&text.none{it.isISOControl()}){finding=text;refresh()}},
+                create={create=true},artwork={folders=true},refresh={refresh()})
+            val duplicates=(defaults+saved).groupingBy{it.name}.eachCount().filterValues{it>1}.keys
             if(readingDefinitions)LinearProgressIndicator(Modifier.fillMaxWidth())
             LazyColumn(state=definitionsScroll,contentPadding=PaddingValues(8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 if(showNavigation)item{navigation()}
                 items(defaults,key={"preset:"+it.id}){c->
-                    CollectionRow(c,enabled=ready,revision=previewEpoch){select(c)}
+                    CollectionRow(c,enabled=ready,revision=previewEpoch,disambiguate=c.name in duplicates){select(c)}
                 }
                 items(saved,key={"saved:"+it.id}){c->
-                    CollectionRow(c,enabled=ready,revision=previewEpoch){select(c)}
+                    CollectionRow(c,enabled=ready,revision=previewEpoch,disambiguate=c.name in duplicates){select(c)}
                 }
                 if(ready&&status.isEmpty()&&saved.isEmpty()&&defaults.isEmpty())item{
                     Text("No matching collections",modifier=Modifier.padding(12.dp))
@@ -702,7 +729,16 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
             if(entries.isEmpty()&&!busy&&status.isEmpty()){
                 if(moreBefore)TextButton(onClick={load(previous=true)}){Text("Previous items")}
                 else if(moreAfter)TextButton(onClick={load()}){Text("Continue collection")}
-                else Text("No matching indexed items",modifier=Modifier.padding(16.dp))
+                else Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    if(metadata.active){
+                        Text("No items match these filters.")
+                        TextButton(onClick={metadata=NexusFolderMetadataFilter();load(true)}){Text("Clear filters")}
+                    }else if(chosen.kind=="manual"){
+                        Text("No items yet")
+                        Text("Select files on your phone, then choose Add to collection and pick this collection.")
+                        Button(onClick={onCoreRoute("Library:DeviceFolders")}){Text("Browse phone files")}
+                    }else Text("No matching indexed items")
+                }
             }
             if(entries.isNotEmpty()){
                 LaunchedEffect(pager.settledPage,pager.isScrollInProgress,entries.size,busy,filterDialog,orderMenu,moreBefore,moreAfter){
@@ -730,114 +766,85 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                         }
                     },contentAlignment=Alignment.Center){
                         if(preview!=null)Image(preview!!.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                        else Text(media.title,modifier=Modifier.padding(12.dp))
+                        else Text(NexusDeviceRootLabel.literal(media.title),modifier=Modifier.padding(12.dp),maxLines=4,overflow=TextOverflow.Ellipsis)
                     }
                 }
-                val current=entries.getOrNull(pager.currentPage)
-                if(LocalNexusChromeVisible.current&&current!=null){
-                    var mediaOptions by remember{mutableStateOf(false)}
-                    NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(6.dp)){
-                        Box{
-                            NexusFloatingAction("More","Collection item actions"){mediaOptions=true}
-                            DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
-                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
-                                val total=exactCount?.toString()?:((firstPosition+entries.size).toString()+if(moreAfter)"+" else "")
-                                DropdownMenuItem(text={Text((firstPosition+pager.currentPage+1).toString()+" / "+total)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;withCurrent(current){uri->NexusFileDetails.show(ctx as android.app.Activity,uri,current.mime,current.title)}})
-                                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assembling=true})
-                                if(chosen.kind=="manual")DropdownMenuItem(text={Text("Use as collection cover")},enabled=!busy,onClick={
-                                    mediaOptions=false;changeCover(chosen,current)
-                                })
-                                if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
-                                    mediaOptions=false;busy=true
-                                    val related=entries.filter{it.key==current.key}
-                                    val start=window.first;val depth=window.depth;val generation=viewGeneration
-                                    val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
-                                    val imageIds=related.mapNotNull{it.imageId}.toMutableSet()
-                                    val shas=related.mapNotNull{it.sha}.toMutableSet()
-                                    if(current.uri.authority==ctx.packageName+".library"&&current.uri.encodedQuery==null&&current.uri.fragment==null&&
-                                        current.uri.pathSegments.size==2&&current.uri.pathSegments[0]=="original")
-                                        current.uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?.let{shas.add(it)}
-                                    val expectedCore=coreStamp;val expectedLocal=localStamp
-                                    scope.launch{
-                                        try{
-                                            val rebased=withContext(Dispatchers.IO){
-                                                requireCollectionView(ctx,expectedCore,expectedLocal,false)
-                                                requireCurrentCollectionItem(ctx,current)
-                                                val registry=NexusRegistry(ctx)
-                                                val store=StandaloneRuntime.nexusSmartCollections(ctx)
-                                                check(shas.size<=1){"Ambiguous collection member"}
-                                                val uris=listOf(current.coreEntry?.uri?:current.uri.toString())
-                                                // Same lock order as Add. Reject a changed stamp before
-                                                // mutation, not merely when rebasing the next page. A
-                                                // registry rejection also rolls back the Fusion deletion.
-                                                val (nextCore,nextLocal)=store.withManual(chosen){
-                                                    val before=store.viewStamp()
-                                                    check(before==expectedCore)
-                                                    val location=current.registryEntry?.takeIf{it.boundMembership}?.locationId?:0L
-                                                    val exact=if(location>0)emptyList() else store.memberIdsForUris(chosen.id,uris)
-                                                    check(exact.containsAll(imageIds))
-                                                    imageIds.addAll(exact)
-                                                    val removed=imageIds.sumOf{store.removeCount(chosen.id,it)}
-                                                    val after=store.viewStamp()
-                                                    check(removed==imageIds.size&&NexusCollectionEdit.canRebase(expectedCore,before,after,removed))
-                                                    val membership=registry.removeCurrentCollectionMember(chosen.id,shas.singleOrNull(),
-                                                        expectedLocal,related.any{it.registryEntry!=null}||removed==0,location)
-                                                    after to membership
-                                                }
-                                                Triple(nextCore,nextLocal,nextCore==store.viewStamp()&&nextLocal==registry.collectionViewStamp())
+                }
+                val current=entries.getOrNull(pager.settledPage)
+                if(current!=null)key(chosen.id,current,coreStamp,localStamp,viewGeneration,actionRevision){
+                    val total=exactCount?.toString()?:((firstPosition+entries.size).toString()+if(moreAfter)"+" else "")
+                    CollectionItemActions(chosen,current,!busy&&onPage(current),canAssemble,
+                        (firstPosition+pager.settledPage+1).toString()+" / "+total,
+                        details={withCurrent(current){uri->NexusFileDetails.show(ctx as Activity,uri,current.mime,current.title)}},
+                        assemble={if(!busy&&onPage(current))assembling=true},
+                        cover={changeCover(chosen,current)},
+                        remove={
+                            if(!busy&&selected==chosen&&onPage(current)){
+                                busy=true
+                                val related=entries.filter{it.key==current.key}
+                                val start=window.first;val depth=window.depth;val generation=viewGeneration
+                                val view=FusionCollectionOrder.View(order,metadata.name,metadata.minimum,metadata.maximum)
+                                val imageIds=related.mapNotNull{it.imageId}.toMutableSet()
+                                val shas=related.mapNotNull{it.sha}.toMutableSet()
+                                if(current.uri.authority==ctx.packageName+".library"&&current.uri.encodedQuery==null&&current.uri.fragment==null&&
+                                    current.uri.pathSegments.size==2&&current.uri.pathSegments[0]=="original")
+                                    current.uri.lastPathSegment?.takeIf{it.matches(Regex("[0-9a-f]{64}"))}?.let{shas.add(it)}
+                                val expectedCore=coreStamp;val expectedLocal=localStamp
+                                scope.launch{
+                                    try{
+                                        val rebased=withContext(Dispatchers.IO){
+                                            requireCollectionView(ctx,expectedCore,expectedLocal,false)
+                                            requireCurrentCollectionItem(ctx,current)
+                                            val registry=NexusRegistry(ctx)
+                                            val store=StandaloneRuntime.nexusSmartCollections(ctx)
+                                            check(shas.size<=1){"Ambiguous collection member"}
+                                            val uris=listOf(current.coreEntry?.uri?:current.uri.toString())
+                                            // Same lock order as Add. Reject a changed stamp before
+                                            // mutation, not merely when rebasing the next page. A
+                                            // registry rejection also rolls back the Fusion deletion.
+                                            val (nextCore,nextLocal)=store.withManual(chosen){
+                                                val before=store.viewStamp()
+                                                check(before==expectedCore)
+                                                val location=current.registryEntry?.takeIf{it.boundMembership}?.locationId?:0L
+                                                val exact=if(location>0)emptyList() else store.memberIdsForUris(chosen.id,uris)
+                                                check(exact.containsAll(imageIds))
+                                                imageIds.addAll(exact)
+                                                val removed=imageIds.sumOf{store.removeCount(chosen.id,it)}
+                                                val after=store.viewStamp()
+                                                check(removed==imageIds.size&&NexusCollectionEdit.canRebase(expectedCore,before,after,removed))
+                                                val membership=registry.removeCurrentCollectionMember(chosen.id,shas.singleOrNull(),
+                                                    expectedLocal,related.any{it.registryEntry!=null}||removed==0,location)
+                                                after to membership
                                             }
-                                            if(selected?.id==chosen.id&&viewGeneration==generation){
-                                                if(rebased.third&&start!=null&&depth>0){
-                                                    // The removed row may have been a keyset tail. Re-read only
-                                                    // the resident pages from their surviving *previous* key.
-                                                    val refreshed=collectionQuery{
-                                                        CollectionPages(ctx,chosen,view).read(start,rebased.first,rebased.second,depth)
-                                                    }
-                                                    if(selected?.id==chosen.id&&viewGeneration==generation)
-                                                        showWindow(refreshed,replaced=true)
-                                                }else {expireSelection();status="Membership removed. The collection also changed; refresh to load more."}
-                                            }
-                                        }catch(cancelled:CancellationException){throw cancelled}
-                                        catch(e:Exception){
-                                            // Separate databases: a process interruption can land between
-                                            // commits. Never replay or report success from a stale card.
-                                            if(selected?.id==chosen.id){
-                                                expireSelection()
-                                                status="Collection changed or removal was interrupted. Refresh to check membership."
-                                            }
+                                            Triple(nextCore,nextLocal,nextCore==store.viewStamp()&&nextLocal==registry.collectionViewStamp())
                                         }
-                                        finally{busy=false}
+                                        if(selected?.id==chosen.id&&viewGeneration==generation){
+                                            if(rebased.third&&start!=null&&depth>0){
+                                                // The removed row may have been a keyset tail. Re-read only
+                                                // the resident pages from their surviving *previous* key.
+                                                val refreshed=collectionQuery{
+                                                    CollectionPages(ctx,chosen,view).read(start,rebased.first,rebased.second,depth)
+                                                }
+                                                if(selected?.id==chosen.id&&viewGeneration==generation)
+                                                    showWindow(refreshed,replaced=true)
+                                            }else {expireSelection();status="Membership removed. The collection also changed; refresh to load more."}
+                                        }
+                                    }catch(cancelled:CancellationException){throw cancelled}
+                                    catch(e:Exception){
+                                        // Separate databases: a process interruption can land between
+                                        // commits. Never replay or report success from a stale card.
+                                        if(selected?.id==chosen.id){
+                                            expireSelection()
+                                            status="Collection changed or removal was interrupted. Refresh to check membership."
+                                        }
                                     }
-                                })
+                                    finally{busy=false}
+                                }
                             }
-                        }
-                    }
-                }
+                        })
                 }
             }
         }
-    }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
-        Box{
-            NexusFloatingAction("Folder","Collection navigation and options"){collectionOptions=true}
-            DropdownMenu(expanded=collectionOptions,onDismissRequest={collectionOptions=false}){
-                if(chosen!=null){
-                    DropdownMenuItem(text={Text(chosen.name)},enabled=false,onClick={})
-                    DropdownMenuItem(text={Text("All collections")},onClick={collectionOptions=false;selected=null;entries=emptyList();status=""})
-                    if(chosen.kind=="manual"&&coverPreferences(ctx).contains(chosen.id))
-                        DropdownMenuItem(text={Text("Restore automatic cover")},enabled=!busy,onClick={collectionOptions=false;changeCover(chosen,null)})
-                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;load(true)})
-                    DropdownMenuItem(text={Text(if(order=="Collection order"&&chosen.rule?.kind in setOf("continue_reading","continue_watching"))"Last opened" else order)},enabled=!busy,onClick={collectionOptions=false;orderMenu=true})
-                    DropdownMenuItem(text={Text(if(metadata.active)"Filters active" else "Filter collection")},enabled=!busy,onClick={collectionOptions=false;filterDialog=true})
-                }else{
-                    DropdownMenuItem(text={Text("Artwork collections")},onClick={collectionOptions=false;folders=true})
-                    DropdownMenuItem(text={Text("New collection")},enabled=!busy,onClick={collectionOptions=false;create=true})
-                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;refresh()})
-                }
-            }
-        }
-    }
     }
 
     if(create)CreateCollectionDialog(onClose={create=false},onCreated={created->
@@ -852,6 +859,117 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         metadata=value;entries=emptyList();load(true)
     }
 }
+// Collection controls have measured space of their own. Hiding the global
+// Library navigation must not hide the only way to create or act on a file.
+@Composable
+private fun CollectionDirectoryHeader(term:String,enabled:Boolean,search:(String)->Unit,
+                                      create:()->Unit,artwork:()->Unit,refresh:()->Unit){
+    var options by remember{mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth().padding(start=8.dp,top=4.dp,end=4.dp,bottom=4.dp),
+        verticalAlignment=Alignment.CenterVertically){
+        OutlinedTextField(term,search,modifier=Modifier.weight(1f),singleLine=true,
+            label={Text("Find collections",maxLines=1,overflow=TextOverflow.Ellipsis)},trailingIcon={
+                if(term.isNotEmpty())NexusFloatingAction("Close","Clear collection search"){search("")}
+            })
+        TextButton(enabled=enabled,onClick=create){
+            NexusActionMark("Add",LocalContentColor.current,16,"New collection")
+            Spacer(Modifier.width(4.dp))
+            Text("New")
+        }
+        Box{
+            NexusFloatingAction("More","Collection options"){options=true}
+            DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                DropdownMenuItem(text={Text("Artwork collections")},onClick={options=false;artwork()})
+                DropdownMenuItem(text={Text("Refresh")},enabled=enabled,onClick={options=false;refresh()})
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionHeader(collection:FusionSmartCollections.Collection,busy:Boolean,filtered:Boolean,
+                             revision:Int,sortName:String,back:()->Unit,refresh:()->Unit,sort:()->Unit,
+                             filter:()->Unit,restore:()->Unit){
+    val ctx=LocalContext.current
+    var options by remember{mutableStateOf(false)}
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        NexusFloatingAction("Back","All collections",back)
+        Text(NexusDeviceRootLabel.literal(collection.name),modifier=Modifier.weight(1f),
+            style=MaterialTheme.typography.titleMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(collection.supported){
+            if(filtered)TextButton(enabled=!busy,onClick=filter){Text("Filtered")}
+            Box{
+                NexusFloatingAction("More","Collection options"){options=true}
+                DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                    DropdownMenuItem(text={Text("Sort · "+sortName)},enabled=!busy,onClick={options=false;sort()})
+                    DropdownMenuItem(text={Text("Filter collection")},enabled=!busy,onClick={options=false;filter()})
+                    if(collection.kind=="manual"){
+                        val hasCover by produceState(false,collection.id,revision){
+                            value=try{collectionQuery{coverPreferences(ctx).contains(collection.id)}}
+                            catch(cancelled:CancellationException){throw cancelled}
+                            catch(_:Exception){false}
+                        }
+                        if(hasCover)DropdownMenuItem(text={Text("Restore automatic cover")},enabled=!busy,
+                            onClick={options=false;restore()})
+                    }
+                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={options=false;refresh()})
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionItemActions(collection:FusionSmartCollections.Collection,item:CollectionMedia,
+                                  enabled:Boolean,canAssemble:Boolean,position:String,
+                                  details:()->Unit,assemble:()->Unit,cover:()->Unit,remove:()->Unit){
+    var options by remember{mutableStateOf(false)}
+    var removing by remember{mutableStateOf(false)}
+    val title=NexusDeviceRootLabel.literal(item.title)
+    val caption:@Composable (Modifier)->Unit={modifier->
+        Column(modifier){
+            Text(title,style=MaterialTheme.typography.bodyMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Text(position,style=MaterialTheme.typography.labelSmall,color=NexusVisual.muted)
+        }
+    }
+    val actions:@Composable ()->Unit={
+        TextButton(enabled=enabled,onClick=details){Text("File actions")}
+        if(canAssemble||collection.kind=="manual")Box{
+            IconButton(enabled=enabled,onClick={options=true}){
+                NexusActionMark("More",LocalContentColor.current,21,"Collection item options")
+            }
+            DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=enabled,onClick={options=false;assemble()})
+                if(collection.kind=="manual"){
+                    DropdownMenuItem(text={Text("Use as collection cover")},enabled=enabled,onClick={options=false;cover()})
+                    DropdownMenuItem(text={Text("Remove from collection")},enabled=enabled,onClick={options=false;removing=true})
+                }
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp)){
+        val scaled=androidx.compose.ui.platform.LocalDensity.current.fontScale
+        if(maxWidth<288.dp||scaled>=1.45f){
+            Column(Modifier.fillMaxWidth()){
+                caption(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.End){actions()}
+            }
+        }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            caption(Modifier.weight(1f))
+            actions()
+        }
+    }
+    if(removing)AlertDialog(onDismissRequest={removing=false},title={Text("Remove from collection?")},
+        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text(title)
+            Text(NexusDeviceRootLabel.literal(collection.name)+" · "+collection.id.takeLast(8))
+            Text("This removes the membership only. The original file stays where it is.")
+        }},
+        confirmButton={TextButton(enabled=enabled,onClick={removing=false;remove()}){Text("Remove")}},
+        dismissButton={TextButton(onClick={removing=false}){Text("Cancel")}})
+}
+
 private data class CollectionSummary(
     val candidates:List<CollectionMedia> = emptyList(),
     val count:String = "Loading…",
@@ -883,7 +1001,7 @@ private fun collectionContext(c:FusionSmartCollections.Collection):String=when(c
 }
 
 @Composable
-private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,revision:Int,onOpen:()->Unit){
+private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,revision:Int,disambiguate:Boolean,onOpen:()->Unit){
     val ctx=LocalContext.current
     var retry by remember(c.id){mutableIntStateOf(0)}
     val summary by key(c,revision,retry){produceState(CollectionSummary(),c,revision,retry){
@@ -932,8 +1050,9 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,re
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
             summary.cover?.let{Image(it.asImageBitmap(),null,Modifier.size(64.dp),contentScale=ContentScale.Crop)}
             Column(Modifier.weight(1f)){
-                Text(c.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
-                val titles=summary.candidates.take(2).joinToString(" · "){it.title.substringAfterLast('/')}
+                Text(NexusDeviceRootLabel.literal(c.name),maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+                if(disambiguate)Text("Collection · "+c.id.takeLast(8),style=MaterialTheme.typography.labelSmall)
+                val titles=summary.candidates.take(2).joinToString(" · "){NexusDeviceRootLabel.literal(it.title.substringAfterLast('/'))}
                 if(titles.isNotBlank())Text(titles,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
                 if(summary.choiceUnavailable)Text("Chosen cover unavailable",style=MaterialTheme.typography.bodySmall)
                 Text(if(!c.supported||summary.failed)summary.count else summary.count+" · "+collectionContext(c),

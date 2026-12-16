@@ -1,6 +1,7 @@
 package com.azrael.galleryflow
 
 import android.webkit.CookieManager
+import com.azrael.pixivdumpsync.DiscoveryPageBody
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.BufferedInputStream
@@ -73,6 +74,8 @@ open class HttpClient(private val context:android.content.Context?=null) {
         val scoped=bridge||article||publicShare
         val started=System.nanoTime()
         val connection = Jsoup.connect(url)
+            // Admit the complete bounded response, never Jsoup's clipped prefix.
+            .maxBodySize(DiscoveryPageBody.PROVIDER+1)
             .userAgent(USER_AGENT)
             .timeout(timeoutMs.coerceIn(1,30_000))
             .followRedirects(!scoped)
@@ -117,11 +120,13 @@ open class HttpClient(private val context:android.content.Context?=null) {
         // part of an original, even when its shorter Content-Length matches.
         if (response.statusCode() == 206)
             throw java.io.IOException("Publisher returned only part of a metadata page")
-        if (response.statusCode() !in 200..299) {
+        if (response.statusCode()!=200) {
             throw HttpStatusException(response.statusCode(), "Publisher returned HTTP " + response.statusCode())
         }
         val finalUrl = response.url().toString()
-        val body=response.body()
+        if(!SyncControl.checkpoint())throw SyncCancelledException()
+        val body=DiscoveryPageBody.checked(response,DiscoveryPageBody.PROVIDER).body()
+        if(!SyncControl.checkpoint())throw SyncCancelledException()
         if(GalleryAccessGate.isMaskedForbidden(finalUrl,response.statusCode(),body)){
             throw HttpStatusException(403,
                 "The publisher returned a 403 Forbidden page despite HTTP 200; "+

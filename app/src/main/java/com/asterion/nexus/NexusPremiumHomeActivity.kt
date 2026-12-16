@@ -1586,6 +1586,7 @@ private fun NexusHome(
                         },onCoreRoute={target->
                             when(target){
                                 "CoreGallery"->select("Library","Folders")
+                                "Library:DeviceFolders"->openPhoneRoot()
                                 "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
                                 "CloudConnect","Review:files"->onRoute(target)

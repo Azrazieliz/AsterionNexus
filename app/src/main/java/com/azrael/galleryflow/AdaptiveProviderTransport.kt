@@ -1,6 +1,7 @@
 package com.azrael.galleryflow
 
 import android.content.Context
+import com.azrael.pixivdumpsync.DiscoveryPageBody
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import com.asterion.videoflow.NetworkRoute
@@ -119,11 +120,8 @@ internal class AdaptiveProviderTransport(
 
     override fun page(address: String): Document =
         request(address, address, page = true).use { response ->
-            val type = response.header("Content-Type").orEmpty().lowercase()
-            if (response.code != 200 || type.isNotEmpty() && !type.contains("html"))
-                throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
-            val html = boundedText(response, MAX_HTML)
-            val doc = Jsoup.parse(html, response.request.url.toString())
+            val doc = checkedDocument(response)
+            if(!checkpoint())throw SyncCancelledException()
             if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                 throw AdapterException("The website requires verification in its own browser session")
             doc
@@ -142,26 +140,19 @@ internal class AdaptiveProviderTransport(
         for (endpoint in api) {
             val json = try {
                 request(endpoint, address, page = true, json = true).use {
-                    if (it.header("Content-Type").orEmpty().contains("json", true)) boundedText(it, 200_000)
+                    if (it.header("Content-Type").orEmpty().contains("json", true)) boundedBody(it, 200_000).string()
                     else null
                 }
             } catch (e: HttpStatusException) {
                 if (e.code == 429) throw e
                 null
             }
+            if(!checkpoint())throw SyncCancelledException()
             if (json != null)
                 doc.head().appendElement("script").attr("type", "application/ld+json")
                     .appendChild(DataNode(json))
         }
         return doc
-    }
-
-    private fun boundedText(response: Response, limit: Int): String {
-        val body = response.body ?: throw AdapterException("Provider returned an empty page")
-        val source = body.source()
-        if (body.contentLength() > limit || source.request(limit.toLong() + 1))
-            throw AdapterException("Provider page exceeded the inspection size limit")
-        return source.readString(body.contentType()?.charset() ?: Charsets.UTF_8)
     }
 
     /** Preview transport uses the exact same public-DNS, HTTPS, redirect,
@@ -361,6 +352,38 @@ internal class AdaptiveProviderTransport(
             .retryOnConnectionFailure(false).callTimeout(15, TimeUnit.SECONDS).build()
         private val transferClient = inspectionClient.newBuilder().callTimeout(0, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS).build()
+
+        // A 200 carrying Content-Range, an empty body or a short page
+        // cannot prove there were no more cards, pages or originals. Inspect
+        // the complete bounded buffer before handing any bytes to a parser.
+        private fun boundedBody(response:Response,limit:Int):okhttp3.ResponseBody {
+            val body=response.body?:throw AdapterException("Provider returned an empty page")
+            if(response.code!=200||response.header("Content-Range")!=null||
+                response.headers("Content-Length").size>1||
+                response.headers("Content-Encoding").any{!identityEncoding(it)})
+                throw AdapterException("Incomplete publisher page")
+            val source=body.source()
+            val extent=body.contentLength()
+            if(extent>limit||source.request(limit.toLong()+1L))
+                throw AdapterException("Provider page exceeded the inspection size limit")
+            val received=source.buffer.size
+            if(extent>=0L&&received!=extent||!DiscoveryPageBody.complete(
+                    response.code,null,response.header("Content-Length"),null,received.toInt(),limit))
+                throw AdapterException("Incomplete publisher page")
+            return body
+        }
+
+        internal fun checkedDocument(response:Response):Document {
+            val type=response.header("Content-Type").orEmpty().lowercase()
+            if(type.isNotEmpty()&&!type.contains("html"))
+                throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
+            val body=boundedBody(response,MAX_HTML)
+            // Preserve a header charset. Without one Jsoup can now use a
+            // BOM or the publisher's meta charset instead of interpreting
+            // e.g. Shift-JIS titles and next-link controls as broken UTF-8.
+            return Jsoup.parse(body.byteStream(),body.contentType()?.charset()?.name(),
+                response.request.url.toString())
+        }
 
         internal fun identityEncoding(value: String?): Boolean =
             value.isNullOrBlank() || value.trim().equals("identity", true)

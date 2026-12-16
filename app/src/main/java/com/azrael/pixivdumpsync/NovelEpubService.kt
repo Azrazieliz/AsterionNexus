@@ -103,7 +103,7 @@ object NovelEpubService {
             // workers. A server's 429 Retry-After survives subsequent jobs.
             val response=NovelHttpPacing.serializedRequest(context,url){
                 Jsoup.connect(url).userAgent(HttpClient.USER_AGENT)
-                    .timeout(24000).maxBodySize(6_000_000)
+                    .timeout(24000).maxBodySize(6_000_001)
                     .followRedirects(false).ignoreHttpErrors(true)
                     .apply{
                         NetworkRoute.javaProxy(context,url)?.let{proxy(it)}
@@ -149,7 +149,9 @@ object NovelEpubService {
                 require(response.statusCode() in 200..299){
                     "Novel source unavailable: HTTP "+response.statusCode()
                 }
-                val result=response.parse()
+                // A partial 206 or clipped 200 can still contain the chapter
+                // heading and text but omit its Next link. Never admit it.
+                val result=DiscoveryPageBody.checked(response,6_000_000).parse()
                 if(result.title().contains("Just a moment",true) ||
                     result.title().contains("Access denied",true)){
                     if(BrowserPageFetch.publicEligible(url) ||
