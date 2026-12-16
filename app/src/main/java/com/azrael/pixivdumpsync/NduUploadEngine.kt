@@ -256,6 +256,8 @@ object NduUploadEngine {
                                 try{queue.uploadWireRow(job,oneOff)}catch(_:android.database.SQLException){null}
                             }
                             object:NduUploadFeedback{
+                                override val cancellationOwner get()=
+                                    NduPhoneBodyCancellation.Owner(job.accountScope,job.uri,job.obligationKey,job.authority)
                                 override fun invoke(done:Long,total:Long)=Unit
                                 override fun acknowledged(bytes:Long,extent:Long){
                                     observe(NduCloudQueue.TransferPhase.ACCEPTED,bytes,extent)

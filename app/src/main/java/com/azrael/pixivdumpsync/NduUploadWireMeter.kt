@@ -7,6 +7,7 @@ import java.io.Closeable
  * callback. Neither local replay nor proof from an existing remote copy
  * may produce a wire sample or acknowledge a new part. */
 internal interface NduUploadFeedback:(Long,Long)->Unit {
+    val cancellationOwner:NduPhoneBodyCancellation.Owner
     fun acknowledged(bytes:Long,extent:Long)
     fun startWriting(accepted:Long,partBytes:Long,extent:Long):NduUploadWireMeter.Attempt?
 }

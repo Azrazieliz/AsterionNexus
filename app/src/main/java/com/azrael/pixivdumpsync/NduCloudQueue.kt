@@ -710,6 +710,7 @@ class NduCloudQueue(context: Context) :
             NduSettings.requestPhoneWake(app,oneOff)
         }
         val db=writableDatabase
+        var stoppedBody:NduPhoneBodyCancellation.Owner?=null
         db.beginTransactionNonExclusive()
         try{
             if(publication(row.ledgerId)!=row)return false
@@ -736,6 +737,12 @@ class NduCloudQueue(context: Context) :
                     values.put("retry_after",row.providerHold);values.putNull("last_error")
                 }
             }
+            val retiring=if(row.obligationKey.startsWith("phone-upload:")&&
+                action in setOf(PublicationAction.PAUSE,PublicationAction.CANCEL)){
+                val authority=db.rawQuery("SELECT authority_generation FROM jobs WHERE ledger_id=?",arrayOf(row.ledgerId.toString()))
+                    .use{c->check(c.moveToFirst());c.getLong(0)}
+                NduPhoneBodyCancellation.Owner(row.scope,row.uri,row.obligationKey.substringAfter(':'),authority)
+            }else null
             val updated=db.update("jobs",values,
                 "ledger_id=? AND row_revision=? AND content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state=?",
                 arrayOf(row.ledgerId.toString(),row.revision.toString(),row.uri,row.scope,row.obligationKey.substringBefore(':'),
@@ -747,8 +754,14 @@ class NduCloudQueue(context: Context) :
                     arrayOf(row.scope,row.uri,row.obligationKey.substringAfter(':'),checkNotNull(row.folderId),oneOff))
             }
             db.setTransactionSuccessful()
+            stoppedBody=retiring
             return true
-        }finally{db.endTransaction()}
+        }finally{
+            db.endTransaction()
+            // Notify only a committed stop for this exact prior authority.
+            // The notification merely posts an abort; it does not do I/O.
+            stoppedBody?.let{NduPhoneBodyCancellation.live.revoke(it)}
+        }
     }
     /** Continuations are scan positions, never proof of eligibility, cleanup
      * or receipt delivery. Bound each pass so a moving tail cannot starve
