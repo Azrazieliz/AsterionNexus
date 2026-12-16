@@ -132,4 +132,22 @@ class NexusPhoneUploadTest {
         assertTrue(status("VERIFIED",true).startsWith("Existing verified receipt"))
         assertTrue(status("PENDING").contains("queue"))
     }
+
+    @Test fun matchingPhoneReceiptsAndTerminalRequestsNeverSubstituteAnotherEdition(){
+        val saved=NduCloudQueue.NexusPublication("content://example/original/"+sha,"Book.epub","VERIFIED",null,
+            17,"/Books/Book.epub",upload,"phone-upload:exact",true,"/Books",6,2,42,18,1,"b".repeat(32),sha,
+            0,0,0,oneOffEpoch=7,authorityGeneration=3,editionLocation=39)
+        for(state in listOf("VERIFIED","CANCELLED","PAUSED","VERIFY_PENDING","PENDING")){
+            val row=saved.copy(state=state)
+            assertSame(row,NexusPhoneUpload.requirePhoneSubject(row,"/Books",39L))
+            for(other in listOf(40L,null)){
+                val issue=runCatching{NexusPhoneUpload.requirePhoneSubject(row,"/Books",other)}.exceptionOrNull()
+                assertTrue(issue is NexusPhoneUpload.Refused&&issue.reason.contains("different remote filename"))
+            }
+        }
+        val legacy=saved.copy(editionLocation=null)
+        assertSame(legacy,NexusPhoneUpload.requirePhoneSubject(legacy,"/Books",null))
+        assertTrue(runCatching{NexusPhoneUpload.requirePhoneSubject(legacy,"/Books",39L)}.exceptionOrNull() is NexusPhoneUpload.Refused)
+        assertTrue(runCatching{NexusPhoneUpload.requirePhoneSubject(saved,"/Renamed",39L)}.exceptionOrNull() is NexusPhoneUpload.Refused)
+    }
 }

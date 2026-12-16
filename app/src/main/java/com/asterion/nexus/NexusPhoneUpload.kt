@@ -166,13 +166,15 @@ internal object NexusPhoneUpload {
         }
     }
 
-    private data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
-    private fun document(c:Context,uri:Uri):Document{
+    // Shared with an explicit private Library copy. A successful local
+    // observation conveys neither a grant to upload nor a saved permission.
+    internal data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
+    internal fun document(c:Context,uri:Uri,signal:android.os.CancellationSignal?=null):Document{
         if(!local(c,uri))throw Refused("Select a local file from Internal storage, Downloads or an SD card.")
         val resolver=c.contentResolver
         val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_FLAGS)
-        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null)?.use{
+        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null,signal)?.use{
             if(!it.moveToFirst())throw Refused("The selected document is no longer available on this phone.")
             val id=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
             val flags=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
@@ -201,7 +203,14 @@ internal object NexusPhoneUpload {
         val limit=minOf(available,NduBoundUpload.MAX_SOURCE_BYTES)
         if(expected!=null&&expected !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
             throw Refused("Choose a non-empty file within the TeraBox transfer limit.")
-        if(limit<=0L||expected!=null&&expected>limit)throw Refused("Not enough space above the phone reserve for this file.")
+        return measureDocument(input,expected,limit,stopped,progress)
+    }
+
+    /** Cloud size policy belongs to inspectBytes. A private copy has only
+     * its actual on-device storage allowance and the verified source extent. */
+    internal fun measureDocument(input:java.io.InputStream,expected:Long?,limit:Long,stopped:()->Boolean,
+                                progress:(Long,Long)->Unit):Pair<Long,String>{
+        if(limit<=0L||expected!=null&&expected !in 1..limit)throw Refused("Not enough space above the phone reserve for this file.")
         val ceiling=expected?:limit
         val sha=java.security.MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(128*1024)
@@ -209,7 +218,7 @@ internal object NexusPhoneUpload {
         var next=0L
         while(true){
             active(stopped)
-            val n=input.read(buffer,0,minOf(ceiling-count+1,buffer.size.toLong()).toInt())
+            val n=input.read(buffer,0,minOf(ceiling-count,buffer.size.toLong()-1L).toInt()+1)
             if(n<0)break
             if(n==0||n>ceiling-count)throw Refused("The selected file changed or exceeds the available transfer space.")
             sha.update(buffer,0,n);count+=n
@@ -317,6 +326,20 @@ internal object NexusPhoneUpload {
         return selected
     }
 
+    private fun editionBinding(item:NexusRegistry.Item)=item.locationId.takeIf{
+        item.sourceKind in setOf("nexus-translation","nexus-comic-release")
+    }
+
+    /** The lookup also pins account, original URI, name and folder object.
+     * Equal bytes are not authority to borrow another edition's history. */
+    internal fun requirePhoneSubject(row:NduCloudQueue.NexusPublication,path:String,edition:Long?):NduCloudQueue.NexusPublication{
+        if(row.editionLocation!=edition)
+            throw Refused("This TeraBox filename belongs to a different edition’s request. Choose a different remote filename.")
+        if(row.destination!=path)
+            throw Refused("This transfer belongs to an earlier folder path. Review it in Upload history or choose another filename.")
+        return row
+    }
+
     fun review(c:Context,folder:Folder,originals:List<Original>,stopped:()->Boolean={false}):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
         val guard=batchGuard(c,folder,stopped)
@@ -388,8 +411,10 @@ internal object NexusPhoneUpload {
         }
         check(NduSettings.stillAuthorized(c,account))
         val uri=NexusLibraryProvider.uriFor(c,item.sha256)
+        queue.phonePublication(uri.toString(),account.scope,item.displayName,id)?.let{requirePhoneSubject(it,route.destination,null)}
         queue.enqueueScoped(CATEGORY,item.displayName,uri,account.scope,route.destination,id)
-        val exact=checkNotNull(queue.phonePublication(uri.toString(),account.scope,item.displayName,id))
+        val exact=requirePhoneSubject(checkNotNull(queue.phonePublication(uri.toString(),account.scope,item.displayName,id)),
+            route.destination,null)
         registry.markGalleryRouteQueued(route,item.locationId)
         return exact
     }
@@ -405,36 +430,39 @@ internal object NexusPhoneUpload {
                 NduSettings.stillAuthorized(c,owner))
         }
         checkGrant()
+        var admissionAttempted=false
         try{
             return NexusCloudPublication.withArtworkIntakeLock(c){
                 checkGrant()
                 requireEditionRoute(registry,item)
+                // Reopen the selected local edition and live acceptance,
+                // even when an existing terminal row may avoid a new copy.
+                val selected=if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder) else null
+                val editionLocation=selected?.let(::editionBinding)
+                checkGrant()
+                val uri=NexusLibraryProvider.uriFor(c,item.sha)
                 // A fresh picker selection must never silently restart an
                 // interrupted grant, restage an already saved copy or turn a
                 // cancelled request into a new one under the same name.
-                val old=NduCloudQueue(c).use{it.phonePublication(
-                    NexusLibraryProvider.uriFor(c,item.sha).toString(),owner.scope,item.name,folder.id)}
+                val old=NduCloudQueue(c).use{it.phonePublication(uri.toString(),owner.scope,item.name,folder.id)}
                 if(old!=null){
-                    if(old.destination!=folder.path)
-                        throw Refused("This transfer belongs to an earlier folder path. Review it in Upload history or choose another filename.")
+                    requirePhoneSubject(old,folder.path,editionLocation)
                     if(old.state in setOf("CANCELLED","PAUSED")||old.state=="VERIFIED"&&old.receiptValid)
                         return@withArtworkIntakeLock old
                     if(old.oneOffEpoch!=folder.policy)
                         throw Refused("This transfer needs a new approval. Choose Upload once in Upload history.")
                 }
-                if(item.libraryId!=null||item.edition){
+                if(selected!=null){
                     // Local bytes already exist. Never duplicate a large original
                     // or convert a separately retained item to temporary storage.
-                    val selected=selectedLocal(c,item,folder)
                     check(NexusOriginalStore.matches(registry.original(selected),item.bytes,item.sha){read->
                         active(stopped);progress(read)
                     })
                     checkGrant()
-                    selectedLocal(c,item,folder)
-                    val editionLocation=selected.locationId.takeIf{item.edition&&
-                        selected.sourceKind in setOf("nexus-translation","nexus-comic-release")}
-                    val uri=NexusLibraryProvider.uriFor(c,item.sha)
+                    check(editionBinding(selectedLocal(c,item,folder))==editionLocation)
+                    checkGrant()
                     return@withArtworkIntakeLock NduCloudQueue(c).use{queue->
+                        admissionAttempted=true
                         queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)
                         checkGrant()
                         runCatching{NduCloudScheduler.requestAfter(c,30_000L)}
@@ -443,7 +471,8 @@ internal object NexusPhoneUpload {
                             if(old!=null)throw Refused("An earlier edition uses this upload name. Choose a new remote name.")
                             throw e
                         }
-                        checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id))
+                        requirePhoneSubject(checkNotNull(queue.phonePublication(uri.toString(),owner.scope,item.name,folder.id)),
+                            folder.path,editionLocation)
                     }
                 }
                 if(item.bytes>NexusPhoneBudget.spendable(c.filesDir))throw Refused("Free more space for the private upload copy.")
@@ -452,8 +481,8 @@ internal object NexusPhoneUpload {
                 // This cannot create a runnable job. A crash before verified
                 // intake leaves no source to recover or upload.
                 NduCloudQueue(c).use{queue->
-                    queue.approvePhoneUpload(owner.scope,NexusLibraryProvider.uriFor(c,item.sha),
-                        item.name,folder.path,folder.id,folder.policy)
+                    admissionAttempted=true
+                    queue.approvePhoneUpload(owner.scope,uri,item.name,folder.path,folder.id,folder.policy)
                 }
                 checkGrant()
                 registry.reservePhoneUpload(source,folder.browser,folder.upload,folder.path,folder.id)
@@ -487,8 +516,10 @@ internal object NexusPhoneUpload {
         }finally{
             // The same persisted, network-constrained job also reconciles
             // interrupted intake. Never launch a second uploader from the UI.
-            NduUploadEngine.reconsiderUnassigned()
-            runCatching{NduCloudScheduler.requestImmediate(c)}
+            if(admissionAttempted){
+                NduUploadEngine.reconsiderUnassigned()
+                runCatching{NduCloudScheduler.requestImmediate(c)}
+            }
         }
     }
 }

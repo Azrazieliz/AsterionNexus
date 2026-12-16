@@ -75,7 +75,7 @@ internal object NexusReaderBooks {
     private fun addDevice(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision?,
                           gate:NexusReaderRevisionGate,worker:ExecutorService,notice:String,reading:Boolean){
         if(device==null || gate.replaced()){
-            unavailable(a,"Reopen the original from a connected folder or import a copy into Library first.")
+            unavailable(a,"Reopen the original from a connected folder, or use Library → More → Device files and folders. From the top level, choose More → Add local file.")
             return
         }
         AlertDialog.Builder(a).setTitle("Add this book to Library?")
@@ -168,7 +168,7 @@ internal object NexusReaderBooks {
                         showBytes(bytes)
                     },::commit)
                     // Same content-addressed intake and private indexing as
-                    // Library > Import. No separate cache or permanent second copy.
+                    // Add local file. No separate cache or permanent second copy.
                     registry.ingest(exact,title,mime,"document","device",uri.toString(),device.size(),digest)
                 }
             }
@@ -188,7 +188,7 @@ internal object NexusReaderBooks {
                 }.onFailure{
                     unavailable(a,when(it){
                         is Storage->"Free space for a verified book copy, then try again."
-                        is InvalidBook->"Import Asterion files from Library, not as books."
+                        is InvalidBook->"To inspect an Asterion package, use Library → More → Open file instead of adding it as a book."
                         else->"The copy couldn’t be verified. Check folder access and free space, then reopen the original."
                     })
                 }
