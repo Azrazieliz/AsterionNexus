@@ -46,9 +46,10 @@ object AsterionContentSuggestions {
     internal fun relevance(interests:List<String>,title:String):Pair<Int,String>{
         return relevanceWords(interests.asSequence().flatMap{words(it).asSequence()}.toSet(),title)
     }
-    private fun relevanceWords(interests:Set<String>,title:String):Pair<Int,String>{
-        val target=words(title)
-        val matches=interests.filter{it in target}
+    private fun relevanceWords(interests:Set<String>,title:String)=relevanceWords(interests,words(title))
+    private fun relevanceWords(interests:Set<String>,target:Set<String>):Pair<Int,String>{
+        val matches=if(interests.size<=target.size)interests.filter{it in target}
+            else target.filter{it in interests}
         if(matches.isEmpty())return 0 to ""
         return (matches.size*14+if(matches.size>1)8 else 0) to
             "Related: "+matches.take(3).joinToString(", ")
@@ -76,6 +77,42 @@ object AsterionContentSuggestions {
         val terms:List<Pair<String,Int>>,val position:SourceIndexDb.DiscoveryPosition)
     internal data class Choice(val identity:String,val title:String,val accepted:Boolean,val updatedAt:Long)
 
+    // Keep explicitly local interests out of the old creator-search field:
+    // that field may be used in a later external search. This separate key
+    // is read only by the local Home/Suggestions ranking pass.
+    internal const val INTEREST_DRAFT_LIMIT=240*122
+    internal data class Interests(val text:String,val revision:String)
+    internal class InvalidInterests(val reason:String):IllegalArgumentException(reason)
+    internal fun interestTerms(raw:String):List<String>{
+        if(raw.length>INTEREST_DRAFT_LIMIT)
+            throw InvalidInterests("Choose up to 240 interests of 120 characters each.")
+        val unique=linkedMapOf<String,String>()
+        for((index,part) in raw.split('\n','\r',',',';').withIndex()){
+            if(part.isBlank())continue
+            val name=Normalizer.normalize(part.trim(),Normalizer.Form.NFKC).removePrefix("@").trim()
+            if(name.length>120||name.any{it in "\n\r,;"}||!Charsets.UTF_8.newEncoder().canEncode(name)||
+                !AsterionSearchHub.publicDraft(name)||preferenceTitle(name)!=name||words(name).isEmpty())
+                throw InvalidInterests("Check interest "+(index+1)+". Use a specific name or phrase up to 120 characters, not a link.")
+            val key=name.lowercase(Locale.ROOT).replace('ς','σ')
+            unique.putIfAbsent(key,name)
+            if(unique.size>240)throw InvalidInterests("Choose up to 240 distinct interests.")
+        }
+        return unique.values.toList()
+    }
+    @Synchronized internal fun interests(context:Context):Interests{
+        val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        return Interests(prefs.getString("private_suggestion_terms","").orEmpty(),
+            prefs.getString("private_suggestion_revision","").orEmpty())
+    }
+    @Synchronized internal fun updateInterests(context:Context,prior:Interests,raw:String):Boolean{
+        val text=interestTerms(raw).joinToString("\n")
+        if(prior!=interests(context))return false
+        val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        check(prefs.edit().putString("private_suggestion_terms",text)
+            .putString("private_suggestion_revision",java.util.UUID.randomUUID().toString()).commit())
+        return true
+    }
+
     private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
 
     internal data class PreferenceUndo(val key:String,val installed:String,val previous:String?)
@@ -96,7 +133,7 @@ object AsterionContentSuggestions {
     internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean):PreferenceUndo?{
         val identity=SearchRanking.discoveryKey(url)
         val caption=preferenceTitle(title).takeUnless{it==url.trim()}.orEmpty()
-        if(identity.isBlank()||accepted&&caption.isBlank())return null
+        if(identity.isBlank()||accepted&&words(caption).isEmpty())return null
         // Preferences need equality, never a replayable URL or signed query.
         val key=NexusOriginalStore.sourceKey(identity)
         val row=JSONObject().put("identity_hash",key).put("title",caption)
@@ -143,26 +180,44 @@ object AsterionContentSuggestions {
     private fun isDismissed(keys:Set<String>,url:String):Boolean =
         keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(url)) in keys
 
-    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
-        libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList()):List<Pick>{
-        val follow=interests.flatMap(::words).toSet()
-        val core=coreTerms.flatMap(::words).toSet()
-        val library=(libraryTerms+feedback.asSequence().filter{it.accepted}
-            .sortedByDescending{it.updatedAt}.take(120).map{it.title}.toList()).flatMap(::words).toSet()
+    /** Compile owner evidence once per page rather than once per scan
+     * chunk and again on the final candidates. Never conflate an explicit
+     * preference with a Library rating, creator identity or public watch. */
+    private class Profile(interests:List<String>,coreTerms:List<String>,libraryTerms:List<String>,
+                          feedback:List<Choice>,personal:List<String>){
+        val local=personal.flatMap{words(it)}.toSet()
+        val follow=local+interests.flatMap{words(it)}
+        val core=coreTerms.flatMap{words(it)}.toSet()
+        val activity=libraryTerms.flatMap{words(it)}.toSet()
+        val chosen=feedback.asSequence().filter{it.accepted}.sortedByDescending{it.updatedAt}
+            .take(120).flatMap{words(it.title).asSequence()}.toSet()
+        val library=activity+chosen
         val dismissed=feedback.asSequence().filter{!it.accepted}.map{it.identity}.toSet()
         val acceptedWords=feedback.asSequence().filter{it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
         val rejectedWords=feedback.asSequence().filter{!it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
-        return items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
+    }
+
+    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
+        libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList(),
+        personal:List<String> = emptyList()):List<Pick> =
+        ranked(items,Profile(interests,coreTerms,libraryTerms,feedback,personal))
+
+    private fun ranked(items:List<IndexedItem>,profile:Profile):List<Pick> = with(profile){
+        items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
             val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
-            val (followScore,followReason)=relevanceWords(follow,evidenceText)
-            val (coreScore,coreReason)=relevanceWords(core,evidenceText)
-            val libraryScore=relevanceWords(library,evidenceText).first
-            val publicScore=x.discoveryQuery?.let{relevance(listOf(it),evidenceText).first}?:0
-            val reason=listOf(followReason.takeIf{followScore>0},
+            val terms=words(evidenceText)
+            val (followScore,followReason)=relevanceWords(follow,terms)
+            val (coreScore,coreReason)=relevanceWords(core,terms)
+            val libraryScore=relevanceWords(library,terms).first
+            val publicScore=x.discoveryQuery?.let{relevanceWords(words(it),terms).first}?:0
+            val personal=terms.filter{it in local}.take(3)
+            val reason=listOf(if(personal.isNotEmpty())"Your interests: "+personal.joinToString(", ")
+                    else followReason.takeIf{followScore>0},
                 coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
-                "Related to your library activity".takeIf{libraryScore>0},
+                "Related to your library activity".takeIf{terms.any(activity::contains)},
+                "Related to a suggestion you preferred".takeIf{terms.any(chosen::contains)},
                 x.discoveryQuery?.let{"Related to your search: "+it}?.takeIf{publicScore>0})
                 .filterNotNull().joinToString(" · ")
             // Repeated negative feedback downranks similar titles without banning a
@@ -223,10 +278,12 @@ object AsterionContentSuggestions {
     }
 
     private fun ranked(items:List<IndexedItem>,evidence:Evidence):List<Pick> =
-        rankDiscovery(items,evidence.follows,evidence.core,evidence.library,evidence.feedback).filter{it.relevance>0}
+        ranked(items,evidence.profile).filter{it.relevance>0}
 
-    private data class Evidence(val follows:List<String>,val core:List<String>,
-        val library:List<String>,val feedback:List<Choice>)
+    private class Evidence(val follows:List<String>,val core:List<String>,
+        val library:List<String>,val feedback:List<Choice>,val personal:List<String>){
+        val profile=Profile(follows,core,library,feedback,personal)
+    }
     private var coreCache:List<String> = emptyList()
     private var coreCacheAt = -1L
     private var coreCacheRevision:String?=null
@@ -261,7 +318,7 @@ object AsterionContentSuggestions {
                 registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())
-        return Evidence(following(a),coreTerms(),library,choices(a))
+        return Evidence(following(a),coreTerms(),library,choices(a),interestTerms(interests(a).text))
     }
 
     private fun available(a:Activity,indexed:List<IndexedItem>):List<IndexedItem>{
@@ -300,7 +357,7 @@ object AsterionContentSuggestions {
         }
         return selected.entries.map{it.key to it.value}.take(12)
     }
-    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.follows,evidence.library,
+    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.personal+evidence.follows,evidence.library,
         evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
 
     /** Home and Discover use the same globally ordered candidate ledger. */

@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun privateInterestsNormalizeSpellingWithoutInventingSourceEvidence(){
+        val topics=AsterionContentSuggestions.interestTerms("Tina, tina; @Ｔｉｎａ\n雪花\nMoon rise")
+        assertEquals(listOf("Tina","雪花","Moon rise"),topics)
+        assertEquals(emptyList<String>(),AsterionContentSuggestions.interestTerms(" \n "))
+        val item=IndexedItem("https://publisher.example/1","Moon rise",null,
+            "https://publisher.example/","ARTWORK","image",1L,false)
+        val result=AsterionContentSuggestions.rankDiscovery(listOf(item),emptyList(),emptyList(),personal=topics).single()
+        assertTrue(result.reason.startsWith("Your interests:"))
+        assertFalse(result.reason.contains("library"))
+        assertFalse(result.reason.contains("search"))
+        assertEquals(item.source,result.source)
+        val chosen=AsterionContentSuggestions.Choice("hashed","Moon study",true,10L)
+        val preference=AsterionContentSuggestions.rankDiscovery(listOf(item),emptyList(),emptyList(),
+            feedback=listOf(chosen)).single()
+        assertEquals("Related to a suggestion you preferred",preference.reason)
+    }
+    @Test fun privateInterestEditorRejectsTheWholeInvalidList(){
+        for(value in listOf("Moon, https://private.example/file","Moon, videos",
+            "tokyo; %68ttps%3A%2F%2Fprivate.test", "a".repeat(121),
+            (1..241).joinToString("\n"){"name"+it})){
+            val problem=runCatching{AsterionContentSuggestions.interestTerms(value)}.exceptionOrNull()
+            assertTrue(problem is AsterionContentSuggestions.InvalidInterests)
+        }
+    }
     @Test fun rawAddressesNeverContributePreferenceWords(){
         val row=org.json.JSONObject().put("identity","opaque").put("accepted",true)
             .put("updated",12L).put("evidence","owner_preference")

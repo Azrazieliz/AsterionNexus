@@ -1547,6 +1547,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         if(!localSearch){catalogQuery="";queryProblem=null;queryFocused=false}
     }
     if(suggestions&&watchList)WatchedSearchesDialog{watchList=false;refresh++}
+    if(suggestions)NexusInterestEditor(ctx,preference)
     var providerOptions by remember{mutableStateOf(false)}
     var chosenProvider by remember{mutableStateOf<String?>(null)}
     var assignProvider by remember{mutableStateOf<IndexedSource?>(null)}
@@ -1585,6 +1586,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
                 if(suggestions){
                     DropdownMenuItem(text={Text(if(localSearch)"Clear and close search" else "Search suggestions")},onClick=::toggleSearch)
+                    DropdownMenuItem(text={Text("My interests")},enabled=!preference.busy,
+                        onClick={controls=false;preference.loadInterests(ctx)})
                     DropdownMenuItem(text={Text("Watched searches")},onClick={controls=false;watchList=true})
                     DropdownMenuItem(text={Text(if(refreshingOnline)"Stop check" else "Check watched searches")},
                         enabled=!stoppingOnline&&(!busy||refreshingOnline),onClick={
@@ -1824,6 +1827,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     if(suggestions&&!loadFailed&&!discoveryHasMore&&catalogQuery.isBlank()){
                         Text("Search once for new results. Only searches you choose to watch repeat.",
                             color=C_MUTED,fontSize=12.sp)
+                        TextButton(enabled=!preference.busy,onClick={preference.loadInterests(ctx)}){Text("My interests")}
                         if(onExternalSearch!=null)TextButton(onClick=onExternalSearch){Text("Open external search")}
                         TextButton(onClick={watchList=true}){Text("Watched searches")}
                     }
