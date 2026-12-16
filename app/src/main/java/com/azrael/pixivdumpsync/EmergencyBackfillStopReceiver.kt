@@ -33,28 +33,30 @@ class EmergencyBackfillStopReceiver:BroadcastReceiver(){
             try {
                 // The receiver runs in :emergency, so it remains responsive
                 // even if the main renderer or download engine is blocked.
-                app.getSharedPreferences("asterion_master_power",Context.MODE_PRIVATE)
-                    .edit().putBoolean("enabled",false).commit()
-                BackfillStatusNotification.hide(app)
-                runCatching{
-                    app.getSystemService(JobScheduler::class.java).cancelAll()
-                }
-                for(service in listOf(
-                    com.azrael.galleryflow.SyncForegroundService::class.java,
-                    com.asterion.videoflow.TransferService::class.java,
-                    ChapterArchiveService::class.java,
-                    NduUploadService::class.java
-                ))runCatching{app.stopService(Intent(app,service))}
-                // Android permits processes sharing this app UID to stop each
-                // other. Never target other package names or the control lane.
-                val manager=app.getSystemService(ActivityManager::class.java)
-                manager.runningAppProcesses.orEmpty().forEach { process ->
-                    if(process.uid==Process.myUid() &&
-                        process.processName==app.packageName &&
-                        process.pid!=Process.myPid()) {
-                        runCatching{Process.killProcess(process.pid)}
+                val stopped=AppPower.emergencyOff(app)
+                AppPower.stillEmergencyOff(app,stopped){
+                    runCatching{BackfillStatusNotification.hide(app)}
+                    runCatching{app.getSystemService(JobScheduler::class.java).cancelAll()}
+                    for(service in listOf(
+                        com.azrael.galleryflow.SyncForegroundService::class.java,
+                        com.asterion.videoflow.TransferService::class.java,
+                        com.asterion.videoflow.TransferAgentTwoService::class.java,
+                        ChapterArchiveService::class.java,
+                        NduUploadService::class.java
+                    ))runCatching{app.stopService(Intent(app,service))}
+                    // Android permits processes sharing this app UID to stop each
+                    // other. Never target other package names or the control lane.
+                    val manager=app.getSystemService(ActivityManager::class.java)
+                    manager.runningAppProcesses.orEmpty().forEach { process ->
+                        if(process.uid==Process.myUid() &&
+                            process.processName==app.packageName &&
+                            process.pid!=Process.myPid()) {
+                            runCatching{Process.killProcess(process.pid)}
+                        }
                     }
                 }
+            }catch(_:Exception){
+                android.util.Log.w("AsterionEmergencyStop","Acquisition pause could not be confirmed")
             }finally{result.finish()}
         }
     }

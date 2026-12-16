@@ -5,6 +5,7 @@ import android.content.Context
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import com.azrael.galleryflow.SiteSession
+import com.azrael.pixivdumpsync.RegistrationMedia
 import java.net.URI
 
 data class VideoHit(val title:String, val url:String, val preview:String?=null)
@@ -42,10 +43,10 @@ object WebDiscovery {
                 ?:u.toASCIIString().substringBefore('#')
         }
     } catch(_:Exception){null}
-    fun isVideoPage(address:String):Boolean =
+    fun isVideoPage(address:String):Boolean = !RegistrationMedia.pictureResult(address)&&(
         mediaFiles.containsMatchIn(address) ||
         videoPaths.any { it.containsMatchIn(address) } ||
-        VideoSiteProfiles.isVideoPage(address)
+        VideoSiteProfiles.isVideoPage(address))
     /** Reject navigational category/tags/ad links from 3DHentaiX listings.
      * A category with a top-level slug is not an episode just because the
      * URL resembles the site's flat /video-title/ post routes.
@@ -332,6 +333,7 @@ object WebDiscovery {
     /** One bounded source-page traversal. Caller saves 'next' before marking the page done. */
     fun page(address:String,root:String,context:Context?=null):VideoPage {
         require(isUrl(address)&&isUrl(root)){"Invalid source URL"}
+        require(RegistrationMedia.videoWatchAddress(root)){RegistrationMedia.PICTURE_WEBSITE}
         require(VideoSiteProfiles.sameProvider(root,address)){
             "Source pagination crossed providers"
         }

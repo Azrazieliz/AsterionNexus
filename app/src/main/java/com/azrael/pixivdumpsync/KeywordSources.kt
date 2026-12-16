@@ -142,9 +142,9 @@ object KeywordSources {
             val host=runCatching{URI(provider.url.replace("{query}","sample")
                 .replace("{name}","sample")).host.orEmpty().lowercase()}
                 .getOrDefault("")
+            val address=provider.url.replace("{query}","sample").replace("{name}","sample")
             host.isNotBlank() && (!host.endsWith(".onion") || torEnabled) &&
-                eligibleDiscoveryUrl(provider.url.replace("{query}","sample")
-                    .replace("{name}","sample"))
+                RegistrationMedia.videoWatchAddress(address)&&eligibleDiscoveryUrl(address)
         }.distinctBy{it.kind.name+"|"+it.url.trimEnd('/')}
     }
     fun setSources(context:Context,lines:String){

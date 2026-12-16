@@ -25,6 +25,16 @@ internal object NativeMediaDownloader {
             uri.userInfo==null && supported.containsMatchIn(uri.path.orEmpty())
     }
 
+    // Generic binary headers are legal for an already identified original.
+    // The verified-MP4 path must still check its MP4 header below; a generic
+    // MIME alone never promotes a page, manifest or arbitrary signed link.
+    internal fun acceptsMime(header:String?,verifiedMp4:Boolean):Boolean {
+        val mime=header.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        val binary=mime in setOf("application/octet-stream","binary/octet-stream","application/mp4")
+        return if(verifiedMp4)binary || mime=="video/mp4" || mime=="video/x-m4v"
+            else binary || mime=="application/x-matroska" || mime.startsWith("video/")
+    }
+
     /** Direct, concrete video files are ordinary HTTP transfers regardless
      * of the source category. Hentai watch pages still use their own extractor.
      */
@@ -246,17 +256,9 @@ internal object NativeMediaDownloader {
                 }
                 if(status !in setOf(200,206))
                     throw IOException("Native media HTTP $status")
-                val mime=conn.contentType.orEmpty().substringBefore(';')
-                    .trim().lowercase(Locale.ROOT)
-                if(verifiedMp4 && mime!="video/mp4" &&
-                    !(StreamtapeSelectedOriginal.isSignedDirect(address) &&
-                      mime in setOf("application/octet-stream",
-                          "binary/octet-stream")))
-                    throw IOException("Verified original did not serve media bytes")
-                if(mime !in setOf("application/octet-stream",
-                    "binary/octet-stream","application/x-matroska") &&
-                    !mime.startsWith("video/")){
-                    throw IOException("Media URL returned $mime instead of a video file")
+                if(!acceptsMime(conn.contentType,verifiedMp4)){
+                    if(verifiedMp4)throw IOException("Verified original did not serve media bytes")
+                    throw IOException("Media URL returned another response instead of a video file")
                 }
                 val contentRange=conn.getHeaderField("Content-Range").orEmpty()
                 // Some CDNs cap a 206 response to one contiguous chunk.

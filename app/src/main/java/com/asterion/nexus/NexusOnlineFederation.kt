@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.azrael.pixivdumpsync.AsterionSearchHub
 import com.azrael.pixivdumpsync.NexusPublicSearchJournal
+import com.azrael.pixivdumpsync.RegistrationMedia
 import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.SearchIndexCursor
 import com.azrael.pixivdumpsync.SearchRanking
@@ -86,11 +87,10 @@ internal object NexusOnlineFederationPolicy{
     fun video(row:NexusUnifiedEntry):Boolean {
         // A module is not a MIME type. Keep gallery cards out of video
         // presentation, including retained rows with the old ADULT area.
-        if(row.kind in setOf("image","gallery","album","provider_album"))return false
+        if(RegistrationMedia.pictureResult(row.web.orEmpty(),row.kind))return false
         if(row.kind=="video"||row.kind=="provider_video")return true
         return row.area in setOf("VIDEOS","ADULT","HENTAI")&&
-            !com.azrael.pixivdumpsync.RegistrationMedia.photoPublisher(row.origin)&&
-            !com.azrael.pixivdumpsync.RegistrationMedia.photoPublisher(row.web.orEmpty())
+            RegistrationMedia.pictureWebsiteModule(row.origin)==null
     }
     // Provider labels may themselves be a URL; never put userinfo, request
     // arguments, magnet payloads or signed paths on the result surface.
@@ -167,6 +167,7 @@ internal object NexusOnlineFederationPolicy{
 
     fun decode(mode:Int,row:JSONObject):NexusUnifiedEntry?{
         val url=row.optString("url")
+        if(mode<=2&&RegistrationMedia.pictureResult(url,row.optString("kind")))return null
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url)||
             com.azrael.pixivdumpsync.ProviderRetirement.isRetired(row.optString("referer")))return null
         if(!url.startsWith("https://")&&!url.startsWith("magnet:?xt=urn:btih:",true))return null

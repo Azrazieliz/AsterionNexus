@@ -18,7 +18,7 @@ internal fun videoWatchPage(afterId:Long,limit:Int,read:(Long,Int)->List<Watch>)
         for(row in rows){
             check(row.id>after)
             after=row.id
-            if(!RegistrationMedia.legacyPhotoWatch(row.address))result.add(row)
+            if(RegistrationMedia.videoWatchAddress(row.address))result.add(row)
         }
         if(rows.size<remaining)break
     }

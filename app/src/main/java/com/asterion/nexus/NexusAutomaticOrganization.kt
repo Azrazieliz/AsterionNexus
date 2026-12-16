@@ -136,7 +136,7 @@ object NexusAutomaticOrganization {
     }
     fun run(c:Context,account:String,stop:()->Boolean):Cycle=run(c,account,false,stop)
     @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
-        val power=com.azrael.pixivdumpsync.AppPower.ticket()
+        val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
         return runChecked(c,account,continuation){
             stop()||Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.current(c,power)
         }

@@ -106,7 +106,7 @@ object NexusArtworkOrganization{
         if(!config.enabled)return blocked("Cloud artwork organization is not enabled")
         val inSource=inside(selected.path,config.source)
         if(!inSource&&!inside(selected.path,config.destination))return blocked("Artwork outside the configured source and destination")
-        val power=com.azrael.pixivdumpsync.AppPower.ticket()
+        val power=com.azrael.pixivdumpsync.AppPower.ticket(c)
         fun stop()=Thread.currentThread().isInterrupted||!com.azrael.pixivdumpsync.AppPower.current(c,power)||
             (r.automationGeneration?.let{!StandaloneRuntime.automationRunIsCurrent(it)} ?: false)||
             settings(c,selected.scope)!=config

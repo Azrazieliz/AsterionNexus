@@ -141,10 +141,10 @@ object AsterionSearchHub {
             row.optString("thumbnail"),row.optString("filename"),row.optString("detail"),
             row.optString("kind"),row.optString("referer"),names,sources,row.optBoolean("video_evidence"))
     }
-    private fun videoCandidate(hit:Found):Boolean =
+    private fun videoCandidate(hit:Found):Boolean = !RegistrationMedia.pictureResult(hit.url,hit.kind)&&(
         PeerTubeResultPolicy.isVideoWatch(hit.url)&&hit.source=="PeerTube" ||
             SearchRanking.videoDiscoveryCandidate(RankedHit(hit.title,hit.url,hit.source,
-                hit.detail,thumbnail=hit.thumbnail,videoEvidence=hit.videoEvidence))
+                hit.detail,thumbnail=hit.thumbnail,videoEvidence=hit.videoEvidence)))
 
     private fun peertube(context:Context,term:String,page:Int):List<Found> {
         val json=KeywordSources.peerTubePage(context,term,page).getJSONArray("data")

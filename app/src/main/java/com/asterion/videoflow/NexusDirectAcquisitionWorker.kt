@@ -50,7 +50,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
         if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
             return Result.failure(workDataOf("problem" to "Request stopped by owner."))
-        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.enabled(app)
+        val power=com.azrael.pixivdumpsync.AppPower.ticket(app)
+        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.current(app,power)
         fun cancelled()=isStopped||powerOff()||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
         val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
@@ -442,8 +443,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
          * renew the identical request in place. Never enqueue a replacement,
          * unpause a row, or infer a legacy request from its display name. */
         internal fun restoreQueuedAfterPowerOn(context:Context){
-            val ticket=com.azrael.pixivdumpsync.AppPower.ticket()
             val app=context.applicationContext
+            val ticket=com.azrael.pixivdumpsync.AppPower.ticket(app)
             fun enabled()=!Thread.currentThread().isInterrupted&&com.azrael.pixivdumpsync.AppPower.current(app,ticket)
             if(!enabled())return
             val work=WorkManager.getInstance(app)

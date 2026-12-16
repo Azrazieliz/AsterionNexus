@@ -29,6 +29,46 @@ internal object RegistrationMedia {
     private val photoHosts = setOf("pornpics.com", "girlstop.info", "erosberry.com")
     fun photoPublisher(url: String): Boolean = key(url) in photoHosts
 
+    private val cosplayHosts=setOf("buondua.net","buondua.com","everia.club","4khd.com",
+        "4kgirl.com","kiutaku.com","cosplaytele.com")
+    private val artworkHosts=setOf("pixiv.net","pximg.net")
+    private fun webUri(address:String):URI?=runCatching{URI(address.trim())}.getOrNull()
+        ?.takeIf{it.scheme?.lowercase(Locale.ROOT) in setOf("https","http")&&
+            it.rawUserInfo==null&&!it.host.isNullOrBlank()}
+    private fun matchesHost(uri:URI,domains:Set<String>):Boolean {
+        val host=uri.host.lowercase(Locale.ROOT).trimEnd('.')
+        return domains.any{host==it||host.endsWith("."+it)}
+    }
+    /** For presentation and exclusion only: this does not authorize an
+     * account, a gallery scan or any sibling URL. Unlike the old root guard,
+     * a known picture publisher's album, tag and pagination paths are not
+     * video subscriptions. NotFans, PimpBunny, xChina and actual video
+     * indices are not photo-only providers. */
+    fun pictureWebsiteModule(address:String):String?=webUri(address)?.let(::pictureWebsiteModule)
+    private fun pictureWebsiteModule(uri:URI):String?=when{
+        matchesHost(uri,photoHosts)||matchesHost(uri,artworkHosts)->"ARTWORK"
+        matchesHost(uri,cosplayHosts)->"COSPLAY"
+        else->null
+    }
+
+    private val imageFiles=Regex("""(?i)\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|svg)$""")
+    private val videoFiles=Regex("""(?i)\.(?:mp4|webm|mov|m4v|mkv|m3u8|mpd)$""")
+    fun videoWatchAddress(address:String):Boolean = webUri(address)?.let{
+        pictureWebsiteModule(it)==null&&!imageFiles.containsMatchIn(it.path.orEmpty())
+    }==true
+
+    /** Typed direct video attachments are still legitimate, even on a
+     * gallery publisher. But an image file under /watch/, an old kind=video
+     * label or a photo post URL is not independent video evidence. */
+    fun pictureResult(address:String,kind:String?=null):Boolean{
+        val uri=webUri(address)
+        val path=uri?.path.orEmpty()
+        if(imageFiles.containsMatchIn(path))return true
+        if(videoFiles.containsMatchIn(path))return false
+        return kind in setOf("image","gallery","album","cosplay","provider_album","xphoto")||
+            uri?.let(::pictureWebsiteModule)!=null
+    }
+
     private val videoAreas = setOf("ADULT", "HENTAI", "VIDEOS")
     fun kind(url: String, area: String): MediaKind? = when {
         photoPublisher(url) -> MediaKind.IMAGE
@@ -42,12 +82,5 @@ internal object RegistrationMedia {
         else -> null
     }
 
-    // Only the root registrations mis-seeded by the legacy Aloha defaults.
-    // Keep independently selected watch paths and every original transfer.
-    fun legacyPhotoWatch(address: String): Boolean {
-        val url = address.trim()
-        if (!photoPublisher(url)) return false
-        val uri = URI(url)
-        return (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") && uri.rawQuery == null
-    }
+    const val PICTURE_WEBSITE="This is a picture source. Open Artwork, Cosplay, or its existing website controls."
 }

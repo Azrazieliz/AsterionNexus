@@ -123,7 +123,7 @@ object SearchRanking {
     fun isVideoUrl(url:String):Boolean {
         // Old indexed links, external search engines and generic /video/
         // heuristics must never resurrect a provider deleted by the owner.
-        if(ProviderRetirement.isRetired(url))return false
+        if(ProviderRetirement.isRetired(url)||RegistrationMedia.pictureResult(url))return false
         val uri=runCatching{URI(url)}.getOrNull()?:return false
         val path=uri.path.orEmpty().lowercase(Locale.ROOT)
         val host=uri.host.orEmpty().lowercase(Locale.ROOT)
@@ -173,7 +173,7 @@ object SearchRanking {
      * video evidence; standard selected episode/recording URLs also qualify.
      * Do not turn unrelated reference definitions into media by title alone. */
     fun videoDiscoveryCandidate(hit:RankedHit):Boolean{
-        if(!isDiscoverablePage(hit.url)||isReferencePage(hit.url))return false
+        if(!isDiscoverablePage(hit.url)||isReferencePage(hit.url)||RegistrationMedia.pictureResult(hit.url))return false
         if(hit.videoEvidence||isVideoUrl(hit.url))return true
         val path=runCatching{URI(hit.url).path.orEmpty().lowercase(Locale.ROOT)}.getOrDefault("")
         return Regex("""(?:^|/)(?:episodes?|recordings?|players?)/[^/]+""").containsMatchIn(path) ||

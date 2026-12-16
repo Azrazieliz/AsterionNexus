@@ -337,7 +337,7 @@ object NexusCloudRetention{
                 else same(registry.evictedLocation(exact)) || registry.hasVerifiedCloudLocation(selected)
         }
         check(current()){"Selected cloud copy changed"}
-        val ticket=com.azrael.pixivdumpsync.AppPower.ticket()
+        val ticket=com.azrael.pixivdumpsync.AppPower.ticket(context)
         return NexusCloudOperations.restoreDuplicate(context,item,selected,
             {!stop()&&com.azrael.pixivdumpsync.AppPower.current(context,ticket)},::current)
     }

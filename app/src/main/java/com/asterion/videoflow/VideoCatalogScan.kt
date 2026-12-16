@@ -32,7 +32,8 @@ internal object VideoCatalogScan {
     }
 
     fun eligible(context:Context,watch:Watch,target:String?):Boolean{
-        if(!watch.enabled || (target!=null&&!matchesTarget(watch,target)))return false
+        if(!watch.enabled||!RegistrationMedia.videoWatchAddress(watch.address)||
+            (target!=null&&!matchesTarget(watch,target)))return false
         return SiteControls.sync(context,watch.address) ||
             (!watch.backfillComplete&&SiteControls.backfill(context,watch.address))
     }
@@ -64,7 +65,7 @@ internal object VideoCatalogScan {
 
     fun manual(context:Context,address:String,area:String,stop:()->Boolean){
         require(area in areas && VideoCatalogContinuation.retainable(address) &&
-            !RegistrationMedia.legacyPhotoWatch(address)&&!ProviderRetirement.isRetired(address)){
+            RegistrationMedia.videoWatchAddress(address)&&!ProviderRetirement.isRetired(address)){
             "Choose the exact registered video page. Private links belong in Add a link."
         }
         VideoDb(context).use{db->
@@ -99,7 +100,7 @@ internal object VideoCatalogScan {
         var history=false
         fun active():Boolean {
             if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context)||
-                ProviderRetirement.isRetired(address))return false
+                ProviderRetirement.isRetired(address)||!RegistrationMedia.videoWatchAddress(address))return false
             return manual || watch.enabled && if(history)SiteControls.backfill(context,address)
                 else SiteControls.sync(context,address)
         }
@@ -141,7 +142,7 @@ internal object VideoCatalogScan {
                     checkpoint()
                     val clock=System.currentTimeMillis()
                     val records=response.hits.mapNotNull{hit->
-                        if(!VideoCatalogContinuation.retainable(hit.url) ||
+                        if(RegistrationMedia.pictureResult(hit.url)||!VideoCatalogContinuation.retainable(hit.url) ||
                             FullLengthVideoPolicy.isExplicitPreview(hit.title,hit.url))return@mapNotNull null
                         val preview=hit.preview?.takeIf{VideoCatalogContinuation.retainable(it)}
                         if(!IndexedMediaQuality.isMedia(hit.url,hit.title,preview,source.area) &&

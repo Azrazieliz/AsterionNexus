@@ -55,7 +55,7 @@ object NduCloudScheduler {
      * cancellation boundary. This ticket grants no work by itself; each
      * row still needs its exact live authority and destination. */
     internal class Execution(ctx:Context){
-        private val power=AppPower.ticket()
+        private val power=AppPower.ticket(ctx)
         val policy=NduSettings.policyEpoch(ctx)
         val oneOff=NduSettings.oneOffEpoch(ctx)
         fun current(ctx:Context)=AppPower.current(ctx,power)&&policy==NduSettings.policyEpoch(ctx)&&

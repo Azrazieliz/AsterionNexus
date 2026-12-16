@@ -256,7 +256,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     /** A Home count selects one existing status, never a request to
      * resume a paused job. Do not retain an old sample's scroll position. */
     internal fun openDownloadStatus(view:String){
-        if(activeSection!="Home"||view !in NexusDownloadBoardPolicy.filters)return
+        if(activeSection!=NEXUS_HOME_SHELVES||view !in NexusDownloadBoardPolicy.filters)return
         navigate("Transfers")
         showDownloadView(view)
         downloadOpenVersion++
@@ -352,7 +352,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
-            navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
+            navigation.getString("section","Home").orEmpty()
+                .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Home"
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
             ?.mapNotNull(NexusNavigationFrame.Companion::decode)
             ?: NexusNavigationFrame.savedTrail(
@@ -919,6 +920,7 @@ private fun NexusHome(
     val cloudContent=cloudMedia&&(section=="CoreGallery"||section=="Library")
     val librarySearch=cloudContent||section=="Library:DeviceFolders"
     val episodeContext=section=="EpisodeAssembly"
+    val compactHome=section=="Home"
     val destination=NexusNavigationFrame.destination(section)
     val hasSearchAction=destination=="Library"&&section!="Library:Search"||destination=="Downloading"&&section!="Search"
     val context=NexusNavigationFrame.visibleChoice(section)
@@ -969,23 +971,29 @@ private fun NexusHome(
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
             searchSession->closeFolderSearch()
-            else->if(!onReturn()){requestChrome();showMore=true}
+            else->if(!onReturn()){
+                if(compactHome){if(!activity.moveTaskToBack(false))activity.finish()}
+                else{requestChrome();showMore=true}
+            }
         }
     }
     val navigationKey=(activity as? NexusPremiumHomeActivity)?.navigationKey?:0
     LaunchedEffect(navigationKey){
         if(navigationKey>0){
-            revealFolderActions();showTools=false;toolGroup="";showMore=!showMore
+            revealFolderActions();toolGroup=""
+            if(compactHome){showMore=false;showTools=!showTools}
+            else{showTools=false;showMore=!showMore}
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
+    val compactStart by rememberUpdatedState(compactHome)
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
                 // Only actual content movement can hide the chrome. A
                 // rejected edge drag, zoom or programmatic restore must not
                 // consume the gesture or hide the navigation unexpectedly.
-                if(!searchOpen&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
+                if(!compactStart&&!searchOpen&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
                     (source==NestedScrollSource.UserInput||afterMovement)){
                     afterMovement=true
                     chromeVisible=false;showMore=false;showTools=false;toolGroup=""
@@ -1005,7 +1013,7 @@ private fun NexusHome(
     val timeout=androidx.compose.ui.platform.LocalAccessibilityManager.current
         ?.calculateRecommendedTimeoutMillis(4000L,containsIcons=true,containsText=true,containsControls=true)?:4000L
     LaunchedEffect(section,chromeVisible,showMore,showTools,showSearch,focused,interaction,timeout){
-        if(chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
+        if(!compactHome&&chromeVisible&&!showMore&&!showTools&&!showSearch&&focused){
             kotlinx.coroutines.delay(timeout)
             afterMovement=false
             chromeVisible=false
@@ -1013,8 +1021,8 @@ private fun NexusHome(
     }
     // A one-time cue at the first idle hide, not a permanent tutorial,
     // header or bottom strip. Never interrupt a scroll, dialog or text entry.
-    LaunchedEffect(chromeVisible,focused,showSearch){
-        if(focused&&!showSearch&&!chromeVisible&&!afterMovement&&
+    LaunchedEffect(compactHome,chromeVisible,focused,showSearch){
+        if(!compactHome&&focused&&!showSearch&&!chromeVisible&&!afterMovement&&
             !navigationPrefs.getBoolean("navigation_reveal_shown_v1",false)){
             navigationPrefs.edit().putBoolean("navigation_reveal_shown_v1",true).apply()
             android.widget.Toast.makeText(activity,
@@ -1047,6 +1055,97 @@ private fun NexusHome(
                 onClick={done{onRegisteredView(registeredView.copy(order=order))}})
         }
     }
+    @Composable fun ViewOptions(compact:Boolean){
+        Box{
+            fun open(){showMore=false;toolGroup="";showTools=true}
+            if(compact)TextButton(onClick=::open){Text("More")}
+            else NexusFloatingAction("More","Current view options",::open)
+            DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
+                fun done(action:()->Unit){showTools=false;toolGroup="";action()}
+                if((!compact&&toolGroup.isEmpty())||toolGroup=="library-options")DropdownMenuItem(
+                    text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
+                    onClick={done{applicationAudio.act()}})
+                if(toolGroup.isNotEmpty()){
+                    DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
+                }
+                if(compact&&toolGroup.isEmpty()){
+                    DropdownMenuItem(text={Text("Home shelves")},onClick={done{onRoute(NEXUS_HOME_SHELVES)}})
+                    DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
+                    DropdownMenuItem(text={Text("Open a file")},onClick={done(onOpenFile)})
+                    DropdownMenuItem(text={Text("External search")},onClick={done{select("Downloading","Search")}})
+                    DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library-options"})
+                }else when(toolGroup){
+                    "filters"->RegisteredFilterOptions{showTools=false;toolGroup=""}
+                    "library"->{
+                        DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
+                        listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
+                            "Advanced artwork search" to "AdvancedSearch","Match indexed descriptions" to "SemanticSearch",
+                            "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
+                            DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                        }
+                    }
+                    "knowledge"->{
+                        DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
+                            enabled=!importingKnowledge,onClick={done{
+                                characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
+                            }})
+                        listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
+                            "Statistics" to "Statistics").forEach{(label,route)->
+                            DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                        }
+                    }
+                    "processing"->{
+                        DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={done{NexusOrganizationActions.show(activity)}})
+                        DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
+                        DropdownMenuItem(text={Text("Migrate donor data")},onClick={done{showMigration=true}})
+                        listOf("Bulk operations" to "BulkOperations","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
+                            DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                        }
+                    }
+                    else->when(destination){
+                        "Library"->{
+                            if(!compact)DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
+                            // No query is copied from private Library search.
+                            if(!compact)DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
+                            if(section==NEXUS_HOME_SHELVES)DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
+                            if(section=="Library:DeviceFolders"&&registeredVisible)
+                                DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
+                            if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
+                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
+                            if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
+                            if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
+                                activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
+                            }})
+                            if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
+                            }})
+                            if(section!="Collections")DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
+                            if(!episodeContext)DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
+                            DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
+                        }
+                        "Downloading"->{
+                            DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
+                            if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
+                                DropdownMenuItem(text={Text("Publisher sign-ins")},onClick={done{
+                                    com.azrael.pixivdumpsync.PublisherAccessReview.open(activity)
+                                }})
+                            if(acquisitionModule==null&&section=="Modules")
+                                DropdownMenuItem(text={Text("Manage registered websites")},onClick={done{
+                                    onRoute("Indexed sources")
+                                }})
+                        }
+                        else->{
+                            DropdownMenuItem(text={Text("Learn and create in Astra")},onClick={done{select("Astra","Executables")}})
+                            DropdownMenuItem(text={Text("Installed model tools")},onClick={done{openSpecialist("Core:PluginManager")}})
+                            DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
+                            DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Composable fun ContextActions(){
         NexusFloatingPill{
             Row(verticalAlignment=Alignment.CenterVertically){
@@ -1061,86 +1160,7 @@ private fun NexusHome(
                         else onRoute("Library:Search")
                     }
                 }
-                Box{
-                    NexusFloatingAction("More",if(section=="Home")"Home options and customization" else "Current view options"){showMore=false;toolGroup="";showTools=true}
-                    DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
-                        fun done(action:()->Unit){showTools=false;toolGroup="";action()}
-                        if(toolGroup.isEmpty())DropdownMenuItem(
-                            text={Text(applicationAudio.label)},enabled=!applicationAudio.saving,
-                            onClick={done{applicationAudio.act()}})
-                        if(toolGroup.isNotEmpty()){
-                            DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
-                        }
-                        when(toolGroup){
-                            "filters"->RegisteredFilterOptions{showTools=false;toolGroup=""}
-                            "library"->{
-                                DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
-                                listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
-                                    "Advanced artwork search" to "AdvancedSearch","Match indexed descriptions" to "SemanticSearch",
-                                    "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
-                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
-                                }
-                            }
-                            "knowledge"->{
-                                DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
-                                    enabled=!importingKnowledge,onClick={done{
-                                        characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
-                                    }})
-                                listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
-                                    "Statistics" to "Statistics").forEach{(label,route)->
-                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
-                                }
-                            }
-                            "processing"->{
-                                DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={done{NexusOrganizationActions.show(activity)}})
-                                DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
-                                DropdownMenuItem(text={Text("Migrate donor data")},onClick={done{showMigration=true}})
-                                listOf("Bulk operations" to "BulkOperations","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
-                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
-                                }
-                            }
-                            else->when(destination){
-                                "Library"->{
-                                    DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
-                                    // No query is copied from private Library search.
-                                    DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
-                                    if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                                    if(section=="Library:DeviceFolders"&&registeredVisible)
-                                        DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
-                                    if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
-                                    if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
-                                    if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
-                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
-                                        activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
-                                    }})
-                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
-                                        activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
-                                    }})
-                                    if(section!="Collections")DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
-                                    if(!episodeContext)DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
-                                    DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
-                                }
-                                "Downloading"->{
-                                    DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
-                                    if(com.azrael.pixivdumpsync.PublisherAccessReview.pending(activity))
-                                        DropdownMenuItem(text={Text("Publisher sign-ins")},onClick={done{
-                                            com.azrael.pixivdumpsync.PublisherAccessReview.open(activity)
-                                        }})
-                                    if(acquisitionModule==null&&section=="Modules")
-                                        DropdownMenuItem(text={Text("Manage registered websites")},onClick={done{
-                                            onRoute("Indexed sources")
-                                        }})
-                                }
-                                else->{
-                                    DropdownMenuItem(text={Text("Learn and create in Astra")},onClick={done{select("Astra","Executables")}})
-                                    DropdownMenuItem(text={Text("Installed model tools")},onClick={done{openSpecialist("Core:PluginManager")}})
-                                    DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
-                                    DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
-                                }
-                            }
-                        }
-                    }
-                }
+                ViewOptions(false)
             }
         }
     }
@@ -1185,7 +1205,7 @@ private fun NexusHome(
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible),
         LocalNexusRequestChrome provides revealFolderActions,
         LocalNexusContentInteraction provides {
-            if(!searchOpen){
+            if(!compactStart&&!searchOpen){
                 afterMovement=true
                 chromeVisible=false;showMore=false;showTools=false;toolGroup=""
             }
@@ -1193,8 +1213,8 @@ private fun NexusHome(
     // Measure both pills and content inside the same system/cutout viewport.
     // Original viewer windows remain independently immersive.
     BoxWithConstraints(Modifier.fillMaxSize().background(CanvasColor).safeDrawingPadding().nestedScroll(scrollObserver)
-        .pointerInput(showSearch){
-            if(!showSearch)awaitEachGesture{
+        .pointerInput(showSearch,compactHome){
+            if(!compactHome&&!showSearch)awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 if(chromeVisible){interaction++;return@awaitEachGesture}
                 // Start inside the app, not in Android's edge-back strip. Never
@@ -1225,7 +1245,7 @@ private fun NexusHome(
             }
         }
         .semantics{customActions=buildList{
-            add(CustomAccessibilityAction("Open navigation"){
+            if(!compactHome)add(CustomAccessibilityAction("Open navigation"){
                 revealFolderActions();showTools=false;toolGroup="";showMore=true;true
             })
             if(destination!="Astra")add(CustomAccessibilityAction("Open current view options"){
@@ -1234,7 +1254,7 @@ private fun NexusHome(
         }}){
         val stackedChrome=destination!="Astra"&&maxWidth<(if(hasSearchAction)312.dp else 264.dp)
         val transientBottom=when{
-            showSearch||!chromeVisible->0.dp
+            compactHome||showSearch||!chromeVisible->0.dp
             stackedChrome->120.dp
             else->64.dp
         }
@@ -1265,10 +1285,11 @@ private fun NexusHome(
                 }
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
-            if(section=="Home"){
+            if(compactHome||section==NEXUS_HOME_SHELVES){
                 NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,onLocalHomeReady,
                     onRoute={route->
                         when(route){
+                            "Home"->if(!onReturn())select("Library","Home") else Unit
                             "Folders"->select("Library","Folders")
                             "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
@@ -1285,6 +1306,7 @@ private fun NexusHome(
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
                     },onLibraryRefresh=onLibraryRefresh,
                     onCustomize={customizeHome=true},onBrowseAccount={scope->onStorage(true,scope)},
+                    detailed=!compactHome,options={ViewOptions(true)},onAddLink=onAcquire,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(destination=="Astra"){
                 NexusAstraPane(astraContext,Modifier.weight(1f).fillMaxWidth()){specialist->
@@ -1528,11 +1550,16 @@ private fun NexusHome(
                 }
             }
             }
+            if(compactHome)NexusHomeDock(
+                library={select("Library","Folders")},
+                organising={select("Organising","Activity")},
+                downloads={select("Downloading","Transfers")},
+                astra={select("Astra",astraContext,resume=true)})
         }
-        AnimatedVisibility(visible=!showSearch&&chromeVisible,
+        AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible,
             modifier=Modifier.align(Alignment.BottomStart).padding(8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){DestinationNavigation()}
-        AnimatedVisibility(visible=!showSearch&&chromeVisible&&destination!="Astra",
+        AnimatedVisibility(visible=!compactHome&&!showSearch&&chromeVisible&&destination!="Astra",
             modifier=Modifier.align(Alignment.BottomEnd)
                 .padding(start=8.dp,end=8.dp,bottom=if(stackedChrome)64.dp else 8.dp),
             enter=fadeIn(tween(100)),exit=androidx.compose.animation.ExitTransition.None){ContextActions()}

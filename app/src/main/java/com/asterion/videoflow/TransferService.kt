@@ -554,7 +554,7 @@ object VideoEngine {
         // from a progress callback which can remain at zero indefinitely.
         var signedRuntimePrimed=false
         fun executeControlled(link:String,referer:String?=null,
-                              verifiedFirstPartyMp4:Boolean=false) {
+                              verifiedFirstPartyMp4:Boolean=false):VideoNativeOutput? {
             if(attempt.stopped)
                 throw java.util.concurrent.CancellationException("Video paused")
             checkSourceConnectionBudget()
@@ -597,7 +597,7 @@ object VideoEngine {
             val jkNative=JavGuruJkNativeHls.eligible(item.url,link,referer)
             val native=jkNative || NativeMediaDownloader.isNativeEligible(
                 item.url,link,verifiedFirstPartyMp4)
-            val future=(if(native)nativeExecutor else transferExecutor).submit<Int>{
+            val future=(if(native)nativeExecutor else transferExecutor).submit<VideoNativeOutput?>{
                 if(jkNative) {
                     // Strictly the selected Jav Guru JK finalized AES-128 HLS.
                     // The legacy yt-dlp transport returned 403 on these same
@@ -605,7 +605,7 @@ object VideoEngine {
                     // providers or unknown manifests through this native lane.
                     VideoTransferJournal.record(
                         context,item.id,"selected_jk_native_hls")
-                    JavGuruJkNativeHls.download(
+                    val output=JavGuruJkNativeHls.download(
                         item.url,link,referer,parent,
                         item.title+" ["+item.id+"]",
                         // Restore the last known byte-transferring Android JK
@@ -645,13 +645,11 @@ object VideoEngine {
                             Thread.currentThread().isInterrupted ||
                             !db.ownsClaim(item.id,item.lease)
                         })
-                    0
+                    // The native mux already reopens its exact fragment/output
+                    // evidence. It does not write the direct HTTP receipt.
+                    VideoNativeOutput.capture(parent,output,receiptRequired=false)
                 }else if(native) {
-                    val sameHost=runCatching{
-                        java.net.URI(item.url).host.equals(
-                            java.net.URI(link).host,ignoreCase=true)
-                    }.getOrDefault(false)
-                    NativeMediaDownloader.download(link,referer,parent,
+                    val output=NativeMediaDownloader.download(link,referer,parent,
                         cookieHeader=if(SiteSession.bound(context,link))
                             SiteSession.cookie(context,link) else null,
                         filenameStem=item.title+" ["+item.id+"]",
@@ -668,7 +666,7 @@ object VideoEngine {
                             !db.ownsClaim(item.id,item.lease)
                         },
                         verifiedMp4=verifiedFirstPartyMp4)
-                    0
+                    VideoNativeOutput.capture(parent,output,receiptRequired=true)
                 } else {
                     // Direct publisher-attested HLS/DASH is NOT an ordinary
                     // webpage. The old Java yt-dlp wrapper drops options and
@@ -704,7 +702,7 @@ object VideoEngine {
                         return EmbeddedYtDlpTransfer.download(
                             link,referer,selected,proxy,parent,template,quality)
                     }
-                    try {
+                    val exit=try {
                         if(manifest)typed() else legacy()
                     }catch(primary:Exception){
                         if(attempt.stopped ||
@@ -736,6 +734,9 @@ object VideoEngine {
                             throw secondary
                         }
                     }
+                    if(exit!=0)throw java.io.IOException(
+                        "Embedded video extractor ended with status "+exit)
+                    null
                 }
             }
             attempt.attach(future)
@@ -822,11 +823,8 @@ object VideoEngine {
                     if(reason!=null)
                         throw java.util.concurrent.TimeoutException(reason)
                     try{
-                        val exit=future.get(VideoTransferLimits.POLL_MS,
+                        return future.get(VideoTransferLimits.POLL_MS,
                             java.util.concurrent.TimeUnit.MILLISECONDS)
-                        if(exit!=0)throw java.io.IOException(
-                            "Embedded video extractor ended with status "+exit)
-                        return
                     }catch(_:java.util.concurrent.TimeoutException){
                         // Re-read real written bytes and enforce deadlines.
                     }
@@ -924,12 +922,14 @@ object VideoEngine {
             }
             return (duration?:0L) to decision
         }
+        var selectedNative:VideoNativeOutput?=null
         fun execute(link:String,referer:String?=null,
                     verifiedFirstPartyMp4:Boolean=false) {
-            executeControlled(link,referer,verifiedFirstPartyMp4)
-            val received=VideoPayloadBytes.count(parent)
-            if(received<=0L)
+            val result=executeControlled(link,referer,verifiedFirstPartyMp4)
+            if(result==null && VideoPayloadBytes.count(parent)<=0L)
                 throw java.io.IOException("No original media bytes received")
+            // Keep the actual native output, never a larger older candidate.
+            selectedNative=result
             // Saved=100% is set only after verified TeraBox publication.
         }
         // For Eporner use the verified publisher's own embed first. Never
@@ -1125,7 +1125,7 @@ object VideoEngine {
                 }else if(format.isFailure)last=format.exceptionOrNull()
             }
             // A concrete public media URL does not need Python metadata first.
-            if(NativeMediaDownloader.isNativeEligible(item.url,item.url) &&
+            if(!downloaded && NativeMediaDownloader.isNativeEligible(item.url,item.url) &&
                 !FullLengthVideoPolicy.isExplicitPreview(item.title,item.url) &&
                 (userRequested || FullLengthVideoPolicy.knownFullReferenceHost(item.url))){
                 try{execute(item.url);downloaded=true}catch(t:Exception){last=t}
@@ -1564,8 +1564,9 @@ object VideoEngine {
             throw (attempted?:access?:
                 IllegalStateException("No publisher original or supported player found"))
         }
-        val file=parent.listFiles()?.filter { it.isFile && it.length()>0 &&
-            it.extension.lowercase() in setOf("mp4","mkv","webm","mov","ts","m4a","mp3","flac","opus") }
+        val nativeFile=selectedNative
+        val file=nativeFile?.requireCurrent(parent) ?:parent.listFiles()?.filter { it.isFile && it.length()>0 &&
+            it.extension.lowercase() in setOf("mp4","m4v","mkv","webm","mov","ts","m4a","mp3","flac","opus") }
             ?.maxByOrNull { it.length() } ?: error("No completed playable video found")
         val audioOnly=prefs.getString("quality","")=="bestaudio/best"
         // Do not publish a truncated/incomplete local file even if the
@@ -1603,7 +1604,7 @@ object VideoEngine {
                 "Downloaded video has invalid/incomplete playback duration; "+
                 "staged bytes preserved without publishing as an original")
         }
-        val name=file.name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"),"_").take(210)
+        val name=VideoPublication.fileName(file.name)
         // Files can be playable, checksum-valid and nonetheless be a
         // 20-second trailer from a selected feed. This LAST gate runs after
         // real container duration extraction and BEFORE publishing a Saved
@@ -1646,7 +1647,8 @@ object VideoEngine {
             }
         }
         val mime=when(file.extension.lowercase()){
-            "mp4"->"video/mp4"
+            "mp4","m4v"->"video/mp4"
+            "mov"->"video/quicktime"
             "webm"->if(audioOnly)"audio/webm" else "video/webm"
             "mkv"->"video/x-matroska"
             "ts"->"video/mp2t"
@@ -1659,11 +1661,12 @@ object VideoEngine {
         check(!attempt.stopped&&db.ownsClaim(item.id,item.lease)){"Transfer claim released"}
         val registry=com.asterion.nexus.NexusRegistry(context)
         val original=retainingLease(db,item,attempt){
+            nativeFile?.requireCurrent(parent)
             file.inputStream().buffered().use{input->
-                // Ingest reopens and SHA-verifies the complete registered
-                // bytes before returning, including the deduplicated case.
+                // The native transport receipt also fences the ingest
+                // against an equal-length replacement after playback review.
                 registry.ingestForPublication(input,name,mime,VideoPublication.KIND,
-                    target.scope,target.request,file.length(),null)
+                    target.scope,target.request,nativeFile?.bytes?:file.length(),nativeFile?.sha256)
             }
         }
         check(!attempt.stopped&&db.ownsClaim(item.id,item.lease)){"Transfer claim released"}

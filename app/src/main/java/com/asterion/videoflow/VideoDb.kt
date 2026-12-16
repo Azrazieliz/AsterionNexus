@@ -94,7 +94,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     }
     fun addWatch(address:String,label:String=address,enabled:Boolean=true):Boolean {
         val normalized = address.trim()
-        if (!WebDiscovery.isUrl(normalized) || RegistrationMedia.legacyPhotoWatch(normalized)) return false
+        if (!WebDiscovery.isUrl(normalized) || !RegistrationMedia.videoWatchAddress(normalized)) return false
         val row = ContentValues().apply {
             put("address", normalized); put("label", label.take(120));put("enabled",if(enabled)1 else 0)
             put("revision",java.util.UUID.randomUUID().toString())
@@ -225,7 +225,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     /** SQLite can reuse a deleted integer key. A stale source menu must not
      * modify a newly inserted watch or reverse somebody else's edit. */
     internal fun changeWatch(expected:Watch,change:VideoDb.(Long)->Unit):Boolean{
-        if(RegistrationMedia.legacyPhotoWatch(expected.address))return false
+        if(!RegistrationMedia.videoWatchAddress(expected.address))return false
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -241,7 +241,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
         readableDatabase.rawQuery("SELECT id,address,label,enabled,last_check,error,cursor,backfill_complete,revision FROM watches ORDER BY id", null).use { c ->
             while(c.moveToNext()){
                 val address=c.getString(1)
-                if(RegistrationMedia.legacyPhotoWatch(address))continue
+                if(!RegistrationMedia.videoWatchAddress(address))continue
                 out += Watch(c.getLong(0), address, c.getString(2), c.getInt(3)==1, c.getLong(4), c.getString(5),c.getString(6),c.getInt(7)==1,c.getString(8))
             }
         }

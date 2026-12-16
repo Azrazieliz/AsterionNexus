@@ -6,30 +6,49 @@ import android.content.Context
 /** One persistent master switch, independent of all artist and site preferences.
  * OFF prevents scheduled and manual background networking, preserving all queues. */
 object AppPower {
-    private const val NAME="asterion_master_power"
+    private const val LEGACY="asterion_master_power"
+    private fun marker(context:Context)=AcquisitionPowerMarker(context.noBackupFilesDir)
+    private fun stamp(context:Context,marker:AcquisitionPowerMarker)=marker.read{
+        context.getSharedPreferences(LEGACY,Context.MODE_PRIVATE).getBoolean("enabled",true)
+    }
+    internal class Ticket internal constructor(internal val file:java.io.File,
+        internal val local:Any,internal val stamp:AcquisitionPowerMarker.Stamp?)
     // Serialize only background effects. OFF is still stored immediately;
     // an old cancelAll cannot race a later ON rebuilding the same jobs.
     private val changes=PowerChanges(java.util.concurrent.Executors.newSingleThreadExecutor{task->
         Thread(task,"asterion-power-effects").apply{isDaemon=true}
     })
-    fun enabled(context:Context):Boolean =
-        context.getSharedPreferences(NAME,Context.MODE_PRIVATE).getBoolean("enabled",true)
-    internal fun ticket():Any=changes.ticket()
-    internal fun current(context:Context,ticket:Any):Boolean=changes.active(ticket)&&enabled(context)
+    fun enabled(context:Context):Boolean=stamp(context,marker(context))?.enabled==true
+    internal fun ticket(context:Context):Ticket{
+        val marker=marker(context)
+        return Ticket(marker.file,changes.ticket(),stamp(context,marker))
+    }
+    internal fun current(context:Context,ticket:Ticket):Boolean{
+        if(!changes.active(ticket.local)||ticket.stamp?.enabled!=true)return false
+        val marker=marker(context)
+        return marker.file==ticket.file&&stamp(context,marker)==ticket.stamp&&changes.active(ticket.local)
+    }
+    internal fun emergencyOff(context:Context)=marker(context).store(false)
+    internal fun stillEmergencyOff(context:Context,stamp:AcquisitionPowerMarker.Stamp,effect:()->Unit):Boolean{
+        require(!stamp.enabled)
+        return marker(context).ifCurrent(stamp,effect)
+    }
 
     @Synchronized fun set(context:Context,value:Boolean) {
-        context.getSharedPreferences(NAME,Context.MODE_PRIVATE).edit()
-            .putBoolean("enabled",value).commit()
+        val marker=marker(context)
+        val saved=marker.store(value)
         val request=changes.replace()
+        val permit=Ticket(marker.file,request,saved)
         if(value){
-            BackfillStatusNotification.show(context)
+            // AppPower owns this wake, not notification permission or state.
+            runCatching{BackfillStatusNotification.show(context)}
             // Scheduling and database initialization must never run on the UI
             // thread when the user resumes a large existing library.
             val app=context.applicationContext
             changes.dispatch(request) resume@{
-                if(!current(app,request))return@resume
+                if(!current(app,permit))return@resume
                 fun step(action:()->Unit){
-                    if(current(app,request))runCatching(action)
+                    if(current(app,permit))runCatching(action)
                 }
                 android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_BACKGROUND)
@@ -56,7 +75,7 @@ object AppPower {
                 step{TorrentSourceBackfill.ensure(app)}
                 step{DirectDownloadRetry.ensure(app)}
                 step{AsterionDownloadWorker.ensure(app)}
-                if(!current(app,request))return@resume
+                if(!current(app,permit))return@resume
                 runCatching{NovelEpubService.ensure(app)}
                 runCatching{ChapterRecovery.ensure(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
@@ -64,39 +83,33 @@ object AppPower {
                 step{com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)}
             }
         }else{
-            BackfillStatusNotification.hide(context)
+            runCatching{BackfillStatusNotification.hide(context)}
             // Persist the OFF state above before doing any cancellation.
             // Crucially, never block a frozen UI on JobScheduler, service
             // teardown or the TeraBox uploader. All workers consult enabled().
             com.azrael.galleryflow.SyncControl.stop()
             SyncControl.stop()
             val app=context.applicationContext
-            changes.dispatch(request) stop@{
-                fun superseded()=!changes.active(request)||enabled(app)
-                if(superseded())return@stop
-                runCatching{Scheduler.cancel(app)}
-                if(superseded())return@stop
-                runCatching{XPhotoScheduler.cancel(app)}
-                if(superseded())return@stop
-                runCatching{com.azrael.galleryflow.Scheduler.cancel(app)}
-                if(superseded())return@stop
-                runCatching{com.asterion.videoflow.Scheduling.cancel(app)}
-                if(superseded())return@stop
+            changes.dispatch(request){
                 runCatching{
-                    app.startService(android.content.Intent(app,NduUploadService::class.java)
-                        .setAction(NduUploadService.ACTION_STOP))
+                    marker.ifCurrent(saved){
+                        if(changes.active(request)){
+                            runCatching{Scheduler.cancel(app)}
+                            runCatching{XPhotoScheduler.cancel(app)}
+                            runCatching{com.azrael.galleryflow.Scheduler.cancel(app)}
+                            runCatching{com.asterion.videoflow.Scheduling.cancel(app)}
+                            // Preserve all files, source settings and queues.
+                            for(service in listOf(
+                                com.azrael.galleryflow.SyncForegroundService::class.java,
+                                com.asterion.videoflow.TransferService::class.java,
+                                com.asterion.videoflow.TransferAgentTwoService::class.java,
+                                ChapterArchiveService::class.java,
+                                NduUploadService::class.java
+                            ))runCatching{app.stopService(android.content.Intent(app,service))}
+                            runCatching{app.getSystemService(JobScheduler::class.java)?.cancelAll()}
+                        }
+                    }
                 }
-                // Do not delete any downloaded files, subscriptions, or queues.
-                for(service in listOf(
-                    com.azrael.galleryflow.SyncForegroundService::class.java,
-                    com.asterion.videoflow.TransferService::class.java,
-                    ChapterArchiveService::class.java,
-                    NduUploadService::class.java
-                )){
-                    if(superseded())return@stop
-                    runCatching{app.stopService(android.content.Intent(app,service))}
-                }
-                if(!enabled(app))runCatching{app.getSystemService(JobScheduler::class.java)?.cancelAll()}
             }
         }
     }

@@ -68,7 +68,7 @@ object NexusCloudActions {
 
     fun pin(a:Activity,uri:Uri,title:String,mime:String,complete:()->Unit={}){
         val app=a.applicationContext
-        val ticket=AppPower.ticket()
+        val ticket=AppPower.ticket(app)
         if(!AppPower.current(app,ticket)){error(a,"Turn Nexus on before starting an offline download.");return}
         offlineTask(a,"Pin offline",{active,progress->
             NexusCloudOperations.pin(app,uri,title,mime,{active()&&AppPower.current(app,ticket)},progress)

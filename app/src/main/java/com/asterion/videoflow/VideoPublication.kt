@@ -12,6 +12,7 @@ import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduCloudScheduler
 import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.NduTeraboxClient
 import com.openlocal.office.core.FgTeraboxClient
 
 /**
@@ -23,6 +24,30 @@ import com.openlocal.office.core.FgTeraboxClient
 internal object VideoPublication {
     const val KIND="downloader/video-selection"
     private const val CATEGORY="videos"
+
+    /** Prepare the provider-derived label before registering ownership.
+     * Keep the real extension and visible source identifier, even when a
+     * verbose title would otherwise fail the pinned TeraBox enqueue. */
+    internal fun fileName(from:String):String{
+        val end=from.lastIndexOf('.')
+        require(end>=0 && from.substring(end+1).matches(Regex("[a-zA-Z0-9]{1,5}")))
+        val extension=from.substring(end)
+        val stem=from.substring(0,end).replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""),"_")
+            .replace(Regex("""\.{2,}"""),".").trim{it=='.'||it.isWhitespace()}
+            .ifBlank{"Video"}
+        // Native and extractor stems use a bracketed stable ID. A very
+        // long stem without one still needs distinct truncated names.
+        val identifier=if(stem.length+extension.length<=180)"" else {
+            Regex(""" \[[A-Za-z0-9_-]{1,48}\]$""").find(stem)?.value
+                ?:(" ["+com.asterion.nexus.NexusOriginalStore.sourceKey(from).take(12)+"]")
+        }
+        val head=stem.removeSuffix(identifier).take(180-extension.length-identifier.length)
+            .let{if(it.lastOrNull()?.isHighSurrogate()==true)it.dropLast(1) else it}
+            .trimEnd{it=='.'||it.isWhitespace()}.ifBlank{"Video"}
+        val result=head+identifier+extension
+        check(NduTeraboxClient.safeFileName(result)==result)
+        return result
+    }
     internal data class Target(val request:String,val scope:String,val destination:String,val folderId:Long)
     internal class NeedsDestination(message:String):java.io.IOException(message)
 

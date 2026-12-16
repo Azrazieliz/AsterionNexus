@@ -104,7 +104,7 @@ internal fun HomeFolderPinAction(target:NexusFolderTarget,pinned:Boolean,close:(
             pinned->"Unpinned. Frequently opened paths can still appear."
             !context.getSharedPreferences("nexus_home",Context.MODE_PRIVATE).getBoolean("frequent_locations",true)->
                 "Pinned. Turn on folders in Customize Home to see them."
-            else->"Pinned to Home. Download settings are unchanged."
+            else->"Pinned in Home → More → Home shelves. Download settings are unchanged."
         }
         close()
         android.widget.Toast.makeText(context,message,android.widget.Toast.LENGTH_SHORT).show()
@@ -187,6 +187,9 @@ internal fun NexusLibraryHome(
     onLibraryRefresh:()->Unit,
     onCustomize:()->Unit,
     onBrowseAccount:(String)->Unit,
+    detailed:Boolean,
+    options:@Composable ()->Unit,
+    onAddLink:()->Unit,
     customization:Boolean=false,
     onCloseCustomization:()->Unit={}
 ) {
@@ -240,6 +243,136 @@ internal fun NexusLibraryHome(
         onDispose{lifecycle.removeObserver(observer)}
     }
     var showLocations by remember{mutableStateOf(prefs.getBoolean("frequent_locations",true))}
+    var readingRetry by remember{mutableIntStateOf(0)}
+    var watchingRetry by remember{mutableIntStateOf(0)}
+    val readingState=homeHistory(registry,false,continuation,refresh,resumeEpoch,readingRetry)
+    val watchingState=homeHistory(registry,true,continuation,refresh,resumeEpoch,watchingRetry)
+    val reading=readingState.entries
+    val watching=watchingState.entries
+    val continuing=(reading.map{it to false}+watching.map{it to true}).sortedByDescending{it.first.updatedAt()}
+    fun resume(entry:NexusRegistry.Continuation,video:Boolean){
+        if(!opening){
+            val ticket=homeHandoff.begin()
+            opening=true;resumeFailure=""
+            tasks.launch{
+                try{
+                    val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
+                    val savedQueue=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        val verified=homePlaybackBinding(activity,entry)
+                        if(video)NexusPlaybackQueueStore.resume(activity,original,verified) else null
+                    }
+                    if(!canOpen(ticket))return@launch
+                    if(video){
+                        // Keep the verified Home anchor. The queue store must
+                        // match this exact location and access mode, not a hash alias.
+                        val queue=savedQueue?.snapshot()
+                        if(savedQueue?.previousQueueUnavailable()==true)
+                            android.widget.Toast.makeText(activity,
+                                "Playing this original. Its earlier queue is unavailable.",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        val entries=queue?.items()?.toMutableList()
+                        val index=queue?.index()?:0
+                        entries?.set(index,original)
+                        val opened=awaitPlaybackDispatch{finished->
+                            NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
+                                index,entry.position(),queue?.continuation(),{canOpen(ticket)},finished)
+                        }
+                        if(!opened&&canOpen(ticket))
+                            resumeFailure="Could not open this playlist. Check available storage and try again."
+                    }else NexusFileOpen.resumeReading(activity,entry)
+                }catch(e:CancellationException){throw e}
+                catch(_:Exception){if(canOpen(ticket))
+                    resumeFailure="This original changed or is unavailable. Check access and refresh."}
+                finally{opening=false}
+            }
+        }
+    }
+    if(customization)androidx.compose.material3.AlertDialog(
+        onDismissRequest=onCloseCustomization,
+        title={Text("Home settings")},
+        text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
+            Text("On Home",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
+            HomePreference("Continue reading and watching",continuation){
+                continuation=it;prefs.edit().putBoolean("continuation",it).apply()
+            }
+            HomePreference("Recent files when there’s nothing to continue",showRecent){
+                showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
+            }
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical=8.dp))
+            Text("Show first in Home shelves",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
+            FlowRow(Modifier.fillMaxWidth(),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                firstChoices.forEach{(id,label)->
+                    androidx.compose.material3.FilterChip(selected=firstShelf==id,label={Text(label)},onClick={
+                        firstShelf=id;prefs.edit().putString("first_shelf",id).apply()
+                        if(id in setOf("art","video","books")){
+                            showRecent=true;prefs.edit().putBoolean("recent_media",true).apply()
+                        }else if(id=="continue"){
+                            continuation=true;prefs.edit().putBoolean("continuation",true).apply()
+                        }else if(id=="locations"){
+                            showLocations=true;prefs.edit().putBoolean("frequent_locations",true).apply()
+                        }else if(id=="downloads"){
+                            showAcquisition=true;prefs.edit().putBoolean("home_downloads",true).apply()
+                        }
+                    })
+                }
+            }
+            HomePreference("Downloads and TeraBox saves",showAcquisition){
+                showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
+            }
+            HomePreference("Continue creating",showCreative){
+                showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
+            }
+            HomePreference("Native work",showNativeWork){
+                showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
+            }
+            HomePreference("Pinned and frequently opened folders",showLocations){
+                showLocations=it;prefs.edit().putBoolean("frequent_locations",it).apply()
+            }
+            Text("Shortcuts",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
+            shortcutChoices.forEach{(route,label)->
+                val pinned=route in shortcuts
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=pinned,role=Role.Checkbox){checked->
+                    shortcuts=if(checked)shortcuts+route else shortcuts-route
+                    prefs.edit().putStringSet("shortcuts",shortcuts).apply()
+                },verticalAlignment=Alignment.CenterVertically){
+                    Text(label,Modifier.weight(1f))
+                    Checkbox(checked=pinned,onCheckedChange=null)
+                }
+            }
+            HomePreference("Recommendations",showRecommendations){
+                showRecommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
+            }
+        }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
+    if(!detailed){
+        // The start page is ready before any history or media lookup completes.
+        androidx.compose.runtime.LaunchedEffect(refresh){if(refresh)onLocalHomeReady()}
+        val checking=continuation&&refresh&&(readingState.loading||watchingState.loading)
+        val issue=resumeFailure.ifBlank{
+            when{
+                readingState.failed&&watchingState.failed->"Reading and playback history couldn’t be loaded."
+                readingState.failed->"Reading history couldn’t be loaded."
+                watchingState.failed->"Playback history couldn’t be loaded."
+                else->""
+            }
+        }.ifBlank{null}
+        val includeRecent=refresh&&showRecent&&continuing.isEmpty()&&!checking
+        val recent by key(resumeEpoch,includeRecent){
+            produceState<Result<NexusRegistry.Item?>?>(null){
+                if(includeRecent)value=try{
+                    Result.success(kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        registry.searchDevicePage("",0,1,"All").firstOrNull()
+                    })
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(failure:Exception){Result.failure(failure)}
+            }
+        }
+        NexusHomeStart(modifier,options,onRoute,onAddLink,continuing,checking,opening,issue,
+            retry={resumeFailure="";readingRetry++;watchingRetry++},
+            recent=recent,showRecent=includeRecent,resume=::resume,
+            openRecent={item->onRead(NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName,-1)})
+        return
+    }
     var locationRevision by remember{mutableIntStateOf(0)}
     val locationInfo by produceState(HomeLocations(),refresh,resumeEpoch,showLocations,locationRevision){
         if(!refresh||!showLocations){value=HomeLocations();return@produceState}
@@ -382,10 +515,6 @@ internal fun NexusLibraryHome(
             }
         }
     }
-    var readingRetry by remember{mutableIntStateOf(0)}
-    var watchingRetry by remember{mutableIntStateOf(0)}
-    val readingState=homeHistory(registry,false,continuation,refresh,resumeEpoch,readingRetry)
-    val reading=readingState.entries
     var homeRetry by remember{mutableIntStateOf(0)}
     fun refreshShelves(){
         val edit=prefs.edit()
@@ -535,8 +664,6 @@ internal fun NexusLibraryHome(
         finally{homeLoading=false}
     }
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
-    val watchingState=homeHistory(registry,true,continuation,refresh,resumeEpoch,watchingRetry)
-    val watching=watchingState.entries
     // Empty and failed reads are ready states too. Do not wait for account
     // probes, recommendations, art decoding or an arbitrary minimum duration.
     val localReady=refresh && (
@@ -574,61 +701,6 @@ internal fun NexusLibraryHome(
     val recentBooks=recentRegistry("Books",reading,cloudBooks)
     val recentArtwork=recentRegistry("Images",emptyList(),cloudArtwork)
 
-    if(customization)androidx.compose.material3.AlertDialog(
-        onDismissRequest=onCloseCustomization,
-        title={Text("Home content")},
-        text={Column(Modifier.heightIn(max=480.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())){
-            Text("Show first when available",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
-            FlowRow(Modifier.fillMaxWidth(),
-                horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                firstChoices.forEach{(id,label)->
-                    androidx.compose.material3.FilterChip(selected=firstShelf==id,label={Text(label)},onClick={
-                        firstShelf=id;prefs.edit().putString("first_shelf",id).apply()
-                        if(id in setOf("art","video","books")){
-                            showRecent=true;prefs.edit().putBoolean("recent_media",true).apply()
-                        }else if(id=="continue"){
-                            continuation=true;prefs.edit().putBoolean("continuation",true).apply()
-                        }else if(id=="locations"){
-                            showLocations=true;prefs.edit().putBoolean("frequent_locations",true).apply()
-                        }else if(id=="downloads"){
-                            showAcquisition=true;prefs.edit().putBoolean("home_downloads",true).apply()
-                        }
-                    })
-                }
-            }
-            HomePreference("Downloads and TeraBox saves",showAcquisition){
-                showAcquisition=it;prefs.edit().putBoolean("home_downloads",it).apply()
-            }
-            HomePreference("Continue reading and watching",continuation){
-                continuation=it;prefs.edit().putBoolean("continuation",it).apply()
-            }
-            HomePreference("Recent library media",showRecent){
-                showRecent=it;prefs.edit().putBoolean("recent_media",it).apply()
-            }
-            HomePreference("Continue creating",showCreative){
-                showCreative=it;prefs.edit().putBoolean("creative_continuation",it).apply()
-            }
-            HomePreference("Native work",showNativeWork){
-                showNativeWork=it;prefs.edit().putBoolean("native_work",it).apply()
-            }
-            HomePreference("Pinned and frequently opened folders",showLocations){
-                showLocations=it;prefs.edit().putBoolean("frequent_locations",it).apply()
-            }
-            Text("Shortcuts",Modifier.semantics{heading()},style=MaterialTheme.typography.labelLarge)
-            shortcutChoices.forEach{(route,label)->
-                val pinned=route in shortcuts
-                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(value=pinned,role=Role.Checkbox){checked->
-                    shortcuts=if(checked)shortcuts+route else shortcuts-route
-                    prefs.edit().putStringSet("shortcuts",shortcuts).apply()
-                },verticalAlignment=Alignment.CenterVertically){
-                    Text(label,Modifier.weight(1f))
-                    Checkbox(checked=pinned,onCheckedChange=null)
-                }
-            }
-            HomePreference("Recommendations",showRecommendations){
-                showRecommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
-            }
-        }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
     val pinned=shortcutChoices.keys.filter{it in shortcuts}
     val homeList=androidx.compose.foundation.lazy.rememberLazyListState()
     var previousFirst by remember{mutableStateOf(firstShelf)}
@@ -831,6 +903,9 @@ internal fun NexusLibraryHome(
         }
     }
     NexusHomeViewport(homeList,modifier,firstShelf,refresh,resumeEpoch){
+        item(key="shelf-overview-title"){
+            HomeShelfHeader("Home shelves","Back to Home"){onRoute("Home")}
+        }
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
@@ -886,9 +961,7 @@ internal fun NexusLibraryHome(
                             TextButton(onClick={resumeFailure="";readingRetry++;watchingRetry++}){Text("Refresh history")}
                         }
                     }
-                    val entries=(reading.map{it to false}+watching.map{it to true})
-                        .filter{(_,video)->visibleFilter.includes(video)}
-                        .sortedByDescending{it.first.updatedAt()}
+                    val entries=continuing.filter{(_,video)->visibleFilter.includes(video)}
                     val strip=key(visibleFilter){androidx.compose.foundation.lazy.rememberLazyListState()}
                     val keys=remember(entries){entries.map{(entry,video)->
                         NexusCorpusProtocol.digest(org.json.JSONArray(listOf(video,entry.uri().toString(),entry.identity())).toString())
@@ -897,41 +970,7 @@ internal fun NexusLibraryHome(
                     LazyRow(state=strip,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         itemsIndexed(entries,key={index,_->keys[index]}){_,(entry,video)->
                             ContinuationPreview(entry,video,!opening){
-                                if(!opening){
-                                    val ticket=homeHandoff.begin()
-                                    opening=true;resumeFailure=""
-                                    tasks.launch{
-                                        try{
-                                            val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
-                                            val savedQueue=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                                                val verified=homePlaybackBinding(activity,entry)
-                                                if(video)NexusPlaybackQueueStore.resume(activity,original,verified) else null
-                                            }
-                                            if(!canOpen(ticket))return@launch
-                                            if(video){
-                                                // Keep the verified Home anchor. The queue store must
-                                                // match this exact location and access mode, not a hash alias.
-                                                val queue=savedQueue?.snapshot()
-                                                if(savedQueue?.previousQueueUnavailable()==true)
-                                                    android.widget.Toast.makeText(activity,
-                                                        "Playing this original. Its earlier queue is unavailable.",
-                                                        android.widget.Toast.LENGTH_SHORT).show()
-                                                val entries=queue?.items()?.toMutableList()
-                                                val index=queue?.index()?:0
-                                                entries?.set(index,original)
-                                                val opened=awaitPlaybackDispatch{finished->
-                                                    NexusFileOpen.openPlaybackQueue(activity,entries?:listOf(original),
-                                                        index,entry.position(),queue?.continuation(),{canOpen(ticket)},finished)
-                                                }
-                                                if(!opened&&canOpen(ticket))
-                                                    resumeFailure="Could not open this playlist. Check available storage and try again."
-                                            }else NexusFileOpen.resumeReading(activity,entry)
-                                        }catch(e:CancellationException){throw e}
-                                        catch(_:Exception){if(canOpen(ticket))
-                                            resumeFailure="This original changed or is unavailable. Check access and refresh."}
-                                        finally{opening=false}
-                                    }
-                                }
+                                resume(entry,video)
                             }
                         }
                     }

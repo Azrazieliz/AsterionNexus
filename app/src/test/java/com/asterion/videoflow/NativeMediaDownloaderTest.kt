@@ -50,6 +50,18 @@ class NativeMediaDownloaderTest {
             finally{server.close();peer.join(3_000)}
         }
     }
+    @Test fun genericBinaryMayCarryAnAlreadyIdentifiedMp4ButPageErrorsAreNeverMedia(){
+        for(header in listOf("video/mp4","application/mp4","binary/octet-stream",
+                "Application/Octet-Stream; charset=binary","video/x-m4v"))
+            assertTrue(NativeMediaDownloader.acceptsMime(header,verifiedMp4=true))
+        for(header in listOf(null,"text/html","application/json","audio/mp4","application/x-mpegURL")){
+            assertFalse(NativeMediaDownloader.acceptsMime(header,verifiedMp4=true))
+            assertFalse(NativeMediaDownloader.acceptsMime(header,verifiedMp4=false))
+        }
+        assertFalse(NativeMediaDownloader.acceptsMime("video/webm",verifiedMp4=true))
+        assertTrue(NativeMediaDownloader.acceptsMime("video/webm",verifiedMp4=false))
+    }
+
     @Test fun completeRangesRequireEveryRemainingByte() {
         assertEquals(10L,NativeMediaDownloader.completeRange("bytes 0-9/10",0L)?.total)
         assertEquals(10L,NativeMediaDownloader.completeRange("bytes 5-9/10",5L)?.total)

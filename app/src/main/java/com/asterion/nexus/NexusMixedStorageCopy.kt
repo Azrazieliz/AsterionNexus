@@ -508,7 +508,7 @@ internal object NexusMixedStorageActions {
         },retryChoice={chooseCloudFolder(a,includeRoot,chosen)})
     }
     private data class FolderPage(val folder:String,val id:Long,val number:Int=1)
-    private data class UploadOwner(val label:String,val upload:String,val policy:Long,val power:Any)
+    private data class UploadOwner(val label:String,val upload:String,val policy:Long,val power:com.azrael.pixivdumpsync.AppPower.Ticket)
 
     private fun createUploadFolder(a:Activity,scope:String,owner:UploadOwner,parent:FolderPage,open:(FolderPage)->Unit){
         val name=android.widget.EditText(a).apply{setSingleLine();hint="Folder name"}
@@ -556,7 +556,7 @@ internal object NexusMixedStorageActions {
                             includeRoot:Boolean,chosen:(String,String,Long)->Unit){
         val (folder,id,number)=path.last()
         task(a,"Choose cloud folder",{stop->
-            val power=com.azrael.pixivdumpsync.AppPower.ticket()
+            val power=com.azrael.pixivdumpsync.AppPower.ticket(a)
             check(includeRoot||com.azrael.pixivdumpsync.AppPower.current(a,power))
             val account=NduSettings.uploadAccounts(a).single{it.browserScope==scope}
             val client=FgTeraboxClient.forScope(a,scope)

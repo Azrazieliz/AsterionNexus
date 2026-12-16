@@ -12,7 +12,7 @@ internal object VideoWatchCommands {
 
     internal fun listing(address:String):Boolean=
         VideoCatalogContinuation.retainable(address)&&!ProviderRetirement.isRetired(address)&&
-            !RegistrationMedia.legacyPhotoWatch(address)&&AdultGalleryActions.automaticCatalogAllowed(address)&&
+            RegistrationMedia.videoWatchAddress(address)&&AdultGalleryActions.automaticCatalogAllowed(address)&&
             !WebDiscovery.isVideoPage(address)&&
             !address.substringBefore('?').lowercase().matches(Regex(""".*\.(?:mp4|webm|mov|m4v|mkv|m3u8|mpd)$"""))
 

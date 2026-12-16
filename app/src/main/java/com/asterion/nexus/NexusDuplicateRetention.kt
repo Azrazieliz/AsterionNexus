@@ -81,7 +81,7 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
         val item=local(copies)
         val remote=checkNotNull(NexusRegistry(context).evictedLocation(item))
         check(matches(copies,remote) && active())
-        val ticket=AppPower.ticket()
+        val ticket=AppPower.ticket(context)
         val authorised={active()&&AppPower.current(context,ticket)}
         NexusCloudOperations.restoreDuplicate(context,item,remote,authorised){authorised() && copies.current()}
     }

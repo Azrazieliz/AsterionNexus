@@ -152,8 +152,8 @@ internal object UnifiedVideoFlowFeatures {
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                     val url=address.text.toString().trim()
                     if(!WebDiscovery.isUrl(url)){address.error="Enter a valid website URL";return@setOnClickListener}
-                    if(RegistrationMedia.legacyPhotoWatch(url)){
-                        address.error="Already registered as Image. Open Porn or Manage sources."
+                    if(!RegistrationMedia.videoWatchAddress(url)){
+                        address.error=RegistrationMedia.PICTURE_WEBSITE
                         return@setOnClickListener
                     }
                     if(!VideoWatchCommands.listing(url)){

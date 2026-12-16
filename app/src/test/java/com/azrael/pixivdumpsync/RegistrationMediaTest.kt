@@ -18,9 +18,9 @@ class RegistrationMediaTest {
         for(site in photos){
             assertEquals(AlohaArea.ADULT,site.area)
             assertFalse(site.videoDefault)
-            assertTrue(RegistrationMedia.legacyPhotoWatch(site.url))
-            assertTrue(RegistrationMedia.legacyPhotoWatch(site.url.trimEnd('/')))
-            assertTrue(RegistrationMedia.legacyPhotoWatch(site.url.uppercase()))
+            assertFalse(RegistrationMedia.videoWatchAddress(site.url))
+            assertFalse(RegistrationMedia.videoWatchAddress(site.url.trimEnd('/')))
+            assertFalse(RegistrationMedia.videoWatchAddress(site.url.uppercase()))
         }
         assertEquals(20,AlohaSources.by(AlohaArea.ADULT).count{it.videoDefault})
         assertEquals(5,AlohaSources.by(AlohaArea.HENTAI).count{it.videoDefault})
@@ -45,10 +45,53 @@ class RegistrationMediaTest {
             assertFalse(RegistrationMedia.photoPublisher("https://$key.invalid/"))
             assertFalse(RegistrationMedia.photoPublisher("https://$key@news.invalid/"))
             assertFalse(RegistrationMedia.photoPublisher("https://news.invalid/?site=$key"))
-            assertFalse(RegistrationMedia.legacyPhotoWatch(site.url+"chosen-channel"))
+            assertFalse(RegistrationMedia.videoWatchAddress(site.url+"chosen-channel"))
         }
-        assertFalse(RegistrationMedia.legacyPhotoWatch("not a uri"))
+        assertFalse(RegistrationMedia.videoWatchAddress("not a uri"))
         assertNull(RegistrationMedia.kind("https://neutral.invalid/","ARTWORK"))
+    }
+
+    @Test fun legacyPhotoPathsAndPictureBookmarksDoNotBecomeVideoWatches(){
+        val urls=photos.map{it.url+"gallery/page?start=20"}+listOf(
+            "https://m.fr.pornpics.com/tags/favorites/",
+            "https://buondua.net/albums/35",
+            "https://www.cosplaytele.com/category/gallery/",
+            "https://www.pixiv.net/artworks/1000",
+            "https://publisher.invalid/watch/album%2ewebp")
+        for(url in urls){
+            assertFalse(url,RegistrationMedia.videoWatchAddress(url))
+            assertFalse(url,com.asterion.videoflow.VideoWatchCommands.listing(url))
+        }
+        // Keep real mixed publishers, known aliases, and deliberate native
+        // video listings. Do not infer the category from the host's words.
+        for(url in listOf("https://notfans.com/","https://pimpbunny.com/",
+            "https://en.xchina.co/","https://dsav.app/en","https://watchporn.to/models/chosen/",
+            "https://photos-in-motion.invalid/feed")){
+            assertTrue(url,com.asterion.videoflow.VideoWatchCommands.listing(url))
+        }
+        val thumbnails=urls.mapIndexed{i,url->Watch(i+1L,url,"Pictures",true,0L,null)}
+        val video=Watch(thumbnails.size+1L,"https://notfans.com/","Video",true,0L,null)
+        assertEquals(listOf(video),videoWatchPage(0,1){after,count->
+            (thumbnails+video).filter{it.id>after}.take(count)
+        })
+    }
+
+    @Test fun pictureLinksDoNotBecomeVideoHitsButMovieAttachmentsSurvive(){
+        val photo="https://pornpics.com/watch/selected"
+        val image="https://video.invalid/watch/photo.jpg"
+        val attachment="https://cdn.cosplaytele.com/selected/full.mp4?edition=2"
+        val actualVideo="https://notfans.com/watch/scene"
+        for(url in listOf(photo,image,"https://buondua.net/post/55")){
+            assertFalse(SearchRanking.isVideoUrl(url))
+            assertFalse(com.asterion.videoflow.WebDiscovery.isVideoPage(url))
+            assertFalse(SearchRanking.videoDiscoveryCandidate(
+                RankedHit("Watch the full video",url,"Index",videoEvidence=true)))
+        }
+        assertFalse(RegistrationMedia.pictureResult(attachment,"video"))
+        assertTrue(SearchRanking.isVideoUrl(attachment))
+        assertTrue(SearchRanking.isVideoUrl(actualVideo))
+        assertTrue(com.asterion.videoflow.VideoSiteProfiles.isVideoPage(
+            "https://cosplaytele.com/selected-article/")) // explicit album add-on stays available
     }
 
     @Test fun legacyRowsCannotCrowdOutTheFirstVideoOrCorruptContinuation(){

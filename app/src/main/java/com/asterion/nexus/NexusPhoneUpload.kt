@@ -67,7 +67,7 @@ internal object NexusPhoneUpload {
     /** This closure is confined to the foreground task. No credential,
      * document grant or subset choice is persisted for automatic reuse. */
     internal fun batchGuard(c:Context,folder:Folder,stop:()->Boolean):()->Unit{
-        val power=AppPower.ticket()
+        val power=AppPower.ticket(c)
         val owner=account(c,folder.browser)
         return {
             active(stop)
