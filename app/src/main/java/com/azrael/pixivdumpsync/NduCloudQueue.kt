@@ -471,7 +471,23 @@ class NduCloudQueue(context: Context) :
             (if(it.isNull(2))null else it.getLong(2))==job.editionLocation&&
             (job.destinationFolderId==null||!it.isNull(1)&&job.destinationFolderId==it.getLong(1))
     }
-    internal enum class TransferPhase{SOURCE,PARTS,STAGE,FINAL}
+    /** Live meter belongs to this exact displayed revision. Old snapshots,
+     * aliases and ordinary donor progress have no wire-rate identity. */
+    internal fun uploadWireRow(job:Job,oneOff:Long):NduUploadWireMeter.Row?{
+        if(job.category!="phone-upload"||!phoneLeaseCurrent(job))return null
+        val folder=job.destination?:return null
+        val id=job.destinationFolderId?:return null
+        return readableDatabase.rawQuery("SELECT ledger_id,row_revision,edition_location FROM jobs WHERE "+runnable+
+            " AND name=? AND destination_folder=? AND destination_folder_id=? AND attempts=? AND state=?"+phoneFilter(oneOff),
+            worker(job)+arrayOf(job.name,folder,id.toString(),job.attempts.toString(),job.state)).use{c->
+            if(!c.moveToFirst()||(if(c.isNull(2))null else c.getLong(2))!=job.editionLocation)null
+            else NduUploadWireMeter.Row(c.getLong(0),c.getLong(1),job.phoneEpoch)
+        }
+    }
+
+    // Older PARTS values may include local multipart replay. Never read
+    // them as acknowledged bytes or measure speed from the persisted table.
+    internal enum class TransferPhase{SOURCE,PARTS,ACCEPTED,STAGE,FINAL}
     internal data class TransferPosition(val phase:TransferPhase,val bytes:Long,val extent:Long,val at:Long)
     /** History only. Resume decisions always come from NduBoundUpload and
      * fresh provider checks, never these display counters. */

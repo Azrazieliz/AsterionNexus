@@ -89,9 +89,40 @@ internal object NativeMediaDownloader {
 
     /** A verified prefix is already on disk. Check only the additional
      * bytes, leaving the phone reserve intact even on a chunked stream. */
-    internal fun requireDirectSpace(usable:Long,remaining:Long){
-        if(remaining<0L||remaining>com.asterion.nexus.NexusPhoneBudget.spendableFrom(usable))
+    internal fun requireDirectSpace(usable:Long,remaining:Long,reclaimable:Long=0L){
+        if(usable<=0L||remaining<0L||reclaimable<0L)
             throw IOException("Insufficient temporary original storage")
+        val projected=usable+minOf(reclaimable,Long.MAX_VALUE-usable)
+        if(remaining>com.asterion.nexus.NexusPhoneBudget.spendableFrom(projected))
+            throw IOException("Insufficient temporary original storage")
+    }
+
+    // A server can ignore Range, send a 200 and then stall, close the
+    // socket or supply a challenge page as video. Read from that very
+    // response before replacing any verified prefix. Small declared bodies
+    // must reach their exact end. This is not a video or completion proof.
+    private const val START_WINDOW=131_072
+    private fun replacementStart(input:java.io.InputStream,expected:Long?,active:()->Unit):Long{
+        val limit=if(expected!=null&&expected<=START_WINDOW)expected.toInt()+1 else START_WINDOW
+        val bytes=ByteArray(limit)
+        input.mark(limit+1)
+        var used=0
+        while(used<limit){
+            active()
+            val count=input.read(bytes,used,limit-used)
+            if(count<0)break
+            if(count==0)throw IOException("Replacement video did not advance")
+            used+=count
+        }
+        active()
+        if(used<12||expected!=null&&used.toLong()!=minOf(expected,START_WINDOW.toLong()))
+            throw IOException("Incomplete replacement video response")
+        val prefix=String(bytes,0,minOf(used,128),Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+        if(prefix.startsWith("<!doctype",true)||prefix.startsWith("<html",true)||prefix.startsWith("<?xml",true)||
+            prefix.startsWith("{\"")||prefix.startsWith("[{")||prefix.startsWith("#EXTM3U",true))
+            throw IOException("Replacement returned a page or playlist instead of video")
+        input.reset()
+        return used.toLong()
     }
 
     /** java.net.URI.resolve("?ticket=...") can drop the final path
@@ -110,6 +141,7 @@ internal object NativeMediaDownloader {
                  cancelled:()->Boolean={false},verifiedMp4:Boolean=false,
                  connection:((String)->HttpURLConnection)?=null,
                  durableDirect:Boolean=false,
+                 watch:DirectRequestWatch?=null,
                  measured:((received:Long,expected:Long?)->Unit)?=null):File {
         require(if(verifiedMp4)address.startsWith("https://") &&
             runCatching{val uri=URI(address)
@@ -152,6 +184,11 @@ internal object NativeMediaDownloader {
             .digest(address.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         val receipt=File(directory,"$stem.$ext.receipt")
+        fun requireLiveRequest(){
+            if((durableDirect||watch!=null)&&(cancelled()||Thread.currentThread().isInterrupted))
+                throw java.util.concurrent.CancellationException("Direct request stopped")
+        }
+        requireLiveRequest()
         // A prior APK could leave a nonempty but truncated/corrupt staged
         // destination. Existence alone is NEVER a completion proof.
         // A SHA/length receipt proves the staged file's integrity, not
@@ -172,6 +209,7 @@ internal object NativeMediaDownloader {
         // Never write a new origin while an earlier candidate still has a
         // valid receipt in this same directory. An interrupted replacement
         // could otherwise make candidate A's bytes look like candidate B.
+        requireLiveRequest()
         java.nio.file.Files.deleteIfExists(receipt.toPath())
         // Native candidates of one video can share this staging directory.
         // Never resume another candidate's bytes (nor a pre-upgrade partial
@@ -188,6 +226,10 @@ internal object NativeMediaDownloader {
         journal?.recover(cancelled)
         var current=address
         var restarted=false
+        // A rejected range requires one byte-zero retry, not deletion. The
+        // last digest-checked prefix remains recoverable if that retry itself
+        // is interrupted, denied, empty, or a publisher challenge response.
+        var forceFresh=false
         var redirects=0
         var continuationTotal:Long?=null
         while(true){
@@ -205,7 +247,7 @@ internal object NativeMediaDownloader {
             // Do not disclose a CDN's validator to the front door or another
             // redirect destination, even when both use the same hostname.
             val sameTarget=revision==null || revision.target==DirectRangeJournal.digest(current)
-            val offset=if(sameTarget)partial.length().coerceAtLeast(0L) else 0L
+            val offset=if(sameTarget&&!forceFresh)partial.length().coerceAtLeast(0L) else 0L
             // Many publisher CDNs omit ETag. Compare the tail of the saved
             // file with an overlapping ranged response before appending.
             // This safely resumes a timed-out response without guessing media
@@ -234,8 +276,12 @@ internal object NativeMediaDownloader {
                 conn.setRequestProperty("Range","bytes=$requestStart-")
                 if(ifRange.isNotBlank())conn.setRequestProperty("If-Range",ifRange)
             }
+            var request:java.io.Closeable?=null
             try{
+                request=watch?.invoke{conn.disconnect()}
+                requireLiveRequest()
                 val status=conn.responseCode
+                requireLiveRequest()
                 if(status in 300..399){
                     if(redirects++>=5)throw IOException("Too many media redirects")
                     val location=conn.getHeaderField("Location")
@@ -248,8 +294,8 @@ internal object NativeMediaDownloader {
                 if(status==429)throw IOException(
                     "Native media HTTP 429; retry after "+
                         (conn.getHeaderField("Retry-After")?:"server cooldown"))
-                if(status==416 && journal!=null && offset>0 && !restarted){
-                    journal.discard()
+                if((status==412||status==416) && journal!=null && offset>0 && !restarted){
+                    forceFresh=true
                     continuationTotal=null
                     restarted=true
                     continue
@@ -281,8 +327,9 @@ internal object NativeMediaDownloader {
                         if(conn.contentLengthLong>=0 && conn.contentLengthLong!=extent)
                             throw IOException("Inconsistent original range length")
                         if(offset>0 && revision?.admits(current,etag,fullRange.total)!=true){
-                            journal.discard()
+                            requireLiveRequest()
                             if(restarted)throw IOException("Media revision changed while resuming")
+                            forceFresh=true
                             restarted=true
                             continuationTotal=null
                             continue
@@ -300,13 +347,12 @@ internal object NativeMediaDownloader {
                 if(journal!=null&&advertised!=null){
                     // Reject an impossible replacement before invalidating
                     // the earlier confirmed prefix. Recheck after truncation.
-                    val retained=if(append)offset else partial.length().coerceIn(0L,advertised)
-                    requireDirectSpace(directory.usableSpace,advertised-retained)
+                    if(append)requireDirectSpace(directory.usableSpace,advertised-offset)
+                    else requireDirectSpace(directory.usableSpace,advertised,if(revision!=null)partial.length()else 0L)
                 }
-                if(!append){
-                    if(journal!=null)journal.begin(current,etag,
-                        fullRange?.total ?: conn.contentLengthLong.takeIf{it>0})
-                    else partial.delete()
+                requireLiveRequest()
+                if(!append&&journal==null){
+                    partial.delete()
                     validator.delete()
                 }
                 if(!matchesOrigin || !origin.isFile)origin.outputStream().use{proof->
@@ -334,7 +380,22 @@ internal object NativeMediaDownloader {
                 var written=0L
                 var consumed=0L
                 var room=0L
-                conn.inputStream.use{input->
+                val replacing=revision!=null&&!append
+                val stream=if(replacing)conn.inputStream.buffered(START_WINDOW+1)else conn.inputStream
+                stream.use{input->
+                    if(!append&&journal!=null){
+                        val needed=if(replacing){
+                            val observed=replacementStart(input,expected,::requireLiveRequest)
+                            whole?:observed
+                        }else null
+                        journal.begin(current,etag,whole?.takeIf{it>0}){
+                            requireLiveRequest()
+                            if(needed!=null)requireDirectSpace(directory.usableSpace,needed,partial.length())
+                        }
+                        // A capped first response can now continue using the
+                        // replacement's own exact effective target and tag.
+                        forceFresh=false
+                    }
                     if(append && overlap>0) {
                         // Revalidate actual publisher bytes before appending.
                         // An MP4 with the same size can still be a different
@@ -352,6 +413,7 @@ internal object NativeMediaDownloader {
                                 "Media resume overlap was truncated")
                             if(n>0)read+=n
                         }
+                        requireLiveRequest()
                         if(!previous.contentEquals(received)){
                             journal?.discard()
                             partial.delete()
@@ -396,6 +458,7 @@ internal object NativeMediaDownloader {
                         output.flush()
                     }
                 }
+                requireLiveRequest()
                 if(expected!=null && consumed!=expected)
                     throw IOException("Incomplete native transfer: $consumed of $expected bytes")
                 if(fullRange!=null && partial.length()!=fullRange.end+1L)
@@ -423,6 +486,7 @@ internal object NativeMediaDownloader {
                     // the same response without fetching a new revision.
                     FileOutputStream(partial,true).use{it.fd.sync()}
                     NativeMediaReceipt.write(partial,receipt,cancelled)
+                    requireLiveRequest()
                     java.nio.file.Files.move(partial.toPath(),destination.toPath(),
                         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
                         java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -448,6 +512,7 @@ internal object NativeMediaDownloader {
                 continuationTotal=null
                 measured?.invoke(0L,null)
             }finally{
+                request?.close()
                 conn.disconnect()
             }
         }

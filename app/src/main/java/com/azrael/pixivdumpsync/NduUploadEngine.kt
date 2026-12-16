@@ -248,18 +248,40 @@ object NduUploadEngine {
                         fun observe(phase:NduCloudQueue.TransferPhase,bytes:Long,total:Long){
                             if(!nexus||bytes<0||bytes>total||total<=0)return
                             val now=SystemClock.elapsedRealtime()
-                            if(phase==lastPhase&&(bytes==lastBytes||bytes!=total&&now-lastAt<2000L))return
+                            if(phase==lastPhase&&(bytes==lastBytes||bytes>lastBytes&&bytes!=total&&now-lastAt<2000L))return
                             lastPhase=phase;lastAt=now;lastBytes=bytes
                             // History is best effort. A display write cannot
                             // cancel or authorize the real multipart journal.
                             try{queue.observeTransfer(job,oneOff,phase,bytes,total)}
                             catch(_:android.database.SQLException){}
                         }
-                        val progress:(Long,Long)->Unit={done,total->
+                        fun legacyProgress(done:Long,total:Long){
                             observe(NduCloudQueue.TransferPhase.PARTS,done,total)
                             report(if(total>0&&done==total)"Checking TeraBox copy / "+job.name
                                 else "TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
+                        val progress:(Long,Long)->Unit=if(nexus&&job.category=="phone-upload"){
+                            val app=context.applicationContext
+                            val power=AppPower.ticket(app)
+                            val wireRow by lazy{
+                                try{queue.uploadWireRow(job,oneOff)}catch(_:android.database.SQLException){null}
+                            }
+                            object:NduUploadFeedback{
+                                override fun invoke(done:Long,total:Long)=Unit
+                                override fun acknowledged(bytes:Long,extent:Long){
+                                    observe(NduCloudQueue.TransferPhase.ACCEPTED,bytes,extent)
+                                    report(if(bytes==extent)"Checking TeraBox copy / "+job.name
+                                        else "TeraBox "+(bytes*100/extent)+"% accepted / "+job.name)
+                                }
+                                override fun startWriting(accepted:Long,partBytes:Long,extent:Long):NduUploadWireMeter.Attempt?{
+                                    val row=wireRow?:return null
+                                    return NduUploadWireMeter.live.begin(row,accepted,partBytes,extent){
+                                        AppPower.current(app,power)&&NduSettings.policyEpoch(app)==row.epoch&&
+                                            NduSettings.allowsPass(app,oneOff)
+                                    }
+                                }
+                            }
+                        }else ::legacyProgress
                         var accepted=false
                         fun bind():Long?{
                             if(stopped())throw java.io.InterruptedIOException("Publication stopped")

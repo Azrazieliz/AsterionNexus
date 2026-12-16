@@ -36,12 +36,13 @@ object NexusDirectAcquisition {
         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
         route:NetworkRoute.AcquisitionBinding?=null,onBytesComplete:()->Unit={},
         measured:((Long,Long?)->Unit)?=null,
-        destination:String?=com.asterion.nexus.NexusCloudPublication.directDestination(context)
+        destination:String?=com.asterion.nexus.NexusCloudPublication.directDestination(context),
+        watch:DirectRequestWatch?=null
     ):NexusRegistry.Item {
         admissionProblem(url)?.let { throw IllegalArgumentException(it) }
         if(cancelled())throw java.util.concurrent.CancellationException("Direct request cancelled")
         return withStage(context,origin,url,referer,cancelled){privateStage->
-            receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination)
+            receive(context,url,referer,origin,cancelled,progress,publish,route,onBytesComplete,privateStage,measured,destination,watch)
         }
     }
 
@@ -110,7 +111,8 @@ object NexusDirectAcquisition {
     private fun receive(context:Context,url:String,referer:String?,origin:String,
                         cancelled:()->Boolean,progress:(Int)->Unit,publish:Boolean,
                         route:NetworkRoute.AcquisitionBinding?,onBytesComplete:()->Unit,
-                        privateStage:File,measured:((Long,Long?)->Unit)?,destination:String?):NexusRegistry.Item{
+                        privateStage:File,measured:((Long,Long?)->Unit)?,destination:String?,
+                        watch:DirectRequestWatch?):NexusRegistry.Item{
         check(privateStage.isDirectory || privateStage.mkdirs()){"Private transfer staging unavailable"}
         fun retained()=privateStage.listFiles()?.firstOrNull{
             it.name.endsWith(".part") || (it.name.startsWith("selected-original.") &&
@@ -140,7 +142,7 @@ object NexusDirectAcquisition {
             registry.job(origin, "RECEIVING", retained(), null)
             val media = NativeMediaDownloader.download(url, referer, privateStage,
                 filenameStem = "selected-original",progress=progress,
-                cancelled=cancelled,connection=binding::open,durableDirect=true,measured=measured)
+                cancelled=cancelled,connection=binding::open,durableDirect=true,measured=measured,watch=watch)
             try{binding.checkCurrent()}catch(e:Exception){throw RouteRequired(e)}
             onBytesComplete()
             if(cancelled())throw java.util.concurrent.CancellationException("Direct transfer cancelled")
@@ -187,6 +189,10 @@ object NexusDirectAcquisition {
             registry.job(origin, "CANCELLED", retained(), "CANCELLED")
             throw cancelled
         } catch (problem: Exception) {
+            if(cancelled()){
+                registry.job(origin,"CANCELLED",retained(),"CANCELLED")
+                throw java.util.concurrent.CancellationException("Direct request stopped").apply{initCause(problem)}
+            }
             registry.job(origin, "FAILED", retained(), "ACQUISITION_ERROR")
             throw problem
         }

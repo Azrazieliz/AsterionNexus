@@ -9,6 +9,7 @@ import com.azrael.pixivdumpsync.AdaptiveProviderRouting
 import com.azrael.pixivdumpsync.CreatorTransferGrant
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.DirectTransferIndex
+import com.asterion.videoflow.DirectRequestWatch
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.NduSettings
@@ -81,11 +82,11 @@ internal object SelectedPageTransfer {
         if(area=="COMICS"&&filename.endsWith(".zip",true))AdaptiveFileFormat.CBZ
         else AdaptiveFileFormat.fromName(filename)
 
-    private fun inspect(app:Context,request:Request,active:()->Boolean):List<AdaptiveOriginal>{
+    private fun inspect(app:Context,request:Request,watch:DirectRequestWatch?,active:()->Boolean):List<AdaptiveOriginal>{
         val address=request.address
         val seed=checkNotNull(AdaptiveProviderUrl.parse(address)).toString()
         val fragment=URI(address).fragment
-        val source=AdaptiveProviderTransport(app,seed,active)
+        val source=AdaptiveProviderTransport(app,seed,active,watch)
         request.creator?.let{attachment->
             val confirmed=source.verify(attachment.candidate(address))
                 ?:throw AdapterException("The selected attachment could not be verified")
@@ -187,21 +188,21 @@ internal object SelectedPageTransfer {
         if(!waitForWriter&&!target.exists()&&!File(target.path+".bak").exists())return
         withSelection(context,root,{false}){AtomicFile(target).delete()}
     }
-    fun acquire(app:Context,request:Request,root:UUID,job:UUID?,stopped:()->Boolean,
+    fun acquire(app:Context,request:Request,root:UUID,job:UUID?,stopped:()->Boolean,watch:DirectRequestWatch?=null,
                 bytes:(Long,Long?,String?)->Unit):Receipt{
         request.validate()
         return withSelection(app,root,stopped){
             val grants=if(request.creator==null)null else VideoDb(app)
             try{
                 DirectTransferIndex(app).use{index->
-                    acquireChecked(app,request,root,stopped,bytes,grants,job,index)
+                    acquireChecked(app,request,root,stopped,bytes,grants,job,index,watch)
                 }
             }finally{grants?.close()}
         }
     }
     private fun acquireChecked(app:Context,request:Request,root:UUID,stopped:()->Boolean,
                                bytes:(Long,Long?,String?)->Unit,grants:VideoDb?,
-                               job:UUID?,history:DirectTransferIndex):Receipt{
+                               job:UUID?,history:DirectTransferIndex,watch:DirectRequestWatch?):Receipt{
         val address=request.address
         val binding=digest(root.toString()+"\n"+request.encoded())
         val host=checkNotNull(AdaptiveProviderUrl.parse(address)).host
@@ -229,7 +230,7 @@ internal object SelectedPageTransfer {
             // is not permission to inspect today's different page.
             if(history.hasMembers(root))throw SelectionChanged()
             com.asterion.videoflow.NetworkRoute.acquisitionVpn(app,address,address)
-            inspect(app,request){checkActive();true}.also{checkActive()}
+            inspect(app,request,watch){checkActive();true}.also{checkActive()}
         }
         checkActive()
         val gallery=GalleryMeta(SourceId.ADAPTIVE,binding,binding,address,request.label(),
@@ -266,7 +267,7 @@ internal object SelectedPageTransfer {
         }
         val files=MediaStoreFiles(app,HttpClient(app),{checkActive();true},request.account,
             onBytes={received,expected->bytes(received,expected,subject)},
-            onIllustratedPage={position,count->begin(unit(position,count,true))})
+            onIllustratedPage={position,count->begin(unit(position,count,true))},watch=watch)
         val witness=if(job!=null&&outputs.size>1){
             // The sealed input order and derived output order are separate:
             // an illustrated archive is a single saved original.

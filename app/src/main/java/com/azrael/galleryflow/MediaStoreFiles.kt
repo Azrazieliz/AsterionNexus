@@ -49,7 +49,8 @@ class MediaStoreFiles @JvmOverloads constructor(
     private val checkpoint:()->Boolean=SyncControl::checkpoint,
     private val selectedScope:String?=null,
     private val onBytes:((Long,Long?)->Unit)?=null,
-    private val onIllustratedPage:((Int,Int)->Unit)?=null
+    private val onIllustratedPage:((Int,Int)->Unit)?=null,
+    private val watch:((()->Unit)->java.io.Closeable)?=null
 ) {
     private fun report(value:String){if(onBytes==null)SyncControl.updateMessage(value)}
 
@@ -418,7 +419,7 @@ class MediaStoreFiles @JvmOverloads constructor(
         var publisher:ResolvedGalleryOriginal?=null
         fun open(pin:GalleryRangePin?):GalleryMediaResponse{
             if(media.source==SourceId.ADAPTIVE)
-                return AdaptiveProviderTransport(context,gallery.canonicalUrl,checkpoint).open(media,pin)
+                return AdaptiveProviderTransport(context,gallery.canonicalUrl,checkpoint,watch).open(media,pin)
             if(media.provider=="4KHD")report("Checking selected 4KHD archive and share · "+gallery.title.take(70))
             val resolved=if(media.provider.equals("SoraFolder",ignoreCase=true))
                 ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))

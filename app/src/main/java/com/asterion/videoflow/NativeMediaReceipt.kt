@@ -80,6 +80,7 @@ internal object NativeMediaReceipt {
     internal fun promote(part:File,destination:File,receipt:File,cancelled:()->Boolean={false}):Boolean{
         require(part.parentFile==destination.parentFile&&part.parentFile==receipt.parentFile)
         if(!matches(part,receipt,cancelled))return false
+        if(cancelled())throw CancellationException("Media promotion paused")
         java.nio.file.Files.move(part.toPath(),destination.toPath(),
             java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         return true
@@ -99,6 +100,7 @@ internal object NativeMediaReceipt {
                 it.fd.sync()
             }
             check(temporary.length()>0L){"Native media receipt was empty"}
+            if(cancelled())throw CancellationException("Media receipt paused")
             java.nio.file.Files.move(temporary.toPath(),receipt.toPath(),
                 java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }finally{temporary.delete()}

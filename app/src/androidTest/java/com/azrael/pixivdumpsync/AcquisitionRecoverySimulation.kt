@@ -448,10 +448,18 @@ internal object AcquisitionRecoverySimulation {
             check(NduSettings.allowsPass(context,epoch)&&!NduSettings.enabled(context))
             val approved=queue.nextBatchScoped(scope,10,true,epoch).single()
             val first=checkNotNull(queue.phonePublication(uri.toString(),scope,name,40L))
+            val wire=NduUploadWireMeter.Row(first.ledgerId,first.revision,epoch)
+            check(queue.uploadWireRow(approved,epoch)==wire)
+            check(queue.uploadWireRow(approved.copy(destinationFolderId=41L),epoch)==null)
+            check(queue.uploadWireRow(approved.copy(editionLocation=(approved.editionLocation?:0L)+1L),epoch)==null)
+            check(queue.observeTransfer(approved,epoch,NduCloudQueue.TransferPhase.ACCEPTED,7L,7L))
+            val accepted=queue.transferPositions(listOf(first)).getValue(first.ledgerId)
+            check(accepted.phase==NduCloudQueue.TransferPhase.ACCEPTED&&accepted.bytes==7L&&!first.receiptValid)
             check(queue.observeTransfer(approved,epoch,NduCloudQueue.TransferPhase.PARTS,3L,7L))
             // Observation writes must not invalidate a displayed control
             // or certify a receipt, even at the last byte.
             check(first==queue.publication(first.ledgerId)&&!first.receiptValid)
+            check(queue.uploadWireRow(approved,epoch)==wire)
             check(!queue.observeTransfer(approved.copy(destinationFolderId=41L),epoch,NduCloudQueue.TransferPhase.PARTS,7L,7L))
         }
         NduCloudQueue(context).use{queue->
@@ -469,6 +477,7 @@ internal object AcquisitionRecoverySimulation {
             val position=queue.transferPositions(listOf(first,siblingBefore))
             check(position.keys==setOf(first.ledgerId)&&position.getValue(first.ledgerId).bytes==3L)
             check(first.oneOffEpoch==epoch&&queue.command(first,NduCloudQueue.PublicationAction.PAUSE))
+            check(queue.uploadWireRow(permitted,epoch)==null)
             check(queue.waitingScoped(scope,true,epoch).dueAt==null)
             check(!queue.observeTransfer(permitted,epoch,NduCloudQueue.TransferPhase.FINAL,7L,7L))
             check(queue.transferPositions(listOf(first)).isEmpty())
@@ -478,6 +487,8 @@ internal object AcquisitionRecoverySimulation {
             check(!queue.isRunnable(permitted,epoch))
             val restarted=queue.nextBatchScoped(scope,10,true,epoch).single()
             check(queue.isRunnable(restarted,epoch))
+            check(queue.uploadWireRow(permitted,epoch)==null)
+            check(queue.uploadWireRow(restarted,epoch)==NduUploadWireMeter.Row(first.ledgerId,shown().revision,epoch))
             check(!queue.observeTransfer(permitted,epoch,NduCloudQueue.TransferPhase.PARTS,7L,7L))
             check(queue.observeTransfer(restarted,epoch,NduCloudQueue.TransferPhase.FINAL,7L,7L))
             check(!shown().receiptValid&&shown().state=="PENDING")
@@ -485,6 +496,7 @@ internal object AcquisitionRecoverySimulation {
             check(context.getSharedPreferences("nocturne_ndus_cloud",0).edit()
                 .putLong("publication-epoch",epoch+1).remove("confirmed-phone-wake").commit())
             check(!NduSettings.allowsPass(context,epoch))
+            check(queue.uploadWireRow(restarted,epoch)==null)
             check(queue.nextBatchScoped(scope,10,true,epoch+1).isEmpty())
             check(queue.waitingScoped(scope,true,epoch+1).dueAt==null)
             check(queue.nextBatchScoped(scope,10,true,epoch).isEmpty()&&!queue.isRunnable(restarted))

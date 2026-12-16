@@ -310,6 +310,7 @@ class NduTeraboxClient(private val ndus: String,
                          session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit,
                          destinationCheck:()->Unit={},openPrivate:(()->InputStream)?=null):NduRemoteReceipt{
         val path=operationPath(folder,name);val size=plan.bytes
+        val feedback=progress as? NduUploadFeedback
         fun active(){NduBoundUpload.active(cancelled);destinationCheck();NduBoundUpload.active(cancelled)}
         fun source():InputStream?=if(openPrivate!=null)openPrivate() else context.contentResolver.openInputStream(uri)
         fun complete():NduRemoteReceipt{
@@ -349,6 +350,9 @@ class NduTeraboxClient(private val ndus: String,
         val id=checkNotNull(uploadId)
         val accepted=session?.count?:0
         try{
+            // A retained acknowledgement is a checkpoint, not new wire
+            // traffic. Start a replacement ID at zero, never borrow a rate.
+            if(feedback!=null)feedback.acknowledged((0 until accepted).sumOf{plan.parts[it].bytes.toLong()},size)
             val host=if(accepted<plan.parts.size){
                 active()
                 val locate=JSONObject(read(connection("https://jp-data.terabox.com/rest/2.0/pcs/file?method=locateupload","GET",false)))
@@ -370,11 +374,16 @@ class NduTeraboxClient(private val ndus: String,
                         val cache=session?.partFile()?:File.createTempFile("asterion-cloud-part-",".tmp",context.cacheDir)
                         try{
                             FileOutputStream(cache).buffered().use{output->NduBoundUpload.copyPart(stream,output,part,cancelled)}
-                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled)
+                            val noteWire=feedback?.let{observer->
+                                {observer.startWriting(uploaded,part.bytes.toLong(),size)}
+                            }
+                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled,noteWire)
                             active();session?.acknowledged(index,part.md5)
                         }finally{cache.delete()}
                     }
-                    uploaded+=part.bytes;progress(uploaded,size)
+                    uploaded+=part.bytes
+                    if(index>=accepted)feedback?.acknowledged(uploaded,size)
+                    progress(uploaded,size)
                 }
                 active();require(stream.read()==-1){"Original grew during publication"}
             }?:throw java.io.IOException("Cannot read exact upload source")
@@ -551,7 +560,8 @@ class NduTeraboxClient(private val ndus: String,
     }
 
     private fun uploadChunk(host:String, path:String, uploadId:String, part:Int,
-                            name:String, data:File, md5:String,cancelled:()->Boolean) {
+                            name:String, data:File, md5:String,cancelled:()->Boolean,
+                            wire:(()->NduUploadWireMeter.Attempt?)?) {
         val uri="https://$host/rest/2.0/pcs/superfile2?"+formEncode(
             linkedMapOf("method" to "upload","path" to path,
                 "uploadid" to uploadId,"partseq" to part.toString(),
@@ -574,16 +584,25 @@ class NduTeraboxClient(private val ndus: String,
                 try{
                     conn.outputStream.use { output ->
                         output.write(prefix)
-                        data.inputStream().buffered().use { input ->
-                            val buffer=ByteArray(128*1024)
-                            while(true){
-                                NduBoundUpload.active(cancelled)
-                                val n=input.read(buffer);if(n<0)break
-                                if(n==0)throw java.io.IOException("Upload part made no progress")
-                                output.write(buffer,0,n)
+                        val attemptMeter=wire?.invoke()
+                        try{
+                            var sent=0L
+                            data.inputStream().buffered().use { input ->
+                                val buffer=ByteArray(128*1024)
+                                while(true){
+                                    NduBoundUpload.active(cancelled)
+                                    val n=input.read(buffer);if(n<0)break
+                                    if(n==0)throw java.io.IOException("Upload part made no progress")
+                                    output.write(buffer,0,n)
+                                    sent+=n
+                                    attemptMeter?.wrote(sent)
+                                }
                             }
+                            NduBoundUpload.active(cancelled);output.write(suffix)
+                        }finally{
+                            // Waiting for the server response is not sending.
+                            attemptMeter?.close()
                         }
-                        NduBoundUpload.active(cancelled);output.write(suffix)
                     }
                     val result=JSONObject(read(conn))
                     if(result.has("errno"))ok(result,"Upload part")

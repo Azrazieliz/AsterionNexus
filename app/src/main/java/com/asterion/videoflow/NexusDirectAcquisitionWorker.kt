@@ -36,6 +36,13 @@ import java.util.concurrent.TimeUnit
 
 /** An accepted direct request is an Android-persisted job, not an Activity executor task. */
 class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Worker(context,params) {
+    private val transport=DirectTransportStop{close->
+        kotlin.concurrent.thread(name="nexus-direct-stop",isDaemon=true,block=close)
+    }
+    override fun onStopped(){
+        transport.stop()
+        super.onStopped()
+    }
     internal class Unconfirmed(val job:UUID):IllegalStateException("Download admission could not be confirmed.")
 
     override fun doWork():Result {
@@ -125,7 +132,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 var last=0L
                 var previous=-1L
                 val indexedJob=id.takeIf{TAG in tags}
-                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled){received,expected,unit->
+                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled,transport::watch){received,expected,unit->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
                         progress(received,expected,received>0&&received!=expected,unit)
@@ -170,7 +177,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             total=expected
                             progress(received,expected,received>0&&received!=expected)
                         }
-                    },destination=submitted.destination)
+                    },destination=submitted.destination,watch=transport::watch)
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             // Publication is separate from durable verified acquisition. A failure there
