@@ -1803,33 +1803,84 @@ public final class NexusRegistry {
         if(collection==null||collection.isBlank()||collection.length()>256||location<0)throw new IllegalArgumentException("Invalid collection");
         Database helper=new Database(app);
         try{
-            ContentValues row=new ContentValues();
-            row.put("collection_id",collection);row.put("sha256",sha);row.put("added_at",System.currentTimeMillis());
-            if(location>0)row.put("selected_location",location);
             SQLiteDatabase db=helper.getWritableDatabase();
             db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
             List<String> scopes=connectedHistoryScopes();
             db.beginTransactionNonExclusive();
             try{
-                db.insertWithOnConflict("collection_members",null,row,SQLiteDatabase.CONFLICT_IGNORE);
-                try(Cursor cursor=db.rawQuery("SELECT selected_location FROM collection_members WHERE collection_id=? AND sha256=?",new String[]{collection,sha})){
-                    if(!cursor.moveToFirst())throw new IllegalStateException("Membership not saved.");
-                    if(location>0&&(cursor.isNull(0)||cursor.getLong(0)!=location))
-                        throw new IllegalStateException("This content already belongs to the collection. Its existing source was preserved.");
-                }
-                if(location>0){
-                    CollectionPopulation population=new CollectionPopulation("manual",collection,
-                        new com.ailm.android.runtime.FusionCollectionOrder.View(),false,scopes);
-                    population.args.add(sha);population.args.add(Long.toString(location));
-                    try(Cursor current=db.rawQuery("SELECT 1"+population.from+" AND i.sha256=? AND i.image_id=CAST(? AS INTEGER)",
-                        population.args.toArray(new String[0]))){
-                        if(!current.moveToFirst()||!scopes.equals(connectedHistoryScopes()))
-                            throw new IllegalStateException("Selected location or access changed. Reopen the original.");
-                    }
-                }
+                insertCollectionMember(db,collection,sha,location,scopes);
+                if(location>0&&!scopes.equals(connectedHistoryScopes()))
+                    throw new IllegalStateException("Selected location or access changed. Reopen the original.");
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }finally{helper.close();}
+    }
+    private static boolean insertCollectionMember(SQLiteDatabase db,String collection,String sha,long location,List<String> scopes){
+        ContentValues row=new ContentValues();
+        row.put("collection_id",collection);row.put("sha256",sha);row.put("added_at",System.currentTimeMillis());
+        if(location>0)row.put("selected_location",location);
+        boolean inserted=db.insertWithOnConflict("collection_members",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1;
+        try(Cursor cursor=db.rawQuery("SELECT selected_location FROM collection_members WHERE collection_id=? AND sha256=?",new String[]{collection,sha})){
+            if(!cursor.moveToFirst())throw new IllegalStateException("Membership not saved.");
+            if(location>0&&(cursor.isNull(0)||cursor.getLong(0)!=location))
+                throw new IllegalStateException("The same content is already linked to a different source. Its existing membership was preserved.");
+        }
+        if(location>0){
+            CollectionPopulation population=new CollectionPopulation("manual",collection,
+                new com.ailm.android.runtime.FusionCollectionOrder.View(),false,scopes);
+            population.args.add(sha);population.args.add(Long.toString(location));
+            try(Cursor current=db.rawQuery("SELECT 1"+population.from+" AND i.sha256=? AND i.image_id=CAST(? AS INTEGER)",
+                population.args.toArray(new String[0]))){
+                if(!current.moveToFirst())throw new IllegalStateException("Selected location or access changed. Reopen the original.");
+            }
+        }
+        return inserted;
+    }
+
+    /** Registered, device-only selections. No fallback to a remote or a
+     * byte-identical alias. The caller holds the selected manual definition;
+     * the registry admits the entire set in one transaction or none of it. */
+    int addDeviceCollectionMembers(String collection,List<Item> items,java.util.function.BooleanSupplier stopped,
+                                   java.util.function.IntConsumer progress){
+        if(collection==null||collection.isBlank()||collection.length()>256||items.isEmpty())
+            throw new IllegalArgumentException("Invalid collection selection");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.setCustomScalarFunction("nexus_collection_origin",NexusOriginalStore::sourceKey);
+            db.beginTransactionNonExclusive();
+            try{
+                int inserted=0,checked=0;
+                for(Item selected:items){
+                    if(stopped.getAsBoolean())throw new java.util.concurrent.CancellationException();
+                    requireRatingIdentity(selected.sha256);
+                    try(Cursor cursor=db.rawQuery(
+                        "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+                        "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                        "WHERE l.id=CAST(? AS INTEGER) AND l.sha256=? AND l.source_kind<>'cloud-verified' "+
+                        "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) "+
+                        "AND NOT EXISTS(SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)",
+                        new String[]{Long.toString(selected.locationId),selected.sha256})){
+                        if(!cursor.moveToFirst()||!sameDeviceChoice(selected,item(cursor)))
+                            throw new IllegalStateException("A selected original changed. Refresh the folder and choose it again.");
+                    }
+                    File file=new File(new File(privateRoot,"originals"),selected.sha256);
+                    if(!java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)||file.length()!=selected.length)
+                        throw new IllegalStateException("A selected original is no longer available on this device.");
+                    if(insertCollectionMember(db,collection,selected.sha256,selected.locationId,Collections.emptyList()))inserted++;
+                    progress.accept(++checked);
+                }
+                if(stopped.getAsBoolean())throw new java.util.concurrent.CancellationException();
+                db.setTransactionSuccessful();
+                return inserted;
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    static boolean sameDeviceChoice(Item selected,Item current){
+        return selected.locationId>0&&selected.locationId==current.locationId&&selected.sha256.equals(current.sha256)&&
+            selected.length==current.length&&selected.displayName.equals(current.displayName)&&selected.mime.equals(current.mime)&&
+            selected.sourceKind.equals(current.sourceKind)&&!"cloud-verified".equals(current.sourceKind)&&
+            selected.accountKey.equals(current.accountKey);
     }
     public void removeCollectionMember(String collection,String sha){
         removeCollectionMemberCount(collection,sha);

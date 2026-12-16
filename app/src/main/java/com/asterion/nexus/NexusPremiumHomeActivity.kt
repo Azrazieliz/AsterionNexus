@@ -1307,9 +1307,6 @@ private fun NexusHome(
                 var lastVisible by remember{mutableIntStateOf(-1)}
                 val visibleRecords=records // SQL already applies the exact category policy.
                 val loadedVersions=remember(visibleRecords){NexusFolderSelectionPolicy.index(emptyList(),visibleRecords,::registeredVersion)}
-                LaunchedEffect(anchorScope,loadedVersions,indexComplete,selectionState.restoring){
-                    selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,indexComplete)
-                }
                 val choose:(NexusRegistry.Item)->Unit={item->
                     homeHandoff.cancel()
                     revealFolderActions()
@@ -1366,12 +1363,26 @@ private fun NexusHome(
                         Text(status,Modifier.weight(1f),fontSize=12.sp,color=MutedColor)
                         TextButton(onClick=onLibraryRefresh){Text("Retry")}
                     }
-                    if(selected.isNotEmpty()&&chromeVisible&&!showSearch)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(selected.isNotEmpty()&&chromeVisible&&!showSearch)Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=8.dp),
+                        verticalAlignment=Alignment.CenterVertically){
                         val chosen=remember(selected,loadedVersions){selected.mapNotNull{loadedVersions[it]}}
-                        Text(if(chosen.size==selected.size)"${selected.size} selected" else "${chosen.size} of ${selected.size} loaded",Modifier.weight(1f),fontSize=12.sp)
+                        Text(when{
+                            chosen.size==selected.size->"${selected.size} selected"
+                            indexComplete->"${selected.size-chosen.size} changed or missing"
+                            else->"${chosen.size} of ${selected.size} loaded"
+                        },fontSize=12.sp)
                         if(chosen.size!=selected.size&&hasMore&&!loading&&!indexFailure)TextButton(onClick=onMore){Text("Load more")}
+                        if(chosen.size!=selected.size&&chosen.isNotEmpty()&&indexComplete)TextButton(onClick={
+                            selected=chosen.map(::registeredVersion)
+                        }){Text("Keep "+chosen.size)}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                        NexusFloatingAction("Review","Select all loaded files"){selected=visible.map(::registeredVersion)}
+                        NexusFloatingAction("Review","Select all loaded files"){selected=(selected+loadedVersions.keys).distinct()}
+                        if(chosen.size==selected.size&&!loading&&!indexFailure)TextButton(onClick={
+                            val expected=selected
+                            homeHandoff.cancel()
+                            NexusCollectionActions.addRegistered(activity,chosen){if(selected==expected)selected=emptyList()}
+                        }){Text("Add to collection")}
                         if(chosen.size==1&&chosen.size==selected.size)NexusFloatingAction("More","File actions"){details(chosen.single())}
                         if(chosen.size>1&&chosen.size==selected.size&&chosen.all{it.mime.startsWith("video/")}){
                             TextButton(onClick={

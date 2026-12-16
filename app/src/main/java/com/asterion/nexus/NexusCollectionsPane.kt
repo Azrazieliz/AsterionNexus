@@ -1133,10 +1133,71 @@ object NexusCollectionActions{
                 }
             }
         }
-        fun page(member:Member?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false,term:String=""){
+        chooseManual(activity,{resolve(ctx,uri,mime)},::save)
+    }
+
+    /** One explicit set of already registered device locations. The same
+     * manual definition picker is used as for a single file's actions. */
+    internal fun addRegistered(activity:Activity,items:List<NexusRegistry.Item>,completed:()->Unit){
+        if(items.isEmpty())return
+        val ctx=activity.applicationContext
+        val selected=items.toList()
+        chooseManual(activity,{
+            check(selected.mapTo(HashSet()){it.sha256}.size==selected.size){
+                "Two selected locations contain the same original. Choose one location for each original."
+            }
+            selected
+        }){row,originals->
+            NativeAlertDialog.Builder(activity).setTitle("Add "+originals.size+" selected originals?")
+                .setMessage(row.name+" · "+row.id.takeLast(8)+"\n\nThe collection links to the selected device files. No bytes are copied or moved. Existing memberships are kept.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Add"){_,_->
+                    val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+                    val dialog=NativeAlertDialog.Builder(activity).setTitle("Adding to "+row.name)
+                        .setMessage("Checking the selected originals…").setCancelable(false)
+                        .setNegativeButton("Cancel",null).show()
+                    dialog.getButton(NativeAlertDialog.BUTTON_NEGATIVE).setOnClickListener{button->
+                        stop.set(true);button.isEnabled=false;dialog.setMessage("Stopping before commit…")
+                    }
+                    worker.execute{
+                        val result=runCatching{
+                            StandaloneRuntime.nexusSmartCollections(ctx).withManual(row){
+                                NexusRegistry(ctx).addDeviceCollectionMembers(row.id,originals,
+                                    {stop.get()||activity.isFinishing||activity.isDestroyed}){checked->
+                                    if(checked%64==0)activity.runOnUiThread{
+                                        if(!activity.isFinishing&&!activity.isDestroyed&&dialog.isShowing&&!stop.get())
+                                            dialog.setMessage("$checked / "+originals.size+" checked")
+                                    }
+                                }
+                            }
+                        }
+                        activity.runOnUiThread{
+                            if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                            dialog.dismiss()
+                            val message=result.fold({inserted->
+                                completed()
+                                val previous=originals.size-inserted
+                                "$inserted added to "+row.name+"."+(if(previous>0)" $previous already in this collection." else "")
+                            },{failure->
+                                when(failure){
+                                    is java.util.concurrent.CancellationException->"Cancelled. No memberships added."
+                                    is SQLiteException->"Check the collection before retrying. Your selection is kept."
+                                    is IllegalStateException->failure.message?:"Membership not saved."
+                                    else->"Check the collection before retrying. Your selection is kept."
+                                }
+                            })
+                            NativeAlertDialog.Builder(activity).setMessage(message).setPositiveButton("Close",null).show()
+                        }
+                    }
+                }.show()
+        }
+    }
+    private fun <T:Any> chooseManual(activity:Activity,resolveSelection:()->T,save:(FusionSmartCollections.Collection,T)->Unit){
+        val ctx=activity.applicationContext
+        fun feedback(message:String)=NativeAlertDialog.Builder(activity).setMessage(message).setPositiveButton("Close",null).show()
+        fun page(member:T?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false,term:String=""){
             worker.execute{
                 val result=runCatching{
-                    val selected=member?:resolve(ctx,uri,mime)
+                    val selected=member?:resolveSelection()
                     selected to StandaloneRuntime.nexusSmartCollections(ctx).definitionPage(term,anchor,back,manualOnly=true)
                 }
                 activity.runOnUiThread{
@@ -1161,11 +1222,9 @@ object NexusCollectionActions{
                                 .setNegativeButton("Cancel",null).setNeutralButton("Show all"){_,_->page(selected)}
                                 .setPositiveButton("Search again"){_,_->search()}.show()
                             else->{
-                                val names=rows.groupingBy{it.name.lowercase(java.util.Locale.ROOT)}.eachCount()
-                                val labels=rows.map{row->
-                                    if((names[row.name.lowercase(java.util.Locale.ROOT)]?:0)>1)row.name+" · "+row.id.takeLast(8)
-                                    else row.name
-                                }
+                                // Same-name collections can straddle two
+                                // pages. Never depend on neighbours for identity.
+                                val labels=rows.map{row->row.name+" · "+row.id.takeLast(8)}
                                 val dialog=NativeAlertDialog.Builder(activity).setTitle(if(term.isBlank())"Add to collection" else "Matches for “"+term+"”")
                                     .setItems((listOf("Find by name…")+labels).toTypedArray()){_,index->
                                         if(index==0)search()else save(rows[index-1],selected)
