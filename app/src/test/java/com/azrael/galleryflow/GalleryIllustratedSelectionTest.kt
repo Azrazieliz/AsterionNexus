@@ -29,6 +29,28 @@ class GalleryIllustratedSelectionTest {
         assertEquals(before.stableId,after.stableId)
         assertNotEquals(GalleryTransferJournal.identity(first),GalleryTransferJournal.identity(edited))
         assertNotEquals(GalleryTransferJournal.identity(before),GalleryTransferJournal.identity(after))
+        val hash="a".repeat(64)
+        val proof=AdaptiveMediaHistory.witness(before,7L,hash)
+        assertTrue(proof?.matches(Regex("[0-9a-f]{64}"))==true)
+        assertNotEquals(proof,AdaptiveMediaHistory.witness(after,7L,hash))
+        assertNotEquals(proof,AdaptiveMediaHistory.witness(before,8L,hash))
+        assertNotEquals(proof,AdaptiveMediaHistory.witness(before,7L,"b".repeat(64)))
+        assertNull(AdaptiveMediaHistory.witness(page("two"),7L,hash))
+    }
+    @Test fun sameTagOnDifferentEffectiveResourcesCannotSubstituteAnEdition(){
+        val photo=page("one").copy(observedTag="\"v1\"")
+        fun pin(url:String)=photo.copy(observedResource=AdaptiveProviderEngine.observedResource(url))
+        val first=pin("$url?versionId=7&part=1&part=2&X-Amz-Signature=old")
+        val same=pin("$url?versionId=7&part=1&part=2&X-Amz-Signature=new")
+        val changed=pin("$url?versionId=8&part=1&part=2&X-Amz-Signature=new")
+        val order=pin("$url?versionId=7&part=2&part=1&X-Amz-Signature=new")
+        val other=pin("https://other.example/comic?versionId=7&part=1&part=2")
+        val hash="b".repeat(64)
+        assertEquals(AdaptiveMediaHistory.witness(first,1L,hash),AdaptiveMediaHistory.witness(same,1L,hash))
+        for(entry in listOf(changed,order,other)){
+            assertNotEquals(AdaptiveMediaHistory.witness(first,1L,hash),AdaptiveMediaHistory.witness(entry,1L,hash))
+            assertNotEquals(GalleryTransferJournal.identity(first),GalleryTransferJournal.identity(entry))
+        }
     }
 
     @Test fun unrelatedAndRepeatedPagesAreRejected(){

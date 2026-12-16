@@ -49,7 +49,10 @@ class MediaStoreFiles @JvmOverloads constructor(
     private val checkpoint:()->Boolean=SyncControl::checkpoint,
     private val selectedScope:String?=null,
     private val onBytes:((Long,Long?)->Unit)?=null,
-    private val onIllustratedPage:((Int,Int)->Unit)?=null
+    private val onIllustratedPage:((Int,Int)->Unit)?=null,
+    // One-off Direct requests already bind every observation in their
+    // sealed selection. Only ordinary Gallery Sync owns these media rows.
+    private val selectionHistory:GalleryDb?=null
 ) {
     private fun report(value:String){if(onBytes==null)SyncControl.updateMessage(value)}
 
@@ -76,15 +79,19 @@ class MediaStoreFiles @JvmOverloads constructor(
                       beforePublication:(NexusRegistry.Item)->Unit={}):DownloadResult {
         val original=file.file.inputStream().use{input->
             NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category(media),
-                sourceIdentity(media),file.bytes,file.sha256,route,beforePublication)
+                sourceIdentity(media),file.bytes,file.sha256,route){item->
+                beforePublication(item)
+                selectionHistory?.stagedRevision(media,item.locationId,item.sha256)
+            }
         }
         return DownloadResult(NexusGalleryReceipt.forItem(context,original,sourceIdentity(media)).toString(),
             original.displayName,original.mime,original.length,original.sha256,file.averageHash)
     }
 
     private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
-        val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
-            ?:return null
+        val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route){
+            selectionHistory?.requireRevision(media,it.locationId,it.sha256)
+        }?:return null
         val registry=NexusRegistry(context)
         val edition=pdfFormat(media)
         if(edition!=null){
@@ -140,10 +147,27 @@ class MediaStoreFiles @JvmOverloads constructor(
         }.getOrDefault(false)
     }
 
+    /** Check all prior selections before scheduling siblings. A changed
+     * observation cannot turn a completed historical receipt into a fresh
+     * network request, including an old unbound Android media URI. */
+    internal fun requireSavedEdition(record:MediaRecord,expected:MediaRef){
+        if(expected.source!=SourceId.ADAPTIVE||expected.url.startsWith("archive:"))return
+        if(record.publisherRevision==null&&expected.observedTag==null&&
+            expected.illustratedPages.none{it.observedTag!=null})return
+        val saved=record.contentUri?.let{Uri.parse(it)}
+        val location=saved?.takeIf{it.scheme=="content"&&it.authority==context.packageName+".library"}
+            ?.getQueryParameter("location")?.toLongOrNull()?:throw EditionReview()
+        if(record.source!=expected.source||record.galleryId!=expected.galleryStableId||
+            record.mediaId!=expected.stableId||record.publisherRevision==null||
+            record.publisherRevision!=AdaptiveMediaHistory.witness(expected,location,record.sha256?:throw EditionReview()))
+            throw EditionReview()
+    }
+
     /** Completed acquisition rows must not open a remote byte stream merely
      * to count their receipts. Legacy device URIs have no scoped route and
      * keep the established existence check. */
     internal fun hasSavedReceipt(record:MediaRecord,expected:MediaRef?=null):Boolean{
+        if(expected!=null)requireSavedEdition(record,expected)
         val raw=record.contentUri?:return false
         val uri=Uri.parse(raw)
         if(expected!=null&&(record.source!=expected.source||record.galleryId!=expected.galleryStableId||

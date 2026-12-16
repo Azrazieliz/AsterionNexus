@@ -94,7 +94,8 @@ data class MediaRef(
     // defines the reproducible output and stable transfer identity.
     val illustratedPages:List<MediaRef> = emptyList(),
     // Only an observed strong HTTP validator can pin a deferred retrieval.
-    val observedTag:String?=null
+    val observedTag:String?=null,
+    val observedResource:String?=null
 )
 
 data class EntityRecord(
@@ -122,7 +123,8 @@ data class MediaRecord(
     val state: TransferState,
     val sha256: String?,
     val aHash64: String?,
-    val duplicateOf: String?
+    val duplicateOf: String?,
+    val publisherRevision:String?=null
 )
 
 data class DownloadResult(

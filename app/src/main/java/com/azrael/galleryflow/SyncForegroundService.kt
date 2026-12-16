@@ -15,9 +15,18 @@ import java.util.concurrent.Future
  * Replaying an already completed selected album stalls all other providers.
  */
 internal object GalleryCompletionPolicy {
+    /** A durable edition-review hold is not a success. It has a distinct
+     * owner now, so it is also not an interrupted foreground download. */
+    fun reviewTransferred(job:GalleryRequestLedger.Request,
+                          result:SyncEngine.Stats,stopping:Boolean):Boolean=
+        !stopping&&!result.interrupted&&result.errors==0&&result.entities==1&&
+            result.reviewHandoff&&result.editionReview&&result.incompleteGalleries>0&&
+            job.entityId!=null&&job.siteSource==SourceId.ADAPTIVE.wireName&&job.mode==SyncMode.BACKFILL&&
+            !result.adaptiveContinuation&&!result.nativeContinuation
+
     fun completed(job:GalleryRequestLedger.Request,
                   result:SyncEngine.Stats,stopping:Boolean):Boolean {
-        if(stopping || result.interrupted || result.errors>0 || result.incompleteGalleries>0)
+        if(stopping || result.interrupted || result.errors>0 || result.incompleteGalleries>0 || result.editionReview)
             return false
         if(job.albumUrl!=null)
             return result.galleriesCompleted>0
@@ -176,6 +185,8 @@ class SyncForegroundService : Service() {
                         targetGalleryTitle=job.albumTitle){notifyNow()}
                     if(GalleryCompletionPolicy.completed(job,result,SyncControl.isStopping())){
                         GalleryRequestLedger.completed(applicationContext,job)
+                    }else if(GalleryCompletionPolicy.reviewTransferred(job,result,SyncControl.isStopping())){
+                        GalleryRequestLedger.transferredToReview(applicationContext,job)
                     }else{
                         android.util.Log.w("AsterionGallerySync",
                             "Request retained: "+job.siteHost.orEmpty()+

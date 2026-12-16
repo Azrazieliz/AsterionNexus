@@ -19,7 +19,8 @@ internal data class AdaptiveOriginal(
     val width: Int? = null,
     val height: Int? = null,
     val expectedBytes: Long? = null,
-    val observedTag:String? = null
+    val observedTag:String? = null,
+    val observedResource:String? = null
 )
 internal data class AdaptiveRecipe(
     val listingSelector: String?,
@@ -886,6 +887,19 @@ internal class AdaptiveProviderEngine(
         private fun mediaFile(url: String): Boolean = URI(url).path.orEmpty().let {
             IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it) ||
                 AdaptiveFileFormat.fromName(it)!=null
+        }
+        /** Strong ETags are scoped to their effective resource. Keep the
+         * path, ordered parameters and version selectors on the final
+         * response, excluding only rotating publisher signature fields.
+         * The separate HTTP range pin remains byte-for-byte URL exact. */
+        private val RENEWABLE=setOf("x-amz-algorithm","x-amz-credential","x-amz-date","x-amz-expires",
+            "x-amz-signedheaders","x-amz-signature","x-amz-security-token")
+        fun observedResource(url:String):String{
+            val parts=if('?' in url)url.substringAfter('?').split('&').filterNot{
+                it.substringBefore('=').lowercase() in RENEWABLE
+            }else emptyList()
+            return GalleryRangePolicy.hash(url.substringBefore('?')+
+                if(parts.isEmpty())"" else "?"+parts.joinToString("&"))
         }
         fun mediaIdentity(url: String): String {
             val uri = URI(url)

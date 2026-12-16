@@ -35,9 +35,34 @@ internal object AdaptiveMediaHistory{
     fun preview(source:SourceId,value:String?):String?=value?.takeIf{
         source!=SourceId.ADAPTIVE||it.startsWith("https://")&&'?' !in it&&'#' !in it
     }
+
+    /** The durable media id deliberately survives a publisher replacing
+     * bytes under the same locator (including cancellation/skip decisions).
+     * Evidence for the staged revision must not. Bind the actual original
+     * and ordered comic members without writing any validators to history. */
+    fun witness(media:MediaRef,location:Long,sha:String):String?{
+        if(media.source!=SourceId.ADAPTIVE||media.url.startsWith("archive:"))return null
+        val pages=media.illustratedPages.ifEmpty{listOf(media)}
+        if(pages.none{it.observedTag!=null})return null
+        if(location<=0L||!sha.matches(Regex("[0-9a-f]{64}")))throw EditionReview()
+        val proof=JSONArray().put("adaptive-edition/1").put(media.galleryStableId)
+            .put(media.stableId).put(location).put(sha)
+        for(item in pages){
+            if(item.observedTag!=null&&!GalleryRangePolicy.strong(item.observedTag))throw EditionReview()
+            proof.put(item.stableId).put(item.observedTag.orEmpty()).put(item.observedResource.orEmpty())
+        }
+        return com.asterion.nexus.NexusOriginalStore.sourceKey(proof.toString())
+    }
 }
 
-class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 9) {
+internal class EditionReview:AdapterException(EditionReview.MESSAGE){
+    companion object{
+        const val MARKER="adaptive-edition-review-v1"
+        const val MESSAGE="Publisher edition changed or unverified. Earlier copy kept. Use Add a link to save the current edition separately."
+    }
+}
+
+class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 10) {
     private companion object {
         const val COVER_JOIN="""LEFT JOIN media cover ON cover.rowid=(
             SELECT m.rowid FROM media m WHERE m.source=g.source AND m.gallery_id=g.gallery_id
@@ -104,6 +129,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             mime_type TEXT,
             bytes INTEGER,
             sha256 TEXT,
+            publisher_revision TEXT,
             ahash64 TEXT,
             duplicate_of TEXT,
             state TEXT NOT NULL DEFAULT 'unseen',
@@ -192,6 +218,9 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 db.execSQL("DROP TABLE gallery_retries_before_scope")
             }
         }
+        // Old rows still open. Never invent their historical validator
+        // from today's page, current URL, extent, dimensions or SHA.
+        if(oldVersion<10)db.execSQL("ALTER TABLE media ADD COLUMN publisher_revision TEXT")
     }
 
     private fun createArchiveReceipts(db:SQLiteDatabase){
@@ -228,7 +257,27 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         """.trimIndent())
     }
 
-    fun queueRetry(ref: GalleryRef, error: String) {
+    fun queueRetry(ref:GalleryRef,error:String)=queueRetry(ref,error,false)
+
+    /** Keep the original slot and its receipt intact. A retry cannot prove
+     * today's version from yesterday's bytes, so transfer an exact hold to
+     * the existing retry inventory rather than waking network workers. */
+    internal fun holdEdition(ref:GalleryRef):Boolean{
+        require(ref.source==SourceId.ADAPTIVE)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(galleryCancelled(ref.source,ref.stableId))return false
+            queueRetry(ref,EditionReview.MARKER,true)
+            if(!editionHeld(ref))return false
+            setGalleryState(ref.source,ref.stableId,TransferState.PERMANENT_ERROR,EditionReview.MESSAGE)
+            setEntityError(ref.source,ref.entityStableId,EditionReview.MESSAGE)
+            db.setTransactionSuccessful()
+            return true
+        }finally{db.endTransaction()}
+    }
+
+    private fun queueRetry(ref: GalleryRef, error: String, held:Boolean) {
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try {
@@ -259,8 +308,8 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 put("title",ref.title)
                 put("last_error",error.take(400))
                 put("attempts",attempts)
-                put("retry_after",System.currentTimeMillis()+
-                    GalleryRetryBackoff.delayForFailure(attempts))
+                put("retry_after",if(held)Long.MAX_VALUE
+                    else System.currentTimeMillis()+GalleryRetryBackoff.delayForFailure(attempts))
             }
             db.insertWithOnConflict(
                 "backfill_retries",null,row,SQLiteDatabase.CONFLICT_IGNORE)
@@ -298,6 +347,16 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     internal fun ownsRetry(ref:GalleryRef):Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM backfill_retries WHERE source=? AND entity_id=? AND gallery_id=? AND canonical_url=?",
         arrayOf(ref.source.wireName,ref.entityStableId,ref.stableId,ref.canonicalUrl)
+    ).use{it.moveToFirst()}
+
+    internal fun editionReviews(entity:String):Int=readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM backfill_retries WHERE source='adaptive' AND entity_id=? AND retry_after=? AND last_error=?",
+        arrayOf(entity,Long.MAX_VALUE.toString(),EditionReview.MARKER)
+    ).use{it.moveToFirst();it.getInt(0)}
+
+    internal fun editionHeld(ref:GalleryRef):Boolean=ref.source==SourceId.ADAPTIVE&&readableDatabase.rawQuery(
+        "SELECT 1 FROM backfill_retries WHERE source='adaptive' AND entity_id=? AND gallery_id=? AND canonical_url=? AND retry_after=? AND last_error=?",
+        arrayOf(ref.entityStableId,ref.stableId,ref.canonicalUrl,Long.MAX_VALUE.toString(),EditionReview.MARKER)
     ).use{it.moveToFirst()}
 
     fun pendingRetries(entity: EntityRecord, limit: Int = 12): List<GalleryRef> {
@@ -895,14 +954,14 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         val out = mutableListOf<MediaRecord>()
         readableDatabase.query(
             "media",
-            arrayOf("source","media_id","gallery_id","entity_id","media_index","url","content_uri","filename","state","sha256","ahash64","duplicate_of"),
+            arrayOf("source","media_id","gallery_id","entity_id","media_index","url","content_uri","filename","state","sha256","ahash64","duplicate_of","publisher_revision"),
             selection,args,null,null,orderBy,limit
         ).use { c ->
             while (c.moveToNext()) {
                 out += MediaRecord(
                     SourceId.fromWire(c.getString(0)), c.getString(1), c.getString(2), c.getString(3),
                     c.getInt(4), c.getString(5), c.getString(6), c.getString(7),
-                    stateFromDb(c.getString(8)), c.getString(9), c.getString(10), c.getString(11)
+                    stateFromDb(c.getString(8)), c.getString(9), c.getString(10), c.getString(11), c.getString(12)
                 )
             }
         }
@@ -911,6 +970,41 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
 
     fun markMediaDownloading(media: MediaRef) =
         setMediaState(media.source, media.stableId, TransferState.DOWNLOADING)
+
+    /** Called only for a fully checked, newly staged acquisition, before
+     * its publication handoff. Reopening a retained copy is never evidence
+     * of the revision now visible on the publisher's page. */
+    internal fun stagedRevision(media:MediaRef,location:Long,sha:String){
+        val witness=AdaptiveMediaHistory.witness(media,location,sha)
+            ?:return requireRevision(media,location,sha)
+        val changed=writableDatabase.update("media",ContentValues().apply{
+            put("publisher_revision",witness)
+        },"source='adaptive' AND gallery_id=? AND media_id=? AND state='downloading' AND "+
+            "(publisher_revision=? OR (publisher_revision IS NULL AND content_uri IS NULL AND sha256 IS NULL))",
+            arrayOf(media.galleryStableId,media.stableId,witness))
+        if(changed!=1){
+            if(this.media(media.source,media.stableId)?.state!=TransferState.DOWNLOADING)
+                throw SyncCancelledException()
+            throw EditionReview()
+        }
+    }
+
+    internal fun markEditionReview(media:MediaRef){
+        writableDatabase.update("media",ContentValues().apply{
+            put("state",TransferState.PERMANENT_ERROR.dbValue)
+            put("updated_at",System.currentTimeMillis())
+        },"source='adaptive' AND gallery_id=? AND media_id=? AND state='downloading' AND content_uri IS NULL",
+            arrayOf(media.galleryStableId,media.stableId))
+    }
+
+    internal fun requireRevision(media:MediaRef,location:Long,sha:String){
+        if(media.source!=SourceId.ADAPTIVE||media.url.startsWith("archive:"))return
+        val saved=this.media(media.source,media.stableId)
+        if(saved?.state in setOf(TransferState.CANCELLED,TransferState.SKIPPED))
+            throw SyncCancelledException()
+        if(saved==null||saved.galleryId!=media.galleryStableId||
+            saved.publisherRevision!=AdaptiveMediaHistory.witness(media,location,sha))throw EditionReview()
+    }
 
     fun setMediaState(source: SourceId, mediaId: String, state: TransferState) {
         writableDatabase.update(

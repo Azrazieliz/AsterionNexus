@@ -45,4 +45,18 @@ class SelectedAlbumCompletionPolicyTest {
         assertTrue(GalleryCompletionPolicy.completed(site,
             SyncEngine.Stats(entities=1,galleriesSeen=1),false))
     }
+
+    @Test fun durableEditionReviewIsNeitherSuccessNorAnInterruptedRequest(){
+        val exact=GalleryRequestLedger.Request(SyncMode.BACKFILL,"adaptive-provider",
+            albumUrl="https://gallery.example/item",siteSource="adaptive")
+        val hold=SyncEngine.Stats(entities=1,galleriesSeen=1,editionReview=true,
+            reviewHandoff=true,incompleteGalleries=1)
+        assertFalse(GalleryCompletionPolicy.completed(exact,hold,false))
+        assertTrue(GalleryCompletionPolicy.reviewTransferred(exact,hold,false))
+        assertFalse(GalleryCompletionPolicy.reviewTransferred(exact,hold,true))
+        assertFalse(GalleryCompletionPolicy.reviewTransferred(exact.copy(siteSource="generic"),hold,false))
+        for(pending in listOf(hold.copy(reviewHandoff=false),hold.copy(interrupted=true),
+            hold.copy(adaptiveContinuation=true),hold.copy(errors=1),hold.copy(entities=2)))
+            assertFalse(GalleryCompletionPolicy.reviewTransferred(exact,pending,false))
+    }
 }

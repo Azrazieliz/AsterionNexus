@@ -210,11 +210,13 @@ internal class AdaptiveProviderTransport(
                 declared.takeIf { it > 0 }
             }
             val tag=response.header("ETag")?.takeIf{GalleryRangePolicy.strong(it)}
+            val resource=tag?.let{AdaptiveProviderEngine.observedResource(response.request.url.toString())}
             if(candidate.kind==MediaKind.FILE){
                 val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
                     response.header("Content-Disposition"),response.request.url.toString())
                 val format=AdaptiveFileFormat.evidenceFormat(candidate.fileFormat,type,name,bytes)?:return null
-                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,observedTag=tag)
+                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total,
+                    observedTag=tag,observedResource=resource)
             }
             if (!runCatching {
                     OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
@@ -234,15 +236,17 @@ internal class AdaptiveProviderTransport(
                     candidate.responsive && (minOf(width, height) < 320 || maxOf(width, height) < 800) ||
                     (candidate.advertisedWidth ?: 0) > width)
                     return null
-                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total,tag)
-            } else AdaptiveOriginal(candidate, detected, expectedBytes = total, observedTag=tag)
+                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total,tag,resource)
+            } else AdaptiveOriginal(candidate, detected, expectedBytes = total, observedTag=tag,observedResource=resource)
         }
 
     fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse{
         val response=request(media.url,media.referer,transfer=true,resume=resume)
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
-            if(media.observedTag!=null&&response.header("ETag")!=media.observedTag)
+            if(media.observedTag!=null&&response.header("ETag")!=media.observedTag||
+                media.observedResource!=null&&
+                    AdaptiveProviderEngine.observedResource(response.request.url.toString())!=media.observedResource)
                 throw AdapterException("Selected original revision changed")
             if(!identityEncoding(response.header("Content-Encoding")))
                 throw AdapterException("Original response is not identity-encoded")

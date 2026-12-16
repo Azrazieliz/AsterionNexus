@@ -144,7 +144,8 @@ internal object SelectedPageTransfer {
             val media=original.candidate
             rows.put(JSONObject().put("url",media.url).put("page",media.page).put("kind",media.kind.name)
                 .put("mime",original.mime).put("width",original.width).put("height",original.height)
-                .put("length",original.expectedBytes).put("tag",original.observedTag))
+                .put("length",original.expectedBytes).put("tag",original.observedTag)
+                .put("resource",original.observedResource))
         }
         require(rows.length() in 1..160)
         val encrypted=DirectRetryVault.protect(JSONObject().put("request",binding)
@@ -250,12 +251,15 @@ internal object SelectedPageTransfer {
             val area=if(hint==AdaptiveFileFormat.PDF&&request.area=="COMICS")"COMICS" else hint?.area
             require(AdaptiveProviderRouting.accepts(request.area,kind,area))
             val tag=row.optString("tag").takeIf{it.isNotBlank()}
+            val resource=row.optString("resource").takeIf{it.isNotBlank()}
+            if(resource!=null&&(!resource.matches(Regex("[0-9a-f]{64}"))||!GalleryRangePolicy.strong(tag)))
+                throw SelectionChanged()
             val identity=digest(url+"\n"+page+"\n"+tag.orEmpty())
             MediaRef(gallery.source,digest(binding+"|"+index+"|"+identity),binding,index,url,identity,page,mime,
                 kind,provider=host,expectedOriginalWidth=row.optInt("width").takeIf{it>0},
                 expectedOriginalHeight=row.optInt("height").takeIf{it>0},
                 expectedOriginalBytes=row.optLong("length").takeIf{it>0},publicationArea=request.area,
-                observedTag=tag)
+                observedTag=tag,observedResource=resource)
         }
         val outputs=if(request.area=="COMICS"&&media.all{it.kind==MediaKind.IMAGE})
             listOf(GalleryIllustratedSelection.compose(gallery,media)) else media

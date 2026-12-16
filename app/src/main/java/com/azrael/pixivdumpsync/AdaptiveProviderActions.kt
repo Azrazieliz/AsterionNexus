@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import com.azrael.galleryflow.AdaptiveGalleryAdapter
 import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.EditionReview
 import com.azrael.galleryflow.GalleryDb
 import com.azrael.galleryflow.GalleryListing
+import com.azrael.galleryflow.GalleryRef
 import com.azrael.galleryflow.GalleryRequestLedger
+import com.azrael.galleryflow.KyoraSelectedGalleryIdentity
 import com.azrael.galleryflow.MediaKind
 import com.azrael.galleryflow.SourceId
 import com.azrael.galleryflow.SyncForegroundService
@@ -477,6 +480,12 @@ internal object AdaptiveProviderActions {
         }
         val seed=registration.url
         val id = AdaptiveGalleryAdapter.entityId(seed)
+        if(target!=null){
+            val page=KyoraSelectedGalleryIdentity.canonicalUrl(SourceId.ADAPTIVE,target)
+            val ref=GalleryRef(SourceId.ADAPTIVE,KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE,page),
+                id,page,title.orEmpty())
+            if(GalleryDb(context).use{it.editionHeld(ref)})throw EditionReview()
+        }
         ensureTransferEntity(context,com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE,id,
             registration.name,registration.url,"site"))
         val mode = SyncMode.BACKFILL

@@ -197,7 +197,54 @@ internal object AcquisitionRecoverySimulation {
             check(blocked.firstUri==null&&blocked.firstUrl==null)
             val archive=com.azrael.galleryflow.GalleryArchive.page(context,source,gallery,null)
             check(archive.images.isEmpty()&&archive.unavailable==1)
+            val selected=media.copy(stableId="two",index=2,observedTag="\"current\"",
+                observedResource="a".repeat(64))
+            val revised=selected.copy(observedTag="\"changed\"")
+            val handler=com.azrael.galleryflow.MediaStoreFiles(context,com.azrael.galleryflow.HttpClient(context),
+                selectionHistory=db)
+            db.upsertMedia(owner,selected)
+            db.markMediaDownloading(selected)
+            db.stagedRevision(selected,second.locationId,hash)
+            db.requireRevision(selected,second.locationId,hash)
+            check(runCatching{db.requireRevision(selected,first.locationId,hash)}.isFailure)
+            check(runCatching{db.stagedRevision(revised,second.locationId,hash)}.isFailure)
+            db.markMediaComplete(selected,record(other.toString()))
+            db.upsertMedia(owner,revised)
+            val prior=checkNotNull(db.media(source,"two"))
+            handler.requireSavedEdition(prior,selected)
+            check(runCatching{handler.requireSavedEdition(prior,revised)}.isFailure)
+            check(runCatching{handler.requireSavedEdition(prior,selected.copy(observedTag=null))}.isFailure)
+            val ref=com.azrael.galleryflow.GalleryRef(source,gallery,owner,address,"Only this album")
+            check(db.holdEdition(ref))
+            db.queueRetry(ref,"Earlier pass still incomplete")
+            db.clearRetry(ref)
+            check(db.editionHeld(ref)&&db.editionReviews(owner)==1&&db.retryCount(source,owner)==0)
+            check(!db.editionHeld(ref.copy(entityStableId="another-owner")))
+            check(db.media(source,"two")==prior)
+            check(com.azrael.galleryflow.GalleryArchive.page(context,source,gallery,null).images.single().uri==other)
         }
+        val preceding=IsolatedContext(context)
+        try{
+            // Reopen a v9-style unbound media column set. The migration
+            // cannot guess an old tag from the publisher's current one.
+            com.azrael.galleryflow.GalleryDb(preceding).use{db->
+                db.upsertMedia(owner,media)
+                db.markMediaComplete(media,record(bare))
+                val sql=db.writableDatabase
+                sql.execSQL("ALTER TABLE media RENAME TO fixture_v9_rows")
+                sql.execSQL("""CREATE TABLE media AS SELECT source,media_id,gallery_id,entity_id,
+                    media_index,url,normalized_url,referer,content_uri,filename,mime_type,bytes,
+                    sha256,ahash64,duplicate_of,state,updated_at FROM fixture_v9_rows""")
+                sql.version=9
+            }
+            com.azrael.galleryflow.GalleryDb(preceding).use{db->
+                val retained=checkNotNull(db.media(source,media.stableId))
+                check(retained.publisherRevision==null&&retained.contentUri==bare&&retained.sha256==hash)
+                db.requireRevision(media,first.locationId,hash)
+                check(runCatching{db.requireRevision(media.copy(observedTag="\"today\""),
+                    first.locationId,hash)}.isFailure)
+            }
+        }finally{preceding.dispose()}
         ingest(firstSource,"new.jpg",first.accountKey,payload.copyOf().apply{this[0]=42})
         check(!com.asterion.nexus.NexusGalleryReceipt.current(context,exact,first))
         check(com.asterion.nexus.NexusGalleryReceipt.current(context,other,second))

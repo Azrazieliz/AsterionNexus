@@ -414,7 +414,8 @@ object NexusCloudPublication {
     /** Existing adaptive obligations were staged under kyora. Keep that
      * durable source identity and destination on a retry; route only new originals. */
     internal fun retainedGalleryOriginal(context:Context,category:String,source:String,
-                                         route:NexusRegistry.GalleryRoute?):NexusRegistry.Item?{
+                                         route:NexusRegistry.GalleryRoute?,
+                                         beforeReuse:(NexusRegistry.Item)->Unit={}):NexusRegistry.Item?{
         val registry=NexusRegistry(context)
         val item=if(route!=null)
             registry.findSourceIdentity("downloader/"+route.category,route.accountScope,source)
@@ -422,6 +423,7 @@ object NexusCloudPublication {
             ?:if(category!="kyora"&&source.startsWith("adaptive:"))
                 registry.findSourceIdentity("downloader/kyora","device",source) else null
         if(item==null)return null
+        beforeReuse(item)
         if(registry.localPresent(item)){
             if(!registry.verifyOriginal(item))
                 throw GalleryDestinationDeferred("Previously retained original failed SHA-256 verification")

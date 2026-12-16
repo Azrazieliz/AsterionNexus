@@ -100,7 +100,9 @@ class SyncEngine(private val context: Context) {
         var adaptiveBackfillComplete:Boolean=false,
         var nativeContinuation:Boolean=false,
         var nativeBackfillComplete:Boolean=false,
-        var nativeHistoryUsed:Boolean=false
+        var nativeHistoryUsed:Boolean=false,
+        var editionReview:Boolean=false,
+        var reviewHandoff:Boolean=false
     )
 
     private val http = HttpClient(context)
@@ -124,7 +126,7 @@ class SyncEngine(private val context: Context) {
             return stats
         }
         val db = GalleryDb(context)
-        val files = MediaStoreFiles(context, http)
+        val files = MediaStoreFiles(context, http, selectionHistory=db)
         val flow = FlowLinkEmitter(context, db)
         try {
             SyncControl.setMode(mode)
@@ -164,6 +166,7 @@ class SyncEngine(private val context: Context) {
             }
             val label = if(stats.nativeContinuation||stats.adaptiveContinuation)
                 "History checkpoint saved · more galleries remain"
+            else if(stats.editionReview)EditionReview.MESSAGE
             else if (stats.errors > 0 || stats.incompleteGalleries > 0)
                 "Gallery sync incomplete: ${stats.errors} errors, " +
                     "${stats.incompleteGalleries} incomplete galleries. Check source details."
@@ -217,6 +220,13 @@ class SyncEngine(private val context: Context) {
         val adapter=AdapterRegistry.forSource(entity.source,context)
         check(adapter.enabled){adapter.statusLabel}
         check(db.current(entity,true,SyncMode.BACKFILL)){"The selected gallery registration changed."}
+        if(db.editionHeld(ref)){
+            stats.incompleteGalleries++
+            stats.editionReview=true
+            stats.reviewHandoff=true
+            progress(EditionReview.MESSAGE)
+            return
+        }
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
         db.rearmCancelledSelectedAlbum(entity.source,selected)
@@ -227,6 +237,7 @@ class SyncEngine(private val context: Context) {
             db.clearRetry(ref)
         }else{
             db.queueRetry(ref,"Exact selected album incomplete")
+            stats.reviewHandoff=stats.editionReview&&db.editionHeld(ref)
             stats.incompleteGalleries++
         }
     }
@@ -297,12 +308,13 @@ class SyncEngine(private val context: Context) {
                         manuallyRequestedSite=targeted&&entity.source==SourceId.COSPLAYTELE)
                     if(!SyncControl.checkpoint())return
                     check(current()){"Gallery registration changed"}
-                    if(!completed){
+                    if(!completed&&!db.editionHeld(gallery)){
                         issue="Album incomplete. Its position and retry were saved."
                         db.queueRetry(gallery,"Live album incomplete")
                         stats.incompleteGalleries++
                         break
                     }
+                    if(!completed)stats.incompleteGalleries++
                     db.clearRetry(gallery)
                     if(owned==null)db.setLiveCursor(entity.source,entity.entityId,gallery.stableId)
                     else {
@@ -320,7 +332,9 @@ class SyncEngine(private val context: Context) {
                 stats.errors++
                 issue=if(t is AdapterException)t.message else "Could not finish this gallery check. Reopen the source to retry."
             }
-            if(current())db.setEntityError(entity.source,entity.entityId,issue)
+            if(current())db.setEntityError(entity.source,entity.entityId,
+                if(entity.source==SourceId.ADAPTIVE&&db.editionReviews(entity.entityId)>0)
+                    EditionReview.MESSAGE else issue)
         }
     }
 
@@ -537,7 +551,7 @@ class SyncEngine(private val context: Context) {
             visited+=retry.stableId
             val completed=processGallery(entity,retry,adapter,db,files,flow,stats,progress)
             if(!SyncControl.checkpoint())return
-            if(completed)db.clearRetry(retry) else {
+            if(completed)db.clearRetry(retry) else if(!db.editionHeld(retry)){
                 db.queueRetry(retry,"Original retry remains incomplete")
                 failed=true
             }
@@ -568,7 +582,7 @@ class SyncEngine(private val context: Context) {
             if(visited.add(ref.stableId)){
                 val completed=processGallery(entity,ref,adapter,db,files,flow,stats,progress)
                 if(!SyncControl.checkpoint())return
-                if(completed)db.clearRetry(ref) else {
+                if(completed)db.clearRetry(ref) else if(!db.editionHeld(ref)){
                     // Retry MUST be durable before acknowledging the worklist.
                     db.queueRetry(ref,"Selected originals remain incomplete")
                     failed=true;newFailure=true
@@ -587,18 +601,25 @@ class SyncEngine(private val context: Context) {
         state=registration()
         val more=pending(1).isNotEmpty()||!state.historyComplete
         val retries=db.retryCount(SourceId.ADAPTIVE,entity.entityId)
-        if(more||retries>0||failed){
+        val reviews=db.editionReviews(entity.entityId)
+        if(reviews>0){
+            stats.editionReview=true
+            stats.reviewHandoff=targeted&&!more&&retries==0
+        }
+        if(more||retries>0||failed||reviews>0){
             stats.incompleteGalleries++
             // Requeue useful bounded work at the tail of the foreground
             // queue. Do not immediately spin on a failed or rate-limited
             // original, and never turn a manual job into automatic sync.
             if(GalleryBackfillBudget.continueAdaptive(targeted,more,progressed,newFailure))stats.adaptiveContinuation=true
             db.setEntityError(SourceId.ADAPTIVE,entity.entityId,when{
+                reviews>0->EditionReview.MESSAGE
                 retries>0->"$retries original selections need retry"
                 more->"Provider history acquisition pending"
                 else->"Provider acquisition incomplete"
             })
-            progress(if(more)"Provider acquisition checkpoint saved; more originals remain"
+            progress(if(reviews>0)EditionReview.MESSAGE
+                else if(more)"Provider acquisition checkpoint saved; more originals remain"
                 else "Provider acquisition has outstanding retries")
         }else{
             stats.adaptiveBackfillComplete=true
@@ -637,6 +658,14 @@ class SyncEngine(private val context: Context) {
         // not touch the gallery, its retry inventory, or any owner files.
         if(!exactSelection && db.galleryCancelled(ref.source,ref.stableId)){
             progress("Owner-cancelled gallery skipped • "+ref.title)
+            return true
+        }
+        if(db.editionHeld(ref)){
+            // The retry inventory already owns this unresolved selection.
+            // Continue scanning siblings without crediting a completion.
+            stats.editionReview=true
+            stats.incompleteGalleries++
+            progress(EditionReview.MESSAGE)
             return true
         }
         db.upsertGallery(ref, TransferState.PENDING)
@@ -681,9 +710,15 @@ class SyncEngine(private val context: Context) {
             var allComplete = true
             var transferError:String?=null
             val selectedById=mediaItems.associateBy{it.stableId}
-            // Network transfers are independent; persistence and dedup commits
-            // are not. Transfer three originals concurrently in bounded
-            // batches, then write receipts on this one owner thread.
+            if(meta.source==SourceId.ADAPTIVE){
+                for(record in db.galleryMedia(meta.source,meta.stableId)){
+                    if(record.state!=TransferState.COMPLETE)continue
+                    selectedById[record.mediaId]?.let{files.requireSavedEdition(record,it)}
+                }
+            }
+            // Network transfers and exact staged revision stamps are
+            // independent; final receipt and dedup commits are not. Transfer
+            // three originals in bounded batches, then commit on this thread.
             // This avoids racing the shared GalleryDb/MediaStore dedup ledger
             // and prevents queues containing thousands of scheduled futures.
             fun commitSaved(entries:List<ExtractedDownload>,archive:MediaRef?=null,archiveHash:String?=null){
@@ -776,6 +811,7 @@ class SyncEngine(private val context: Context) {
                         }
                     }
                     var rateLimited = false
+                    var review=false
                     for ((media, future) in scheduled) {
                         try {
                             val outcome = future.get()
@@ -809,7 +845,10 @@ class SyncEngine(private val context: Context) {
                             }
                             transferError=detail
                             progress("Original transfer failed · "+detail)
-                            if (cause is HttpStatusException) {
+                            if(cause is EditionReview){
+                                review=true
+                                db.markEditionReview(media)
+                            }else if (cause is HttpStatusException) {
                                 val state = when (cause.code) {
                                     401, 403, 404, 410 -> TransferState.INACCESSIBLE
                                     429, 500, 502, 503, 504 -> TransferState.RETRYING
@@ -835,6 +874,7 @@ class SyncEngine(private val context: Context) {
                     }
                     // Stop scheduling new batches when a publisher rate-limits.
                     // Already-started files retain their individual receipts.
+                    if(review)throw EditionReview()
                     if (rateLimited) break
                 }
             } finally {
@@ -961,6 +1001,12 @@ class SyncEngine(private val context: Context) {
                     transferError?:"Original files or verified archive members remain incomplete")
                 false
             }
+        } catch (e: EditionReview) {
+            if(!SyncControl.isStopping()&&db.holdEdition(ref)){
+                stats.editionReview=true
+                progress(EditionReview.MESSAGE)
+            }
+            false
         } catch (e: HttpStatusException) {
             stats.errors++
             val state = if (e.code in listOf(401,403,404,410)) TransferState.INACCESSIBLE else TransferState.RETRYING

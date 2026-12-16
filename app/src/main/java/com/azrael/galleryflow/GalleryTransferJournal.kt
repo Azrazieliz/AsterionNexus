@@ -154,6 +154,7 @@ internal class GalleryTransferJournal private constructor(
                 // adopt unfinished or verified-but-unpublished bytes from
                 // a different publisher revision at the same address.
                 media.observedTag?.let{put(it)}
+                media.observedResource?.let{put(it)}
                 if(media.illustratedPages.any{it.observedTag!=null})
                     put(JSONArray(media.illustratedPages.map{identity(it)}))
             }.toString())

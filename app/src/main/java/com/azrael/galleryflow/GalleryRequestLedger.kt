@@ -117,7 +117,14 @@ internal object GalleryRequestLedger {
         })){"The gallery service could not be started. Retry from Downloads."}
     }
 
-    fun completed(context:Context,request:Request)=synchronized(lock){
+    fun completed(context:Context,request:Request)=release(context,request)
+
+    fun transferredToReview(context:Context,request:Request){
+        require(request.siteSource==SourceId.ADAPTIVE.wireName&&request.entityId!=null)
+        release(context,request)
+    }
+
+    private fun release(context:Context,request:Request)=synchronized(lock){
         if(!request.targeted)return@synchronized
         val all=read(context)
         if(all.removeAll{it.signature()==request.signature()})
