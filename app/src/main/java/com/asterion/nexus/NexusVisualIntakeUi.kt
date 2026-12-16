@@ -67,7 +67,7 @@ private fun visualRole(role: String): String = when (role) {
     else -> error("Unknown visual lesson role")
 }
 
-private fun localVisualFileLabel(uri: Uri): String =
+internal fun localVisualFileLabel(uri: Uri): String =
     runCatching { DocumentsContract.getDocumentId(uri).substringAfter(':').substringAfterLast('/') }
         .getOrNull()?.takeIf{label->label.length <= 160 && label.isNotBlank() && label.none {
             it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' || it == '\ufeff'
@@ -88,18 +88,20 @@ internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcqu
         value = withContext(Dispatchers.IO) { NexusFirstUse.canLearn(mode.code) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Image learning", style = MaterialTheme.typography.titleMedium)
-        Text(if (mode == Profile.IMAGE)
-            "This version learns from a prepared drawing lesson with a starting image, a target and marked areas."
-        else "This version learns from a prepared lesson with matching camera views, exposure and marked areas.")
-        Text("Selecting an ordinary picture doesn’t train this Executable. A visual lesson must already have verified source permission.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         if (available == false) {
             Text("Image learning needs the compatible phone runtime. No study can start in this build.",
                 color = MaterialTheme.colorScheme.error)
+        } else if (available == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         } else {
-            OutlinedButton(enabled = available == true, onClick = { draft.visible.value = true }) {
-                Text("Open prepared lesson setup")
+            if (mode == Profile.IMAGE) {
+                NexusVisualLessonUi(mode, protect, onAcquired)
+            } else {
+                Text("Learn from calibrated views", style = MaterialTheme.typography.titleMedium)
+                Text("Use matching camera views with known exposure, scene and protected areas. A photograph alone doesn’t establish this information.")
+            }
+            TextButton(onClick = { draft.visible.value = true }) {
+                Text(if (mode == Profile.IMAGE) "Advanced · Import a signed lesson" else "Open prepared lesson setup")
             }
         }
     }

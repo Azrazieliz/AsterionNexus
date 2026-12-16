@@ -1,0 +1,460 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.asterion.nexus.NexusVisualLesson.Crop
+import com.asterion.nexus.NexusVisualLesson.Line
+import com.asterion.nexus.NexusVisualLesson.Problem
+import com.asterion.nexus.NexusVisualLesson.Recipe
+import com.asterion.nexus.NexusVisualLessonPermit.Approved
+import com.asterion.nexus.NexusVisualLessonSource.Preview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.DateFormat
+import java.util.Date
+
+internal enum class VisualLessonStep(val heading: String) {
+    PICK("Choose your picture"), DETAIL("Choose a detail"), EDIT("Draw a line"),
+    REVIEW("Review your lesson"), SAVED("Saved on this phone")
+}
+
+/** Rotation can keep the bounded edit, never a checkbox, key operation,
+ * raw held-out original or pending call to start the native runtime. */
+internal class NexusPersonalVisualDraft : ViewModel() {
+    var page by mutableStateOf<VisualLessonStep?>(null)
+    var choosing by mutableStateOf<String?>(null)
+    var source by mutableStateOf<Preview?>(null)
+    var crop by mutableStateOf<Crop?>(null)
+    var pixels by mutableStateOf<IntArray?>(null)
+    var from by mutableStateOf<Int?>(null)
+    var to by mutableStateOf<Int?>(null)
+    var ink by mutableIntStateOf(VISUAL_INK)
+    var reserved by mutableStateOf<List<String>>(emptyList())
+    var names by mutableStateOf<List<String>>(emptyList())
+    var lesson by mutableStateOf<Recipe?>(null)
+    var saved by mutableStateOf<Approved?>(null)
+    var status by mutableStateOf("")
+    var allowance by mutableStateOf((NexusCreatorSpans.LEGACY_BYTES shr 20).toString())
+
+    fun clear() {
+        page = null; choosing = null; source = null; crop = null; pixels = null
+        from = null; to = null; ink = VISUAL_INK; names = emptyList(); reserved = emptyList()
+        lesson = null; saved = null; status = ""
+        allowance = (NexusCreatorSpans.LEGACY_BYTES shr 20).toString()
+    }
+
+    fun detail(window: Crop, selected: IntArray) {
+        crop = window; pixels = selected
+        from = null; to = null; lesson = null
+        status = ""
+    }
+
+    fun review() {
+        val image = checkNotNull(source)
+        val stroke = Line(checkNotNull(from), checkNotNull(to), ink)
+        val maximum = checkNotNull(NexusCreatorSpans.fromMiB(allowance))
+        lesson = Recipe(image.uri.toString(), image.sha, checkNotNull(crop), stroke,
+            reserved.toList(), System.currentTimeMillis(), maximum)
+        page = VisualLessonStep.REVIEW
+        status = ""
+    }
+}
+
+@Composable
+internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri) -> Unit, acquired: () -> Unit) {
+    val host = LocalContext.current as Activity
+    val app = host.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val draft = remember(host, mode) {
+        if (host is NexusExecutableLearningActivity)
+            ViewModelProvider(host)["personal-visual-lesson:" + mode.code, NexusPersonalVisualDraft::class.java]
+        else NexusPersonalVisualDraft()
+    }
+    var active by remember { mutableStateOf<CancellationSignal?>(null) }
+    var awaitingSystem by remember { mutableStateOf(false) }
+    var acknowledged by remember { mutableStateOf(false) }
+    var next by remember { mutableStateOf<Approved?>(null) }
+    var repair by remember { mutableStateOf<Approved?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    var checking by remember { mutableStateOf(true) }
+    val idle = active == null && draft.choosing == null && !checking
+    val current = draft.page
+
+    LaunchedEffect(mode, reload) {
+        checking = true
+        val signal = CancellationSignal()
+        try {
+            next = withContext(Dispatchers.IO) { NexusVisualLessonVault.latest(app, mode.code, signal) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { draft.status = "The saved lesson couldn’t be checked. Reopen learning to check again." }
+        finally { signal.cancel(); checking = false }
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                acknowledged = false
+                if (!awaitingSystem) active?.cancel()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            active?.cancel()
+        }
+    }
+
+    fun foreground() = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !host.isFinishing && !host.isDestroyed
+    fun work(label: String, action: suspend (CancellationSignal) -> Unit) {
+        if (active != null || draft.choosing != null) return
+        val signal = CancellationSignal()
+        active = signal
+        draft.status = label
+        scope.launch {
+            try {
+                action(signal)
+            } catch (e: CancellationException) { throw e }
+            catch (_: LinkageError) { draft.status = "The matching visual runtime could not load on this phone." }
+            catch (e: Exception) {
+                draft.status = when {
+                    signal.isCanceled -> "Stopped. A signed checkpoint, if reached, stays on this phone."
+                    e is Problem -> checkNotNull(e.message)
+                    e is NexusCreatorSpans.StorageUnavailable -> checkNotNull(e.message)
+                    e is NexusPhoneBudget.NotReady -> e.reason.explanation
+                    e is SecurityException -> "Access is unavailable. Choose the same original in device storage to restore it."
+                    e is java.security.GeneralSecurityException -> "Phone approval is unavailable. Check your secure screen lock."
+                    draft.saved != null -> "The signed lesson couldn’t advance. Check the original and any pending result before resuming."
+                    else -> "Couldn’t verify these files. Choose local, unchanged originals under Internal storage or SD card."
+                }
+            } finally {
+                signal.cancel()
+                if (active === signal) active = null
+                awaitingSystem = false
+            }
+        }
+    }
+
+    fun locate(uri: Uri) {
+        work("Opening your picture…") { signal ->
+            val (preview, area, detail) = withContext(Dispatchers.IO) {
+                val image = NexusVisualLessonSource.preview(app, uri, mode.code, signal)
+                val region = image.centered(image.width / 2, image.height / 2)
+                Triple(image, region, NexusVisualLessonSource.detail(app, uri, image.sha, region, signal, retained = false))
+            }
+            signal.throwIfCanceled()
+            draft.source = preview
+            draft.detail(area, detail)
+            draft.reserved = emptyList(); draft.names = emptyList()
+            draft.page = VisualLessonStep.DETAIL
+        }
+    }
+
+    fun reopen(saved: Approved, selected: Uri? = null) {
+        if (saved.profile != mode.code) return
+        draft.page = VisualLessonStep.PICK
+        work("Checking the exact saved lesson…") { signal ->
+            val image = saved.uri
+            val recipe = saved.recipe
+            val restored = withContext(Dispatchers.IO) {
+                val pinned = NexusVisualLessonVault.load(app, saved.locator())
+                if (selected != null) {
+                    if (selected != image || !NexusCreatorWriting.local(app, image))
+                        throw Problem("Choose the original at its saved location, not another copy.")
+                    NexusVisualLessonSource.detail(app, image, recipe.original, recipe.crop, signal, retained = false)
+                    signal.throwIfCanceled()
+                    NexusRetainedRead.retain(app, image)
+                }
+                if (!NexusRetainedRead.has(app, image)) null else {
+                    pinned.reopen(app, signal)
+                    NexusVisualLessonSource.detail(app, image, recipe.original, recipe.crop, signal, retained = true)
+                }
+            }
+            signal.throwIfCanceled()
+            if (restored == null) {
+                repair = saved
+                draft.status = "Access expired. Reselect the exact learning picture to restore access. You won’t need the reserved files."
+            } else {
+                protect(image)
+                draft.saved = saved
+                draft.lesson = recipe
+                draft.pixels = restored
+                draft.page = VisualLessonStep.REVIEW
+                draft.status = ""
+                repair = null
+            }
+        }
+    }
+
+    val picture = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
+        val role = draft.choosing
+        draft.choosing = null
+        if (role != null && active == null && draft.page == VisualLessonStep.PICK) {
+            if (uri != null && role == "new") locate(uri)
+            else if (uri != null && role == "repair") repair?.let { reopen(it, uri) }
+            else if (repair == null) draft.clear()
+        }
+    }
+    val reserve = rememberLauncherForActivityResult(NexusCreatorDocuments()) { files ->
+        val expected = draft.choosing == "reserve"
+        draft.choosing = null
+        val image = draft.source
+        if (expected && files.isNotEmpty() && active == null && draft.page == VisualLessonStep.EDIT && image != null) {
+            work("Recording the files to keep out of learning…") { signal ->
+                val fingerprints = withContext(Dispatchers.IO) {
+                    NexusVisualLessonSource.reserve(app, files, image, signal)
+                }
+                signal.throwIfCanceled()
+                draft.reserved = fingerprints
+                draft.names = files.map(::localVisualFileLabel)
+                acknowledged = false
+                draft.review()
+            }
+        }
+    }
+
+    fun choose(role: String) {
+        if (!idle || !foreground()) return
+        if (role != "reserve") draft.page = VisualLessonStep.PICK
+        draft.choosing = role
+        draft.status = ""
+        try {
+            if (role == "reserve") reserve.launch(arrayOf("image/png"))
+            else picture.launch(arrayOf("image/png", "image/jpeg"))
+        } catch (_: Exception) {
+            draft.choosing = null
+            draft.status = "The local picture picker is unavailable. Nothing was selected."
+        }
+    }
+
+    fun run() {
+        val lesson = draft.lesson ?: return
+        val shown = draft.pixels ?: return
+        val prior = draft.saved
+        if (!idle || !foreground() || (prior == null && !acknowledged) || lesson.profile != mode) return
+        acknowledged = false
+        work(if (prior == null) "Checking your lesson before phone approval…" else "Rechecking your saved lesson…") { signal ->
+            val approval = prior ?: NexusVisualLessonPermit.approve(host, lesson, shown, signal) {
+                if (!foreground() || active !== signal || draft.lesson !== lesson)
+                    throw Problem("Return to the lesson and approve it again.")
+                awaitingSystem = true
+            }
+            awaitingSystem = false
+            if (!foreground()) withTimeoutOrNull(2500L) {
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+            }
+            signal.throwIfCanceled()
+            if (!foreground() || active !== signal || draft.lesson !== lesson)
+                throw Problem("Approval was interrupted. Review the lesson again.")
+            if (prior == null) {
+                withContext(Dispatchers.IO) { NexusVisualLessonPermit.retain(app, approval, signal) }
+                signal.throwIfCanceled()
+                draft.saved = approval
+                next = approval
+                protect(approval.uri)
+            }
+            draft.status = "Reopening your approved edit…"
+            val result = withContext(Dispatchers.IO) {
+                val source = NexusVisualForeground.personal(app, approval, signal)
+                NexusCreatorTraining.runFull(app, source, signal) { progress ->
+                    scope.launch { if (active === signal && !signal.isCanceled) draft.status = progress }
+                }
+            }
+            signal.throwIfCanceled()
+            require(result.get("job") == approval.job && result.get("profile") == mode.code &&
+                result.get("approvalBinding") == approval.binding && result.get("packageCreated") == false &&
+                result.get("qualityVerified") == false && result.get("accepted") == false)
+            val step = result.getInt("step")
+            val end = NexusVisualIntake.STEPS
+            require(step in 1..end && result.get("complete") == (step == end))
+            if (step == end) {
+                draft.page = VisualLessonStep.SAVED
+                draft.status = "All $end learning updates were saved. This is a private checkpoint, not an independently qualified edition."
+                next = null
+                withContext(Dispatchers.IO) {
+                    // A terminal receipt remains authoritative if pointer cleanup was interrupted.
+                    try { NexusVisualLessonVault.finished(app, approval) } catch (_: Exception) { }
+                }
+            } else draft.status = "Paused after $step of $end updates. Resume this lesson when ready."
+        }
+    }
+
+    fun leave() {
+        val signal = active
+        if (signal != null) { signal.cancel(); return }
+        if (draft.choosing != null) return
+        val done = draft.page == VisualLessonStep.SAVED
+        acknowledged = false
+        repair = null
+        draft.clear()
+        reload++
+        if (done) acquired()
+    }
+
+    Text("Teach a line edit", style = MaterialTheme.typography.titleMedium)
+    Text("Pick your own PNG or JPEG, draw on a small detail and reserve an unrelated PNG for later checks.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    if (current == null && draft.status.isNotEmpty()) Text(draft.status)
+    next?.let { saved ->
+        Button(enabled = idle, onClick = { reopen(saved) }) { Text("Review paused lesson") }
+    }
+    Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
+
+    if (current == null || draft.choosing != null) return
+    val scroll = rememberScrollState()
+    LaunchedEffect(current, active) { scroll.scrollTo(0) }
+    Dialog(onDismissRequest = ::leave, properties = DialogProperties(usePlatformDefaultWidth = false,
+        securePolicy = SecureFlagPolicy.SecureOn)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(current.heading, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = ::leave) {
+                        Text(if (active != null) "Stop" else if (current == VisualLessonStep.SAVED) "Done" else "Close")
+                    }
+                }
+                if (draft.status.isNotBlank()) Text(draft.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (current) {
+                        VisualLessonStep.PICK -> if (repair != null) {
+                            TextButton(enabled = idle, onClick = { choose("repair") }) { Text("Restore access to the same picture") }
+                        } else Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
+                        VisualLessonStep.DETAIL -> {
+                            val source = checkNotNull(draft.source)
+                            val crop = checkNotNull(draft.crop)
+                            Text("Tap the part to edit. The preview uses the file’s stored orientation.")
+                            NexusVisualLessonLocator(source, crop) { area ->
+                                if (area != crop) work("Opening the original detail…") { signal ->
+                                    val pixels = withContext(Dispatchers.IO) {
+                                        NexusVisualLessonSource.detail(app, source.uri, source.sha, area, signal, retained = false)
+                                    }
+                                    signal.throwIfCanceled()
+                                    draft.detail(area, pixels)
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                NexusVisualLessonPixels(crop, checkNotNull(draft.pixels), "Selected detail",
+                                    Modifier.width(96.dp))
+                                Text("Only this " + crop.width + " × " + crop.height + " detail is used at its original resolution. The file won’t change.",
+                                    Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Button(enabled = idle, onClick = { draft.page = VisualLessonStep.EDIT; draft.status = "" }) {
+                                Text("Use this detail")
+                            }
+                        }
+                        VisualLessonStep.EDIT -> VisualStrokeEditor(draft, idle, reserve = { choose("reserve") })
+                        VisualLessonStep.REVIEW -> VisualLessonReview(draft, idle, acknowledged, { acknowledged = it }, ::run)
+                        VisualLessonStep.SAVED -> Button(onClick = ::leave) { Text("See next steps") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, reserve: () -> Unit) {
+    val crop = checkNotNull(draft.crop)
+    val pixels = checkNotNull(draft.pixels)
+    val start = draft.from
+    val end = draft.to
+    val stroke = if (start != null && end != null && start != end) Line(start, end, draft.ink) else null
+    val edited = remember(crop, pixels, stroke) {
+        try { stroke?.let { NexusVisualLesson.draw(crop, pixels, it) } } catch (_: Problem) { null }
+    }
+    Text(when {
+        start == null -> "Pick an ink, then tap where the line should start."
+        end == null -> "Now tap the end of your line."
+        edited == null -> "Try another ink or endpoint so the line changes the picture."
+        else -> "Only the changed pixels can be edited. Everything else stays protected."
+    })
+    NexusVisualLessonPixels(crop, edited?.after ?: pixels, "Drawing detail", Modifier.fillMaxWidth(),
+        point = start.takeIf { edited == null }) { chosen ->
+        if (end != null || start == null) {
+            draft.from = chosen
+            draft.to = null
+        } else if (chosen != start) draft.to = chosen
+    }
+    NexusVisualLessonInks(draft.ink) { draft.ink = it }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        TextButton(onClick = { draft.page = VisualLessonStep.DETAIL }) { Text("Change detail") }
+        TextButton(enabled = start != null, onClick = { draft.from = null; draft.to = null }) { Text("Clear line") }
+    }
+    if (edited != null) {
+        Text("Keep at least one unrelated PNG out of training. Select several at once if needed. Nexus records only fingerprints, not the pictures or their locations.",
+            style = MaterialTheme.typography.bodyMedium)
+        val valid = NexusCreatorSpans.fromMiB(draft.allowance) != null
+        if (draft.reserved.isNotEmpty()) {
+            Button(enabled = idle && valid, onClick = { draft.review() }) { Text("Review lesson") }
+            TextButton(enabled = idle && valid, onClick = reserve) { Text("Change reserved images") }
+        } else Button(enabled = idle && valid, onClick = reserve) { Text("Choose images to reserve") }
+        var settings by remember { mutableStateOf(!valid) }
+        TextButton(onClick = { settings = !settings }) { Text(if (settings) "Hide storage options" else "Storage options") }
+        if (settings) NexusLearningStorageUi(draft.allowance, { draft.allowance = it }, idle)
+    }
+}
+
+@Composable
+private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, acknowledged: Boolean,
+                               accept: (Boolean) -> Unit, start: () -> Unit) {
+    val lesson = checkNotNull(draft.lesson)
+    val pixels = checkNotNull(draft.pixels)
+    val saved = draft.saved
+    val teaching = remember(lesson, pixels) { NexusVisualLesson.drawing(lesson.crop, pixels, lesson.line) }
+    NexusVisualLessonPair(lesson.crop, teaching.pair)
+    Text(localVisualFileLabel(Uri.parse(lesson.reference)) + " · " +
+        teaching.pair.coverage.count { it == 'E' } + " changed pixels", style = MaterialTheme.typography.bodyMedium)
+    Text("Reserved for later checks: " + lesson.reserved.size)
+    if (draft.names.isNotEmpty()) {
+        var expanded by remember { mutableStateOf(false) }
+        Text(if (expanded) draft.names.joinToString("\n") else draft.names.take(3).joinToString(", "),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (draft.names.size > 3) TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "Show fewer names" else "Show all reserved names")
+        }
+    }
+    Text("Keep read access to the teaching image and save its marked detail on this phone. Up to " +
+        NexusVisualIntake.STEPS + " updates, with a " + NexusCreatorSpans.label(lesson.maximum) +
+        " storage limit. Permission ends " + DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+            .format(Date(lesson.expires)) + ".", style = MaterialTheme.typography.bodyMedium)
+    Text(NexusVisualLesson.PURPOSE, style = MaterialTheme.typography.bodySmall)
+    if (saved == null) {
+        Row(Modifier.fillMaxWidth().clickable(enabled = idle) { accept(!acknowledged) },
+            verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = acknowledged, onCheckedChange = accept, enabled = idle)
+            Text(NexusVisualLesson.DECLARATION, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        }
+        Button(enabled = idle && acknowledged, onClick = start) { Text("Approve and learn") }
+        TextButton(enabled = idle, onClick = {
+            accept(false); draft.lesson = null; draft.page = VisualLessonStep.EDIT; draft.status = ""
+        }) { Text("Edit lesson") }
+    } else Button(enabled = idle, onClick = start) { Text("Resume approved lesson") }
+}

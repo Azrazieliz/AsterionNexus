@@ -34,7 +34,7 @@ internal object NexusFirstUse {
 
     /** A local learning path is not a request-driven production session.
      * Each optional production command uses the same verified general pin. */
-    fun phoneIntake(profile:String):Boolean=profile in setOf("E03","E04","E05","E06","E07","E08","E09")
+    fun phoneIntake(profile:String):Boolean=profile in setOf("E01","E03","E04","E05","E06","E07","E08","E09")
 
     fun offerWriting(state:State)=state.needsWriting && state.pending
 
@@ -46,6 +46,7 @@ internal object NexusFirstUse {
     }
 
     fun learningLabel(profile:String)=when(profile){
+        "E01"->"Choose a picture and draw a lesson"
         "E03"->"Choose a geometry study"
         "E04"->"Choose an animation study"
         "E05"->"Choose sound studies"
@@ -58,7 +59,7 @@ internal object NexusFirstUse {
 
     data class Guide(val inputs: String, val output: String)
     fun guide(profile: String): Guide = when (profile) {
-        "E01" -> Guide("Starting image, target and marked areas in a prepared, signed drawing lesson.", "Draw or revise an image")
+        "E01" -> Guide("Choose an original picture, draw a line on a detail, and set aside separate pictures for checking the result.", "Draw or revise an image")
         "E02" -> Guide("Matched camera views, exposure and marked areas in a prepared, signed lesson.", "Make a realistic image")
         "E03" -> Guide("A measured surface and rig, reference, texture, depth and signed approval.", "Build a 3D model")
         "E04" -> Guide("Eight digital frames in an APNG, timing, corrections and signed approval.", "Direct an animated shot")
@@ -228,7 +229,7 @@ internal fun NexusFirstUsePanel(
                 observed?.trial == true || observed?.pending == true -> "Review learning and preparation"
                 observed?.interrupted == true -> "Resume learning"
                 compatible == false -> "Learning and recovery"
-                profile == "E01" || profile == "E02" -> "Image learning setup"
+                profile == "E02" -> "Image learning setup"
                 else -> NexusFirstUse.learningLabel(profile)
             })
         }

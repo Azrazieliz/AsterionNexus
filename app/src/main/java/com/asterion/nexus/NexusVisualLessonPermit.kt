@@ -146,7 +146,8 @@ internal object NexusVisualLessonPermit {
 
     /** Called only by the explicit owner confirmation button. The caller
      * must still be foregrounded on return before opening a native job. */
-    suspend fun approve(host: Activity, proposed: Recipe, displayed: IntArray, signal: CancellationSignal): Approved {
+    suspend fun approve(host: Activity, proposed: Recipe, displayed: IntArray, signal: CancellationSignal,
+                        beforePrompt: () -> Unit): Approved {
         val c = host.applicationContext
         val recipe = Recipe.read(proposed.wire())
         val selected = Uri.parse(recipe.reference)
@@ -167,6 +168,8 @@ internal object NexusVisualLessonPermit {
             }
             Operation(input, signer)
         }
+        signal.throwIfCanceled()
+        beforePrompt()
         val signature = confirm(host, checked, signal)
         signal.throwIfCanceled()
         return withContext(Dispatchers.IO) {
