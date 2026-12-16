@@ -162,6 +162,10 @@ object NexusCloudPublication {
             runCatching{NduCloudScheduler.requestImmediate(context)}
         }else cloud.prepareRenewal(browserScope,supplied).install()
         cloud.requireScope(browserScope)
+        // Scoped previews and saved rows should not retain an expired
+        // access result after the same account has been verified again.
+        com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(context)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(context)
         return account
     }
     /** One bounded pass through the existing NDU outbox. The cursor is

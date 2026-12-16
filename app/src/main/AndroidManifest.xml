@@ -256,6 +256,12 @@
             </intent-filter>
         </provider>
 
+        <!-- The isolated SAF process never grants access to this same-UID
+             read-only bridge to the already encrypted main account store. -->
+        <provider android:name="com.asterion.nexus.NexusCloudReaderProvider"
+            android:authorities="${applicationId}.cloud-reader"
+            android:exported="false" android:grantUriPermissions="false"/>
+
         <!-- Collection-level protocol: all methods and descriptor opens authenticate Binder UID and owner scope. -->
         <provider android:name="com.asterion.nexus.NexusCorpusProvider"
             android:authorities="${applicationId}.corpus"

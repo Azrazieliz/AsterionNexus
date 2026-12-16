@@ -358,6 +358,29 @@ public final class BookArchive implements Closeable {
         if(index<0||index>=archiveImages.size())throw new IOException("Image index invalid");
         return assetUrl(archiveImages.get(index));
     }
+    private ZipEntry boundImage(int index)throws IOException{
+        if(index<0||index>=archiveImages.size())throw new IOException("Image index invalid");
+        ZipEntry entry=zip.getEntry(archiveImages.get(index));
+        if(entry==null||entry.isDirectory()||entry.getSize()<=0||entry.getSize()>MAX_IMAGE_BYTES||entry.getCrc()<0)
+            throw new IOException("Image member does not have a bounded length and checksum");
+        return entry;
+    }
+    /** Uncompressed bytes of this exact indexed image, not the whole archive. */
+    public long archiveImageLength(int index)throws IOException{
+        return boundImage(index).getSize();
+    }
+    public InputStream archiveImageForDetail(int index)throws IOException{
+        ZipEntry entry=boundImage(index);
+        final long crc=entry.getCrc();
+        return new CheckedInputStream(new BoundedStream(zip.getInputStream(entry),entry.getSize()),new CRC32()){
+            private int confirmEnd(int result)throws IOException{
+                if(result<0&&getChecksum().getValue()!=crc)throw new IOException("Image member checksum changed");
+                return result;
+            }
+            @Override public int read()throws IOException{return confirmEnd(super.read());}
+            @Override public int read(byte[] b,int off,int len)throws IOException{return confirmEnd(super.read(b,off,len));}
+        };
+    }
     /** ZIP metadata and Finder sidecar images must never become comic pages. */
     private static boolean isReadablePage(String name){
         if(!isImage(name))return false;

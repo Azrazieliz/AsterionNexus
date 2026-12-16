@@ -1509,6 +1509,35 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         return response.getData();
     }
 
+    /** Only when the sampled comic strip cannot fill the visible screen in
+     * detail. Reopen the exact held member, never a thumbnail or another URI. */
+    private NexusComicPageDetail openComicDetail(int index,int overviewCross,boolean horizontal)throws Exception{
+        int[] bounds=rasterBounds.get(index);
+        if(bounds==null||overviewCross>=(horizontal?bounds[1]:bounds[0]))return null;
+        verifyPageScope();
+        verifyDeviceRevision();
+        final int comicMode=mode;
+        if(comicMode!=2&&comicMode!=6)throw new IOException("Not an archive image");
+        long length;
+        InputStream input;
+        if(comicMode==6){
+            NexusRarBook archive=rar;
+            if(archive==null)throw new IOException("Archive unavailable");
+            byte[] bytes=archive.page(index);length=bytes.length;
+            input=new ByteArrayInputStream(bytes);
+        }else{
+            BookArchive archive=book;
+            if(archive==null)throw new IOException("Archive unavailable");
+            length=archive.archiveImageLength(index);
+            input=archive.archiveImageForDetail(index);
+        }
+        return NexusComicPageDetail.open(getApplicationContext(),input,length,
+            bounds[0],bounds[1],()->{
+                verifyPageScope();
+                verifyDeviceRevision();
+            });
+    }
+
     private void closeContinuous(){
         NexusContinuousReader old=continuous;
         continuous=null;
@@ -1527,6 +1556,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             (index,viewport)->decodePage(index,viewport,horizontal),
             (index,viewport)->cachedPage(index,viewport,horizontal),
             index->pageAspects.getOrDefault(index,0f),
+            mode==2||mode==6?this::openComicDetail:null,
             index->{
                 if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&renderGeneration==generation&&index>=0&&index<count&&
                     (index!=current||requestedPage!=index||opening.getVisibility()==View.VISIBLE))markDisplayed(index);

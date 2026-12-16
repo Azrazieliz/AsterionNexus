@@ -59,6 +59,11 @@ public final class FgRounderOriginalPreviews {
             if(closed)throw new IOException("Original source is closed");
             return ImageDecoder.createSource(file);
         }
+        /** Exact private source while the existing lease owns its slot. */
+        public synchronized android.os.ParcelFileDescriptor readDescriptor()throws IOException{
+            if(closed)throw new IOException("Original source is closed");
+            return android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        }
         @Override public synchronized void close()throws IOException{
             if(closed)return;
             closed=true;

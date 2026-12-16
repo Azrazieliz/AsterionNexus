@@ -31,6 +31,7 @@ public final class FgTeraboxClient {
     private final SharedPreferences prefs;
     private final String accountSlot;
     private final String fixedScope;
+    private final FgCloudReaderAuthority.Slot readerLease;
     private static final String DEFAULT_PREFS="fg_terabox_secure";
     private static final Object SLOT_CHANGES=new Object();
     private static final String ACCOUNTS_PREFS="fg_terabox_account_slots";
@@ -83,13 +84,17 @@ public final class FgTeraboxClient {
     }
     public FgTeraboxClient(Context context){this(context,null);}
     private FgTeraboxClient(Context context,String slot){this(context,slot,null);}
-    private FgTeraboxClient(Context context,String slot,String scope){
+    private FgTeraboxClient(Context context,String slot,String scope){this(context,slot,scope,null);}
+    private FgTeraboxClient(Context context,String slot,String scope,FgCloudReaderAuthority.Slot lease){
         fixedScope=scope;
         app=context.getApplicationContext();
         accountSlot=slot;
+        readerLease=lease;
+        // The isolated reader still uses its existing directory-cache
+        // observables. It never uses this preference copy for authorization.
         prefs=app.getSharedPreferences(slot==null?DEFAULT_PREFS:DEFAULT_PREFS+"_"+slot,Context.MODE_PRIVATE);
     }
-    private static boolean validScope(String scope){
+    static boolean validScope(String scope){
         return scope!=null&&scope.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     }
     public static final class Account {
@@ -102,6 +107,7 @@ public final class FgTeraboxClient {
      */
     public static java.util.List<Account> accounts(Context context){
         Context app=context.getApplicationContext();
+        if(FgCloudReaderAuthority.separated(app))return FgCloudReaderAuthority.accounts(app);
         java.util.List<Account> result=new java.util.ArrayList<>();
         FgTeraboxClient primary=new FgTeraboxClient(app);
         if(primary.configured()&&validScope(primary.metadataScope()))
@@ -119,6 +125,21 @@ public final class FgTeraboxClient {
     private static final android.util.LruCache<String,FgTeraboxClient> scopedClients=new android.util.LruCache<>(8);
     public static FgTeraboxClient forScope(Context context,String scope)throws IOException{
         if(!validScope(scope))throw new IOException("Cloud account identity unavailable");
+        if(FgCloudReaderAuthority.separated(context)){
+            FgCloudReaderAuthority.Slot lease=FgCloudReaderAuthority.open(context,scope);
+            FgTeraboxClient reader;
+            synchronized(scopedClients){
+                reader=scopedClients.get(scope);
+                if(reader==null||reader.readerLease==null||!reader.readerLease.permit.equals(lease.permit)){
+                    // This client's signed URL and metadata caches never
+                    // cross an account renewal or revocation boundary.
+                    reader=new FgTeraboxClient(context,lease.primary?null:scope,scope,lease);
+                    scopedClients.put(scope,reader);
+                }
+            }
+            reader.requireScope(scope);
+            return reader;
+        }
         synchronized(scopedClients){
             FgTeraboxClient client=scopedClients.get(scope);
             if(client==null){
@@ -136,12 +157,31 @@ public final class FgTeraboxClient {
     /** Local, non-network revocation check for active publication workers. */
     public static boolean scopeActive(Context context,String scope){
         if(!validScope(scope))return false;
+        if(FgCloudReaderAuthority.separated(context))return FgCloudReaderAuthority.current(context,scope,null);
         SharedPreferences current=context.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE);
         if(!scope.equals(current.getString("preview_scope",""))){
             if(!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).contains(scope))return false;
             current=context.getSharedPreferences(DEFAULT_PREFS+"_"+scope,Context.MODE_PRIVATE);
         }
         return scope.equals(current.getString("preview_scope",""))&&current.contains("ndus")&&current.contains("iv");
+    }
+    /** Main-process encrypted slot snapshot. The Binder bridge checks the
+     * caller UID before deriving either a lease or its validity at use. */
+    static FgCloudReaderAuthority.Slot mainReaderSlot(Context context,String scope){
+        if(!validScope(scope)||FgCloudReaderAuthority.separated(context))return null;
+        synchronized(SLOT_CHANGES){
+            Map<String,?> entry=context.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE).getAll();
+            boolean primary=scope.equals(entry.get("preview_scope"));
+            boolean named=context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll().get(scope) instanceof String;
+            if(primary&&named||!primary&&!named)return null;
+            if(!primary){
+                entry=context.getSharedPreferences(DEFAULT_PREFS+"_"+scope,Context.MODE_PRIVATE).getAll();
+            }
+            if(!scope.equals(entry.get("preview_scope"))||!(entry.get("ndus") instanceof String sealed)||
+                !(entry.get("iv") instanceof String iv))return null;
+            try{return new FgCloudReaderAuthority.Slot(scope,sealed,iv,primary);}
+            catch(IllegalArgumentException unreadable){return null;}
+        }
     }
     private boolean accountDirectoryContains(String scope){
         // A temporary enrollment client verifies credentials before the slot
@@ -150,6 +190,16 @@ public final class FgTeraboxClient {
             app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll().get(scope) instanceof String;
     }
     public void requireScope(String scope)throws IOException{
+        if(readerLease!=null){
+            if(!readerLease.scope.equals(scope)||!FgCloudReaderAuthority.current(app,scope,readerLease.permit))
+                throw new IOException("Cloud reader session changed or disconnected; reopen the selected file");
+            return;
+        }
+        if(FgCloudReaderAuthority.separated(app)){
+            if(!validScope(scope)||!scope.equals(FgCloudReaderAuthority.primary(app))||!scopeActive(app,scope))
+                throw new IOException("Cloud account changed or disconnected");
+            return;
+        }
         Map<String,?> snapshot=prefs.getAll();
         if(!validScope(scope)||!scope.equals(snapshot.get("preview_scope"))||
             !(snapshot.get("ndus") instanceof String)||!(snapshot.get("iv") instanceof String)||
@@ -160,6 +210,7 @@ public final class FgTeraboxClient {
     // provider. Old installs without proof can enroll while still signed in.
     // Failure to obtain a subject must not break an otherwise valid read.
     public void retainAccountIdentity(String scope){
+        if(readerLease!=null||FgCloudReaderAuthority.separated(app))return;
         try{
             requireScope(scope);
             long now=System.currentTimeMillis();
@@ -263,7 +314,7 @@ public final class FgTeraboxClient {
      * by trusting a matching display name, path or number of accounts. */
     public VerifiedRenewal prepareRenewal(String scope,String token)throws Exception{
         requireScope(scope);
-        if(fixedScope==null||!scope.equals(fixedScope)||(token!=null&&(token.length()<12||
+        if(readerLease!=null||fixedScope==null||!scope.equals(fixedScope)||(token!=null&&(token.length()<12||
            token.length()>4096||token.matches("(?s).*[;\\s].*"))))throw new IOException("Invalid access");
         String current=cookie(),next=token==null?current:"ndus="+token;
         String stored=readSubject(scope);
@@ -351,7 +402,7 @@ public final class FgTeraboxClient {
         return gen.generateKey();
     }
     public synchronized boolean setCookie(String userInput){
-        if(userInput==null||fixedScope!=null)return false;
+        if(userInput==null||fixedScope!=null||FgCloudReaderAuthority.separated(app))return false;
         String token=userInput.trim();
         java.util.regex.Matcher found=java.util.regex.Pattern
             .compile("(?:^|;\\s*)ndus=([^;]+)",java.util.regex.Pattern.CASE_INSENSITIVE)
@@ -382,7 +433,7 @@ public final class FgTeraboxClient {
         }
     }
     public synchronized void disconnect(){
-        if(fixedScope!=null)throw new IllegalStateException("Cannot mutate a scoped cloud client");
+        if(fixedScope!=null||FgCloudReaderAuthority.separated(app))throw new IllegalStateException("Cannot mutate a scoped cloud client");
         fgWriteJsToken="";fgWriteJsTokenTime=0L;
         linkCache.clear();thumbUrls.clear();
         synchronized(hotPages){hotPages.clear();}
@@ -392,11 +443,27 @@ public final class FgTeraboxClient {
                 throw new IllegalStateException("Cloud disconnect could not be durably retained");
         }
     }
-    public boolean configured(){return prefs.contains("ndus")&&prefs.contains("iv");}
+    public boolean configured(){
+        if(readerLease!=null)return FgCloudReaderAuthority.current(app,readerLease.scope,readerLease.permit);
+        if(FgCloudReaderAuthority.separated(app))return scopeActive(app,metadataScope());
+        return prefs.contains("ndus")&&prefs.contains("iv");
+    }
     // Random UUID is rotated on reconnect and is NOT the ndus token.
     // Scoped private metadata pages can never leak between TeraBox accounts.
-    public String metadataScope(){return prefs.getString("preview_scope","");}
+    public String metadataScope(){
+        if(readerLease!=null)return readerLease.scope;
+        if(FgCloudReaderAuthority.separated(app))try{return FgCloudReaderAuthority.primary(app);}
+        catch(IOException unavailable){return "";}
+        return prefs.getString("preview_scope","");
+    }
     private String cookie() throws Exception{
+        if(readerLease!=null){
+            requireScope(readerLease.scope);
+            String result=decodeCookie(readerLease.sealed,readerLease.iv);
+            requireScope(readerLease.scope);
+            return result;
+        }
+        if(FgCloudReaderAuthority.separated(app))return forScope(app,metadataScope()).cookie();
         Map<String,?> snapshot=prefs.getAll();
         if(fixedScope!=null){
             requireScope(fixedScope);
@@ -405,13 +472,16 @@ public final class FgTeraboxClient {
         String ciphertext=(String)snapshot.get("ndus");
         String iv=(String)snapshot.get("iv");
         if(ciphertext==null||iv==null)throw new IOException("TeraBox account is not connected");
+        String result=decodeCookie(ciphertext,iv);
+        if(fixedScope!=null)requireScope(fixedScope);
+        return result;
+    }
+    private String decodeCookie(String ciphertext,String iv)throws Exception{
         Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,
             Base64.decode(iv,Base64.NO_WRAP)));
-        String result="ndus="+new String(cipher.doFinal(
+        return "ndus="+new String(cipher.doFinal(
             Base64.decode(ciphertext,Base64.NO_WRAP)),StandardCharsets.UTF_8);
-        if(fixedScope!=null)requireScope(fixedScope);
-        return result;
     }
     private static String safePath(String path){
         if(path==null||path.isEmpty()||"/".equals(path))return "/";
@@ -649,6 +719,7 @@ public final class FgTeraboxClient {
      */
     private JSONObject postCloud(String endpoint,Map<String,String> query,
                                  Map<String,String> fields)throws Exception{
+        if(readerLease!=null||FgCloudReaderAuthority.separated(app))throw new IOException("Cloud file reader is read-only");
         try{return postCloudOnce(endpoint,query,fields);}
         catch(ExpiredCloudJsToken rejected){
             synchronized(this){fgWriteJsToken="";fgWriteJsTokenTime=0L;}
