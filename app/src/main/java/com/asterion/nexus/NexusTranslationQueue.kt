@@ -154,13 +154,17 @@ class NexusTranslationQueue(context:Context){
     }
     fun enqueue(sha:String,mime:String,sample:String)=enqueue(sha,mime,sample,"[]")
     fun enqueue(sha:String,mime:String,sample:String,declaredLanguages:String){
-        val item=registry.find(sha)?:return
+        val item=NexusTranslationCopies.resolve(registry,sha,0L)?:return
         enqueue(sha,mime,sample,declaredLanguages,item.locationId)
     }
     fun enqueue(sha:String,mime:String,sample:String,declaredLanguages:String,location:Long){
         if(!hasCjk(sample))return
         val source=registry.findLocation(location,sha)?:return
         if(derived(source) || source.mime!=mime || registry.hasTranslationSource(sha))return
+        val sole=registry.retainedResultIndex().use{
+            NexusTranslationCopies.soleId(it.readableDatabase,sha)==location
+        }
+        val matches=if(sole)"(source_location IS NULL OR source_location=?)" else "source_location=?"
         val raw=org.json.JSONArray(declaredLanguages)
         val scripts=scriptEvidence(sample)
         val evidence=NexusEpubLanguage.choose(raw,scripts.language,scripts.mixed)
@@ -190,14 +194,14 @@ class NexusTranslationQueue(context:Context){
                 // A later actual text-index pass can resolve ambiguity,
                 // but must never override an explicit owner language.
                 db.update("jobs",ContentValues().apply{put("declared_languages",raw.toString())},
-                    "sha=? AND language_authority<>'owner' AND (source_location IS NULL OR source_location=?)",
+                    "sha=? AND language_authority<>'owner' AND "+matches,
                     arrayOf(sha,location.toString()))
                 if(language!=null||evidence.authority=="conflicting-source-evidence"){
                     val revised=ContentValues(row).apply{remove("sha");remove("mime")}
                     // Never overwrite an owner choice, an active invocation
                     // or a verified edition. Only unresolved source states.
                     db.update("jobs",revised,"sha=? AND language_authority<>'owner' AND state IN ('language_review','deferred_language','blocked_layout') "+
-                        "AND (source_location IS NULL OR source_location=?)",arrayOf(sha,location.toString()))
+                        "AND "+matches,arrayOf(sha,location.toString()))
                 }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -221,8 +225,9 @@ class NexusTranslationQueue(context:Context){
             }
         }finally{helper.close()}
         return rows.map{row->
-            val item=if(row.location>0)registry.findLocation(row.location,row.sha) else registry.find(row.sha)
-            row.copy(name=item?.displayName?:"Unavailable original",location=item?.locationId?:0L)
+            val item=NexusTranslationCopies.resolve(registry,row.sha,row.location)
+            val missing=if(row.location>0)"Unavailable original" else "Choose original · "+row.sha.take(8)
+            row.copy(name=item?.displayName?:missing,location=item?.locationId?:0L)
         }
     }
     /** Han alone isn't language evidence. Only a confirmed language on
@@ -371,6 +376,7 @@ class NexusTranslationQueue(context:Context){
                 NexusComicAcceptance.invalidate(db,draft,page)
                 NexusComicDialogueHistory.record(db,source,draft,revision,sourceLocation,draftLocation,
                     page,language,original,chosen)
+                NexusTranslationCopies.retain(db,source,sourceLocation)
                 checkStop(stop)
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -392,16 +398,20 @@ class NexusTranslationQueue(context:Context){
      * permission to erase unknown artwork. The prior edition remains registered. */
     internal fun recordComicReview(source:String,draft:String,revision:String,page:Int,
             entry:NexusComicReviewPolicy.Entry,decision:String,english:String,
-            sourceLocation:Long,draftLocation:Long,expected:String?,stop:()->Boolean){
+            sourceLocation:Long,draftLocation:Long,expected:String?,files:NexusComicReviewFiles?=null,stop:()->Boolean){
         checkStop(stop)
         val original=registry.findLocation(sourceLocation,source)?:error("Restore the reviewed original")
         val output=registry.findLocation(draftLocation,draft)?:error("Restore the reviewed draft")
-        NexusCloudRetention.requireProcessingSource(app,original)
-        checkStop(stop)
-        NexusCloudRetention.requireProcessingSource(app,output)
+        require(decision in setOf("reviewed","needs_revision","abstain","correct"))
+        val session=files?.takeUnless{decision=="correct"}
+        if(session!=null)session.verifyPair(app,registry,original,output,true,stop)
+        else{
+            NexusEditionReadback.verify(app,original,stop)
+            checkStop(stop)
+            NexusEditionReadback.verify(app,output,stop)
+        }
         checkStop(stop)
         require(page>=0&&registry.translationSourceMatches(draft,source,revision)){"Draft provenance changed"}
-        require(decision in setOf("reviewed","needs_revision","abstain","correct"))
         if(decision=="correct"){
             require(entry.editable&&NexusComicReviewPolicy.validWording(english)){"No safe wording correction for this region"}
             NexusLorePolicy.checked(entry.source,english,lore.snapshot(source).terms)
@@ -438,7 +448,9 @@ class NexusTranslationQueue(context:Context){
                         put("state","queued");put("next",0);put("total",0);putNull("model");putNull("run_token");putNull("error")
                         put("updated",System.currentTimeMillis())
                     },"sha=? AND output=? AND state='draft_verified'",arrayOf(source,draft))==1)
+                    NexusTranslationCopies.retain(db,source,sourceLocation)
                 }
+                session?.recheck(registry,original,output)
                 checkStop(stop)
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -644,9 +656,7 @@ class NexusTranslationQueue(context:Context){
             }
             val expected=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
             check(out.inputStream().use{ NexusTranslationCheckpoint.sha(it,stop) }==expected){"Reopened text draft changed."}
-            if(item.sourceKind=="cloud-verified"||!registry.localPresent(item)){
-                check(open().use{ NexusTranslationCheckpoint.sha(it,stop) }==p.sha){"The text original changed."}
-            }
+            // Final source readback is shared by new and recovered handoffs.
             return out
         }
     }
@@ -917,7 +927,7 @@ class NexusTranslationQueue(context:Context){
                         // Let Android back off instead of repeatedly opening a
                         // large model or treating thermal pressure as bad text.
                         if(underPressure())throw InterruptedIOException("Waiting for phone resources")
-                        more=processNext(stop,helper.readableDatabase,slice)
+                        more=processNext(stop,helper.writableDatabase,slice)
                     }while(more && slice.advanced && android.os.SystemClock.elapsedRealtime()<until)
                     more
                 }
@@ -933,15 +943,25 @@ class NexusTranslationQueue(context:Context){
     }
     private fun processNext(stop:AtomicBoolean,db:SQLiteDatabase,slice:Slice):Boolean{
         if(stop.get()||Thread.currentThread().isInterrupted)return false
-        val job=claim(slice.preferred())?:return false
+        val claimed=claim(slice.preferred())?:return false
+        val item=NexusTranslationCopies.resolve(registry,claimed.sha,claimed.location)
+        if(item==null || item.mime!=claimed.mime || derived(item) || registry.hasTranslationSource(claimed.sha)){
+            val detail=if(claimed.location==0L)"Choose the original in All translation jobs before resuming."
+                else "Restore the original Library copy selected for this translation."
+            update(claimed,"failed",detail)
+            return hasPending()
+        }
+        // Before the model or any provider is opened, pin a sole legacy
+        // source to this exact invocation. A concurrent pause wins.
+        val job=if(claimed.location>0)claimed else {
+            val values=ContentValues().apply{put("source_location",item.locationId)}
+            if(db.update("jobs",values,"sha=? AND run_token=? AND state='running' AND source_location IS NULL",
+                arrayOf(claimed.sha,claimed.token))!=1)return hasPending()
+            claimed.copy(location=item.locationId)
+        }
         // Open the database once for ownership reads, not once per beam,
         // output buffer or OCR tile. No transaction spans model execution.
         val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(db,job)}
-        val item=if(job.location>0)registry.findLocation(job.location,job.sha) else registry.find(job.sha)
-        if(item==null || item.mime!=job.mime || derived(item) || registry.hasTranslationSource(job.sha)){
-            update(job,"failed","Restore the original Library copy selected for this translation.")
-            return hasPending()
-        }
         val engine=try{
             checkStop(shouldStop)
             slice.acquire(app,job,item.locationId,shouldStop)
@@ -1016,25 +1036,19 @@ class NexusTranslationQueue(context:Context){
             if(output!=null || retained!=null){
                 checkStop(shouldStop)
                 val location=retained?.location?:item.locationId
-                check(job.location==0L || location==job.location){"The saved draft belongs to a different Library copy."}
+                check(location==job.location){"The saved draft belongs to a different Library copy."}
                 val source=checkNotNull(registry.findLocation(location,job.sha)){
                     "Restore access to the original used for this draft."
                 }
                 check(source.mime==job.mime && source.sha256==job.sha && source.length==item.length &&
-                    (job.location==0L || (source.sourceKind==item.sourceKind && source.accountKey==item.accountKey)))
+                    source.sourceKind==item.sourceKind && source.accountKey==item.accountKey)
                 val parts=completedParts(job,revision)
                 check(parts>0){"Not every part of this edition is complete."}
                 if(comic==null)DB(app).use{h-> NexusProseReview.publish(h.readableDatabase,job.sha,null,revision,job.token) }
                 val seal=retained ?: NexusDraftHandoff.seal(work,checkNotNull(output),source,revision,job.language,parts,shouldStop)
                 // Rejoining a previous handoff skips generation, not the
                 // original authority, terminology, corrections or byte checks.
-                NexusCloudRetention.requireProcessingSource(app,source)
-                if(retained!=null && (source.sourceKind=="cloud-verified" || !registry.localPresent(source))){
-                    val uri=NexusLibraryProvider.uriForItem(app,source)
-                    check(app.contentResolver.openInputStream(uri)?.use{NexusTranslationCheckpoint.sha(it,shouldStop)}==job.sha){
-                        "The original no longer matches this draft."
-                    }
-                }
+                NexusTranslationInput.verifyFinal(app,registry,source,shouldStop)
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(comic==null || dialogueEpoch()==epoch){"Dialogue order changed. Retry using the reviewed page sequence."}
                 require(comic==null||comicCorrections(job.sha).fingerprint==comic.fingerprint){"Owner wording changed during translation; retry with the approved correction"}

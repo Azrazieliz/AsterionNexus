@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
-import android.content.Intent
 import android.os.CancellationSignal
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -67,7 +66,8 @@ internal object NexusTranslationBrowser {
                     for(row in batch){
                         val title=titles[row.sha]
                         if(title!=null)list.add(row.copy(location=title.first,name=title.second))
-                        else if(query.isEmpty())list.add(row.copy(location=0L))
+                        else if(query.isEmpty())list.add(row.copy(location=0L,
+                            name=if(row.location==0L)"Choose original · "+row.sha.take(8) else "Original unavailable"))
                         if(list.size>PAGE)break
                     }
                     cursor=batch.last().key
@@ -93,7 +93,7 @@ internal object NexusTranslationBrowser {
         val match=FgFilenameSearch.Field.REGISTERED.match(query,args)
         val titles=mutableMapOf<String,Pair<Long,String>>()
         db.rawQuery("""SELECT l.sha256,l.id,l.display_name FROM locations l
-            WHERE l.id IN (SELECT MIN(id) FROM locations WHERE ($keys) GROUP BY sha256)
+            WHERE l.id IN (SELECT MIN(id) FROM locations WHERE ($keys) GROUP BY sha256 HAVING COUNT(*)=1)
             AND $match""",
             args.toTypedArray()).use{c->while(c.moveToNext())
                 titles[c.getString(0)]=c.getLong(1) to c.getString(2)
@@ -105,7 +105,7 @@ internal object NexusTranslationBrowser {
         if(location>0 && sha.matches(Regex("[a-f0-9]{64}"))){
             NexusTranslationPanel(activity,NexusLibraryProvider.uriForCollection(activity,sha,location,false)).show()
         }else if(sha.matches(Regex("[a-f0-9]{64}"))){
-            activity.startActivity(Intent(activity,NexusRecoveryActivity::class.java).putExtra("sha256",sha))
+            NexusTranslationCopies.choose(activity,sha)
         }
     }
 
@@ -246,7 +246,7 @@ internal object NexusTranslationBrowser {
                                     else->hit.state.replace('_',' ').replaceFirstChar{it.uppercase()}
                                 }
                                 val parts=if(hit.total>0)" · "+hit.done+" / "+hit.total else ""
-                                val line=hit.book?.label()?:if(hit.location>0)state+parts else "Open recovery"
+                                val line=hit.book?.label()?:if(hit.location>0)state+parts else "Select copy or recover original"
                                 results.addView(Design.action(activity,hit.name+"\n"+line){
                                     if(hit.book!=null)inspect(hit.book) else if(!busy)open(activity,hit.sha,hit.location)
                                 }.apply{

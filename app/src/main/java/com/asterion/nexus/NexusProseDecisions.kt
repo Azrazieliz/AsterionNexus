@@ -60,7 +60,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     }
 
     fun history(before: Long = Long.MAX_VALUE): List<Edition> = useDb { db ->
-        NexusLibraryProvider.selectedOriginal(app, selected)
+        NexusTranslationCopies.selected(app, selected)
         db.rawQuery("""SELECT e.rowid,e.run,e.draft,e.source_sha,e.revision,e.language,e.mime,
             e.policy,e.parts,e.passages,e.created,
             (SELECT d.decision FROM prose_decisions d WHERE d.run=e.run AND d.draft=e.draft
@@ -80,11 +80,11 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     }
 
     data class SourceActions(val language: String, val state: String, val updated: Long,
-                             val epoch: Long, val hasWording: Boolean,
+                             val epoch: Long, val hasWording: Boolean,val location:Long,
                              val request:NexusProseWording.Request?=null)
 
     private fun source(db: SQLiteDatabase): SourceActions? {
-        val item = NexusLibraryProvider.selectedOriginal(app,selected)
+        val item = NexusTranslationCopies.selected(app,selected)
         if (NexusComicEdition.supports(item.mime) || registry.hasTranslationSource(sha)) return null
         return db.rawQuery("""SELECT language,state,updated,model FROM jobs WHERE sha=? AND
             language IN ('ja','ko') AND state NOT IN ('queued','running')
@@ -109,7 +109,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                             NexusLorePolicy.required(issue.original,memory.terms),prior)
                     }
                 }
-                SourceActions(language,c.getString(1),c.getLong(2),epoch,wording,request)
+                SourceActions(language,c.getString(1),c.getLong(2),epoch,wording,item.locationId,request)
             }
         }
     }
@@ -118,7 +118,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 
     fun answer(expected:SourceActions,english:String,stop:()->Boolean) {
         val request=checkNotNull(expected.request)
-        val original=NexusLibraryProvider.selectedOriginal(app,selected)
+        val original=NexusTranslationCopies.selected(app,selected)
         check(original.locationId==request.location && original.sha256==sha)
         if(stop())throw InterruptedException()
         if(selected.getQueryParameter("localPin")=="1")check(registry.verifyOriginal(original))
@@ -127,6 +127,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         write { db ->
             check(source(db)==expected){"The passage, wording rules or selected original changed. Reopen it."}
             NexusProseWording.respond(db,request,sha,expected.language,expected.updated,english,lore.snapshot(sha))
+            NexusTranslationCopies.retain(db,sha,expected.location)
             if(stop())throw InterruptedException()
         }
         NexusTranslationQueue(app).schedule()
@@ -151,6 +152,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                 put("state","queued");put("next",0);put("total",0);put("updated",now)
                 putNull("error");putNull("output");putNull("model");putNull("run_token")
             },"sha=? AND state=? AND updated=?",arrayOf(sha,expected.state,expected.updated.toString()))==1)
+            NexusTranslationCopies.retain(db,sha,expected.location)
         }
         NexusTranslationQueue(app).schedule()
     }
@@ -165,10 +167,10 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         fun item(id: String, old: NexusRegistry.Item?): NexusRegistry.Item {
             val bound=(if(id==e.source)e.sourceLocation else e.draftLocation).takeIf{it>0}
             val row = when {
-                sha == id -> NexusLibraryProvider.selectedOriginal(app,selected)
+                sha == id -> NexusTranslationCopies.selected(app,selected)
                 old != null -> registry.findLocation(old.locationId,id)
                 bound!=null -> registry.findLocation(bound,id)
-                else -> registry.find(id)
+                else -> NexusTranslationCopies.resolve(registry,id,0L)
             }
             check(row != null && row.sha256 == id && (old == null || old.locationId == row.locationId) &&
                 (bound==null || bound==row.locationId)) {
@@ -522,6 +524,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                         putNull("error");putNull("output");putNull("model");putNull("run_token")
                     },"sha=? AND output=? AND model=? AND state='draft_verified'",
                         arrayOf(e.source,e.draft,e.revision))==1)
+                    NexusTranslationCopies.retain(db,e.source,books.original.locationId)
                     return@write exact.copy(current=false)
                 }
             }
@@ -559,24 +562,26 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
 internal object NexusEditionReadback {
     /** No materialized duplicate of a cloud book is needed for acceptance. */
     fun verify(app:Context,item: NexusRegistry.Item, stop: () -> Boolean) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var bytes = 0L
         val uri = NexusLibraryProvider.uriForItem(app,item)
         val input = app.contentResolver.openInputStream(uri) ?: error("Restore access to the selected edition.")
-        input.use {
-            val buffer = ByteArray(128*1024)
-            while (true) {
-                if (stop()) throw InterruptedException()
-                val n = it.read(buffer)
-                if (n<0) break
-                check(n>0 && n<=item.length-bytes) { "Edition size changed." }
-                digest.update(buffer,0,n)
-                bytes+=n
-            }
+        input.use{requireBytes(it,item,stop)}
+    }
+
+    fun requireBytes(input:java.io.InputStream,item:NexusRegistry.Item,stop:()->Boolean){
+        val digest = MessageDigest.getInstance("SHA-256")
+        var bytes = 0L
+        val buffer = ByteArray(128*1024)
+        while (true) {
+            if (stop() || Thread.currentThread().isInterrupted) throw InterruptedException()
+            val n = input.read(buffer)
+            if (n<0) break
+            check(n>0 && n<=item.length-bytes) { "Edition size changed." }
+            digest.update(buffer,0,n)
+            bytes+=n
         }
         check(bytes>0 && bytes==item.length &&
             digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }==item.sha256) {
-            "Edition verification failed. No approval recorded."
+            "Edition verification failed. Check the selected original."
         }
     }
 }
