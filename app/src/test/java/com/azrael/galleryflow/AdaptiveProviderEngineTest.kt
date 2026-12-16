@@ -477,6 +477,63 @@ class AdaptiveProviderEngineTest {
         assertEquals(setOf(media.url), evidence.probed.toSet())
     }
 
+    @Test fun resolvesOnlyLocalPublishedMembersInDeclaredOrderAcrossScripts(){
+        fun block(json:String)="<script type='application/ld+json'>$json</script>"
+        val page=block("""{"@type":["WebPage","ItemPage"],"url":"$first","mainEntity":{"@id":"#set"}}""")
+        val set=block("""{"@graph":[
+            {"@type":"ImageGallery","@id":"$first#set","numberOfItems":"2",
+                "associatedMedia":{"@list":[{"@id":"#two"},"#one"]},
+                "image":{"@type":"ImageObject","contentUrl":"/cover.jpg"}},
+            {"@type":["CreativeWork","ImageObject"],"@id":"#one","contentUrl":"/one.jpg"},
+            {"@type":"ImageObject","@id":"#unused","contentUrl":"/other.jpg"}
+        ]}""")
+        val two=block("""{"@type":"https://schema.org/ImageObject","@id":"#two","contentUrl":"/two.jpg","width":1600}""")
+        val noise=block("""{"@type":"Organization","url":"$second"}""").repeat(12)
+        evidence.pages[first]="<main><img data-full='/cover.jpg'></main>"+page+set+noise+two
+        val learned=engine.catalog(first,emptyList())
+        val result=engine.album(first,first,listOf(learned.recipe),allowRepair=false)
+        assertEquals(listOf("${root}two.jpg","${root}one.jpg"),result.originals.map{it.candidate.url})
+        assertEquals(1600,result.originals.first().candidate.advertisedWidth)
+        assertEquals(setOf(first),evidence.requests.toSet())
+        assertEquals(setOf("${root}two.jpg","${root}one.jpg"),evidence.probed.toSet())
+        evidence.probed.clear()
+        for(tail in listOf("",two+two,two.replace("/two.jpg","/preview/image.jpg"),
+            two.replace("#two","$second#two"),two.replace("1600}","1600}{}"))){
+            evidence.pages[first]=page+set+tail+"<main><img data-full='/cover.jpg'></main>"
+            assertThrows(AdapterException::class.java){engine.album(first,first,listOf(learned.recipe))}
+        }
+        assertTrue(evidence.probed.isEmpty())
+    }
+
+    @Test fun renderedCoverCannotReplaceAnUnavailableDeclaredAlbumMember(){
+        evidence.pages[first]="""<script type="application/ld+json">{
+            "@type":"ImageGallery","url":"$first","associatedMedia":[
+                {"@type":"ImageObject","contentUrl":"/one.jpg"},
+                {"@type":"ImageObject","contentUrl":"/two.jpg"}]}</script>"""
+        evidence.invalid+="${root}two.jpg"
+        evidence.renderedPages[first]="<main><img data-full='/one.jpg'></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        assertEquals(listOf(first),evidence.renderRequests)
+    }
+
+    @Test fun videoClaimsBeyondTheOldSampleCannotCreateFalseSingleSelection(){
+        fun video(id:String)="""<script type="application/ld+json">{"@type":"VideoObject","@id":"#$id",
+            "contentUrl":"/$id.mp4","mainEntityOfPage":{"@id":"#page"}}</script>"""
+        val page="""<script type="application/ld+json">{"@type":"WebPage","@id":"#page","url":"$first",
+            "mainEntity":{"@id":"#one"}}</script>"""
+        val scoped=AdaptiveProviderEngine(evidence,"VIDEOS"){AdaptiveProviderUrl.sameProvider(root,it)}
+        evidence.pages[first]=page+video("one")+"<main><img data-full='/cover.jpg'></main>"
+        assertEquals(MediaKind.VIDEO,engine.catalog(first,emptyList()).recipe.kind)
+        assertFalse(evidence.probed.any{it.endsWith("/cover.jpg")})
+        val recipe=scoped.catalog(first,emptyList()).recipe
+        assertEquals("${root}one.mp4",scoped.album(first,first,listOf(recipe)).originals.single().candidate.url)
+        evidence.probed.clear()
+        val filler="<script type='application/ld+json'>{}</script>".repeat(12)
+        evidence.pages[first]=page+video("one")+filler+video("two")
+        assertThrows(AdapterException::class.java){scoped.album(first,first,listOf(recipe))}
+        assertTrue(evidence.probed.isEmpty())
+    }
+
     @Test fun learnsSelectedDirectVideoFromStructuredPublisherMetadata(){
         evidence.pages[first]="""<script type="application/ld+json">{"@graph":[
             {"@type":"WebPage","url":"$first","mainEntity":{"@type":"VideoObject",

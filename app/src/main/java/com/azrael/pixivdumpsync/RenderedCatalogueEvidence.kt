@@ -5,6 +5,7 @@ package com.azrael.pixivdumpsync
  * scripts, form values or inferred pagination URL are introduced here. */
 internal object RenderedCatalogueEvidence {
     const val TOO_LARGE="ASTERION_EXACT_DOM_EXCEEDS_BUDGET"
+    const val UNREADABLE="ASTERION_EXACT_DOM_INVALID_METADATA"
     fun projection():String="""
         (function(){
             const names=['aria-label','aria-current','aria-disabled','download',
@@ -52,6 +53,25 @@ internal object RenderedCatalogueEvidence {
                 const label=tag==='button'||tag==='a'||el.closest(navigation)?
                     esc((el.innerText||el.textContent||'').trim().slice(0,80)):'';
                 extra+=scope(el,'<'+tag+attrs+'>'+(tag==='link'?'':label+'</'+tag+'>'));
+                if(extra.length>512*1024)return null;
+            }
+            // Keep just the inert fields used by the on-phone JSON-LD
+            // reader. No script execution, network expansion or form
+            // fields. Never project an original list by clipping its tail.
+            const keys=['@id','@type','@graph','@list','url','mainEntity',
+                'mainEntityOfPage','image','associatedMedia','contentUrl',
+                'name','width','numberOfItems'];
+            let allowance=12*200000;
+            for(const el of document.querySelectorAll('script[type="application/ld+json" i]:not([src])')){
+                if(el.closest(rejected+',nav,header,footer,.preview,.trailer,.teaser'))continue;
+                const raw=el.textContent||'';
+                if(!raw.trim())continue;
+                allowance-=raw.length;
+                if(allowance<0||raw.length>200000)return null;
+                try{
+                    const data=JSON.stringify(JSON.parse(raw),keys).replace(/</g,'\\u003c');
+                    extra+='<script type="application/ld+json">'+data+'</script>';
+                }catch(_){return {invalid:true};}
                 if(extra.length>512*1024)return null;
             }
             return {fields,scope,extra};
