@@ -160,6 +160,9 @@ internal object NexusIntegratedExecutables {
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
+    internal fun creatorSelection(c: Context, running: Boolean): NexusCreatorResume.Address? =
+        locked(c, "E09") { NexusCreatorResume.address(state(it, "E09"), running) }
+
     /** A navigation hint only. Unlike current(), this cannot select a revision,
      * repair its journal, or open a measured route for general production. */
     internal fun firstUse(c: Context, profile: String): NexusFirstUse.State {

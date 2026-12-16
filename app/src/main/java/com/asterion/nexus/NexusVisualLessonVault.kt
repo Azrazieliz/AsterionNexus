@@ -1,0 +1,174 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.os.CancellationSignal
+import android.util.AtomicFile
+import com.asterion.nexus.NexusVisualLesson.Problem
+import com.asterion.nexus.NexusVisualLesson.Recipe
+import com.asterion.nexus.NexusVisualLessonPermit.Approved
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.LinkOption
+
+/**
+ * Signed local pointers for the existing immutable training journal. Not
+ * another job queue. Opening one does not authorize an update. A completed
+ * pointer keeps only the exclusion commitments, not the user's location.
+ */
+internal object NexusVisualLessonVault {
+    private const val SCHEMA = "nexus.owned-visual-exclusions/1"
+    private val p = NexusCorpusProtocol
+    private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "owned-visual-lessons-v1").also {
+        require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
+    }
+    private fun file(dir: File, id: String): AtomicFile {
+        require(p.uuid.matches(id))
+        val target = File(dir, "$id.json")
+        for (f in listOf(target, File(target.path + ".bak"), File(target.path + ".new")))
+            require(f.canonicalFile == f && (!f.exists() || Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)))
+        return AtomicFile(target)
+    }
+    private fun <T> locked(c: Context, use: (File) -> T): T {
+        val dir = root(c)
+        val lock = File(dir, "evidence.lock")
+        require(lock.canonicalFile == lock)
+        return RandomAccessFile(lock, "rw").use { handle ->
+            val lease = try { handle.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
+            if (lease == null) throw Problem("Another lesson is updating its permissions. Try again when it finishes.")
+            lease.use { use(dir) }
+        }
+    }
+
+    private fun read(dir: File, job: String): JSONObject {
+        val row = checkNotNull(NexusPhoneReview.load(file(dir, job)))
+        require(row.getString("schema") == SCHEMA && row.getString("job") == job)
+        return row
+    }
+    private fun write(dir: File, row: JSONObject) {
+        val job = row.getString("job")
+        if (NexusPhoneBudget.spendable(dir) < p.utf8(row.toString()).size * 2L + 4096L)
+            throw NexusCreatorSpans.StorageUnavailable()
+        // The standard private operator envelope protects disk integrity
+        // only. Reopening also requires the separate per-use owner signature.
+        NexusPhoneReview.save(file(dir, job), row)
+        require(p.same(row, read(dir, job)))
+    }
+    private fun each(dir: File, signal: CancellationSignal, visit: (JSONObject) -> Unit) {
+        Files.newDirectoryStream(dir.toPath()).use { paths ->
+            for (path in paths) {
+                signal.throwIfCanceled()
+                val name = path.fileName.toString()
+                if (name.endsWith(".json") || name.endsWith(".json.bak"))
+                    visit(read(dir, name.removeSuffix(".bak").removeSuffix(".json")))
+            }
+        }
+    }
+
+    private fun JSONArray.texts() = (0 until length()).map { getString(it) }
+    private fun JSONArray.rows() = (0 until length()).map { getJSONObject(it) }
+
+    /** Where a manual import or prior comparison supplies a usable history,
+     * enforce its actual boundaries as well as the local declaration. */
+    private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
+        val store = NexusIntegratedExecutables
+        for (mode in NexusVisualIntake.Profile.entries) {
+            signal.throwIfCanceled()
+            val acquired = store.acquisition(c, mode.code)
+            if (acquired != null) acquired.optString("visualScope").takeIf { it.isNotBlank() }?.let { raw ->
+                require(p.digest(raw) == acquired.getString("approvalBinding"))
+                val scope = JSONObject(raw)
+                for (row in scope.getJSONArray("heldOut").rows())
+                    if (row.getString("sha256") in study || row.getJSONArray("lineage").texts().any { it in study }) deny()
+                for (row in scope.getJSONArray("selection").rows())
+                    if (row.getString("sha256") in held || row.getJSONArray("lineage").texts().any { it in held }) deny()
+            }
+            val suite = store.imageReview(c, mode.code) ?: continue
+            val used = suite.optJSONArray("used")?.texts().orEmpty() +
+                suite.getJSONArray("cases").rows().map { it.getString("sha256") }
+            if (used.any { it in study || it in held }) deny()
+        }
+    }
+
+    private fun disjoint(dir: File, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+        each(dir, signal) { record ->
+            if (record.getJSONArray("reserved").texts().any { it in study })
+                throw Problem("This original was reserved for checking results. Choose a different learning image.")
+            if (record.getJSONArray("study").texts().any { it in held })
+                throw Problem("A reserved original was previously selected for learning. Choose a different reserve.")
+        }
+    }
+
+    fun allowPreview(c: Context, sha: String, signal: CancellationSignal) {
+        val chosen = setOf(sha)
+        existing(c, chosen, emptySet(), signal)
+        locked(c) { dir -> disjoint(dir, chosen, emptySet(), signal) }
+    }
+
+    private fun study(input: NexusVisualRights.Open, recipe: Recipe) =
+        input.selection.originals.map { it.provenance.sha256 }.toSet() + recipe.original
+
+    fun admit(c: Context, input: NexusVisualRights.Open, recipe: Recipe, signal: CancellationSignal) {
+        val enrolled = study(input, recipe)
+        val held = recipe.reserved.toSet()
+        existing(c, enrolled, held, signal)
+        locked(c) { dir -> disjoint(dir, enrolled, held, signal) }
+    }
+
+    fun keep(c: Context, approval: Approved, input: NexusVisualRights.Open, signal: CancellationSignal) {
+        val recipe = approval.recipe
+        require(input.pin.job == approval.job && input.pin.binding == approval.binding && input.roster == approval.roster)
+        val enrolled = study(input, recipe)
+        val held = recipe.reserved.toSet()
+        existing(c, enrolled, held, signal)
+        locked(c) { dir ->
+            disjoint(dir, enrolled, held, signal)
+            require(NexusPhoneReview.load(file(dir, approval.job)) == null)
+            signal.throwIfCanceled()
+            val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
+                .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
+                .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
+            write(dir, row)
+        }
+    }
+
+    fun load(c: Context, locator: JSONObject): Approved = locked(c) { dir ->
+        val row = read(dir, locator.getString("job"))
+        val saved = Approved.read(row.getJSONObject("active"))
+        require(p.same(saved.locator(), locator) && saved.binding == row.getString("binding"))
+        saved
+    }
+
+    /** Show the latest unfinished lesson only. Never open its image in the
+     * background. A completed charging run can retire its pointer here too. */
+    fun latest(c: Context, profile: String, signal: CancellationSignal): Approved? {
+        val now = System.currentTimeMillis()
+        val completed = NexusIntegratedExecutables.acquisition(c, profile)
+        return locked(c) { dir ->
+            var last: Approved? = null
+            each(dir, signal) { row ->
+                if (row.getString("profile") == profile && row.has("active")) {
+                    val saved = Approved.read(row.getJSONObject("active"))
+                    if (saved.recipe.expires <= now || (completed != null && completed.optString("job") == saved.job &&
+                            completed.optString("approvalBinding") == saved.binding && completed.optBoolean("complete"))) {
+                        row.remove("active")
+                        write(dir, row)
+                    } else if (saved.recipe.start > (last?.recipe?.start ?: 0L)) last = saved
+                }
+            }
+            last
+        }
+    }
+
+    fun finished(c: Context, saved: Approved) = locked(c) { dir ->
+        val row = read(dir, saved.job)
+        if (row.has("active")) {
+            require(p.same(row.getJSONObject("active"), saved.record()))
+            row.remove("active")
+            write(dir, row)
+        }
+    }
+}

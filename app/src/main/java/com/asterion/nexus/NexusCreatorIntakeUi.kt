@@ -79,6 +79,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var message by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
     var latest by remember { mutableStateOf<NexusCreatorStudy.Selection?>(null) }
+    var paused by remember { mutableStateOf<NexusCreatorResume.Address?>(null) }
+    var another by remember { mutableStateOf(false) }
     var needsWriting by remember { mutableStateOf(false) }
     var unavailable by remember { mutableStateOf(false) }
     var followUp by remember { mutableStateOf<NexusCreatorAdvance.Offer?>(null) }
@@ -97,11 +99,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
 
     // Only the locator on entry. Full signed span and package readback is
     // expensive and requires the explicit foreground action below.
-    LaunchedEffect(refresh) {
+    LaunchedEffect(refresh, version) {
         latest = null
+        paused = null
         unavailable = false
         try {
             latest = withContext(Dispatchers.IO) { NexusCreatorStudy.latest(app) }
+            if (host is NexusExecutableLearningActivity)
+                paused = withContext(Dispatchers.IO) { NexusCreatorResume.available(app) }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { unavailable = true }
         catch (_: LinkageError) { unavailable = true }
@@ -203,11 +208,46 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
+    fun reviewPaused(address: NexusCreatorResume.Address) {
+        if (active != null || picking != -1 || review != null || address != paused || followUp != null ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val signal = CancellationSignal()
+        active = signal
+        message = "Checking the saved lesson set, current permission and signed progress…"
+        scope.launch {
+            try {
+                val checked = withContext(Dispatchers.IO) {
+                    NexusCreatorTraining.reviewPausedCreator(app, address, signal)
+                }
+                signal.throwIfCanceled()
+                require(checked.resuming?.address == address && followUp == null && paused == address)
+                (listOf(checked.sheet) + checked.media).forEach(protect)
+                review = checked
+                message = ""
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: LinkageError) { message = "The native Creator runtime could not load." }
+            catch (failure: Exception) {
+                message = when {
+                    signal.isCanceled -> "Stopped checking. No learning was started."
+                    failure is NexusCreatorLessonSet.Problem || failure is NexusCreatorSpans.StorageUnavailable ->
+                        checkNotNull(failure.message)
+                    else -> "Could not verify this selection and its saved progress. Restore the original documents and edition before resuming."
+                }
+                refresh++
+            } finally {
+                signal.cancel()
+                if (active === signal) active = null
+            }
+        }
+    }
+
     fun run(approved: NexusCreatorForeground.Review?) {
-        val files = selected.filterNotNull()
+        val resumed = approved?.takeIf { it.resuming != null }
+        if (resumed != null && (resumed.resuming?.address != paused || followUp != null)) return
+        val files = if (resumed != null) listOf(resumed.sheet) + resumed.media else selected.filterNotNull()
         if (files.size != 4) return
-        val typed = owner
-        val key = trusted
+        val typed = resumed?.owner ?: owner
+        val key = if (resumed != null) null else trusted
         val batch = group
         val matchSelection = matchMedia
         if (approved !== review || active != null || picking != -1 ||
@@ -243,7 +283,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                         val fingerprint = NexusCreatorLessonSet.owner(app, key, typed, files, signal)
                         require(approved.owner == fingerprint && approved.sheet == files.first() &&
                             approved.media == files.drop(1))
-                        val intake = approved.start(signal)
+                        val intake = approved.start(signal, remember = host is NexusExecutableLearningActivity)
                         val result = NexusCreatorTraining.runFull(app, intake, signal) { label ->
                             scope.launch { if (active === signal && !signal.isCanceled) message = label }
                         }
@@ -253,7 +293,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                             result.get("qualityVerified") == false && result.get("accepted") == false)
                         val step = result.get("step") as Int
                         require(step in 4..16 && step % 4 == 0 && result.get("complete") == (step == 16))
-                        val detail = if (step < 16) "Paused at step $step of 16. Review the same inputs to resume."
+                        val detail = if (step < 16) "Paused at step $step of 16. Review the same lessons to resume."
                         else {
                             intake.retained(app, result, signal)
                             "All 16 steps saved and verified. Check the saved study to see whether File Creator is ready for requests."
@@ -262,7 +302,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     }
                     signal.throwIfCanceled()
                     message = status.first
-                    if (status.second) { clearDraft(); onAcquired() }
+                    if (status.second) { clearDraft(); another = false; onAcquired() }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -285,7 +325,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     }
 
     fun approveNext(approved:NexusCreatorForeground.Review,offer:NexusCreatorAdvance.Offer){
-        if(active!=null||review!==approved||followUp!=offer||picking != -1||
+        if(active!=null||review!==approved||approved.resuming!=null||followUp!=offer||picking != -1||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
         val documents=selected.filterNotNull()
         val typed=owner
@@ -326,6 +366,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedButton(onClick = { active?.cancel() }) { Text("Stop") }
         } else if (current == null) {
+            val empty = selected.all { it == null } && owner.isEmpty() && trusted == null
+            if (empty && followUp == null) paused?.let { address ->
+                Button(enabled = free, onClick = { reviewPaused(address) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Review paused Creator lessons")
+                }
+                Text("Checks the same four documents on this phone. No learning until you approve.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             latest?.let { saved ->
                 OutlinedButton(enabled = free, onClick = { reopen(saved) }) { Text("Check saved Creator study") }
                 if (needsWriting && host !is NexusExecutableLearningActivity) Button(enabled = free, onClick = {
@@ -336,6 +384,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             if (unavailable) {
                 Text("Creator learning history is unavailable. Check it before starting a new run.")
                 OutlinedButton(enabled = free, onClick = { refresh++ }) { Text("Refresh history") }
+            }
+            if (empty && !another && followUp == null && (latest != null || paused != null)) {
+                TextButton(enabled = free, onClick = { another = true }) {
+                    Text(if (paused == null) "Choose new lessons" else "Choose files again")
+                }
+                return@Column
             }
             followUp?.let { Text("For trial ${it.round}, choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.") }
             Text("Choose the signed Creator lesson sheet and its matching image, audio and video observations. The sheet includes text and geometry.", style = MaterialTheme.typography.bodyMedium)
@@ -398,6 +452,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
             }
             if (picked || owner.isNotEmpty() || trusted != null || selected.any { it != null }) TextButton(enabled = free, onClick = {
                 clearDraft()
+                another = false
                 message = "Selection cleared. Saved checkpoints and file permissions are unchanged."
             }) { Text("Clear selection") }
             TextButton(enabled = free, onClick = { details = !details }) {
@@ -425,10 +480,27 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 }, style = MaterialTheme.typography.bodySmall)
             }
             val offer=followUp
-            if(offer==null){
-                Text("Learn on this phone in 16 steps, saving every four. Lessons, original observations and progress stay private. Preparing requests needs Writing later. This does not certify quality or publish a file.")
-                Button(onClick = { run(current) }, modifier = Modifier.fillMaxWidth()) { Text("Approve and start or resume") }
-            }else{
+            val resume = current.resuming
+            if (resume != null && (resume.address != paused || offer != null)) {
+                Text("The saved request changed. Return to the current Creator selection before continuing.")
+            } else if (offer == null) {
+                if (resume != null) Text(when (resume.step) {
+                    0 -> "Request verified. No completed learning steps yet."
+                    16 -> "All 16 steps verified. Finish saving without repeating the training."
+                    else -> "${resume.step} of 16 steps verified. Continue from this checkpoint."
+                })
+                Text("Learn on this phone in 16 steps, saving every four. Lessons, observations and progress stay private. Preparing requests needs Writing later. This does not certify quality or publish a file.")
+                if (host is NexusExecutableLearningActivity && resume == null)
+                    Text("Nexus remembers document fingerprints for manual resume. A background campaign needs separate approval.",
+                        style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { run(current) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(when (resume?.step) {
+                        null -> "Approve and start or resume"
+                        16 -> "Finish saving this study"
+                        else -> "Approve and resume"
+                    })
+                }
+            } else {
                 Text("Prepare trial ${offer.round}",style=MaterialTheme.typography.titleMedium)
                 Text("Only after ${offer.candidate.take(12)} passes all seven proposals, the downstream comparison, activation and matched monitoring. Keep every case and the Illustration controls from ${offer.comparison.take(12)}.")
                 Text("Add four new development cases, not evaluator examples. Use one field/path=value per line. A relation can use field=@same other/path. K06 means digital motion only.")
@@ -444,7 +516,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 Button(enabled=cases.all{it.kind.matches(Regex("K0[1-7]"))&&it.brief.isNotBlank()&&it.expected.isNotBlank()},
                     onClick={approveNext(current,offer)}) { Text("Approve one conditional follow-up") }
             }
-            OutlinedButton(onClick = { review = null }) { Text("Edit inputs") }
+            OutlinedButton(onClick = { review = null }) { Text(if (resume == null) "Edit inputs" else "Back to Creator") }
         }
     }
 }
