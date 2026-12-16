@@ -55,6 +55,14 @@ public final class SeekableZip implements Closeable {
     public Enumeration<? extends ZipEntry> entries(){return Collections.enumeration(order);}
     public ZipEntry getEntry(String name){Record r=records.get(name);return r==null?null:r.entry;}
     public synchronized InputStream getInputStream(ZipEntry entry) throws IOException {
+        return member(entry,false);
+    }
+    /** Word projections and the full editable package must address the same
+     * named member, even when a document has contradictory ZIP headers. */
+    synchronized InputStream officeMember(ZipEntry entry)throws IOException{
+        return member(entry,true);
+    }
+    private InputStream member(ZipEntry entry,boolean office) throws IOException {
         if(closed)throw new IOException("Archive was replaced; open the selected book again");
         if(entry==null)throw new FileNotFoundException("Archive entry not found");
         Record r=records.get(entry.getName());
@@ -71,6 +79,16 @@ public final class SeekableZip implements Closeable {
         try{
             byte[] h=readFrom(memberFd,r.localOffset,30);
             if(u32(h,0)!=LOCAL_SIG)throw new IOException("ZIP local header mismatch");
+            if(office){
+                byte[] name=readFrom(memberFd,r.localOffset+30,u16(h,26));
+                Charset charset=(r.flags&0x800)!=0?StandardCharsets.UTF_8:CP437;
+                if(r.flags!=u16(h,6)||r.method!=u16(h,8)||
+                    !Arrays.equals(r.name.getBytes(charset),name)||
+                    ((r.flags&8)==0&&(r.entry.getCrc()!=u32(h,14)||
+                      (u32(h,18)!=0xffffffffL&&r.packed!=u32(h,18))||
+                      (u32(h,22)!=0xffffffffL&&r.unpacked!=u32(h,22)))))
+                    throw new IOException("Word local header differs from directory");
+            }
             long data=r.localOffset+30+u16(h,26)+u16(h,28);
             if(data<0||r.packed>length-data)throw new IOException("ZIP member is incomplete");
             InputStream packed=new RangeStream(memberFd,data,r.packed);

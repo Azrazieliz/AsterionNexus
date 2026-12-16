@@ -11,9 +11,10 @@ import org.xml.sax.InputSource;
 
 final class XmlUtil {
   private XmlUtil() {}
+  static final int MAX_XML_BYTES=32*1024*1024;
 
   static Document parse(byte[] bytes) throws Exception {
-    if(bytes==null||bytes.length==0||bytes.length>32*1024*1024)
+    if(bytes==null||bytes.length==0||bytes.length>MAX_XML_BYTES)
         throw new IOException("XML part exceeds safe extent");
     java.nio.charset.Charset charset=StandardCharsets.UTF_8;
     if(bytes.length>=2){
@@ -30,7 +31,16 @@ final class XmlUtil {
     if(text.indexOf('\0')>=0||text.contains("<!DOCTYPE")||text.contains("<!ENTITY"))
         throw new IOException("External or internal XML entity declarations prohibited");
     DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
-    f.setNamespaceAware(true);f.setExpandEntityReferences(false);
+    f.setNamespaceAware(true);f.setValidating(false);f.setExpandEntityReferences(false);
+    // Android exposes both XInclude methods even on factories that do
+    // not implement the extension. Their defined default is off. Never
+    // continue with an implementation reporting includes are enabled.
+    try{f.setXIncludeAware(false);}catch(UnsupportedOperationException unsupported){}
+    try{
+        if(f.isXIncludeAware())throw new IOException("Office includes are not permitted");
+    }catch(UnsupportedOperationException unsupported){}
+    if(!f.isNamespaceAware()||f.isValidating()||f.isExpandEntityReferences())
+        throw new IOException("Required Office parser settings unavailable");
     try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
     try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
@@ -39,6 +49,7 @@ final class XmlUtil {
     try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD","");}catch(Exception ignored){}
     try{f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema","");}catch(Exception ignored){}
     DocumentBuilder builder=f.newDocumentBuilder();
+    if(builder.isValidating()||!builder.isNamespaceAware())throw new IOException("Invalid Office XML parser");
     builder.setEntityResolver((publicId,systemId)->{throw new org.xml.sax.SAXException("External XML entities prohibited");});
     return builder.parse(new InputSource(new StringReader(text)));
   }

@@ -28,4 +28,13 @@ class NexusTranslationInputTest {
         assertFalse(NexusTranslationInput.same(source(),source(scope="two")))
         assertFalse(NexusTranslationInput.same(source(id=0),source(id=0)))
     }
+
+    @Test fun onlyAnUnstagedPrivateOriginalCanKeepAReadback(){
+        val local=source(kind="local",scope="device")
+        assertTrue(NexusTranslationInput.mayHold(local,true,false))
+        assertFalse(NexusTranslationInput.mayHold(local,false,false))
+        assertFalse(NexusTranslationInput.mayHold(local,true,true))
+        assertFalse(NexusTranslationInput.mayHold(source(),true,false))
+        assertFalse(NexusTranslationInput.mayHold(source(id=0,kind="local"),true,false))
+    }
 }

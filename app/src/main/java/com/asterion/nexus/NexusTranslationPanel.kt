@@ -32,6 +32,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
         .setView(ScrollView(activity).apply{addView(body)}).setNegativeButton("Close",null).create()
     private var busy=false
+    private var command=false
+    private var pausing=false
     private var shown:Display?=null
     private var selected:Target?=null
     private val tick=Runnable{if(active() && dialog.window?.decorView?.hasWindowFocus()==true)observe() else later()}
@@ -45,7 +47,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     private fun active()=!closed.get() && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing
     private fun later(){
         main.removeCallbacks(tick)
-        if(active())main.postDelayed(tick,if(shown?.job?.state in setOf("queued","running"))2500L else 6000L)
+        if(active() && !pausing)main.postDelayed(tick,if(shown?.job?.state in setOf("queued","running"))2500L else 6000L)
     }
 
     private fun read():Display {
@@ -88,8 +90,9 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
 
     private fun observe(expected:Display?=null,operation:((Display)->Unit)?=null,
                         after:((Display)->Unit)?=null){
-        if(!active() || busy)return
+        if(!active() || busy || pausing)return
         busy=true
+        command=expected!=null || operation!=null || after!=null
         main.removeCallbacks(tick)
         worker.execute{
             val result=runCatching {
@@ -99,6 +102,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
                         live.job?.language==expected.job?.language &&
                         live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
+                        live.job?.generation==expected.job?.generation &&
                         live.output==expected.output && live.upload==expected.upload){"Translation changed. Check its current state and try again."}
                 }
                 if(closed.get())throw InterruptedException()
@@ -106,7 +110,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             }
             main.post{
                 busy=false
-                if(!active())return@post
+                command=false
+                if(!active() || pausing)return@post
                 result.onSuccess{value->
                     if(value!=shown){
                         shown=value
@@ -131,7 +136,40 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             if(heading)Design.white else Design.secondary,heading),Design.lp(activity,8,6))
     }
     private fun action(text:String,primary:Boolean=false,run:()->Unit){
-        body.addView(Design.action(activity,text,primary){if(!busy && active())run()},Design.lp(activity,4,4))
+        body.addView(Design.action(activity,text,primary){if(!busy && !pausing && active())run()},Design.lp(activity,4,4))
+    }
+
+    private fun pauseAction(expected:Display){
+        val control=Design.action(activity,"Pause translation"){}
+        control.setOnClickListener{
+            // A background status read is not a competing owner command.
+            // Queue behind that read instead of silently ignoring the tap.
+            if(!active() || pausing || command)return@setOnClickListener
+            val job=checkNotNull(expected.job)
+            pausing=true
+            main.removeCallbacks(tick)
+            control.isEnabled=false
+            control.text="Pausing…"
+            worker.execute{
+                val paused=runCatching{
+                    val original=NexusTranslationCopies.selected(app,uri)
+                    check(target(original)==expected.book && !expected.derivative &&
+                        !NexusLibraryProvider.retainedPin(app,uri) && !registry.hasTranslationSource(original.sha256))
+                    if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
+                    queue.pause(original.sha256,original.locationId,job)
+                }.getOrDefault(false)
+                main.post{
+                    pausing=false
+                    if(!active())return@post
+                    control.text="Pause translation"
+                    control.isEnabled=true
+                    if(!paused)Toast.makeText(activity,"The translation changed. Check its current status.",
+                        Toast.LENGTH_LONG).show()
+                    observe()
+                }
+            }
+        }
+        body.addView(control,Design.lp(activity,4,4))
     }
     private fun render(value:Display){
         val job=value.job
@@ -228,7 +266,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         }})
                     }
                 }
-                action("Pause translation"){observe(value,{queue.pause(sha,it.book.id,checkNotNull(it.job))})}
+                pauseAction(value)
             }else{
                 if(state in setOf("blocked_engine","failed","waiting_remote","paused") ||
                     (state=="blocked_layout" && NexusTranslationQueue.supportsEdition(value.book.mime)))

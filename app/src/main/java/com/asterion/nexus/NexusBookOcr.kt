@@ -11,6 +11,7 @@ import java.io.InputStream
  * No cloud translator, external application or speculative text generation. */
 object NexusBookOcr {
     class EngineUnavailable(message:String):IOException(message)
+    class StorageUnavailable:IOException("Free phone storage before processing this page")
     data class Region(val text:String,val x:Double,val y:Double,val width:Double,val height:Double,val confidence:Double)
     data class Result(val text:String,val modelId:String,val modelVersion:String,
                       val boxesDetected:Int,val linesRecognized:Int,val regions:List<Region>,val sourceWidth:Int,val sourceHeight:Int)
@@ -32,9 +33,10 @@ object NexusBookOcr {
                     if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Book OCR cancelled")
                     val n=input.read(buffer)
                     if(n<0)break
-                    if(n==0)continue
+                    if(n==0)throw IOException("OCR input stopped before the page ended")
                     total+=n
-                    if(total>128L*1024*1024)throw IOException("Page exceeds offline OCR byte limit")
+                    if(total>NexusComicResources.PAGE_BYTES)throw IOException("Page exceeds offline OCR byte limit")
+                    if(NexusPhoneBudget.spendable(app.cacheDir)<n)throw StorageUnavailable()
                     output.write(buffer,0,n)
                 }
                 if(total==0L)throw IOException("Empty page")
@@ -43,9 +45,9 @@ object NexusBookOcr {
         }finally{file.delete()}
     }
 
-    /** A comic writer already has a private bounded PNG in its own cache.
+    /** A comic writer or a PDF renderer already has a bounded private PNG.
      * It retains deletion responsibility; never copy the whole page again. */
-    internal fun stagedPage(context:Context,input:File,language:String):Result {
+    internal fun stagedPage(context:Context,input:File,language:String?):Result {
         val app=context.applicationContext
         require(input.canonicalFile.parentFile==app.cacheDir.canonicalFile &&
             java.nio.file.Files.isRegularFile(input.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS) &&

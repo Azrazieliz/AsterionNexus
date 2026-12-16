@@ -51,15 +51,79 @@ internal object NexusTranslationLocationFixture {
         }
     }
 
+    private fun pauseOwnership(context:Context){
+        SQLiteDatabase.create(null).use{db->
+            // Exact pre-generation row, including a running part's retained
+            // model and lease. The additive upgrade does not disturb them.
+            db.execSQL("""CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT,language TEXT,state TEXT,
+                next INTEGER,total INTEGER,model TEXT,output TEXT,updated INTEGER,run_token TEXT,source_location INTEGER,error TEXT)""")
+            db.execSQL("INSERT INTO jobs VALUES('book','text/plain','ja','running',1,5,'model',NULL,0,'part-1',4,'Will resume')")
+            db.execSQL("INSERT INTO jobs VALUES('sibling','text/plain','ko','queued',0,0,NULL,NULL,0,NULL,5,NULL)")
+            NexusTranslationQueue.DB(context).use{it.onUpgrade(db,16,17)}
+            fun read(sha:String="book")=checkNotNull(NexusTranslationQueue.cursorState(db,sha))
+            val observed=read()
+            check(observed.next==1 && observed.model=="model" && observed.lease=="part-1")
+            db.execSQL("UPDATE jobs SET state='queued',next=2,run_token=NULL WHERE sha='book'")
+            check(read().generation==observed.generation)
+            db.execSQL("UPDATE jobs SET state='running',run_token='part-2' WHERE sha='book'")
+            check(NexusTranslationQueue.pauseCurrent(db,"book",4L,observed))
+            val saved=read()
+            check(saved.state=="paused" && saved.next==2 && saved.total==5 &&
+                saved.lease==null && saved.model=="model" && read("sibling").state=="queued")
+            check(db.rawQuery("SELECT error FROM jobs WHERE sha='book'",null).use{it.moveToFirst() && it.isNull(0)})
+
+            db.execSQL("UPDATE jobs SET state='queued' WHERE sha='book'")
+            val resumed=read()
+            check(resumed.generation>observed.generation)
+            check(!NexusTranslationQueue.pauseCurrent(db,"book",4L,observed))
+            db.execSQL("UPDATE jobs SET state='draft_verified',next=5,output='draft' WHERE sha='book'")
+            check(!NexusTranslationQueue.pauseCurrent(db,"book",4L,resumed) && read().output=="draft")
+            db.execSQL("UPDATE jobs SET state='queued',next=0,total=0,model=NULL,output=NULL WHERE sha='book'")
+            check(!NexusTranslationQueue.pauseCurrent(db,"book",4L,resumed))
+            db.execSQL("UPDATE jobs SET source_location=6 WHERE sha='book'")
+            check(!NexusTranslationQueue.pauseCurrent(db,"book",4L,read().copy(location=4)))
+
+            db.execSQL("INSERT INTO jobs VALUES('legacy','text/plain','ja','queued',0,0,NULL,NULL,0,NULL,NULL,NULL,0)")
+            val legacy=read("legacy")
+            check(legacy.location==0L)
+            check(NexusTranslationQueue.pauseCurrent(db,"legacy",8L,legacy))
+            check(read("legacy").location==8L && read("legacy").state=="paused")
+            db.execSQL("INSERT INTO jobs VALUES('legacy-bound','text/plain','ko','queued',0,0,NULL,NULL,0,NULL,NULL,NULL,0)")
+            val pending=read("legacy-bound")
+            db.execSQL("UPDATE jobs SET state='running',run_token='worker',source_location=9 WHERE sha='legacy-bound'")
+            check(!NexusTranslationQueue.pauseCurrent(db,"legacy-bound",8L,pending))
+            check(NexusTranslationQueue.pauseCurrent(db,"legacy-bound",9L,pending))
+        }
+    }
+
     fun checkAliases(context:Context){
         NexusProcessingScratchFixture.checkLeases(context)
+        pauseOwnership(context)
         coverage()
         // Use the upgrade callback only on this private in-memory fixture,
         // never the application's actual translation database.
         SQLiteDatabase.create(null).use{db->
+            NexusProseReview.install(db)
+            db.execSQL("INSERT INTO prose_segments VALUES('r',0,0,'word/document.xml','old','雨','Rain')")
+            db.execSQL("INSERT INTO prose_decisions(run,draft,address,decision,created) VALUES('r','d','old','reviewed',1)")
+            NexusTranslationQueue.DB(context).use{it.onUpgrade(db,15,16)}
+            db.rawQuery("""SELECT word_block,word_extent,english,decision FROM prose_segments
+                JOIN prose_decisions USING(run,address)""",null).use{
+                check(it.moveToFirst()&&it.isNull(0)&&it.isNull(1)&&it.getString(2)=="Rain"&&it.getString(3)=="reviewed")
+            }
+            db.execSQL("INSERT INTO prose_segments VALUES('r',0,1,'word/document.xml','new','雨','Rain',36,37)")
+            db.rawQuery("""SELECT address FROM prose_segments WHERE run='r' AND word_extent=37
+                AND word_block>=36 AND word_block<37""",null).use{
+                check(it.moveToFirst()&&it.getString(0)=="new"&&!it.moveToNext())
+            }
+            check(runCatching{db.execSQL("UPDATE prose_segments SET word_block=37 WHERE address='new'")}.isFailure)
+            check(runCatching{db.execSQL("UPDATE prose_segments SET member='word/comments.xml' WHERE address='new'")}.isFailure)
+        }
+        SQLiteDatabase.create(null).use{db->
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,model TEXT,next INTEGER,run_token TEXT)")
             db.execSQL("INSERT INTO jobs VALUES('x','model',9,'worker')")
-            NexusTranslationQueue.DB(context).use{helper->helper.onUpgrade(db,14,15)}
+            NexusProseReview.install(db)
+            NexusTranslationQueue.DB(context).use{helper->helper.onUpgrade(db,14,16)}
             db.rawQuery("SELECT source_location,next,run_token,model FROM jobs WHERE sha='x'",null).use{
                 check(it.moveToFirst() && it.isNull(0) && it.getInt(1)==9 &&
                     it.getString(2)=="worker" && it.getString(3)=="model")

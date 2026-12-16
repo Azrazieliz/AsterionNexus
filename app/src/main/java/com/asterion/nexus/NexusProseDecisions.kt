@@ -11,10 +11,11 @@ import java.security.MessageDigest
  * technical result. Acceptance covers the exact captured wording only. */
 internal class NexusProseDecisions(context: Context, private val selected: Uri,
                                   private val pdfPage: Int = -1, private val chapter: String? = null,
-                                  private val plainPage: TextPage? = null) {
+                                  private val plainPage: TextPage? = null,
+                                  private val wordPage: NexusDocxEdition.Block? = null) {
     data class TextPage(val number:Int,val count:Int,val direct:LongArray?)
     data class ReaderTarget(val item:NexusRegistry.Item,val chapter:String?=null,val pdfPage:Int=-1,
-                            val textStart:Long=-1L)
+                            val textStart:Long=-1L,val word:NexusDocxEdition.Block?=null)
     private val app = context.applicationContext
     private val registry = NexusRegistry(app)
     private val lore = NexusLoreStore(app)
@@ -31,7 +32,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
     data class Passage(
         val part: Int, val sequence: Int, val member: String, val key: String,
         val original: String, val english: String, val pending: String?, val decision: String,
-        val paragraph: NexusTextBlocks.Span? = null
+        val paragraph: NexusTextBlocks.Span? = null,val word:NexusDocxEdition.Block?=null
     )
     data class PdfSource(val part:Int,val method:String,val lines:Int,val confidence:Double?,
                          val noText:Boolean,val width:Int,val height:Int,val passages:Int)
@@ -230,6 +231,14 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                 e.mime=="application/epub+zip" && chapter!=null -> {
                     args.add(NexusEpubReadback.member(chapter)); "AND s.member=?"
                 }
+                e.mime==NexusDocxEdition.MIME&&wordPage!=null -> {
+                    val size=com.openlocal.office.core.RichDocxPreview.BLOCKS_PER_PAGE
+                    val first=wordPage.page*size
+                    args.add(NexusDocxEdition.BODY)
+                    args.add(wordPage.count.toString())
+                    args.add(first.toString());args.add(minOf(first+size,wordPage.count).toString())
+                    "AND s.member=? AND s.word_extent=? AND s.word_block>=? AND s.word_block<?"
+                }
                 else -> return null
             }
             Move.FIRST -> ""
@@ -243,7 +252,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         return db.rawQuery("""SELECT s.part,s.sequence,s.member,s.address,s.original,s.english,
             CASE WHEN $supplied THEN NULL ELSE x.english END,d.decision,
             t.source_first,t.source_after,t.source_char,t.source_end,
-            t.draft_first,t.draft_after,t.draft_char,t.draft_end FROM prose_segments s
+            t.draft_first,t.draft_after,t.draft_char,t.draft_end,s.word_block,s.word_extent FROM prose_segments s
             LEFT JOIN prose_text_offsets t ON t.run=s.run AND t.part=s.part
             LEFT JOIN prose_decisions d ON d.id=(SELECT MAX(p.id) FROM prose_decisions p
               WHERE p.run=s.run AND p.draft=? AND p.address=s.address)
@@ -258,7 +267,12 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
                         NexusTextBlocks.Position(c.getLong(8),c.getLong(10)),
                         NexusTextBlocks.Position(c.getLong(9),c.getLong(11)),
                         NexusTextBlocks.Position(c.getLong(12),c.getLong(14)),
-                        NexusTextBlocks.Position(c.getLong(13),c.getLong(15))))
+                        NexusTextBlocks.Position(c.getLong(13),c.getLong(15))),
+                    if(c.isNull(16)&&c.isNull(17))null else {
+                        check(e.mime==NexusDocxEdition.MIME&&c.getString(2)==NexusDocxEdition.BODY&&
+                            !c.isNull(16)&&!c.isNull(17))
+                        NexusDocxEdition.Block(c.getInt(16),c.getInt(17))
+                    })
                 check(p.part in 0 until e.parts && p.sequence>=0 &&
                     p.key==NexusProseReview.address(e.source,e.language,p.part,p.member,p.sequence,p.original))
                 p
@@ -342,7 +356,8 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             check(extraction(db,e,page.passage.part)==page.pdf)
             checkNotNull(passage(db,e,page.passage,Move.HERE))
         }
-        check(p.key==page.passage.key&&p.original==page.passage.original&&p.english==page.passage.english)
+        check(p.key==page.passage.key&&p.original==page.passage.original&&p.english==page.passage.english&&
+            p.word==page.passage.word)
         return when(e.mime){
             "text/plain" -> {
                 val span=p.paragraph
@@ -351,6 +366,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
             "application/pdf" -> if(original)ReaderTarget(item,pdfPage=p.part)
                 else ReaderTarget(item,chapter="EPUB/page-"+p.part+".xhtml")
             "application/epub+zip" -> ReaderTarget(item,chapter=p.member)
+            NexusDocxEdition.MIME -> ReaderTarget(item,word=p.word)
             else -> ReaderTarget(item)
         }
     }

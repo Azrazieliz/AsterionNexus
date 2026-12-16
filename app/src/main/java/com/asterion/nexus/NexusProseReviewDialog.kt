@@ -31,6 +31,12 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         store=NexusProseDecisions(activity,uri,plainPage=NexusProseDecisions.TextPage(number,count,bounds?.clone()))
         show()
     }
+    fun showWord(page:Int,blocks:Int){
+        readerAnchor=true
+        val first=Math.multiplyExact(page,com.openlocal.office.core.RichDocxPreview.BLOCKS_PER_PAGE)
+        store=NexusProseDecisions(activity,uri,wordPage=NexusDocxEdition.Block(first,blocks))
+        show()
+    }
 
     private val worker = Executors.newSingleThreadExecutor()
     private val closed = AtomicBoolean(false)
@@ -193,8 +199,10 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                         }) { (page,bridge) ->
                             if (page!=null) render(page)
                             else if(bridge!=null) showBridge(bridge)
-                            else if (readerAnchor) confirm("No translated passages here",
-                                "The displayed page or chapter has no matching captured passages in this draft.",
+                            else if (readerAnchor) confirm("No linked passage here",
+                                if(e.mime==NexusDocxEdition.MIME)
+                                    "This page has no recorded passage link. Earlier Word drafts may not have page locations."
+                                else "The displayed page or chapter has no matching captured passages in this draft.",
                                 "Review whole draft") {
                                 runWorker({ store.page(e,Move.UNREVIEWED) ?: store.page(e) }) {
                                     if (it!=null) render(it) else toast("No aligned passages found.")
@@ -260,7 +268,7 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         val item=target.item
         val handled=runCatching {
             val uri=NexusLibraryProvider.uriForItem(activity,item)
-            if(target.textStart<0&&target.pdfPage<0&&target.chapter==null)
+            if(target.textStart<0&&target.pdfPage<0&&target.chapter==null&&target.word==null)
                 NexusFileOpen.openNative(activity,uri,item.mime,item.displayName,-1L)
             else {
                 val intent=android.content.Intent(activity,NexusReaderActivity::class.java)
@@ -270,6 +278,8 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
                     .putExtra("review_text_start",target.textStart)
                     .putExtra("review_pdf_page",target.pdfPage)
                     .putExtra("review_member",target.chapter)
+                    .putExtra("review_word_block",target.word?.index?:-1)
+                    .putExtra("review_word_extent",target.word?.count?:-1)
                     .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 activity.startActivity(intent)
                 true
@@ -405,6 +415,9 @@ internal class NexusProseReviewDialog(private val activity: Activity, private va
         else if (!page.policyMatches) note("Terminology changed. Prepare a fresh draft from the original.")
         else if (page.hasChanges) note("Corrections are saved separately until you prepare a new draft.")
         note(p.member+" · "+(p.part+1)+" / "+e.parts+" · Passage "+(p.sequence+1),true)
+        if(e.mime==NexusDocxEdition.MIME)note(p.word?.let{
+            "Reader page "+(it.page+1)+" · Block "+(it.index+1)+" is marked in both copies."
+        }?:"No Word body location was recorded for this passage. Both copies open at their normal reading position.")
         page.pdf?.let(::pdfNote)
         if(page.ownerProvided)note("You supplied this wording while preparing the draft. Review it in context.")
         excerpt(p.original)

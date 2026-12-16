@@ -10,6 +10,16 @@ import java.io.Closeable
  * original wording must all match before a revision may reuse one.
  */
 internal object NexusProseReview {
+    /** Nullable on historical passages and on non-body parts. In particular
+     * sequence is never a substitute for a Word paragraph or page number. */
+    fun installWordLocations(db:SQLiteDatabase){
+        db.execSQL("ALTER TABLE prose_segments ADD COLUMN word_block INTEGER")
+        db.execSQL("""ALTER TABLE prose_segments ADD COLUMN word_extent INTEGER CHECK(
+            (word_extent IS NULL AND word_block IS NULL) OR
+            (word_extent IS NOT NULL AND word_block IS NOT NULL AND member='word/document.xml'
+             AND word_extent BETWEEN 1 AND 75000 AND word_block>=0 AND word_block<word_extent))""")
+        db.execSQL("CREATE INDEX prose_word_page ON prose_segments(run,word_extent,word_block) WHERE word_block IS NOT NULL")
+    }
     fun install(db:SQLiteDatabase) {
         db.execSQL("""CREATE TABLE prose_segments(run TEXT NOT NULL,part INTEGER NOT NULL,
             sequence INTEGER NOT NULL,member TEXT NOT NULL,address TEXT NOT NULL,original TEXT NOT NULL,
@@ -94,6 +104,7 @@ internal object NexusProseReview {
         private var part=-1
         private var member=""
         private var sequence=0
+        private var word:NexusDocxEdition.Block?=null
 
         private fun current() {
             check(db.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND model=? AND state='running' AND run_token=?",
@@ -114,6 +125,11 @@ internal object NexusProseReview {
             part=index
             member=name
             sequence=0
+            word=null
+        }
+        fun wordBlock(location:NexusDocxEdition.Block?){
+            check(part>=0&&member==NexusDocxEdition.BODY)
+            word=location
         }
 
         val paired=revision.contains(NexusProseContext.MARKER+":")
@@ -163,8 +179,9 @@ internal object NexusProseReview {
                 catch(e:NexusProseWording.Missing){request(e.suggestion)}
             NexusLorePolicy.checked(original,english,memory.terms)
             if(saved==null) write {
-                db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english)
-                    VALUES(?,?,?,?,?,?,?)""",arrayOf(run,part,sequence,member,key,original,english))
+                db.execSQL("""INSERT OR IGNORE INTO prose_segments(run,part,sequence,member,address,original,english,
+                    word_block,word_extent) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    arrayOf(run,part,sequence,member,key,original,english,word?.index,word?.count))
                 if(compared>0){
                     check(prior!=null && compared in 2..4)
                     db.execSQL("""INSERT INTO prose_context(run,address,preceding,fingerprint,compared)
@@ -238,6 +255,28 @@ internal object NexusProseReview {
                 check(!row.moveToNext()){"The chapter readback did not consume all captured wording."}
                 evidence
             }
+        }
+
+        /** Consume one exact body occurrence at a time. Never compare a
+         * repeated translation to a matching header, note or prior block. */
+        fun readWordBody(inspect:(()->NexusDocxEdition.Wording?)->Unit) {
+            current()
+            db.rawQuery("""SELECT s.part,s.sequence,s.address,s.original,s.english,s.word_block,s.word_extent
+                FROM prose_segments s JOIN prose_parts p ON p.run=s.run AND p.part=s.part
+                WHERE s.run=? AND s.member=? ORDER BY s.part,s.sequence""",
+                arrayOf(run,NexusDocxEdition.BODY)).use { row->
+                inspect {
+                    if(!row.moveToNext())null else {
+                        check(row.getString(2)==address(source,language,row.getInt(0),NexusDocxEdition.BODY,
+                            row.getInt(1),row.getString(3))){"Word passage evidence no longer matches."}
+                        check(row.isNull(5)==row.isNull(6))
+                        val position=if(row.isNull(5))null else NexusDocxEdition.Block(row.getInt(5),row.getInt(6))
+                        NexusDocxEdition.Wording(row.getString(4),position)
+                    }
+                }
+                check(!row.moveToNext()){"Word body readback is incomplete."}
+            }
+            current()
         }
 
         override fun close()=helper.close()
