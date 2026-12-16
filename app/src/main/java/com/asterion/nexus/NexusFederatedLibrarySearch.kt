@@ -27,6 +27,19 @@ import org.json.JSONObject
  * Every source owns its cursor and its failure; private results never enter
  * the public search engine or its saved discovery seeds. */
 internal object NexusFederationPolicy {
+    val choices=listOf("All sources","Registered originals","Book text","Device folders","TeraBox")
+    /** Limit the query *before* creating indexes. A hidden source must
+     * not scan its catalogue or contact its provider to answer a search. */
+    fun folderKey(tree:String,epoch:String)=NexusOriginalStore.sourceKey("library-tree:"+tree.length+":"+tree+":"+epoch)
+    data class Routes(private val selected:String,private val scope:String?){
+        private val all=selected=="All sources"
+        val registered=all||selected=="Registered originals"
+        val text=all||selected=="Book text"
+        val device=all||selected=="Device folders"
+        val terabox=all||selected=="TeraBox"
+        fun permits(account:String)=terabox&&(scope==null||scope==account)
+        fun permitsFolder(tree:String,epoch:String)=device&&(scope==null||scope==folderKey(tree,epoch))
+    }
     fun contentKind(folder:Boolean,mime:String,book:Boolean)=when{
         folder->"Folder"
         mime.startsWith("video/")->"Video"
@@ -51,6 +64,93 @@ internal object NexusFederationPolicy {
     fun sameSnapshot(expectedGeneration:Int,expectedCount:Long,generation:Int,count:Long,mutable:Boolean):Boolean=
         expectedGeneration==generation&&(!mutable||expectedCount==count)
 }
+private data class LibrarySources<out T>(val entries:T,val epoch:Int=-1,val problem:String="")
+private data class LibraryAccess(
+    val cloud:LibrarySources<List<FgTeraboxClient.Account>>,
+    val folders:LibrarySources<Map<Uri,String>>,
+)
+
+/** Enumerate only locally retained connections. Label discovery does not
+ * start a scanner. Separate effects preserve healthy sources on failure. */
+@Composable
+private fun rememberLibraryAccess(epoch:Int,readAccounts:Boolean,readFolders:Boolean):LibraryAccess{
+    val context=LocalContext.current.applicationContext
+    var cloud by remember{mutableStateOf(LibrarySources(emptyList<FgTeraboxClient.Account>()))}
+    var folders by remember{mutableStateOf(LibrarySources(emptyMap<Uri,String>()))}
+    LaunchedEffect(epoch,readAccounts){
+        if(!readAccounts){cloud=LibrarySources(emptyList());return@LaunchedEffect}
+        cloud=try{
+            LibrarySources(runInterruptible(Dispatchers.IO){FgTeraboxClient.accounts(context).toList()},epoch)
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){LibrarySources(emptyList(),epoch,"Could not read connected TeraBox accounts")}
+    }
+    LaunchedEffect(epoch,readFolders){
+        if(!readFolders){folders=LibrarySources(emptyMap());return@LaunchedEffect}
+        folders=try{
+            LibrarySources(runInterruptible(Dispatchers.IO){
+                NexusSourceRegistry(context).connections().filterKeys{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+            },epoch)
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){LibrarySources(emptyMap(),epoch,"Could not read connected device folders")}
+    }
+    return LibraryAccess(cloud,folders)
+}
+
+@Composable
+private fun LibrarySourceChoices(access:LibraryAccess,choose:(String,String?)->Unit){
+    NexusFederationPolicy.choices.forEach{choice->
+        DropdownMenuItem(text={Text(choice)},onClick={choose(choice,null)})
+    }
+    access.cloud.entries.forEach{account->DropdownMenuItem(text={Text("TeraBox · "+account.label)},
+        onClick={choose("TeraBox",account.scope)})}
+    access.folders.entries.forEach{(root,epoch)->
+        val label=remember(root){runCatching{NexusDeviceRootLabel.of(root).full}.getOrNull()}
+        if(label!=null)DropdownMenuItem(text={Text(label,maxLines=3,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)},
+            onClick={choose("Device folders",NexusFederationPolicy.folderKey(root.toString(),epoch))})
+    }
+    for(problem in listOf(access.cloud.problem,access.folders.problem))if(problem.isNotBlank())
+        DropdownMenuItem(enabled=false,text={Text(problem)},onClick={})
+}
+
+/** Choose scope before typing. An explicit tree choice is retained by
+ * opaque grant key, not by path and never by display name. */
+@Composable
+internal fun NexusPrivateSearchSources(group:String,selected:String?,choose:(String,String?)->Unit){
+    var menu by remember{mutableStateOf(false)}
+    val access=rememberLibraryAccess(if(menu)1 else 0,menu||selected!=null&&group=="TeraBox",
+        menu||selected!=null&&group=="Device folders")
+    val label=when{
+        selected==null->group
+        group=="TeraBox"->access.cloud.entries.firstOrNull{it.scope==selected}?.label?:"Selected TeraBox account"
+        else->access.folders.entries.firstOrNull{(root,epoch)->
+            NexusFederationPolicy.folderKey(root.toString(),epoch)==selected
+        }?.let{runCatching{NexusDeviceRootLabel.of(it.key).let{label->label.title+" · "+label.key}}.getOrNull()}
+            ?:"Selected device folder"
+    }
+    Box{
+        TextButton(onClick={menu=true}){Text("Search in · "+label,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)}
+        DropdownMenu(menu,{menu=false}){
+            LibrarySourceChoices(access){next,scope->choose(next,scope);menu=false}
+        }
+    }
+}
+
+private class LibraryOpening(private val tasks:CoroutineScope){
+    var busy by mutableStateOf(false); private set
+    var error by mutableStateOf(""); private set
+    private var job:Job?=null
+    fun select(hit:LibraryHit){
+        if(busy)return
+        busy=true;error=""
+        job=tasks.launch{
+            try{hit.open()}catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){error=e.message?:"Selected original unavailable"}
+            finally{busy=false}
+        }
+    }
+    fun cancel(){job?.cancel()}
+}
+
 private data class LibraryHit(
     val key:String,val name:String,val mime:String,val bytes:Long,val modified:Long,
     val detail:String,val folder:Boolean=false,val sortTie:String=key,
@@ -77,6 +177,7 @@ private class LocalSearchPages(private val taskScope:CoroutineScope,private val 
         if(busy)return
         val offset=if(reset)0 else next?:return
         busy=true;problem=""
+        if(reset){rows=emptyList();revision=null;next=0}
         work=taskScope.launch{
             try{
                 val (result,pin)=runInterruptible(Dispatchers.IO){
@@ -90,7 +191,7 @@ private class LocalSearchPages(private val taskScope:CoroutineScope,private val 
                 rows=(if(reset)incoming else rows+incoming).distinctBy{it.key}
                 next=following;revision=pin
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){problem=e.message?:"Search unavailable"}
+            catch(e:Exception){rows=emptyList();revision=null;next=null;problem=e.message?:"Search unavailable"}
             finally{busy=false}
         }
     }
@@ -255,19 +356,13 @@ private fun LibraryResultRow(hit:LibraryHit,tile:Boolean=false,choose:()->Unit){
 
 @Composable
 internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
-    onFolder:(Uri?,String,String,Long?)->Unit){
+    onFolder:(Uri?,String,String,Long?)->Unit,sourceFilter:String,selectedScope:String?,chooseSource:(String,String?)->Unit){
     val activity=LocalContext.current as android.app.Activity
     val context=activity.applicationContext
     val tasks=rememberCoroutineScope()
     val open by rememberUpdatedState(onOpen)
     val folder by rememberUpdatedState(onFolder)
-    var accounts by remember{mutableStateOf(emptyList<FgTeraboxClient.Account>())}
-    var roots by remember{mutableStateOf(emptyMap<Uri,String>())}
-    var sourceError by remember{mutableStateOf("")}
-    var opening by remember{mutableStateOf(false)}
-    var openError by remember{mutableStateOf("")}
-    var sourceFilter by rememberSaveable{mutableStateOf("All sources")}
-    var selectedScope by rememberSaveable{mutableStateOf<String?>(null)}
+    val routes=NexusFederationPolicy.Routes(sourceFilter,selectedScope)
     var showEvidence by rememberSaveable(query,sourceFilter,selectedScope){mutableStateOf(false)}
     var menu by remember{mutableStateOf(false)}
     val viewPrefs=remember{context.getSharedPreferences("nexus_library_search_view_v1",Context.MODE_PRIVATE)}
@@ -278,7 +373,6 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     var orderMenu by remember{mutableStateOf(false)}
     var filterDialog by remember{mutableStateOf(false)}
     var requested by remember(query,order,metadata,sourceFilter,selectedScope){mutableIntStateOf(64)}
-    var sourcesReady by remember{mutableStateOf(false)}
     LaunchedEffect(order,metadata){viewPrefs.edit().putString("order",order).putString("name",metadata.name)
         .putString("minimum",metadata.minimum?.toString()).putString("maximum",metadata.maximum?.toString()).apply()}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -289,20 +383,28 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         }
         lifecycle.addObserver(observer);onDispose{lifecycle.removeObserver(observer)}
     }
-    LaunchedEffect(epoch){
-        try{
-            val sources=runInterruptible(Dispatchers.IO){
-                FgTeraboxClient.accounts(context) to NexusSourceRegistry(context).connections()
-                    .filterKeys{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
-            }
-            accounts=sources.first;roots=sources.second;sourceError="";sourcesReady=true
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){
-            accounts=emptyList();roots=emptyMap()
-            sourceError="Unable to enumerate connected sources";sourcesReady=true
-        }
+    val access=rememberLibraryAccess(epoch,routes.terabox||menu,routes.device||menu)
+    val cloudResult=access.cloud
+    val folderResult=access.folders
+    val accounts=cloudResult.entries
+    val roots=remember(routes,folderResult.entries){
+        folderResult.entries.filter{(tree,grant)->routes.permitsFolder(tree.toString(),grant)}
     }
-    val local=remember(query,order,metadata){
+    val sourceError=listOfNotNull(
+        cloudResult.problem.takeIf{routes.terabox&&it.isNotBlank()},
+        folderResult.problem.takeIf{routes.device&&it.isNotBlank()},
+    ).joinToString(" · ")
+    val sourcesReady=(!routes.terabox||cloudResult.epoch==epoch)&&(!routes.device||folderResult.epoch==epoch)
+    val opening=remember(query,order,metadata,sourceFilter,selectedScope,epoch){LibraryOpening(tasks)}
+    DisposableEffect(lifecycle,opening){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP)opening.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer);opening.cancel()}
+    }
+    val local:LocalSearchPages?=remember(query,order,metadata,routes.registered){
+        if(!routes.registered)return@remember null
         LocalSearchPages(tasks,{NexusRegistry(context).searchViewStamp()}){offset->
             val items=NexusRegistry(context).searchDevicePage(query,offset,64,"All",order,metadata.name,metadata.minimum,metadata.maximum)
             items.map{item->
@@ -320,7 +422,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             } to NexusFederationPolicy.nextOffset(offset,items.size,items.size==64)
         }
     }
-    val texts=remember(query,order,metadata){
+    val texts:LocalSearchPages?=remember(query,order,metadata,routes.text){
+        if(!routes.text)return@remember null
         LocalSearchPages(tasks,{NexusBookIndex(context).searchViewStamp()}){offset->
             val matches=NexusBookIndex(context).searchPage(query,offset,64,order,metadata.name,metadata.minimum,metadata.maximum)
             val registry=NexusRegistry(context)
@@ -341,7 +444,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             }} to NexusFederationPolicy.nextOffset(offset,matches.size,matches.size==64)
         }
     }
-    DisposableEffect(local,texts){local.page();texts.page();onDispose{local.close();texts.close()}}
+    DisposableEffect(local){local?.page();onDispose{local?.close()}}
+    DisposableEffect(texts){texts?.page();onDispose{texts?.close()}}
     val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
         {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n,null)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
@@ -353,22 +457,13 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         onDispose{lifecycle.removeObserver(observer)}
     }
     var cloudRetry by remember{mutableIntStateOf(0)}
-    val selectedAccounts=accounts.filter{selectedScope==null||it.scope==selectedScope}
+    val selectedAccounts=accounts.filter{routes.permits(it.scope)}
     val clouds=remember(selectedAccounts.map{it.scope},query,cloudRetry,order,metadata){
         selectedAccounts.mapNotNull{account->runCatching{ScopedFolderSearch(context,account,"All",order,metadata)}.getOrNull()}
     }
     DisposableEffect(clouds){clouds.forEach{it.search(query)};onDispose{clouds.forEach{it.close()}}}
     RecheckBrowseAccess(clouds)
-    val choices=listOf("All sources","Registered originals","Book text","Device folders","TeraBox")
-    fun choose(hit:LibraryHit){
-        if(opening)return
-        opening=true;openError=""
-        tasks.launch{
-            try{hit.open()}catch(e:CancellationException){throw e}
-            catch(e:Exception){openError=e.message?:"Selected original unavailable"}
-            finally{opening=false}
-        }
-    }
+    fun choose(hit:LibraryHit)=opening.select(hit)
     fun cloudHit(match:FolderMatch)=LibraryHit("cloud:"+match.version,match.name,match.mime,match.size,
         com.openlocal.office.core.FgCloudRevision.canonicalMillis(match.modified),match.account.label,folder=match.directory,
         sortTie="cloud:"+match.account.scope+":"+match.path,cloud=match,location=match.parent){
@@ -382,23 +477,35 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             is NexusSearchTarget.Original->open(exact.uri,match.mime,match.name,-1)
         }
     }
+    val cloudPages=clouds.map{source->key(source.account.scope){
+        remember(source,source.rows){source.rows.map(::cloudHit)}
+    }}
     val frontiers=buildList{
-        add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,
+        if(local!=null)add(SearchFrontier("registry","Registered originals","Registered originals",local.rows,local.next!=null,
             local.busy,false,local.problem,{local.page()},{local.page(true)}))
-        add(SearchFrontier("text","Book text","Book text",texts.rows,texts.next!=null,
+        if(texts!=null)add(SearchFrontier("text","Book text","Book text",texts.rows,texts.next!=null,
             texts.busy,false,texts.problem,{texts.page()},{texts.page(true)}))
         devices.forEach{d->add(SearchFrontier("device:"+d.root,"Device folders",d.label,d.rows,d.next!=null,
             d.busy,d.building,d.problem,{d.page()},{d.refresh()}))}
-        clouds.forEach{c->
-            val hits=c.rows.map(::cloudHit)
+        clouds.forEachIndexed{index,c->
+            val hits=cloudPages[index]
             val snapshot=NexusSearchOrder.cloudStream(c.account.scope,c.observedScope,hits,c.hasMore,c.loading,c.catalogueChanged)
             add(SearchFrontier("cloud:"+c.account.scope,"TeraBox",c.account.label,hits,c.hasMore||c.loading,
                 c.loading,c.building,c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},
                 {c.more()},{c.refreshCatalogue()},snapshot))
         }
-    }.filter{sourceFilter=="All sources"||sourceFilter==it.group}
-    val ordered=if(order=="Relevance"||!sourcesReady)null else runCatching{
-        NexusSearchOrder.prefix(order,frontiers.map{it.orderedPage},requested){it.orderValue()}
+    }
+    // Scanner progress and thumbnail arrivals do not change a loaded page.
+    // Avoid rebuilding every media group or merging every prefix on redraw.
+    val streams=frontiers.map{it.orderedPage}
+    val ordered=remember(order,sourcesReady,requested,streams){
+        if(order=="Relevance"||!sourcesReady)null else runCatching{
+            NexusSearchOrder.prefix(order,streams,requested){it.orderValue()}
+        }
+    }
+    val grouped=remember(order,frontiers.map{it.id to it.rows}){
+        if(order=="Relevance")frontiers.flatMap{f->f.rows.map{f.id to it}}.groupBy{(_,hit)->hit.kind()}
+        else emptyMap()
     }
     val prefix=ordered?.getOrNull()
     LaunchedEffect(query,order,metadata,sourceFilter,requested,sourcesReady,
@@ -414,14 +521,17 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.weight(1f)){
                 TextButton(onClick={menu=true}){
-                    val sourceLabel=if(selectedScope==null)sourceFilter else selectedAccounts.firstOrNull()?.label?:"Disconnected account"
+                    val sourceLabel=when{
+                        selectedScope==null->sourceFilter
+                        routes.device->devices.singleOrNull()?.label?:if(sourcesReady)"Check device folder" else sourceFilter
+                        !sourcesReady||cloudResult.problem.isNotBlank()->sourceFilter
+                        else->selectedAccounts.firstOrNull()?.label?:"Disconnected account"
+                    }
                     Text(sourceLabel+(if(order!="Relevance")" · "+order else "")+(if(metadata.active)" · Filtered" else ""),
                         maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
                 DropdownMenu(menu,{menu=false}){
-                    choices.forEach{choice->DropdownMenuItem(text={Text(choice)},onClick={sourceFilter=choice;selectedScope=null;menu=false})}
-                    accounts.forEach{account->DropdownMenuItem(text={Text("TeraBox · "+account.label)},
-                        onClick={sourceFilter="TeraBox";selectedScope=account.scope;menu=false})}
+                    LibrarySourceChoices(access){group,slot->chooseSource(group,slot);menu=false}
                     HorizontalDivider()
                     DropdownMenuItem(text={Text("Sort · "+order)},onClick={menu=false;orderMenu=true})
                     if(metadata.active)DropdownMenuItem(text={Text("Clear filters")},onClick={menu=false;metadata=NexusFolderMetadataFilter()})
@@ -437,8 +547,8 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                 if((sourceFilter=="TeraBox"||sourceFilter=="All sources")&&clouds.size!=selectedAccounts.size)cloudRetry++
             }
         }
-        if(sourceError.isNotBlank()||openError.isNotBlank())Text(listOf(sourceError,openError).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
-        if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(sourceError.isNotBlank()||opening.error.isNotBlank())Text(listOf(sourceError,opening.error).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
+        if(opening.busy||!sourcesReady&&frontiers.isEmpty())LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
             fun visible(group:String)=sourceFilter=="All sources"||sourceFilter==group
             val unavailable=visible("TeraBox")&&clouds.size!=selectedAccounts.size
@@ -469,8 +579,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         if(previous==verified.scope){
                             clouds.firstOrNull{it.account.scope==previous}?.refreshCatalogue()?:run{cloudRetry++}
                         }else{
-                            sourceFilter="TeraBox"
-                            selectedScope=verified.scope
+                            chooseSource("TeraBox",verified.scope)
                         }
                         epoch++
                     }
@@ -495,8 +604,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             if(order=="Relevance"){
                 // Group only nonempty content. The owning frontier and exact
                 // open closure survive grouping; no shared source cursor.
-                val groups=frontiers.flatMap{f->f.rows.map{f.id to it}}.groupBy{(_,hit)->hit.kind()}
-                groups.forEach{(kind,matches)->
+                grouped.forEach{(kind,matches)->
                     val visual=kind in setOf("Image","Video","Book")
                     val targetWidth=when(kind){"Video"->244;"Book"->150;else->166}
                     val columns=if(visual)(width/targetWidth).coerceIn(1,5) else 1
@@ -518,7 +626,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                         }
                     }
                 }
-                if(groups.isEmpty()&&frontiers.isNotEmpty())item{
+                if(grouped.isEmpty()&&frontiers.isNotEmpty())item{
                     Text(NexusFederationPolicy.emptyMessage(!searching,blocked,incomplete,frontiers.any{it.more}),
                         modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
                 }
@@ -543,11 +651,12 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     }
                 }
             }
-            if(visible("Device folders")&&devices.isEmpty()&&sourcesReady&&sourceError.isBlank()&&
+            if(visible("Device folders")&&devices.isEmpty()&&folderResult.epoch==epoch&&folderResult.problem.isBlank()&&
                 (showEvidence||sourceFilter=="Device folders"))item{
-                Text("No authorized device folders.",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
+                Text(if(selectedScope!=null)"Selected folder changed or disconnected. Choose it again."
+                    else "No authorized device folders.",modifier=Modifier.padding(8.dp),color=NexusVisual.muted)
             }
-            if(visible("TeraBox")&&selectedAccounts.isEmpty()&&sourcesReady&&sourceError.isBlank()&&
+            if(visible("TeraBox")&&selectedAccounts.isEmpty()&&cloudResult.epoch==epoch&&cloudResult.problem.isBlank()&&
                 (showEvidence||sourceFilter=="TeraBox"))item{
                 Text(if(selectedScope!=null)"Selected account disconnected. Choose another source." else "No connected TeraBox account.",
                     modifier=Modifier.padding(8.dp),color=NexusVisual.muted)

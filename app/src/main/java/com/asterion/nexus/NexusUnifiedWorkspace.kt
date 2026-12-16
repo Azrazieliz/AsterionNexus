@@ -474,6 +474,10 @@ private fun NexusPrivateSearch(
 ){
     var visual by rememberSaveable{mutableStateOf(false)}
     var nativeVisual by rememberSaveable{mutableStateOf(false)}
+    // Editing the term discards stale hits, not the owner's chosen scope.
+    var searchGroup by rememberSaveable{mutableStateOf("All sources")}
+    var searchScope by rememberSaveable{mutableStateOf<String?>(null)}
+    fun chooseSource(group:String,scope:String?){searchGroup=group;searchScope=scope}
     val panels=rememberSaveableStateHolder()
     androidx.activity.compose.BackHandler(visual){visual=false}
     var draft by rememberSaveable{mutableStateOf("")}
@@ -526,11 +530,13 @@ private fun NexusPrivateSearch(
             keyboardActions=KeyboardActions(onSearch={submit()}),
             trailingIcon={NexusFloatingAction("Search","Search Library"){submit()}})
         if(submitted.isBlank()){
-            Text(if(invalid)"Enter 2–180 characters" else "Names and book text in your connected Library",
-                modifier=Modifier.padding(10.dp),color=C_MUTED)
+            NexusPrivateSearchSources(searchGroup,searchScope,::chooseSource)
+            if(invalid)Text("Enter 2–180 characters",modifier=Modifier.padding(10.dp),color=C_MUTED)
         }else Box(Modifier.weight(1f).fillMaxWidth()){
             panels.SaveableStateProvider("text"){
-                key(submitted,request){NexusFederatedLibraryResults(submitted,onOpen,onSearchFolder)}
+                key(submitted,request){
+                    NexusFederatedLibraryResults(submitted,onOpen,onSearchFolder,searchGroup,searchScope,::chooseSource)
+                }
             }
         }
     }
