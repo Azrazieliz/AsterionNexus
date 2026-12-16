@@ -56,7 +56,18 @@ class FusionSmartCollections(private val database:LocalDatabase){
     }
     data class Option(val id:String,val title:String)
     data class Collection(val id:String,val name:String,val kind:String,val rule:Rule?,val supported:Boolean)
-    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String,val bytes:Long=-1,val modified:Long=0,val addedAt:Long=0)
+    data class Cloud(val account:String,val path:String,val objectId:Long,val md5:String)
+    data class Entry(val imageId:Int,val uri:String,val filename:String,val mime:String,val bytes:Long=-1,
+                     val modified:Long=0,val addedAt:Long=0,val cloud:Cloud?=null)
+    // The canonical URI is a membership key, not a revision. Read the
+    // binding and image in the same SQL snapshot, including for a cover.
+    // Keep unbound legacy memberships in place for a later catalogue scan.
+    private val displayScope="("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+NexusArtworkCatalogStore.VISUAL_BINDING+")"
+    private val bindingJoin=" LEFT JOIN nexus_artwork_catalog_bindings cb ON cb.image_id=i.image_id "
+    private val bindingFields=",cb.account,cb.path,cb.remote_id,lower(cb.checksum)"
+    private fun readEntry(c:android.database.Cursor)=Entry(
+        c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5),c.getLong(6),
+        if(c.isNull(7))null else Cloud(c.getString(7),c.getString(8),c.getLong(9),c.getString(10)))
     data class Page(val entries:List<Entry>,val next:Int?)
     private fun catalog(kind:String):Triple<String,String,String> = when(kind){
         "character"->Triple("fusion_characters","character_id","canonical_name")
@@ -272,7 +283,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
             else predicate(checkNotNull(collection.rule).also{require(it.coreRule)})
         val filter=FusionCollectionOrder.filter(view)
         val sql="SELECT COUNT(*) FROM images i "+(if(manual)"JOIN fusion_collection_images m ON m.image_id=i.image_id " else "")+
-            "WHERE i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+where+") AND ("+filter.sql+")"
+            "WHERE i.active=1 AND "+displayScope+" AND ("+where+") AND ("+filter.sql+")"
         return database.readableDatabase.rawQuery(sql,(args+filter.args).toTypedArray()).use{c->
             check(c.moveToFirst()){"Collection count unavailable"}
             c.getLong(0)
@@ -321,9 +332,10 @@ class FusionSmartCollections(private val database:LocalDatabase){
     }
     private fun query(db:SQLiteDatabase,where:String,args:List<String>,after:Int,limit:Int,view:FusionCollectionOrder.View,manual:Boolean=false):Page{
         val filter=FusionCollectionOrder.filter(view)
-        val from=if(manual)" FROM fusion_collection_images m JOIN images i ON i.image_id=m.image_id WHERE " else " FROM images i WHERE "
+        val from=(if(manual)" FROM fusion_collection_images m JOIN images i ON i.image_id=m.image_id" else " FROM images i")+
+            bindingJoin+"WHERE "
         val byOrdinal=manual&&view.order=="Collection order"
-        val selected="i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+") AND ("+where+") AND ("+filter.sql+")"
+        val selected="i.active=1 AND "+displayScope+" AND ("+where+") AND ("+filter.sql+")"
         val bound=args+filter.args
         // Never claim the WAL writer for anchor + page reads. Reject an
         // intervening mutation rather than exposing a mixed snapshot.
@@ -343,10 +355,10 @@ class FusionSmartCollections(private val database:LocalDatabase){
             listOf(position.toString(),position.toString(),after.toString())
         )else FusionCollectionOrder.after(view,after.toLong(),anchor)
         val order=if(byOrdinal)"m.ordinal ASC,i.image_id ASC" else FusionCollectionOrder.orderBy(view)
-        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0),"+added+
+        val rows=db.rawQuery("SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0),"+added+bindingFields+
             from+selected+" AND ("+continuation.sql+") ORDER BY "+order+" LIMIT ?",
             (bound+continuation.args+(limit+1).toString()).toTypedArray()).use{c->
-            buildList{while(c.moveToNext())add(Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5),c.getLong(6)))}
+            buildList{while(c.moveToNext())add(readEntry(c))}
         }
         check(before==FusionCollectionRevision.stamp(db)){"Collection changed during query; refresh the view"}
         val items=rows.take(limit)
@@ -354,20 +366,14 @@ class FusionSmartCollections(private val database:LocalDatabase){
     }
     /** A hash-equivalent image at another URI is not the selected source. */
     fun directEntry(uri:String):Entry?=database.readableDatabase.rawQuery(
-        "SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0) "+
-        "FROM images i WHERE i.uri=? AND i.active=1 AND ("+NexusArtworkCatalogStore.ELIGIBLE_SCOPE+")",
+        "SELECT i.image_id,i.uri,i.filename,i.mime_type,COALESCE(i.size_bytes,-1),COALESCE(i.modified_at_ms,0),0"+bindingFields+
+        " FROM images i"+bindingJoin+"WHERE i.uri=? AND i.active=1 AND "+displayScope,
         arrayOf(uri)
-    ).use{c->if(c.moveToFirst())Entry(c.getInt(0),c.getString(1),c.getString(2),c.getString(3)?:"image/*",c.getLong(4),c.getLong(5))else null}
+    ).use{c->if(c.moveToFirst())readEntry(c)else null}
 
     /** Recheck a retained card at decode/open time; a visible metadata
      * snapshot is not permission to read an original after revocation. */
-    fun stillVisible(entry:Entry):Boolean=database.readableDatabase.rawQuery(
-        """SELECT 1 FROM images i WHERE i.image_id=? AND i.uri=? AND i.active=1
-           AND COALESCE(i.size_bytes,-1)=CAST(? AS INTEGER)
-           AND COALESCE(i.modified_at_ms,0)=CAST(? AS INTEGER)
-           AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE}""",
-        arrayOf(entry.imageId.toString(),entry.uri,entry.bytes.toString(),entry.modified.toString())
-    ).use{it.moveToFirst()}
+    fun stillVisible(entry:Entry):Boolean=directEntry(entry.uri)==entry.copy(addedAt=0L)
 
     fun add(id:String,imageId:Int){
         require(imageId>0)
@@ -375,7 +381,7 @@ class FusionSmartCollections(private val database:LocalDatabase){
         db.beginTransactionNonExclusive()
         try{
             check(get(db,id).kind=="manual"){"Smart collection membership is determined by its rule"}
-            check(db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.active=1 AND "+NexusArtworkCatalogStore.ELIGIBLE_SCOPE,
+            check(db.rawQuery("SELECT 1 FROM images i WHERE i.image_id=? AND i.active=1 AND "+displayScope,
                 arrayOf(imageId.toString())).use{it.moveToFirst()}){"Artwork unavailable. Refresh the source."}
             db.execSQL("INSERT OR IGNORE INTO fusion_collection_images(collection_id,image_id,ordinal,added_at_ms) SELECT ?,?,COALESCE(MAX(ordinal),-1)+1,? FROM fusion_collection_images WHERE collection_id=?",arrayOf(id,imageId,System.currentTimeMillis(),id))
             db.setTransactionSuccessful()

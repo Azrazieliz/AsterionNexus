@@ -31,6 +31,9 @@ import androidx.activity.compose.BackHandler
 import com.ailm.android.runtime.FusionSmartCollections
 import com.ailm.android.runtime.FusionCollectionOrder
 import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
@@ -237,14 +240,49 @@ private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=Coll
     bytes=item.length,tie="registry:"+item.locationId.toString().padStart(19,'0'),locationId=item.locationId,registryEntry=item,addedAt=item.membershipAddedAt)
 private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId,
     bytes=item.bytes,modified=item.modified,tie="core:"+item.imageId.toString().padStart(19,'0'),coreEntry=item,addedAt=item.addedAt)
+
+/** Keep the stable Core URI for membership only. A preview, tap or File
+ * actions handoff must carry the revision on the actual collection card. */
+private fun currentArtworkUri(ctx:android.content.Context,uri:Uri,entry:FusionSmartCollections.Entry):Uri {
+    val store=StandaloneRuntime.nexusSmartCollections(ctx)
+    check(store.stillVisible(entry)){"Collection item or access changed. Refresh the collection."}
+    if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+        check(entry.cloud==null){"Collection source changed."}
+        if(uri.scheme=="content"&&uri.authority!=ctx.packageName+".library"&&
+            android.provider.DocumentsContract.isDocumentUri(ctx,uri)){
+            val now=checkNotNull(NexusDeviceRevision.observe(ctx,uri)){"Folder access changed. Reopen the folder."}
+            check((entry.bytes<0||now.size()==null||now.size()==entry.bytes)&&
+                (entry.modified<=0||now.modified()==null||now.modified()==entry.modified)){"Collection source changed."}
+        }
+        return uri
+    }
+    val binding=checkNotNull(entry.cloud){"Refresh the TeraBox catalogue."}
+    val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+    check(file.scope==binding.account&&file.path==binding.path&&file.size==entry.bytes&&entry.bytes>0&&
+        binding.objectId>0&&binding.md5.matches(Regex("[0-9a-f]{32}"))){"Collection source changed."}
+    val client=FgTeraboxClient.forScope(ctx,file.scope)
+    client.requireScope(file.scope)
+    val requested=FgTeraboxDocumentsProvider.revisionForUri(uri)
+    val revision=if(entry.modified>0){
+        FgCloudRevision.Selection(file.path,binding.objectId,entry.bytes,entry.modified,binding.md5)
+    }else{
+        // A missing date is not a reason to downgrade the object or digest.
+        val bound=NexusViewerOriginalPin().bind(file.scope,file.path,file.size,requested,client.selectedFileDetails(file.path))
+        bound.requireRetained(file.scope,file.path,binding.objectId,entry.bytes,binding.md5)
+        client.requireScope(file.scope)
+        check(store.stillVisible(entry)){"Collection changed. Reopen the collection."}
+        bound.deferredRevision()
+    }
+    check(requested==null||(requested.path==revision.path&&requested.objectId==revision.objectId&&
+        requested.size==revision.size&&requested.modified==revision.modified&&requested.matchesChecksum(binding.md5))){
+        "Collection revision changed."
+    }
+    return FgTeraboxDocumentsProvider.uriForAccountSelection(file.scope,revision)
+}
 /** The content-addressed URI remains the membership key. Resolve the selected
  * location separately, including before serving a cached thumbnail. */
 private fun requireCurrentCollectionItem(ctx:android.content.Context,item:CollectionMedia):Uri {
-    item.coreEntry?.let{entry->
-        check(StandaloneRuntime.nexusSmartCollections(ctx).stillVisible(entry)){
-            "Collection item or access changed. Refresh the collection."
-        }
-    }
+    item.coreEntry?.let{return currentArtworkUri(ctx,item.uri,it)}
     item.continuation?.let{checkPlaybackSource(ctx,it)}
     val entry=item.registryEntry?:return item.uri
     val registry=NexusRegistry(ctx)
@@ -332,20 +370,19 @@ private fun decodeCollectionCover(ctx:android.content.Context,item:CollectionMed
         val original=item.registryEntry?:NexusLibraryProvider.selectedOriginal(ctx,exact)
         return NexusContentThumbnail.loadChecked(ctx,original,retainedPin=NexusLibraryProvider.retainedPin(ctx,exact))
     }
-    if(item.mime.startsWith("video/")&&item.uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
-        val file=if(item.uri.scheme=="file")item.uri.path?.let{java.io.File(it)} else null
-        return com.openlocal.office.core.FgRounderVideoPreviews.local(ctx,item.uri,file?.length()?:-1L,file?.lastModified()?:0L)
+    if(item.mime.startsWith("video/")&&exact.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+        val file=if(exact.scheme=="file")exact.path?.let{java.io.File(it)} else null
+        return com.openlocal.office.core.FgRounderVideoPreviews.local(ctx,exact,file?.length()?:-1L,file?.lastModified()?:0L)
             .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
     }
+    val version=if(exact.authority==FgTeraboxDocumentsProvider.AUTHORITY)FgTeraboxDocumentsProvider.revisionForUri(exact)else null
+    val objectId=version?.objectId?.toString().orEmpty()
+    val length=version?.size?:item.bytes
+    val modified=version?.modified?:item.modified
     if(item.mime.startsWith("image/")||item.mime.startsWith("video/")){
-        val pin=if(item.uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
-            item.imageId?.let{StandaloneRuntime.nexusRatingSource(it)}else null
-        return NexusMediaPreviews.load(ctx,item.uri,size=item.bytes,modified=item.modified,
-            objectId=pin?.remoteId?.toString().orEmpty())
+        return NexusMediaPreviews.load(ctx,exact,size=length,modified=modified,objectId=objectId)
     }
-    com.openlocal.office.core.ReaderCovers.open(ctx,item.uri,item.title,
-        com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(item.uri),0L)
-        .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
+    NexusBookCovers.load(ctx,exact,item.title,length,modified,objectId)
     }.getOrNull()
 }
 
@@ -711,6 +748,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     val preview by key(media.key,coreStamp,localStamp,previewEpoch){produceState<Bitmap?>(null,media.key,previewEpoch){
                         try{value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}
                         catch(cancelled:CancellationException){throw cancelled}
+                        catch(_:java.io.IOException){value=null} // no thumbnail; a tap rechecks the same exact source
                         catch(e:Exception){if(selected?.id==chosen.id&&media in entries)expireSelection()}
                     }}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){

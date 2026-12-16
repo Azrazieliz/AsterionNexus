@@ -8,6 +8,7 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.provider.DocumentsContract
 import com.ailm.android.runtime.LocalDatabase
+import com.ailm.android.runtime.FusionSmartCollections
 import com.ailm.android.runtime.LocalRepository
 import com.ailm.android.runtime.NexusArtworkCatalogEntry
 import com.ailm.android.runtime.NexusArtworkCatalogStore
@@ -214,6 +215,23 @@ internal object NexusArtworkCatalogSimulation {
                 for(term in listOf("Ｅ\u0301toile %_107","同名107","futari107","PICK-107"))
                     check(NexusNamingCharacters.page(dbMove,term).entries.single().id=="pick-107")
                 check(NexusNamingCharacters.page(dbMove,"%_X").entries.isEmpty())
+                // A representation can change under the same path, length
+                // and modification date. Old cards must cease to authorize it.
+                val collections=FusionSmartCollections(core)
+                val album=collections.create("Card proof",null)
+                collections.add(album,originalId)
+                val card=collections.page(album).entries.single()
+                check(card.cloud==FusionSmartCollections.Cloud(a,"/Art/0000.jpg",10L,"a".repeat(32)))
+                check(collections.manualCover(album,originalId)==card&&collections.stillVisible(card))
+                fun setChecksum(value:String)=dbMove.execSQL(
+                    "UPDATE nexus_artwork_catalog_bindings SET checksum=? WHERE image_id=?",arrayOf(value,originalId))
+                setChecksum("c".repeat(32))
+                check(!collections.stillVisible(card))
+                check(collections.directEntry(selected.uri)?.cloud?.md5=="c".repeat(32))
+                setChecksum("")
+                check(collections.manualCover(album,originalId)==null&&collections.page(album).entries.isEmpty())
+                setChecksum("a".repeat(32))
+                check(collections.stillVisible(card)&&collections.manualCover(album,originalId)==card)
                 val sha="d".repeat(64)
                 dbMove.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,source_modified_ms,updated_at_ms) VALUES(?,?,1234,1000,1)",
                     arrayOf(originalId,sha))
