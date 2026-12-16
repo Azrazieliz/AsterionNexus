@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openlocal.office.core.FgRounderOriginalPreviews
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.ReaderCovers
@@ -74,13 +75,14 @@ private data class CloudMedia(
     val modified: Long,
     val listingPage: Int,
     val folder: Boolean,
-    val objectId: String
+    val objectId: String,
+    val checksum: String?
 ) {
     val key = "$scope:$path"
-    val version = "$key:$objectId:$size:$modified"
+    val version = "$key:$objectId:$size:$modified" + (checksum?.let{":$it"}?:"")
     val mime get() = FgTeraboxClient.mime(name)
-    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)
-    fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId)
+    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified,checksum)
+    fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId,checksum)
 }
 
 private class CloudDirectory(val physicalKey:String) {
@@ -116,7 +118,7 @@ private class CloudDirectory(val physicalKey:String) {
         retained.forEachIndexed{i,page->
             pages[account to i+1]=page.rows.map{row->
                 CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
-                    row.kind=="folder",row.objectId)
+                    row.kind=="folder",row.objectId,row.checksum)
             }
         }
         val tail=retained.last()
@@ -133,11 +135,16 @@ private class CloudDirectory(val physicalKey:String) {
                 val entry = raw.optJSONObject(index) ?: continue
                 val child = entry.optString("path")
                 if (!NexusFolderPolicy.directChild(path, child)) continue
-                val directory = entry.optInt("isdir") == 1
-                val size = entry.optLong("size", -1L)
+                val type=FgCloudRevision.number(entry,"isdir",-1L)
+                if(type!=0L&&type!=1L)continue
+                val directory=type==1L
+                val size=FgCloudRevision.number(entry,"size",-1L)
+                val id=if(entry.isNull("fs_id"))0L else FgCloudRevision.number(entry,"fs_id",-1L)
+                if(id<0L)continue
                 if (!directory && size < 0L) continue
                 add(CloudMedia(account, entry.optString("server_filename", child.substringAfterLast('/')),
-                    child, path, size, com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")), page, directory, entry.optString("fs_id")))
+                    child,path,size,FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(entry,"server_mtime",0L)),
+                    page,directory,id.toString(),FgCloudRevision.checksum(entry.opt("md5") as? String)))
             }
         }
     fun update(account:String,path:String,page:Int,raw:JSONArray,refresh:Boolean=false){
@@ -174,7 +181,7 @@ private class CloudDirectory(val physicalKey:String) {
         retained:com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage,refresh:Boolean=false){
         val records=retained.rows.map{row->
             CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
-                row.kind=="folder",row.objectId)
+                row.kind=="folder",row.objectId,row.checksum)
         }
         updateRecords(account,page,records,retained.nextAfter!=null,refresh)
         indexed[account]=IndexedCursor(retained.generation,retained.nextAfter)
@@ -360,7 +367,7 @@ internal fun NexusCloudMediaPane(
             val owner=searchableAccounts.firstOrNull{it.scope==item.scope}?:return@mapNotNull null
             if(com.openlocal.office.core.FgFilenameSearch.rank(item.name,query)<0)return@mapNotNull null
             FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
-                item.objectId,item.parent,item.listingPage)
+                item.objectId,item.parent,item.listingPage,item.checksum)
         }
         NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
@@ -1164,7 +1171,7 @@ private fun folderPreview(
                         com.openlocal.office.core.FgTeraboxSearchIndex(context,client,folder.scope,null).use{index->
                             index.retainedDirectoryPage(parent,"",64,0)?.rows?.mapNotNull{row->
                                 if(!NexusFolderPolicy.directChild(parent,row.path))null else
-                                    CloudMedia(folder.scope,row.name,row.path,parent,row.size,row.modified,row.page,row.kind=="folder",row.objectId)
+                                    CloudMedia(folder.scope,row.name,row.path,parent,row.size,row.modified,row.page,row.kind=="folder",row.objectId,row.checksum)
                             }
                         }
                     }catch(cancelled:java.io.InterruptedIOException){throw cancelled}
@@ -1176,11 +1183,14 @@ private fun folderPreview(
                             val child=entry.optString("path")
                             if(!NexusFolderPolicy.directChild(parent,child))continue
                             val name=entry.optString("server_filename",child.substringAfterLast('/'))
-                            val isFolder=entry.optInt("isdir")==1
-                            val size=entry.optLong("size",-1L)
+                            val type=FgCloudRevision.number(entry,"isdir",-1L)
+                            if(type!=0L&&type!=1L)continue
+                            val isFolder=type==1L
+                            val size=FgCloudRevision.number(entry,"size",-1L)
                             if(!isFolder&&size<0)continue
-                            add(CloudMedia(folder.scope,name,child,parent,size,com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")),
-                                1,isFolder,entry.optString("fs_id")))
+                            add(CloudMedia(folder.scope,name,child,parent,size,
+                                FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(entry,"server_mtime",0L)),
+                                1,isFolder,FgCloudRevision.number(entry,"fs_id",0L).toString(),FgCloudRevision.checksum(entry.opt("md5") as? String)))
                         }
                     }).sortedWith{left,right->
                         com.openlocal.office.core.BookArchive.compareNatural(left.name,right.name)

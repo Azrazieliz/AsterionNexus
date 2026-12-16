@@ -156,11 +156,14 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     /** A listing already provides fs_id, size and mtime. Carry those exact
      * observations into the ordinary reader/player without hashing or ingest. */
     public static Uri uriForAccountVersion(String scope,String path,long size,String objectId,long modified){
+        return uriForAccountVersion(scope,path,size,objectId,modified,null);
+    }
+    public static Uri uriForAccountVersion(String scope,String path,long size,String objectId,long modified,String checksum){
         if(size<0)throw new IllegalArgumentException("Invalid file length");
         long id;
         try{id=Long.parseLong(objectId);}catch(Exception unknown){id=0;}
         if(id<=0||modified<=0)return uriForAccount(scope,path,size);
-        return uriForAccountSelection(scope,new FgCloudRevision.Selection(path,id,size,modified));
+        return uriForAccountSelection(scope,new FgCloudRevision.Selection(path,id,size,modified,checksum));
     }
     /** Carry the retained checksum as well as the object revision into a
      * deferred reader. The private document ID never contains a CDN link. */

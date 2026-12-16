@@ -16,7 +16,8 @@ import java.security.MessageDigest
 data class NexusCloudPlaybackCursor(
     val scope:String,val folder:String,val query:String,val kind:String,
     val page:Int,val generation:Int,val after:String,val boundary:String,
-    val directoryOrder:String="",val filterName:String="",val minimum:Long?=null,val maximum:Long?=null
+    val directoryOrder:String="",val filterName:String="",val minimum:Long?=null,val maximum:Long?=null,
+    val checksumBoundary:Boolean=true
 ){
     init{
         require(scope.isNotBlank()&&folder.startsWith("/")&&folder.length<=4096&&
@@ -38,11 +39,12 @@ data class NexusCloudPlaybackCursor(
     fun encode():String=JSONObject().put("scope",scope).put("folder",folder).put("query",query)
         .put("kind",kind).put("page",page).put("generation",generation).put("after",after)
         .put("boundary",boundary).put("directoryOrder",directoryOrder).put("filterName",filterName)
-        .put("minimum",minimum?:JSONObject.NULL).put("maximum",maximum?:JSONObject.NULL).toString()
+        .put("minimum",minimum?:JSONObject.NULL).put("maximum",maximum?:JSONObject.NULL)
+        .put("checksumBoundary",checksumBoundary).toString()
     private fun nextPage(more:Boolean,after:String,boundary:String):NexusCloudPlaybackCursor?{
         if(!more)return null
         if(page==100000)throw IOException("Folder enumeration exceeded the provider page range")
-        return copy(page=page+1,after=after,boundary=boundary)
+        return copy(page=page+1,after=after,boundary=boundary,checksumBoundary=true)
     }
     fun read(context:Context):Page{
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Folder continuation cancelled")
@@ -56,7 +58,7 @@ data class NexusCloudPlaybackCursor(
                 val rows=retained.rows.mapNotNull{row->
                     require(row.scope==scope&&NexusFolderPolicy.directChild(folder,row.path)){"Directory source changed"}
                     if(row.kind=="folder"||row.size<0)null
-                    else matching(row.path,row.name,row.size,row.modified,row.objectId)
+                    else matching(row.path,row.name,row.size,row.modified,row.objectId,row.checksum)
                 }
                 val next=retained.nextAfter
                 if(next!=null&&(if(directoryOrder.isEmpty())next<=after else next==after))throw IOException("Retained folder cursor did not advance")
@@ -67,31 +69,37 @@ data class NexusCloudPlaybackCursor(
             // generation. Check the actual previous boundary even when a
             // stale page exists on disk, then read the current continuation.
             val previous=client.refreshDirectoryPage(folder,page-1)
-            if(providerFingerprint(folder,previous)!=boundary)
+            // Older queues did not include available checksums. Compare
+            // their stored shape once; the next boundary uses all evidence.
+            if(providerFingerprint(folder,previous,checksumBoundary)!=boundary)
                 throw IOException("Folder contents changed; reopen the folder to continue in the new order")
             val rows=client.refreshDirectoryPage(folder,page)
             val fingerprint=providerFingerprint(folder,rows)
             val items=buildList{
                 for(i in 0 until rows.length()){
                     val row=rows.getJSONObject(i)
-                    if(row.optInt("isdir")==1)continue
+                    val type=FgCloudRevision.number(row,"isdir",-1L)
+                    if(type==1L)continue
+                    if(type!=0L)throw IOException("Folder entry type unavailable")
                     val path=row.getString("path")
-                    val size=row.optLong("size",-1L)
+                    val size=FgCloudRevision.number(row,"size",-1L)
                     if(size<0)continue
                     matching(path,row.optString("server_filename",path.substringAfterLast('/')),
-                        size,FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime")),row.optString("fs_id"))?.let(::add)
+                        size,FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0L)),
+                        row.optString("fs_id"),FgCloudRevision.checksum(row.opt("md5") as? String))?.let(::add)
                 }
             }
-            if(fingerprint==boundary&&rows.length()>0)throw IOException("Provider returned the same directory page")
+            if(rows.length()>0&&(fingerprint==boundary||!checksumBoundary&&providerFingerprint(folder,rows,false)==boundary))
+                throw IOException("Provider returned the same directory page")
             Page(items,nextPage(rows.length()>=FgTeraboxClient.pageSize(),"",fingerprint))
         }
         client.requireScope(scope)
         return result
     }
-    private fun matching(path:String,name:String,size:Long,modified:Long,objectId:String):NexusFileOpen.PlaybackItem?{
+    private fun matching(path:String,name:String,size:Long,modified:Long,objectId:String,checksum:String?):NexusFileOpen.PlaybackItem?{
         if(!FgTeraboxClient.mime(name).startsWith("$kind/")||!name.contains(query,ignoreCase=true)||
             !NexusFolderMetadataFilter(filterName,minimum,maximum).accepts(name,size,false))return null
-        return playbackItem(scope,path,name,size,modified,objectId)
+        return playbackItem(scope,path,name,size,modified,objectId,checksum)
     }
     companion object{
         @JvmStatic fun pathKey(uri:android.net.Uri):String{
@@ -105,14 +113,16 @@ data class NexusCloudPlaybackCursor(
                 row.getString("kind"),row.getInt("page"),row.getInt("generation"),row.getString("after"),row.getString("boundary"),
                 row.optString("directoryOrder"),row.optString("filterName"),
                 if(row.has("minimum")&&!row.isNull("minimum"))row.getLong("minimum")else null,
-                if(row.has("maximum")&&!row.isNull("maximum"))row.getLong("maximum")else null)
+                if(row.has("maximum")&&!row.isNull("maximum"))row.getLong("maximum")else null,
+                row.optBoolean("checksumBoundary",false))
         }
-        @JvmStatic fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,objectId:String):NexusFileOpen.PlaybackItem{
-            val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)
+        @JvmStatic @JvmOverloads fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,
+            objectId:String,checksum:String?=null):NexusFileOpen.PlaybackItem{
+            val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified,checksum)
             return NexusFileOpen.PlaybackItem(uri,FgTeraboxClient.mime(name),name,
                 objectId.takeIf{it.isNotBlank()}?.let{"$scope:$it:$size:$modified"}?:uri.toString())
         }
-        @JvmStatic fun providerFingerprint(folder:String,rows:JSONArray):String{
+        @JvmStatic @JvmOverloads fun providerFingerprint(folder:String,rows:JSONArray,includeChecksum:Boolean=true):String{
             val stable=JSONArray()
             val paths=hashSetOf<String>()
             for(i in 0 until rows.length()){
@@ -120,9 +130,11 @@ data class NexusCloudPlaybackCursor(
                 val path=row.getString("path")
                 if(!NexusFolderPolicy.directChild(folder,path)||!paths.add(path))
                     throw IOException("Provider directory page is inconsistent")
-                stable.put(JSONArray().put(path).put(row.optString("server_filename"))
-                    .put(row.optLong("size",-1L)).put(row.optLong("server_mtime"))
-                    .put(row.optString("fs_id")).put(row.optInt("isdir")))
+                val facts=JSONArray().put(path).put(row.optString("server_filename"))
+                    .put(FgCloudRevision.number(row,"size",-1L)).put(FgCloudRevision.number(row,"server_mtime",0L))
+                    .put(row.optString("fs_id")).put(row.optInt("isdir"))
+                if(includeChecksum)FgCloudRevision.checksum(row.opt("md5") as? String)?.let{facts.put(it)}
+                stable.put(facts)
             }
             return MessageDigest.getInstance("SHA-256").digest(stable.toString().toByteArray(Charsets.UTF_8))
                 .joinToString(""){"%02x".format(it.toInt() and 255)}

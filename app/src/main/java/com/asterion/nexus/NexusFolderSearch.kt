@@ -38,11 +38,13 @@ import org.json.JSONObject
  * observations need no extra network lookup. A legacy partial observation
  * may be completed only when the remaining revision evidence still agrees. */
 internal object NexusSearchSelection {
-    fun pin(path:String,size:Long,objectId:String,modified:Long,observe:()->JSONObject):FgCloudRevision.Selection{
+    fun pin(path:String,size:Long,objectId:String,modified:Long,
+            checksum:String?=null,observe:()->JSONObject):FgCloudRevision.Selection{
+        val expectedChecksum=checksum?.let{requireNotNull(FgCloudRevision.checksum(it))}
         val expectedId=if(objectId.isBlank()||objectId=="0")null else
             objectId.toLongOrNull()?.takeIf{it>0}?:error("Invalid object identity")
         val expectedTime=FgCloudRevision.canonicalMillis(modified)
-        if(expectedId!=null&&expectedTime>0)return FgCloudRevision.Selection(path,expectedId,size,expectedTime)
+        if(expectedId!=null&&expectedTime>0)return FgCloudRevision.Selection(path,expectedId,size,expectedTime,expectedChecksum)
         check(expectedId!=null||expectedTime>0){"No retained revision. Refresh this source."}
         val row=observe()
         // Android optLong can decode a quoted number through Double. Keep
@@ -55,9 +57,8 @@ internal object NexusSearchSelection {
             (expectedTime<=0||expectedTime==time)){"Selected revision changed"}
         // A legacy observation need not have a checksum. A valid checksum
         // obtained while completing it must survive a deferred open.
-        val checksum=(row.opt("md5") as? String)?.lowercase(java.util.Locale.ROOT)
-            ?.takeIf{it.matches(Regex("[0-9a-f]{32}"))}
-        return FgCloudRevision.Selection(path,id,size,time,checksum).also{it.requireDetails(row)}
+        val digest=expectedChecksum?:FgCloudRevision.checksum(row.opt("md5") as? String)
+        return FgCloudRevision.Selection(path,id,size,time,digest).also{it.requireDetails(row)}
     }
 }
 
@@ -71,16 +72,17 @@ internal data class FolderMatch(
     val modified: Long,
     val objectId: String,
     val parent: String,
-    val page: Int
+    val page: Int,
+    val checksum: String?=null
 ) {
     val key get() = account.scope + ":" + path
-    val version get() = key + ":" + objectId + ":" + size + ":" + modified
-    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified)
+    val version get() = key + ":" + objectId + ":" + size + ":" + modified + (checksum?.let{":$it"}?:"")
+    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified,checksum)
     fun selectedUri(context:Context):android.net.Uri{
         check(!directory)
         val client=FgTeraboxClient.forScope(context,account.scope)
         client.requireScope(account.scope)
-        val pin=NexusSearchSelection.pin(path,size,objectId,modified){client.selectedFileDetails(path)}
+        val pin=NexusSearchSelection.pin(path,size,objectId,modified,checksum){client.selectedFileDetails(path)}
         client.requireScope(account.scope)
         return FgTeraboxDocumentsProvider.uriForAccountSelection(account.scope,pin)
     }
@@ -247,7 +249,7 @@ internal class ScopedFolderSearch(
                     if (NexusFolderPolicy.visible(category, path, mime, folder))
                         add(FolderMatch(account,path,name,mime,size,folder,item.optLong("modified",0L),
                             item.optString("fs_id",""),item.optString("searchPath",path.substringBeforeLast('/').ifEmpty{"/"}),
-                            item.optInt("listingPage",-1)))
+                            item.optInt("listingPage",-1),FgCloudRevision.checksum(item.optString("md5"))))
                 }
             }
             if (queryFailed) {

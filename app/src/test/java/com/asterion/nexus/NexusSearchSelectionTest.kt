@@ -14,6 +14,23 @@ class NexusSearchSelectionTest {
         assertEquals(73L,pin.objectId)
         assertEquals(seconds*1000L,pin.modified)
     }
+    @Test fun catalogueChecksumIsPreservedBeforeViewerAndAcrossPageBoundaries(){
+        val hash="ab".repeat(16)
+        val complete=NexusSearchSelection.pin("/a",12L,"73",seconds,hash.uppercase()){error("unexpected lookup")}
+        assertEquals(hash,complete.md5)
+        val row=current().put("md5",hash)
+        val partial=NexusSearchSelection.pin("/a",12L,"73",0L,hash){row}
+        assertEquals(complete.suffix(),partial.suffix())
+        val rows=org.json.JSONArray().put(row)
+        val before=NexusCloudPlaybackCursor.providerFingerprint("/",rows)
+        val legacy=NexusCloudPlaybackCursor.providerFingerprint("/",rows,false)
+        row.put("md5","ab".repeat(15)+"ff")
+        assertNotEquals(before,NexusCloudPlaybackCursor.providerFingerprint("/",rows))
+        assertEquals(legacy,NexusCloudPlaybackCursor.providerFingerprint("/",rows,false))
+        assertTrue(runCatching{complete.requireDetails(row)}.isFailure)
+        assertTrue(runCatching{NexusSearchSelection.pin("/a",12L,"73",0L,hash){row}}.isFailure)
+        assertTrue(runCatching{NexusSearchSelection.pin("/a",12L,"73",0L,hash){current()}}.isFailure)
+    }
     @Test fun quotedRemoteIdsAndObservedChecksumSurviveThePartialLookup(){
         val id=9_007_199_254_740_993L
         val row=current().put("fs_id",id.toString()).put("server_mtime",seconds.toString())

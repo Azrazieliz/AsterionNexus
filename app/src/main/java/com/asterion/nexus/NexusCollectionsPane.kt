@@ -1149,7 +1149,7 @@ object NexusCollectionActions{
             selected
         }){row,originals->
             NativeAlertDialog.Builder(activity).setTitle("Add "+originals.size+" selected originals?")
-                .setMessage(row.name+" · "+row.id.takeLast(8)+"\n\nThe collection links to the selected device files. No bytes are copied or moved. Existing memberships are kept.")
+                .setMessage(NexusDeviceRootLabel.literal(row.name)+" · "+row.id.takeLast(8)+"\n\nThe collection links to the selected device files. No bytes are copied or moved. Existing memberships are kept.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Add"){_,_->
                     val stop=java.util.concurrent.atomic.AtomicBoolean(false)
                     val dialog=NativeAlertDialog.Builder(activity).setTitle("Adding to "+row.name)
@@ -1191,43 +1191,99 @@ object NexusCollectionActions{
                 }.show()
         }
     }
+    /** Creation is a separate, owner-requested definition change. The
+     * following membership operation still performs every original check
+     * and enters withManual using the returned ID, never a name lookup. */
+    private fun newManual(activity:Activity,initial:String,back:()->Unit,
+                          use:(FusionSmartCollections.Collection)->Unit){
+        val name=android.widget.EditText(activity).apply{
+            isSingleLine=true;hint="Collection name";setText(initial);setSelection(text.length)
+        }
+        val dialog=NativeAlertDialog.Builder(activity).setTitle("New manual collection")
+            .setMessage("Create a new collection and continue adding your selection. If adding stops, the empty collection stays in Library.")
+            .setView(name).setPositiveButton("Create and use",null)
+            .setNegativeButton("Back"){_,_->back()}.setOnCancelListener{back()}.show()
+        dialog.getButton(NativeAlertDialog.BUTTON_POSITIVE).setOnClickListener{button->
+            val title=name.text.toString().trim()
+            if(title.length !in 1..100||title.any{it.isISOControl()}){
+                name.error="Use a name of 1 to 100 characters without control characters."
+                return@setOnClickListener
+            }
+            button.isEnabled=false;name.isEnabled=false
+            dialog.setCancelable(false)
+            dialog.getButton(NativeAlertDialog.BUTTON_NEGATIVE).isEnabled=false
+            dialog.setMessage("Creating the collection…")
+            worker.execute{
+                val result=runCatching{
+                    val store=StandaloneRuntime.nexusSmartCollections(activity.applicationContext)
+                    val id=store.create(title,null)
+                    FusionSmartCollections.Collection(id,title,"manual",null,true).also{check(store.isCurrent(it))}
+                }
+                activity.runOnUiThread{
+                    if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    dialog.dismiss()
+                    result.onSuccess(use).onFailure{
+                        NativeAlertDialog.Builder(activity).setMessage(
+                            "Could not confirm creation. Refresh the list before trying again. No files were added.")
+                            .setPositiveButton("Refresh"){_,_->back()}.setNegativeButton("Close",null).show()
+                    }
+                }
+            }
+        }
+    }
+
     private fun <T:Any> chooseManual(activity:Activity,resolveSelection:()->T,save:(FusionSmartCollections.Collection,T)->Unit){
         val ctx=activity.applicationContext
         fun feedback(message:String)=NativeAlertDialog.Builder(activity).setMessage(message).setPositiveButton("Close",null).show()
         fun page(member:T?,anchor:FusionSmartCollections.Collection?=null,back:Boolean=false,term:String=""){
+            if(activity.isDestroyed||activity.isFinishing)return
+            val stopped=java.util.concurrent.atomic.AtomicBoolean(false)
+            val reading=NativeAlertDialog.Builder(activity).setMessage("Opening manual collections…")
+                .setNegativeButton("Cancel"){_,_->stopped.set(true)}
+                .setOnCancelListener{stopped.set(true)}.show()
             worker.execute{
+                if(stopped.get()||activity.isFinishing||activity.isDestroyed)return@execute
                 val result=runCatching{
                     val selected=member?:resolveSelection()
                     selected to StandaloneRuntime.nexusSmartCollections(ctx).definitionPage(term,anchor,back,manualOnly=true)
                 }
                 activity.runOnUiThread{
-                    if(activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    if(stopped.get()||activity.isDestroyed||activity.isFinishing)return@runOnUiThread
+                    reading.dismiss()
                     result.onFailure{feedback(if(it is SQLiteException)collectionReadMessage(it) else it.message?:"Collection unavailable")}
                     result.onSuccess{(selected,current)->
                         val rows=current.rows
+                        fun create()=newManual(activity,term,{page(selected,term=term)}){save(it,selected)}
                         fun search(){
                             val name=android.widget.EditText(activity).apply{
                                 isSingleLine=true;setText(term);hint="Collection name"
-                                filters=arrayOf(android.text.InputFilter.LengthFilter(100))
                             }
-                            NativeAlertDialog.Builder(activity).setTitle("Find a manual collection").setView(name)
+                            val search=NativeAlertDialog.Builder(activity).setTitle("Find a manual collection").setView(name)
                                 .setNegativeButton("Cancel",null)
                                 .setNeutralButton("Show all"){_,_->page(selected)}
-                                .setPositiveButton("Search"){_,_->page(selected,term=name.text.toString().trim())}.show()
+                                .setPositiveButton("Search",null).show()
+                            search.getButton(NativeAlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                                val query=name.text.toString().trim()
+                                if(query.length>100||query.any{it.isISOControl()})name.error="Use up to 100 characters without control characters."
+                                else{search.dismiss();page(selected,term=query)}
+                            }
                         }
                         when{
                             rows.isEmpty()&&anchor!=null->page(selected,term=term)
-                            rows.isEmpty()&&term.isBlank()->feedback("Create a manual collection in Library / Collections first.")
-                            rows.isEmpty()->NativeAlertDialog.Builder(activity).setMessage("No manual collections matched.")
-                                .setNegativeButton("Cancel",null).setNeutralButton("Show all"){_,_->page(selected)}
-                                .setPositiveButton("Search again"){_,_->search()}.show()
+                            rows.isEmpty()&&term.isBlank()->NativeAlertDialog.Builder(activity)
+                                .setMessage("You have no manual collections yet.")
+                                .setPositiveButton("New collection"){_,_->create()}.setNegativeButton("Cancel",null).show()
+                            rows.isEmpty()->NativeAlertDialog.Builder(activity).setTitle("No manual collections matched")
+                                .setItems(arrayOf("New manual collection…","Search again","Show all")){_,index->
+                                    when(index){0->create();1->search();else->page(selected)}
+                                }.setNegativeButton("Cancel",null).show()
                             else->{
                                 // Same-name collections can straddle two
                                 // pages. Never depend on neighbours for identity.
-                                val labels=rows.map{row->row.name+" · "+row.id.takeLast(8)}
-                                val dialog=NativeAlertDialog.Builder(activity).setTitle(if(term.isBlank())"Add to collection" else "Matches for “"+term+"”")
-                                    .setItems((listOf("Find by name…")+labels).toTypedArray()){_,index->
-                                        if(index==0)search()else save(rows[index-1],selected)
+                                val labels=rows.map{row->NexusDeviceRootLabel.literal(row.name)+" · "+row.id.takeLast(8)}
+                                val dialog=NativeAlertDialog.Builder(activity).setTitle(if(term.isBlank())"Add to collection" else "Matches for “"+NexusDeviceRootLabel.literal(term)+"”")
+                                    .setItems((listOf("Find by name…","New manual collection…")+labels).toTypedArray()){_,index->
+                                        when(index){0->search();1->create();else->save(rows[index-2],selected)}
                                     }.setNegativeButton("Cancel",null)
                                 if(current.previous)dialog.setNeutralButton("Previous"){_,_->page(selected,rows.first(),true,term)}
                                 if(current.next)dialog.setPositiveButton("Next"){_,_->page(selected,rows.last(),false,term)}

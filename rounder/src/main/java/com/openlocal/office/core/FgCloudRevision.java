@@ -7,6 +7,17 @@ package com.openlocal.office.core;
 public final class FgCloudRevision {
     private FgCloudRevision(){}
 
+    /** A provider may omit this evidence. Do not invent a hash from an
+     * opaque non-MD5 token or discard a valid uppercase representation. */
+    public static String checksum(String value){
+        if(value==null||value.length()!=32)return null;
+        for(int i=0;i<value.length();i++){
+            char c=value.charAt(i);
+            if(!(c>='0'&&c<='9'||c>='a'&&c<='f'||c>='A'&&c<='F'))return null;
+        }
+        return value.toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Android JSONObject.optLong parses quoted digits via double. That can
      * silently turn a selected provider object into an adjacent one above
      * 2^53 or even saturate an overflowing integer at Long.MAX_VALUE. */
