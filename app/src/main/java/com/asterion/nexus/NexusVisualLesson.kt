@@ -122,7 +122,8 @@ internal object NexusVisualLesson {
     private fun sha(value: ByteArray) = NexusVisualRights.hash(value)
     private fun digest(value: String) = require(p.sha.matches(value) && value.any { it != '0' })
 
-    class Teaching(val pair: Pairing, val brief: String, val construction: JSONObject, val direct: JSONObject)
+    class Teaching(val pair: Pairing, val brief: String, val construction: JSONObject, val direct: JSONObject,
+                   val inverse: JSONObject? = null, val bracket: IntArray? = null)
 
     fun drawing(crop: Crop, pixels: IntArray, line: Line): Teaching {
         val pair = draw(crop, pixels, line)
@@ -145,12 +146,14 @@ internal object NexusVisualLesson {
      * Every crop, label and target inherits that same original's groups and
      * exact lineage. Multi-work/related material must use the signed import. */
     data class Recipe(
-        val reference: String, val original: String, val crop: Crop, val line: Line,
-        val reserved: List<String>, val start: Long, val maximum: Long
+        val reference: String, val original: String, val crop: Crop, val line: Line?,
+        val reserved: List<String>, val start: Long, val maximum: Long, val light: NexusVisualLight? = null
     ) {
-        val profile = Profile.IMAGE
+        val profile = if (light != null) Profile.RADIOMETRIC else Profile.IMAGE
+        val purpose = if (light != null) NexusVisualLight.PURPOSE + " " + PURPOSE else PURPOSE
         val expires = Math.addExact(start, PERMIT_MS)
         init {
+            require((line != null) != (light != null))
             digest(original)
             require(reference.isNotBlank() && reference.length <= 8192 && start > 0 && expires <= 253402300799999L)
             require(reserved.isNotEmpty() && reserved == reserved.distinct().sorted())
@@ -160,22 +163,38 @@ internal object NexusVisualLesson {
         }
 
         fun wire(): JSONObject = JSONObject().put("schema", SCHEMA).put("profile", profile.code)
-            .put("reference", reference).put("original", original).put("crop", crop.wire()).put("line", line.wire())
+            .put("reference", reference).put("original", original).put("crop", crop.wire())
+            .apply { if (light != null) put("light", light.wire()) else put("line", checkNotNull(line).wire()) }
             .put("reserved", JSONArray(reserved)).put("start", start).put("maximum", maximum)
 
+        fun teaching(pixels: IntArray): Teaching = light?.study(crop, pixels) ?: drawing(crop, pixels, checkNotNull(line))
+
         fun inspect(pixels: IntArray, owner: ByteArray): NexusVisualRights.Open {
-            val lesson = drawing(crop, pixels, line)
+            val lesson = teaching(pixels)
             val body = wire().put("reference", p.digest(reference)).put("owner", sha(owner))
-                .put("declaration", DECLARATION).put("purpose", PURPOSE).put("expires", expires)
+                .put("declaration", DECLARATION).put("purpose", purpose).put("expires", expires)
             val receipt = p.digest(body)
             val before = png(crop, lesson.pair.before)
             val after = png(crop, lesson.pair.after)
             val direct = bytes(lesson.direct)
+            val inverse = lesson.inverse?.let { bytes(it) }
+            val fit = lesson.bracket?.let { png(crop, it) }
+            require((inverse != null) == (fit != null) && (fit != null) == (profile == Profile.RADIOMETRIC))
+            val teachers = JSONObject().put(profile.direct, sha(direct))
+            val views = JSONArray()
+            if (inverse != null && fit != null) {
+                teachers.put("radiometric-inverse", sha(inverse))
+                views.put(sha(after)).put(sha(fit))
+            }
             val note = bytes(JSONObject().put("schema", "asterion.initial-visual-supervision/1")
                 .put("profile", profile.code).put("source", sha(before)).put("target", sha(after))
-                .put("teaching", JSONObject().put(profile.direct, sha(direct))).put("fit", JSONArray())
+                .put("teaching", teachers).put("fit", views)
                 .put("brief", lesson.brief).put("construction", lesson.construction).put("coverage", lesson.pair.coverage))
             val selected = linkedMapOf("source" to before, "target" to after, "annotation" to note, profile.direct to direct)
+            if (inverse != null && fit != null) {
+                selected["radiometric-inverse"] = inverse
+                selected["fit-1"] = fit
+            }
             val inputs = selected.map { (role, data) -> NexusVisualRights.Source(role, "owned:$receipt:$role", data) }
 
             fun record(id: String, root: String, parents: List<String>): JSONObject {
@@ -189,6 +208,7 @@ internal object NexusVisualLesson {
                 val parents = when (role) {
                     "source" -> listOf(original)
                     "target" -> listOf(original, sha(before))
+                    "radiometric-inverse" -> listOf(original, sha(before), sha(after), sha(checkNotNull(fit)))
                     else -> listOf(original, sha(before), sha(after))
                 }
                 selection.put(record(sha(data), original, parents).put("role", role))
@@ -196,7 +216,7 @@ internal object NexusVisualLesson {
             val held = JSONArray(reserved.map { record(it, it, emptyList()) })
             val roster = bytes(JSONObject().put("schema", "nexus.visual-rights/1").put("profile", profile.code)
                 .put("ownerSpkiHex", p.hex(owner)).put("notBeforeUtcMs", start).put("expiresAtUtcMs", expires)
-                .put("boundaries", DECLARATION + " " + PURPOSE).put("selection", selection).put("heldOut", held))
+                .put("boundaries", DECLARATION + " " + purpose).put("selection", selection).put("heldOut", held))
             if (roster.size > NexusVisualRights.LIMIT)
                 throw Problem("This group of reserved images is too large. Choose a smaller group.")
             return NexusVisualRights.open(profile, inputs, roster, sha(owner), maximum)
@@ -206,8 +226,9 @@ internal object NexusVisualLesson {
             fun read(row: JSONObject): Recipe {
                 val reserve = row.getJSONArray("reserved")
                 return Recipe(row.getString("reference"), row.getString("original"), Crop.read(row.getJSONObject("crop")),
-                    Line.read(row.getJSONObject("line")), List(reserve.length()) { reserve.getString(it) },
-                    row.getLong("start"), row.getLong("maximum")).also { require(p.same(it.wire(), row)) }
+                    row.optJSONObject("line")?.let { Line.read(it) }, List(reserve.length()) { reserve.getString(it) },
+                    row.getLong("start"), row.getLong("maximum"), row.optJSONObject("light")?.let { NexusVisualLight.read(it) })
+                    .also { require(p.same(it.wire(), row)) }
             }
         }
     }

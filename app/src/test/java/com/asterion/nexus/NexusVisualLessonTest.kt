@@ -4,11 +4,13 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
-import javax.imageio.ImageIO
+import java.util.zip.InflaterInputStream
+import kotlin.math.roundToInt
 
 /** Disposable source fixtures only. No asset, key, checkpoint or permit is installed. */
 class NexusVisualLessonTest {
@@ -28,14 +30,31 @@ class NexusVisualLessonTest {
         try { action(); fail("expected rejection") } catch (_: IllegalArgumentException) { }
     }
 
+    private fun readPixels(bytes: ByteArray): IntArray {
+        val input = DataInputStream(ByteArrayInputStream(bytes))
+        assertEquals(0x89504e470d0a1a0aUL.toLong(), input.readLong())
+        assertEquals(13, input.readInt()); assertEquals(0x49484452, input.readInt())
+        assertEquals(crop.width, input.readInt()); assertEquals(crop.height, input.readInt())
+        assertEquals(0x08060000, input.readInt()); assertEquals(0, input.readUnsignedByte())
+        input.readInt()
+        val length = input.readInt()
+        assertEquals(0x49444154, input.readInt())
+        val payload = ByteArray(length).also { input.readFully(it) }
+        val scanlines = DataInputStream(InflaterInputStream(ByteArrayInputStream(payload)))
+        val result = IntArray(crop.width * crop.height) { i ->
+            if (i % crop.width == 0) assertEquals(0, scanlines.readUnsignedByte())
+            Integer.rotateRight(scanlines.readInt(), 8)
+        }
+        assertEquals(-1, scanlines.read())
+        return result
+    }
+
     @Test fun exactStrokeAndUnmodifiedOutsideBecomeRealTeachingDocuments() {
         val edited = NexusVisualLesson.draw(crop, pixels, trace)
         val scope = recipe.inspect(pixels, owner)
         assertEquals(NexusVisualRights.roles(mode), scope.selection.originals.map { it.role })
         for ((i, expected) in listOf(pixels, edited.after).withIndex()) {
-            val raster = ImageIO.read(ByteArrayInputStream(scope.selection.originals[i].data))
-            assertEquals(24, raster.width); assertEquals(16, raster.height)
-            assertArrayEquals(expected, raster.getRGB(0, 0, 24, 16, null, 0, 24))
+            assertArrayEquals(expected, readPixels(scope.selection.originals[i].data))
         }
         val supervision = NexusVisualIntake.document(scope.selection.originals[2].data)
         assertEquals(edited.coverage, supervision.getString("coverage"))
@@ -88,5 +107,64 @@ class NexusVisualLessonTest {
         reject { recipe.copy(line = trace.copy(to = pixels.size)).inspect(pixels, owner) }
         reject { NexusVisualLesson.Recipe.read(recipe.wire().put("role", "evaluator")) }
         reject { NexusVisualLesson.Recipe.read(JSONObject(recipe.wire().toString()).put("profile", "E02")) }
+    }
+
+    @Test fun digitalPanelCoordinatesAndPhotometryMatchTheActualSixRoleRequest() {
+        for (bright in listOf(true, false)) {
+            val light = NexusVisualLight(0, 20, 24 * 5 + 1, 24 * 9 + 17, bright)
+            val selected = recipe.copy(line = null, light = light)
+            assertEquals(selected, NexusVisualLesson.Recipe.read(selected.wire()))
+            val opened = selected.inspect(pixels, owner)
+            assertEquals(NexusVisualIntake.Profile.RADIOMETRIC, selected.profile)
+            assertTrue(opened.selection.boundaries.contains("Synthetic"))
+            val sources = opened.selection.originals.associateBy { it.role }
+            assertEquals(NexusVisualRights.roles(selected.profile), sources.keys.toList())
+            val forward = NexusVisualIntake.document(sources.getValue("radiometric-construction").data)
+            val inverse = NexusVisualIntake.document(sources.getValue("radiometric-inverse").data)
+            val scene = forward.getJSONObject("scene")
+            val native = inverse.getJSONObject("native")
+            assertTrue(p.same(scene, native.getJSONObject("scene")))
+            val box = scene.getJSONArray("triangles").getJSONObject(0).getJSONArray("vertices")
+            val camera = forward.getJSONObject("camera")
+            val focus = camera.getDouble("focalLength")
+            val dx = camera.getDouble("sensorWidth") / focus / crop.width
+            val dy = camera.getDouble("sensorHeight") / focus / crop.height
+            assertEquals(1.0, crop.width / 2 + box.getJSONArray(0).getDouble(0) / dx, 0.0)
+            assertEquals(10.0, crop.height / 2 - box.getJSONArray(0).getDouble(1) / dy, 0.0)
+            assertEquals(18.0, crop.width / 2 + box.getJSONArray(2).getDouble(0) / dx, 0.0)
+            assertEquals(5.0, crop.height / 2 - box.getJSONArray(2).getDouble(1) / dy, 0.0)
+            val base = readPixels(sources.getValue("source").data)
+            val target = readPixels(sources.getValue("target").data)
+            val bracket = readPixels(sources.getValue("fit-1").data)
+            val parameter = inverse.getJSONArray("parameters").getJSONObject(0)
+            val output = scene.getJSONArray("materials").getJSONObject(0).getJSONArray("emissionRadiance")
+            val values = parameter.getJSONArray("targets")
+            for (band in 0..2) {
+                val value = values.getJSONObject(band).getDouble("scale") * parameter.getDouble("value")
+                assertEquals(value, output.getDouble(band), 0.0)
+                val shift = 16 - 8 * band
+                assertEquals((value * 255).roundToInt(), target[light.first] ushr shift and 255)
+                assertEquals((value * 255 / 2).roundToInt(), bracket[light.first] ushr shift and 255)
+            }
+            assertEquals(17 * 5, base.indices.count { base[it] != target[it] })
+            assertEquals(base[0], target[0]); assertNotEquals(bracket[0], target[0])
+            val proof = Signature.getInstance("SHA256withECDSA").run {
+                initSign(keys.private); update(p.utf8(opened.pin.scope)); sign()
+            }
+            val assets = listOf(File("src/main/assets"), File("app/src/main/assets"))
+                .map { File(it, selected.profile.asset) }.first { it.isFile }.readBytes()
+            val request = NexusVisualIntake.request(assets, opened.selection, owner, opened.pin, proof, 1100) {}
+            val samples = request.getJSONArray("samples")
+            assertEquals(6, samples.length())
+            val views = samples.getJSONObject(4).getJSONArray("fitOriginals")
+            assertEquals(sources.getValue("target").provenance.sha256, views.getJSONObject(0).getString("sha256"))
+            assertEquals(sources.getValue("fit-1").provenance.sha256, views.getJSONObject(1).getString("sha256"))
+            assertTrue(views.isNull(2))
+            assertFalse(request.toString().contains(recipe.reserved.single()))
+            reject { recipe.copy(light = light) }
+            reject { selected.copy(light = light.copy(lamp = light.ambient)).inspect(pixels, owner) }
+            reject { selected.copy(light = light.copy(first = 0, last = pixels.lastIndex)).inspect(pixels, owner) }
+            reject { selected.copy(light = light.copy(last = pixels.size)).inspect(pixels, owner) }
+        }
     }
 }

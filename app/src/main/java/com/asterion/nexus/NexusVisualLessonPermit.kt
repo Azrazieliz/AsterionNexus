@@ -65,7 +65,9 @@ internal object NexusVisualLessonPermit {
                 signal.throwIfCanceled()
                 val prompt = BiometricPrompt.Builder(host)
                     .setTitle("Approve this private lesson")
-                    .setSubtitle("Only the reviewed image detail and your edit")
+                    .setSubtitle(if (checked.inspected.selection.profile == NexusVisualIntake.Profile.RADIOMETRIC)
+                        "Virtual light study only. No camera measurements."
+                        else "Only the reviewed image detail and your edit")
                     .setDescription("Allow up to " + NexusVisualIntake.STEPS +
                         " updates on this phone. No upload or approval of results.")
                     .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or

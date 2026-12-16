@@ -94,14 +94,10 @@ internal fun NexusVisualIntakeUi(profile: String, protect: (Uri) -> Unit, onAcqu
         } else if (available == null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else {
-            if (mode == Profile.IMAGE) {
-                NexusVisualLessonUi(mode, protect, onAcquired)
-            } else {
-                Text("Learn from calibrated views", style = MaterialTheme.typography.titleMedium)
-                Text("Use matching camera views with known exposure, scene and protected areas. A photograph alone doesn’t establish this information.")
-            }
+            NexusVisualLessonUi(mode, protect, onAcquired)
             TextButton(onClick = { draft.visible.value = true }) {
-                Text(if (mode == Profile.IMAGE) "Advanced · Import a signed lesson" else "Open prepared lesson setup")
+                Text(if (mode == Profile.IMAGE) "Advanced · Import a signed lesson"
+                    else "Advanced · Import signed calibrated views")
             }
         }
     }
