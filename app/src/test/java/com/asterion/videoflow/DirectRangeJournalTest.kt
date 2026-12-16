@@ -66,6 +66,36 @@ class DirectRangeJournalTest {
         assertArrayEquals(original,media.readBytes())
     }
 
+    @Test fun ownerStopDuringResponseHeadersDoesNotDiscardVerifiedRangeOrRequestAgain()=stage{dir->
+        interrupted(dir)
+        val stop=DirectTransportStop{it.invoke()}
+        var stopped=false
+        var disconnected=false
+        var issued=0
+        val response=object:HttpURLConnection(URL(this@DirectRangeJournalTest.url)){
+            override fun connect(){}
+            override fun usingProxy()=false
+            override fun disconnect(){disconnected=true}
+            override fun getResponseCode():Int{
+                stopped=true
+                stop.stop()
+                assertTrue(disconnected)
+                return 416
+            }
+        }
+        val failure=runCatching{
+            NativeMediaDownloader.download(url,null,dir,connection={issued++;response},
+                cancelled={stopped},durableDirect=true,watch=stop::watch)
+        }.exceptionOrNull()
+        assertTrue(failure is java.util.concurrent.CancellationException)
+        assertEquals(1,issued)
+        assertFalse(File(dir,"video.mp4.receipt").exists())
+        val current=Reply(original.copyOfRange(8128,16384),"bytes 8128-16383/16384")
+        assertArrayEquals(original,transfer(dir,current).readBytes())
+        assertEquals("bytes=8128-",current.getRequestProperty("Range"))
+        assertEquals(tag,current.getRequestProperty("If-Range"))
+    }
+
     @Test fun sameLengthMutationInEarlierPrefixRestarts()=stage{dir->
         interrupted(dir)
         java.io.RandomAccessFile(File(dir,"native_original.mp4.part"),"rw").use{it.write(99)}

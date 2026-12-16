@@ -34,6 +34,13 @@ import java.util.concurrent.TimeUnit
 /** An accepted direct request is an Android-persisted job, not an Activity executor task. */
 class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Worker(context,params) {
     internal class Unconfirmed(val job:UUID):IllegalStateException("Download admission could not be confirmed.")
+    private val transport=DirectTransportStop{close->
+        kotlin.concurrent.thread(name="nexus-direct-stop",isDaemon=true,block=close)
+    }
+    override fun onStopped(){
+        transport.stop()
+        super.onStopped()
+    }
 
     override fun doWork():Result {
         val app=applicationContext
@@ -51,7 +58,8 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
         catch(e:IllegalArgumentException){return Result.failure(workDataOf("problem" to "Direct request identity is invalid."))}
         if(DirectTransferControl.hidden(app,root)||DirectTransferControl.stopped(app,id))
             return Result.failure(workDataOf("problem" to "Request stopped by owner."))
-        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.enabled(app)
+        val power=com.azrael.pixivdumpsync.AppPower.ticket()
+        fun powerOff()=!com.azrael.pixivdumpsync.AppPower.current(app,power)
         fun cancelled()=isStopped||powerOff()||DirectTransferControl.stopped(app,id)||DirectTransferControl.hidden(app,root)
         val submitted=try{DirectSubmission.decode(root,DirectRetryVault.reveal(sealed))}catch(e:Exception){
             return Result.failure(workDataOf("problem" to "Direct request credentials are unavailable. Submit the selected original again."))
@@ -113,7 +121,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                 var last=0L
                 var previous=-1L
                 val indexedJob=id.takeIf{TAG in tags}
-                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled){received,expected,unit->
+                val saved=SelectedPageTransfer.acquire(app,selected,root,indexedJob,::cancelled,transport::watch){received,expected,unit->
                     val now=android.os.SystemClock.elapsedRealtime()
                     if(received<0L||previous<0L||received<previous||received==expected||now-last>=1000L){
                         progress(received,expected,received>0&&received!=expected,unit)
@@ -158,7 +166,7 @@ class NexusDirectAcquisitionWorker(context:Context, params:WorkerParameters):Wor
                             total=expected
                             progress(received,expected,received>0&&received!=expected)
                         }
-                    },destination=submitted.destination)
+                    },destination=submitted.destination,watch=transport::watch)
             }
             if(cancelled())throw java.util.concurrent.CancellationException("Direct publication cancelled")
             // Publication is separate from durable verified acquisition. A failure there

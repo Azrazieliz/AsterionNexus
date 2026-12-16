@@ -95,7 +95,8 @@ internal class SelectedRevisionChanged:AdapterException("Selected original revis
 internal class AdaptiveProviderTransport(
     private val context: Context,
     private val provider: String,
-    private val checkpoint: () -> Boolean
+    private val checkpoint: () -> Boolean,
+    private val watch:com.asterion.videoflow.DirectRequestWatch?=null
 ) : AdaptiveEvidence {
     private var requests = 0
     override fun remainingRequests():Int=(MAX_REQUESTS-requests).coerceAtLeast(0)
@@ -122,7 +123,7 @@ internal class AdaptiveProviderTransport(
     }
 
     override fun page(address: String): Document =
-        request(address, address, page = true).use { response ->
+        request(address, address, page = true).read { response ->
             val type = response.header("Content-Type").orEmpty().lowercase()
             if (response.code != 200 || type.isNotEmpty() && !type.contains("html"))
                 throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
@@ -145,7 +146,7 @@ internal class AdaptiveProviderTransport(
         val api = synchronized(observed) { observed.toList() }
         for (endpoint in api) {
             val json = try {
-                request(endpoint, address, page = true, json = true).use {
+                request(endpoint, address, page = true, json = true).read {
                     if (it.header("Content-Type").orEmpty().contains("json", true)) boundedText(it, 200_000)
                     else null
                 }
@@ -172,7 +173,7 @@ internal class AdaptiveProviderTransport(
      * session and network-route checks as inspection. Never publish these
      * derived bytes as an acquired original. */
     fun copyPreview(address: String, referer: String, destination: File) {
-        request(address, referer).use { response ->
+        request(address, referer).read { response ->
             val body = response.body ?: throw AdapterException("Preview has no body")
             val limit = 24L * 1024L * 1024L
             if (response.code != 200 || !response.header("Content-Type").orEmpty().startsWith("image/", true) ||
@@ -187,7 +188,7 @@ internal class AdaptiveProviderTransport(
     }
 
     override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
-        request(candidate.url, candidate.page, range = true).use { response ->
+        request(candidate.url, candidate.page, range = true).read { response ->
             val body = response.body ?: return null
             if (!identityEncoding(response.header("Content-Encoding"))) return null
             val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
@@ -245,7 +246,8 @@ internal class AdaptiveProviderTransport(
         }
 
     fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse{
-        val response=request(media.url,media.referer,transfer=true,resume=resume)
+        val opened=request(media.url,media.referer,transfer=true,resume=resume)
+        val response=opened.response
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
             val type=response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
@@ -281,12 +283,19 @@ internal class AdaptiveProviderTransport(
                 override val contentEncoding=response.header("Content-Encoding")
                 override val contentDisposition = response.header("Content-Disposition")
                 override val finalUrl = response.request.url.toString()
-                override fun close() { response.close() }
+                override fun close() { opened.close() }
             }
-        } catch (e: Exception) {
-            response.close()
+        } catch (e: Throwable) {
+            opened.close()
             throw e
         }
+    }
+
+    // OkHttp execute returns at headers. Keep this exact call cancellable
+    // through the body read; redirects detach before binding the next call.
+    private class Observed(val response:Response,private val lease:java.io.Closeable?):java.io.Closeable{
+        override fun close(){try{response.close()}finally{lease?.close()}}
+        inline fun <T> read(block:(Response)->T):T=use{block(it.response)}
     }
 
     private fun request(
@@ -297,7 +306,7 @@ internal class AdaptiveProviderTransport(
         range: Boolean = false,
         transfer:Boolean=false,
         resume:GalleryRangePin?=null
-    ):Response{
+    ):Observed{
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
         if (!AdaptiveProviderUrl.sameProvider(provider, selected.toString()))
@@ -334,7 +343,7 @@ internal class AdaptiveProviderTransport(
             }
             if (inProvider&&(!transfer||current.host==initial.host)&&SiteSession.bound(context,current.toString()))
                 SiteSession.cookie(context, current.toString())?.let { request.header("Cookie", it) }
-            val response = try {
+            val opened = try {
                 val route=NetworkRoute.configured(context,provider)
                 val network=when{
                     transfer||route?.mode=="vpn"->NetworkRoute.acquisitionVpn(context,provider,current.toString())
@@ -348,21 +357,30 @@ internal class AdaptiveProviderTransport(
                     pinnedNetwork=network
                     if(!checkpoint())throw SyncCancelledException()
                 }
-                (if(network!=null)routedClient(network,transfer) else if(transfer)throw IOException("Acquisition route unavailable") else inspectionClient)
-                    .newCall(request.build()).execute()
+                val call=(if(network!=null)routedClient(network,transfer) else if(transfer)throw IOException("Acquisition route unavailable") else inspectionClient)
+                    .newCall(request.build())
+                val lease=watch?.invoke{call.cancel()}
+                try{
+                    if(watch!=null&&!checkpoint())throw SyncCancelledException()
+                    Observed(call.execute(),lease)
+                }catch(failure:Throwable){
+                    lease?.close()
+                    throw failure
+                }
             } catch (e: IOException) {
                 throw AdapterException("Connection to ${current.host} failed (${e.javaClass.simpleName})", e)
             }
+            val response=opened.response
             if (response.code in REDIRECTS) {
-                val next = response.use {
+                val next = opened.read {
                     if(transfer)GalleryOriginalUrl.redirect(current.toString(),it.headers("Location"))
                     else AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
                 } ?: throw AdapterException("Provider returned an invalid redirect")
                 current = requireNotNull(AdaptiveProviderUrl.parse(next))
-            } else if (response.code == 200 || (range||suffix!=null) && response.code == 206) return response
+            } else if (response.code == 200 || (range||suffix!=null) && response.code == 206) return opened
             else {
                 val code = response.code
-                response.close()
+                opened.close()
                 val purpose = if (page) "provider page" else "media file"
                 throw HttpStatusException(code, "HTTP $code for $purpose at ${current.host}")
             }
