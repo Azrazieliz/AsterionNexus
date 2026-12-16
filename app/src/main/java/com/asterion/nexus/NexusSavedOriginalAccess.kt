@@ -1,7 +1,9 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.app.Application
 import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.ViewGroup
 import androidx.activity.ComponentDialog
@@ -65,12 +67,41 @@ internal object NexusSavedOriginalAccess {
         var renewal by remember{mutableStateOf<NexusSavedOriginal.Binding?>(null)}
         var reconnect by remember{mutableStateOf(false)}
         val signal=remember(check){CancellationSignal()}
+        var interrupted by remember(check){mutableStateOf(false)}
         var explain by remember(check){mutableStateOf(!inlineReview)}
         LaunchedEffect(check){if(inlineReview){kotlinx.coroutines.delay(240L);explain=true}}
-        DisposableEffect(signal){onDispose{signal.cancel()}}
-        LaunchedEffect(check){
+        // A ComponentDialog can stay attached while its owner is in the
+        // background. Observe the actual Activity (including plain Activity
+        // donors), not the sheet lifecycle. Never re-open on Resume.
+        DisposableEffect(owner,signal){
+            val observer=object:Application.ActivityLifecycleCallbacks{
+                override fun onActivityPaused(activity:Activity){
+                    if(activity!==owner)return
+                    reconnect=false
+                    if(!busy)return
+                    interrupted=true;busy=false;explain=true
+                    signal.cancel()
+                }
+                override fun onActivityDestroyed(activity:Activity){
+                    if(activity===owner&&!inlineReview)close()
+                }
+                override fun onActivityCreated(activity:Activity,state:Bundle?)=Unit
+                override fun onActivityStarted(activity:Activity)=Unit
+                override fun onActivityResumed(activity:Activity)=Unit
+                override fun onActivityStopped(activity:Activity)=Unit
+                override fun onActivitySaveInstanceState(activity:Activity,state:Bundle)=Unit
+            }
+            owner.registerActivityLifecycleCallbacks(observer)
+            onDispose{
+                owner.unregisterActivityLifecycleCallbacks(observer)
+                signal.cancel()
+            }
+        }
+        LaunchedEffect(check,interrupted){
+            if(interrupted||signal.isCanceled)return@LaunchedEffect
             try{
                 val evidence=runInterruptible(Dispatchers.IO){current()}
+                signal.throwIfCanceled()
                 // An existing explicit local Open with… is not permission
                 // to send a cloud document URI or a file path to another app.
                 if(localOnly&&(evidence.state!=NexusSavedOriginal.State.ON_DEVICE||
@@ -79,6 +110,7 @@ internal object NexusSavedOriginalAccess {
                 account=if(slot==null)null else runInterruptible(Dispatchers.IO){
                     FgTeraboxClient.accounts(app).singleOrNull{it.scope==slot.browser}
                 }
+                signal.throwIfCanceled()
                 renewal=slot
                 message=evidence.detail
                 if(evidence.openable){
@@ -97,7 +129,7 @@ internal object NexusSavedOriginalAccess {
             }catch(_:Exception){
                 message=if(renewal!=null)"Could not read the exact TeraBox copy. Check the connection or reconnect its account. Receipt kept."
                     else "Could not read the exact saved original. No other copy was opened. Receipt kept."
-            }finally{busy=false}
+            }finally{if(!signal.isCanceled)busy=false}
         }
         if(busy&&!explain)return
         Surface(shape=MaterialTheme.shapes.large){
@@ -105,15 +137,18 @@ internal object NexusSavedOriginalAccess {
                 verticalArrangement=Arrangement.spacedBy(10.dp)){
                 Text("Saved original",style=MaterialTheme.typography.titleLarge)
                 Text(title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
-                Text(message,style=MaterialTheme.typography.bodyMedium)
+                Text(if(interrupted)"Check paused when you left. Check again to open this original." else message,
+                    style=MaterialTheme.typography.bodyMedium)
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(!busy)Text("Checking access does not download the publisher original again.",
                     style=MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                     TextButton(onClick=close){Text(if(busy)"Cancel" else "Close")}
-                    if(!busy)TextButton(onClick={busy=true;message="Checking the selected original…";check++}){Text("Check again")}
+                    if(!busy)TextButton(onClick={
+                        busy=true;account=null;renewal=null;message="Checking the selected original…";check++
+                    }){Text("Check again")}
                 }
-                if(!busy&&account!=null&&renewal!=null)OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}
+                if(!busy&&!interrupted&&account!=null&&renewal!=null)OutlinedButton(onClick={reconnect=true}){Text("Reconnect original TeraBox account")}
             }
         }
         if(reconnect){
