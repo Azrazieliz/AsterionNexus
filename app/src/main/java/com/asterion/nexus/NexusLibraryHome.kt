@@ -217,7 +217,7 @@ internal fun NexusLibraryHome(
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
     val preference=rememberSuggestionFeedback(activity)
-    var acquiring by remember{mutableStateOf(false)}
+    val admission=rememberOriginalAdmission(activity)
     var status by remember { mutableStateOf("") }
     var historyFilter by rememberSaveable{mutableStateOf(HomeHistoryFilter.All)}
     val tasks = rememberCoroutineScope()
@@ -1031,9 +1031,10 @@ internal fun NexusLibraryHome(
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         }
         if(showRecommendations&&(recommendations.isNotEmpty()||recommendationsFailed||
-            preference.message.isNotEmpty()))item(key="recommendations"){
+            preference.message.isNotEmpty()||admission.at(NexusOriginalAdmission.Surface.Home)!=null))item(key="recommendations"){
             Column{
                 HomeShelfHeader("Suggestions","More"){onRoute("Suggestions")}
+                NexusOriginalNotice(activity,admission,NexusOriginalAdmission.Surface.Home)
                 NexusSuggestionNotice(activity,preference)
                 if(recommendationsFailed)Row(verticalAlignment=Alignment.CenterVertically){
                     Text("Couldn’t read saved suggestions.",modifier=Modifier.weight(1f))
@@ -1048,17 +1049,7 @@ internal fun NexusLibraryHome(
                             },onPreferRecommendation={
                                 preference.choose(activity,pick.url,pick.title,true)
                             }){
-                                if(!acquiring){
-                                    acquiring=true;status="Resolving selected original"
-                                    tasks.launch{
-                                        try{
-                                            status=withContext(Dispatchers.IO){acquireNexusEntry(activity,entry)}
-                                            onLibraryRefresh()
-                                        }catch(cancelled:CancellationException){throw cancelled}
-                                        catch(failure:Exception){status=failure.message?:"Original unavailable"}
-                                        finally{acquiring=false}
-                                    }
-                                }
+                                admission.submit(tasks,activity,NexusOriginalAdmission.Surface.Home,entry,onLibraryRefresh)
                             }
                         }
                     }

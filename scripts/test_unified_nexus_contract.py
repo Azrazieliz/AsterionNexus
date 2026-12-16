@@ -32,6 +32,12 @@ def check():
     work_service=[s for s in application.findall("service") if attr(s,"name")=="androidx.work.impl.foreground.SystemForegroundService"]
     assert len(work_service)==1 and "dataSync" in attr(work_service[0],"foregroundServiceType"), "WorkManager dataSync type must match the native worker promotion"
 
+    flow=(APP/"java/com/azrael/galleryflow/FlowLinkEmitter.kt").read_text(encoding="utf-8")
+    assert 'context.sendBroadcast(Intent(ACTION_FLOWLINK).apply {' in flow
+    assert flow.count('setPackage(')==1 and 'setPackage(context.packageName)' in flow
+    assert 'setPackage(null)' not in flow
+    importer=(ROOT/"scripts/import_native_sources.py").read_text(encoding="utf-8")
+    assert 'scope_gallery_completion_events()' in importer.split('def main():',1)[1]
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     # Inspect the actual contextual destination function rather than a

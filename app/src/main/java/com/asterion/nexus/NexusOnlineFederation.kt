@@ -107,10 +107,13 @@ internal object NexusOnlineFederationPolicy{
         return title to (host(row.web)?:row.plain(row.source)?:"External")
     }
 
+    fun displayTitle(row:NexusUnifiedEntry):String=
+        row.plain(row.title)?:row.plain(row.filename)?:if(video(row))"Untitled video" else "Untitled result"
+
     // Retained receipts can use the entire request URL as a missing title,
     // a source label or a detail. Keep the original only in the action target.
     fun sourceDetails(row:NexusUnifiedEntry):Pair<String,List<String>>{
-        val title=if(video(row))videoIdentity(row).first else row.plain(row.title)?:row.plain(row.filename)?:"Untitled result"
+        val title=displayTitle(row)
         val labels=buildList{
             val origin=host(row.web)
             origin?.let{add(it)}
@@ -363,17 +366,15 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
 }
 @Composable
 internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
-    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0){
+    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onAcquire:(NexusUnifiedEntry)->Unit,watchRevision:Int=0){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
-    val refresh by rememberUpdatedState(onLibraryRefresh)
+    val acquire by rememberUpdatedState(onAcquire)
     val consumeLaunch by rememberUpdatedState(onLaunchConsumed)
     val lanes=remember{Semaphore(2)}
     val websites=remember(query,mode){RetainedWebsitePages(activity,query,mode,scope)}
     val public=remember(query,mode,session){NexusOnlineFederationPolicy.modes(mode).map{OnlinePages(it,activity,query,scope,lanes,session)}}
-    var acquisition by remember{mutableStateOf("")}
-    var acquiring by remember{mutableStateOf(false)}
     var filter by rememberSaveable(query,mode,session){mutableStateOf("All sources")}
     var filterMenu by remember{mutableStateOf(false)}
     var details by remember{mutableStateOf<OnlinePages?>(null)}
@@ -408,16 +409,6 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
     LaunchedEffect(stopEpoch){
         if(stopEpoch!=observedStop){observedStop=stopEpoch;websites.stop();public.forEach{it.stop()}}
     }
-    fun acquire(item:NexusUnifiedEntry){
-        if(acquiring)return
-        acquiring=true;acquisition="Resolving selected original"
-        scope.launch{
-            try{acquisition=withContext(Dispatchers.IO){acquireNexusEntry(activity,item)};refresh()}
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){acquisition=e.message?:"Selected acquisition unavailable"}
-            finally{acquiring=false}
-        }
-    }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             Box{
@@ -442,7 +433,6 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
         if(coverageFailures>0)Text(if(coverageFailures==1)"1 category incomplete · see affected results"
             else "$coverageFailures categories incomplete · see affected results",
             modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp),fontSize=12.sp,color=MaterialTheme.colorScheme.error)
-        if(acquisition.isNotBlank())Text(acquisition,modifier=Modifier.padding(8.dp),fontSize=12.sp)
         LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
             if(filter=="Connected websites"||filter=="All sources"&&showWebsiteOverview){

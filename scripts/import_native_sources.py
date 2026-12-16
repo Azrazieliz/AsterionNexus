@@ -45,6 +45,18 @@ def write(path,content):
  dst.parent.mkdir(parents=True,exist_ok=True)
  dst.write_text(content,encoding="utf8")
 
+def scope_gallery_completion_events():
+ path=ROOT/"app/src/main/java/com/azrael/galleryflow/FlowLinkEmitter.kt"
+ source=path.read_text(encoding="utf-8")
+ # Historical donor broadcasts disclose receipt fields to arbitrary listeners.
+ # Keep the existing event and private log; vary only the destination scope.
+ old="setPackage(null)"
+ current="setPackage(context.packageName)"
+ if source.count("setPackage(")!=1 or source.count(old)+source.count(current)!=1:
+  raise RuntimeError("Review the donor Gallery completion destination before importing")
+ if old in source:
+  path.write_text(source.replace(old,current,1),encoding="utf-8")
+
 def assemble(rounder):
  import yaml
  steps=yaml.safe_load((rounder/".github/workflows/openlocaloffice-build.yml").read_text())["jobs"]["build"]["steps"]
@@ -69,6 +81,7 @@ def main():
   temp=Path(name)
   down,core,rounder=(clone(k,temp) for k in ("downloader","core","rounder"))
   cp(down/"app/src",ROOT/"app/src")
+  scope_gallery_completion_events()
   for path in ("app/build.gradle.kts","build.gradle.kts","gradle.properties","settings.gradle.kts"):
    cp(down/path,ROOT/path)
   (ROOT/"app/src/main/assets/yt_dlp-2026.10.26-py3-none-any.whl").unlink(missing_ok=True)

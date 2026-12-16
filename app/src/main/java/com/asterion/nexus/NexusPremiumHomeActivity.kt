@@ -261,6 +261,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         showDownloadView(view)
         downloadOpenVersion++
     }
+    internal fun openAdmissionStatus(cloud:Boolean){
+        if(cloud)navigate("Cloud") else{
+            navigate("Transfers")
+            selectDownload(null)
+        }
+    }
     private fun selectDownload(id:String?,history:Boolean=false,source:NexusNoticeSource?=null){
         // A notification only selects the ledger underneath. It must not
         // erase a signed-link draft or cancel an in-flight admission.
