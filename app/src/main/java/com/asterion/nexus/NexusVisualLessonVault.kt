@@ -308,6 +308,12 @@ internal object NexusVisualLessonVault {
         val cursor = Cursor(saved.recipe.start, saved.job)
     }
 
+    /** A navigation veto only: do not replay the same recorded job.
+     * Results reopens the actual journal and makes its own decision. */
+    internal fun recorded(saved: Approved, index: JSONObject?): Boolean =
+        index != null && index.optString("profile") == saved.profile && index.optString("job") == saved.job &&
+            index.optString("approvalBinding") == saved.binding && index.opt("complete") == true
+
     /** Return one pending lesson at a time, never an unbounded roster.
      * The exact job breaks timestamp ties and prevents one paused job from
      * hiding another. Browsing never opens original images or trains. */
@@ -321,12 +327,11 @@ internal object NexusVisualLessonVault {
                     val saved = Approved.read(row.getJSONObject("active"))
                     require(saved.profile == profile && saved.binding == row.getString("binding") &&
                         saved.job == row.getString("job"))
-                    if (saved.recipe.expires <= now || (completed != null && completed.optString("job") == saved.job &&
-                            completed.optString("approvalBinding") == saved.binding && completed.optBoolean("complete"))) {
+                    if (saved.recipe.expires <= now || recorded(saved, completed)) {
                         signal.throwIfCanceled()
                         row.remove("active")
                         write(dir, row)
-                    } else {
+                    } else if (saved.recipe.current(now)) {
                         val cursor = Cursor(saved.recipe.start, saved.job)
                         val prior = last
                         if (before == null || cursor < before) {

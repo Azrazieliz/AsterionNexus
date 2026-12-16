@@ -8,6 +8,22 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class FgDirectoryEvidenceTest {
+    @Test public void exactIdsSurviveIndexAndDirectoryReadbackWithoutFloatingPointCoercion()throws Exception{
+        long id=9_007_199_254_740_993L;
+        JSONObject row=row("/picture",0,id).put("size","1024").put("server_mtime",1700000000L);
+        FgCloudRevision.Selection expected=new FgCloudRevision.Selection("/picture",id,1024,1700000000000L);
+        expected.requireDetails(row);
+        assertEquals(id,FgCloudRevision.number(row.put("fs_id",Long.toString(id)),"fs_id",-1));
+        expected.requireDetails(row);
+        row.put("fs_id",Long.toString(id-1));
+        assertThrows(IOException.class,()->expected.requireDetails(row));
+        assertEquals(Long.MAX_VALUE,FgCloudRevision.number(row.put("fs_id",Long.toString(Long.MAX_VALUE)),"fs_id",-1));
+        for(Object invalid:new Object[]{"9223372036854775808",1.0,1.5,"1.0","1e9","+3"," 5","", -1L,JSONObject.NULL}){
+            assertEquals(-1L,FgCloudRevision.number(row.put("fs_id",invalid),"fs_id",-1));
+            assertThrows(IOException.class,()->expected.requireDetails(row));
+        }
+    }
+
     private JSONObject row(String path,int dir,long id)throws Exception{
         return new JSONObject().put("path",path).put("isdir",dir).put("fs_id",id);
     }

@@ -73,6 +73,8 @@ internal enum class VisualLessonStep(val heading: String) {
     REVIEW("Review your lesson"), SAVED("Saved on this phone")
 }
 
+private enum class VisualResume { CHECK_ORIGINAL, RESTORE_READ, CHECK_RESULTS }
+
 /** Rotation can keep the bounded edit, never a checkbox, key operation,
  * raw held-out original or pending call to start the native runtime. */
 internal class NexusPersonalVisualDraft : ViewModel() {
@@ -132,6 +134,13 @@ internal class NexusPersonalVisualDraft : ViewModel() {
         lesson = null; saved = null; status = ""; repair = null; frozen = null
         ambient = null; lamp = null; brighten = null
         allowance = (NexusCreatorSpans.LEGACY_BYTES shr 20).toString()
+    }
+
+    fun restoreAccess(approved: Approved) {
+        clear()
+        repair = approved
+        page = VisualLessonStep.PICK
+        status = "Reselect the exact learning picture to restore access. You won’t need the reserved files."
     }
 
     fun detail(window: Crop, selected: IntArray) {
@@ -294,10 +303,8 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 pinned to pixels
             }
             signal.throwIfCanceled()
-            if (restored == null) {
-                draft.repair = signed
-                draft.status = "Access expired. Reselect the exact learning picture to restore access. You won’t need the reserved files."
-            } else {
+            if (restored == null) draft.restoreAccess(signed)
+            else {
                 draft.saved = signed
                 draft.lesson = signed.recipe
                 draft.pixels = restored
@@ -363,8 +370,33 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         if (!idle || !foreground() || (prior == null && !acknowledged) || lesson.profile != mode) return
         acknowledged = false
         work(if (prior == null) "Checking your lesson before phone approval…" else "Rechecking your saved lesson…") { signal ->
-            if (prior != null) withContext(Dispatchers.IO) {
-                NexusVisualLessonPermit.blocked(app, mode.code)?.let { throw Problem(it) }
+            if (prior != null) {
+                val route = withContext(Dispatchers.IO) {
+                    val receipt = NexusIntegratedExecutables.acquisition(app, prior.profile)
+                    if (NexusVisualLessonVault.recorded(prior, receipt)) return@withContext VisualResume.CHECK_RESULTS
+                    prior.requireCurrentWindow(System.currentTimeMillis())
+                    NexusVisualLessonPermit.blocked(app, mode.code)?.let { throw Problem(it) }
+                    if (NexusRetainedRead.has(app, prior.uri)) VisualResume.CHECK_ORIGINAL else VisualResume.RESTORE_READ
+                }
+                signal.throwIfCanceled()
+                if (active !== signal || draft.lesson !== lesson || draft.saved !== prior) return@work
+                if (!foreground()) throw Problem("Return to the saved lesson and resume when ready.")
+                when (route) {
+                    VisualResume.RESTORE_READ -> {
+                        draft.restoreAccess(prior)
+                        return@work
+                    }
+                    VisualResume.CHECK_RESULTS -> {
+                        draft.clear()
+                        draft.status = "This lesson already has a recorded result. Check it before starting another."
+                        next = null
+                        before = null
+                        reload++
+                        acquired()
+                        return@work
+                    }
+                    VisualResume.CHECK_ORIGINAL -> Unit
+                }
             }
             val approval = prior ?: NexusVisualLessonPermit.approve(host, lesson, shown, signal) {
                 if (!foreground() || active !== signal || draft.lesson !== lesson)

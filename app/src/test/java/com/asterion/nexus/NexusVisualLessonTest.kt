@@ -142,6 +142,29 @@ class NexusVisualLessonTest {
         assertFalse(draft.recording)
     }
 
+    @Test fun resumeOnlyRedirectsAnExactRecordedResultAndRestorationDropsTheOldPreview() {
+        val pointer = NexusVisualLessonPermit.Approved(recipe, "job", "binding", "owner", "roster", "proof")
+        val row = JSONObject().put("profile", "E01").put("job", "job").put("approvalBinding", "binding")
+            .put("complete", true)
+        assertTrue(NexusVisualLessonVault.recorded(pointer, row))
+        for (field in listOf("job", "approvalBinding", "profile", "complete"))
+            assertFalse(NexusVisualLessonVault.recorded(pointer, JSONObject(row.toString()).put(field, "different")))
+        assertFalse(NexusVisualLessonVault.recorded(pointer, row.put("complete", false)))
+        assertFalse(NexusVisualLessonVault.recorded(pointer, null))
+        val draft = NexusPersonalVisualDraft().apply {
+            lesson = recipe
+            saved = pointer
+            this.pixels = intArrayOf(1)
+            page = VisualLessonStep.REVIEW
+        }
+        draft.restoreAccess(pointer)
+        assertSame(pointer, draft.repair)
+        assertNull(draft.saved)
+        assertNull(draft.pixels)
+        assertNull(draft.lesson)
+        assertEquals(VisualLessonStep.PICK, draft.page)
+    }
+
     @Test fun phoneApprovalIsForOneExactLessonAndCannotEnterNativeSamples() {
         val opened = recipe.inspect(pixels, owner)
         val proof = Signature.getInstance("SHA256withECDSA").run {
