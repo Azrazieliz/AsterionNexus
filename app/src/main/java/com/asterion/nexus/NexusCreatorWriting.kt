@@ -41,6 +41,8 @@ internal object NexusCreatorWriting {
     /** EXTRA_LOCAL_ONLY is advisory. Reject tree, cloud and partner
      * providers before requesting or using any durable grant. */
     fun local(c: Context, uri: Uri): Boolean {
+        if (NexusAuthoredLearningOriginals.belongs(c, uri))
+            return NexusAuthoredLearningOriginals.local(c, uri)
         if (uri.scheme != "content" || uri.encodedAuthority != STORAGE || uri.toString().length > 8192 ||
             uri.query != null || uri.fragment != null || uri.pathSegments.size != 2 ||
             uri.pathSegments.first() != "document") return false

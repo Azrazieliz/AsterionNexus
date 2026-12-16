@@ -53,7 +53,15 @@ internal object NexusCreatorEvidence {
         }
         val library = uri.authority == c.packageName + ".library"
         val sha: String
-        if (library) {
+        if (NexusAuthoredLearningOriginals.belongs(c, uri)) {
+            // Only explicit in-app authoring reaches this immutable private
+            // store. It is not a provider fallback, Library alias or grant.
+            val original = NexusAuthoredLearningOriginals.resolve(c, uri)
+            val raw = NexusAuthoredLearningOriginals.read(c, uri, signal)
+            raw.inputStream().use { consume(it, original.bytes) }
+            sha = p.hex(digest.digest())
+            require(sha == original.sha && NexusAuthoredLearningOriginals.resolve(c, uri) == original)
+        } else if (library) {
             // The general Library provider may restore an evicted original.
             // This local-only action must never contact that provider instead.
             val registry = NexusRegistry(c)

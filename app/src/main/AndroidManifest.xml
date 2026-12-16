@@ -275,6 +275,9 @@
         <provider android:name="com.asterion.nexus.NexusPrivateReviewProvider"
             android:authorities="${applicationId}.native-review"
             android:exported="false" android:grantUriPermissions="false"/>
+        <provider android:name="com.asterion.nexus.NexusAuthoredLearningProvider"
+            android:authorities="${applicationId}.learning-originals"
+            android:exported="false" android:grantUriPermissions="false"/>
         <provider android:name="com.asterion.nexus.NexusNativeArtworkProvider"
             android:authorities="${applicationId}.native-artwork"
             android:exported="false" android:grantUriPermissions="false"/>
