@@ -193,10 +193,13 @@ internal object NexusPhoneUploadActions {
     /** File batches can run to thousands of rows. Ask Android to measure
      * only the visible rows; never lay out one TextView for an entire list.
      * Edit choices deliberately share the same source and destination labels. */
-    private class Lines(private val size:Int,private val line:(Int)->String):android.widget.BaseAdapter(){
+    private class Lines(private val size:Int,private val selectable:((Int)->Boolean)?=null,
+                        private val line:(Int)->String):android.widget.BaseAdapter(){
         override fun getCount()=size
         override fun getItem(position:Int)=line(position)
         override fun getItemId(position:Int)=position.toLong()
+        override fun areAllItemsEnabled()=selectable==null
+        override fun isEnabled(position:Int)=selectable?.invoke(position)?:true
         override fun getView(position:Int,convertView:android.view.View?,parent:android.view.ViewGroup):android.view.View{
             val row=convertView as? android.widget.TextView?:android.widget.TextView(parent.context).apply{
                 val design=com.azrael.pixivdumpsync.NocturneDesign
@@ -532,6 +535,7 @@ internal object NexusPhoneUploadActions {
                         status:(String)->Unit):NexusUploadPreparation.Report{
         val items=request.originals
         val rows=ArrayList<String>(items.size)
+        val requests=mutableMapOf<Int,NexusUploadRequestLink>()
         try{
             if(stop())throw java.io.InterruptedIOException()
             if(!AppPower.current(c,power))throw SecurityException()
@@ -553,6 +557,7 @@ internal object NexusPhoneUploadActions {
                         status("Preparing "+(index+1)+" of "+items.size+" · "+display+"\n"+
                             NexusDownloadMeter.size(bytes)+" / "+NexusDownloadMeter.size(item.bytes))
                     }
+                    NexusUploadRequestLink.capture(result,request.folder.browser)?.let{requests[rows.size]=it}
                     rows.add(display+"\n"+summary(result))
                 }catch(e:Exception){
                     if(e is SecurityException||e is java.io.InterruptedIOException)throw e
@@ -564,7 +569,7 @@ internal object NexusPhoneUploadActions {
             }
             guard()
             return NexusUploadPreparation.Report(NexusUploadPreparation.End.COMPLETE,
-                NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path),rows)
+                NexusCloudTreeActions.literal(request.folder.label)+" · "+NexusCloudTreeActions.literal(request.folder.path),rows,requests)
         }catch(problem:Exception){
             val known="Received "+rows.size+" of "+items.size+" results. Check Upload history before retrying."
             return when{
@@ -572,8 +577,8 @@ internal object NexusPhoneUploadActions {
                     NexusUploadPreparation.Report(NexusUploadPreparation.End.ACCESS_CHANGED,
                         "Check the file permissions, app power and TeraBox account before selecting again. "+known)
                 stop()->NexusUploadPreparation.Report(NexusUploadPreparation.End.STOPPED,
-                    "Already queued requests were not cancelled. "+known,rows)
-                else->NexusUploadPreparation.Report(NexusUploadPreparation.End.INTERRUPTED,known,rows)
+                    "Already queued requests were not cancelled. "+known,rows,requests)
+                else->NexusUploadPreparation.Report(NexusUploadPreparation.End.INTERRUPTED,known,rows,requests)
             }
         }
     }
@@ -589,13 +594,31 @@ internal object NexusPhoneUploadActions {
         val builder=AlertDialog.Builder(a).setTitle(title)
             .setNegativeButton("Close"){_,_->close()}.setOnCancelListener{close()}
         if(report.rows.isEmpty())builder.setMessage(report.detail)
-        else builder.fileList(report.detail,report.rows.size){report.rows[it]}
+        else if(report.requests.isEmpty())builder.fileList(report.detail,report.rows.size){report.rows[it]}
+        else builder.setAdapter(Lines(report.rows.size+1,{it-1 in report.requests}){index->
+            if(index==0)report.detail
+            else report.rows[index-1]+if(index-1 in report.requests)"\nView request" else ""
+        },null)
         if(!history)builder.setPositiveButton("Upload history"){_,_->
             close()
             runCatching{a.startActivity(MainActivity.savingHistory(a))}
                 .onFailure{notice(a,"Open Upload history from Downloads.")}
         }
-        return builder.show()
+        val dialog=builder.show()
+        if(report.requests.isNotEmpty()){
+            // Leave the batch open. Its current host reattaches the same
+            // outcome when this private request view returns.
+            val list=dialog.listView
+            if(report.lastViewed>0)list.setSelection(report.lastViewed)
+            list.setOnItemClickListener{_,_,position,_->
+                val link=report.requests[position-1]?:return@setOnItemClickListener
+                if(!active(a)||!dialog.isShowing)return@setOnItemClickListener
+                report.lastViewed=position
+                runCatching{a.startActivity(MainActivity.savingRequest(a,link.marker()))}
+                    .onFailure{notice(a,"Could not open this request. Check Upload history.")}
+            }
+        }
+        return dialog
     }
 
     private fun enqueue(a:Activity,request:NexusPhoneUpload.Request,onEnqueued:(()->Unit)?){

@@ -15,7 +15,13 @@ internal class NexusUploadPreparation:ViewModel(){
         fun stopped()=stopped.get()
         fun cancel(){stopped.set(true)}
     }
-    data class Report(val end:End,val detail:String,val rows:List<String> = emptyList())
+    data class Report(val end:End,val detail:String,val rows:List<String> = emptyList(),
+                      val requests:Map<Int,NexusUploadRequestLink> = emptyMap()){
+        init{require(requests.keys.all{it in rows.indices})}
+        // Owned by the main-thread dialog only. Returning from one request
+        // should not throw a long batch back to the first result.
+        var lastViewed=0
+    }
     data class Frame(val ticket:Ticket,val progress:String="",val report:Report?=null)
     private val frames=MutableStateFlow<Frame?>(null)
     val state:StateFlow<Frame?> get()=frames

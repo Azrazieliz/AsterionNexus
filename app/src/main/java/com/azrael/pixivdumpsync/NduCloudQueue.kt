@@ -605,7 +605,8 @@ class NduCloudQueue(context: Context) :
         val error:String?,val size:Long,val path:String?,val scope:String,val obligationKey:String,
         val receiptValid:Boolean,val destination:String?,val ledgerId:Long,val revision:Long,
         val folderId:Long?,val fsId:Long?,val verifiedAt:Long,val md5:String?,val sha256:String?,
-        val retryAt:Long,val providerHold:Long,val attempts:Int,val oneOffEpoch:Long=0L)
+        val retryAt:Long,val providerHold:Long,val attempts:Int,val oneOffEpoch:Long=0L,
+        val authorityGeneration:Long=0L,val editionLocation:Long?=null)
     internal enum class PublicationAction{PAUSE,RESUME,CANCEL,RETRY}
     internal data class PublicationEdge(val id:Long,val newer:Boolean)
     internal data class PublicationPage(val rows:List<NexusPublication>,val before:PublicationEdge?,val after:PublicationEdge?)
@@ -620,14 +621,15 @@ class NduCloudQueue(context: Context) :
             "destination_folder_id,remote_fs_id,verified_at,remote_md5,remote_sha256,retry_after,provider_hold,attempts,"+
             "CASE WHEN category='phone-upload' THEN (SELECT policy_epoch FROM confirmed_phone_uploads a "+
             "WHERE a.account_scope=jobs.account_scope AND a.content_uri=jobs.content_uri AND a.obligation_key=jobs.obligation_key "+
-            "AND a.folder_id=jobs.destination_folder_id) ELSE 0 END "+
+            "AND a.folder_id=jobs.destination_folder_id) ELSE 0 END,authority_generation,edition_location "+
             "FROM jobs WHERE account_scope<>'' AND content_uri LIKE ?"+where+
             " ORDER BY ledger_id "+(if(newer)"ASC" else "DESC")+" LIMIT "+limit,
             (listOf(originalPrefix)+values).toTypedArray(),cancel).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
                 c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9),
                 c.getLong(10),c.getLong(11),if(c.isNull(12))null else c.getLong(12),if(c.isNull(13))null else c.getLong(13),
-                c.getLong(14),c.getString(15),c.getString(16),maxOf(c.getLong(17),c.getLong(18)),c.getLong(18),c.getInt(19),if(c.isNull(20))0L else c.getLong(20)))
+                c.getLong(14),c.getString(15),c.getString(16),maxOf(c.getLong(17),c.getLong(18)),c.getLong(18),c.getInt(19),
+                if(c.isNull(20))0L else c.getLong(20),c.getLong(21),if(c.isNull(22))null else c.getLong(22)))
         }
         return if(newer)rows.asReversed() else rows
     }
