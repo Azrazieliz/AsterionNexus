@@ -4,6 +4,78 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun anOutsideResultAndARegisteredOriginalHaveSeparateEligibility(){
+        val indexed=IndexedItem("https://example.com/album/snow","Winter study",null,
+            "https://example.com/catalogue","ARTWORK","provider_album",1L,false)
+        val hosts=setOf("example.com")
+        assertTrue(AsterionContentSuggestions.eligible(indexed,"ARTWORK",hosts))
+        assertFalse(AsterionContentSuggestions.eligible(indexed.copy(queued=true),"ARTWORK",hosts))
+        assertFalse(AsterionContentSuggestions.eligible(indexed,"VIDEOS",hosts))
+        val outside=indexed.copy(discoveryQuery="Winter")
+        assertFalse(AsterionContentSuggestions.eligible(outside,"ARTWORK",hosts))
+        assertTrue(AsterionContentSuggestions.eligible(outside,"ARTWORK",emptySet()))
+        assertFalse(AsterionContentSuggestions.eligible(outside.copy(discoveryQuery="https://private.example"),"ALL",emptySet()))
+    }
+
+    @Test fun shortPublicQueryMatchesTheExactSavedTitleButDoesNotScoreUnrelatedRows(){
+        val indexed=IndexedItem("https://example.com/book.epub","AI reader",null,
+            "https://example.com/book.epub","BOOKS","epub",1L,false,discoveryQuery="AI")
+        val results=AsterionContentSuggestions.rankDiscovery(listOf(indexed,
+            indexed.copy(url="https://example.com/other.epub",title="Trail")),emptyList(),emptyList())
+        assertEquals(indexed.url,results.first().url)
+        assertTrue(results.first().relevance>0)
+        assertEquals(0,results.last().relevance)
+    }
+    @Test fun privateInterestsNormalizeSpellingWithoutInventingSourceEvidence(){
+        val topics=AsterionContentSuggestions.interestTerms("Tina, tina; @Ｔｉｎａ\n雪花\nMoon rise")
+        assertEquals(listOf("Tina","雪花","Moon rise"),topics)
+        assertEquals(emptyList<String>(),AsterionContentSuggestions.interestTerms(" \n "))
+        val item=IndexedItem("https://publisher.example/1","Moon rise",null,
+            "https://publisher.example/","ARTWORK","image",1L,false)
+        val result=AsterionContentSuggestions.rankDiscovery(listOf(item),emptyList(),emptyList(),personal=topics).single()
+        assertTrue(result.reason.startsWith("Your interests:"))
+        assertFalse(result.reason.contains("library"))
+        assertFalse(result.reason.contains("search"))
+        assertEquals(item.source,result.source)
+        val chosen=AsterionContentSuggestions.Choice("hashed","Moon study",true,10L)
+        val preference=AsterionContentSuggestions.rankDiscovery(listOf(item),emptyList(),emptyList(),
+            feedback=listOf(chosen)).single()
+        assertEquals("Related to a suggestion you preferred",preference.reason)
+    }
+    @Test fun privateInterestEditorRejectsTheWholeInvalidList(){
+        for(value in listOf("Moon, https://private.example/file","Moon, videos",
+            "tokyo; %68ttps%3A%2F%2Fprivate.test", "a".repeat(121),
+            (1..241).joinToString("\n"){"name"+it})){
+            val problem=runCatching{AsterionContentSuggestions.interestTerms(value)}.exceptionOrNull()
+            assertTrue(problem is AsterionContentSuggestions.InvalidInterests)
+        }
+    }
+    @Test fun rawAddressesNeverContributePreferenceWords(){
+        val row=org.json.JSONObject().put("identity","opaque").put("accepted",true)
+            .put("updated",12L).put("evidence","owner_preference")
+        for(raw in listOf("https://publisher.example/book?sig=secret","Title token=secret",
+            "/private/artwork","magnet:?xt=urn:btih:private","Title?access_token=secret")){
+            assertEquals("",AsterionContentSuggestions.preferenceTitle(raw))
+            assertNull(AsterionContentSuggestions.retainedChoice(row.put("title",raw).toString()))
+        }
+        val dismissed=AsterionContentSuggestions.retainedChoice(row.put("accepted",false).toString())
+        assertEquals("",dismissed?.title)
+        assertEquals(false,dismissed?.accepted)
+        val safe="月".repeat(239)
+        assertEquals(safe,AsterionContentSuggestions.preferenceTitle(safe+"🎬"))
+    }
+    @Test fun repeatedSelectionParametersDoNotShareDismissals(){
+        val first=IndexedItem("https://example.com/show?part=1&part=2","Moon light",null,
+            "https://example.com","ARTWORK","image",1L,false)
+        val second=first.copy(url="https://example.com/show?part=2&part=1")
+        val negative=AsterionContentSuggestions.Choice(
+            com.asterion.nexus.NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(first.url)),
+            "",false,12L)
+        val results=AsterionContentSuggestions.rankDiscovery(listOf(first,second),listOf("Moon"),emptyList())
+        assertEquals(2,results.size)
+        assertEquals(second.url,AsterionContentSuggestions.rankDiscovery(
+            listOf(first,second),listOf("Moon"),emptyList(),feedback=listOf(negative)).single().url)
+    }
     @Test fun onlyExplicitPositivePreferenceEntersRanking() {
         val old = org.json.JSONObject()
             .put("identity", "original").put("title", "Snow study")
@@ -77,6 +149,16 @@ class AsterionContentSuggestionsTest {
         for((source,expected) in cases)
             assertEquals("Misrouted "+source,expected,
                 AsterionContentSuggestions.suggestionArea(source))
+    }
+
+    @Test fun presentationDoesNotReplaceRequestedModuleOrAdaptiveRegistration(){
+        val item=IndexedItem("https://example.com/item","Mountain lake",null,
+            "https://example.com/registered","HENTAI","provider_video",1L,false,
+            referer="https://example.com/listing?page=3")
+        val pick=AsterionContentSuggestions.rankDiscovery(listOf(item),listOf("Mountain"),emptyList()).single()
+        assertEquals("VIDEOS",pick.area)
+        assertEquals("HENTAI",pick.requestArea)
+        assertEquals(item.source,pick.origin)
     }
 
     @Test fun priorPreferenceAndPrivateReceiptDismissTheSameExactCandidate(){

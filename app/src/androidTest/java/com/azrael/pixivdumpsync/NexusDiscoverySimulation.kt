@@ -55,10 +55,35 @@ internal object NexusDiscoverySimulation {
                 check(index.discoveryRows(listOf(marker),through,1000L,continued.single().position,10,terms).isEmpty())
                 check(AsterionContentSuggestions.relevance(listOf("雪花"),first.item.title).first>0)
                 check(first.item.creators==expected.creators)
+                // A fresh user need not start a recurring watch to see
+                // real unqueued matches from an enabled exact publisher.
+                index.add(source,"Synthetic publisher",marker)
+                val local=source+"/native-1"
+                fun selection()=index.discoveryRows(listOf(marker),through,Long.MAX_VALUE,
+                    null,1,terms,includeConnected=true,selected=local).singleOrNull()?.item
+                check(selection()?.url==local)
+                check(index.discoveryRows(listOf(marker),through,Long.MAX_VALUE,
+                    null,1,terms,selected=local).isEmpty())
+                db.update("sources",ContentValues().apply{put("enabled",0)},"url=?",arrayOf(source))
+                check(selection()==null)
+                db.update("sources",ContentValues().apply{put("enabled",1)},"url=?",arrayOf(source))
+                db.update("entries",ContentValues().apply{put("queued",1)},"url=?",arrayOf(local))
+                check(selection()==null)
+                val outside="https://public-result.test/$marker.epub"
+                val hit=AsterionSearchHub.Found(marker,outside,"Synthetic",kind="epub")
+                check(index.keepForSuggestions(marker,mapOf(4 to sequenceOf(hit)))==1)
+                check(index.watches(marker).isEmpty())
+                check(index.keepForSuggestions(marker,mapOf(4 to sequenceOf(hit)))==0)
+                val saved=index.discoveryRows(listOf("BOOKS"),Long.MAX_VALUE,Long.MAX_VALUE,
+                    null,1,emptyList(),selected=outside).single().item
+                check(saved.url==outside&&saved.discoveryQuery==marker&&!saved.queued)
                 status("DISCOVERY_CATALOGUE_OK eligible rows before paging / short CJK creator retained")
             }finally{
                 // Remove only synthetic rows inserted by this run.
                 db.delete("entries","source=? AND area=?",arrayOf(source,marker))
+                db.delete("sources","url=? AND area=?",arrayOf(source,marker))
+                db.delete("entries","url=? AND discovery_query=?",
+                    arrayOf("https://public-result.test/$marker.epub",marker))
             }
         }
     }

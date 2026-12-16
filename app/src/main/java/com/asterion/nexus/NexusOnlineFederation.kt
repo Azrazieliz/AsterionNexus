@@ -107,6 +107,9 @@ internal object NexusOnlineFederationPolicy{
         return title to (host(row.web)?:row.plain(row.source)?:"External")
     }
 
+    fun displayTitle(row:NexusUnifiedEntry):String=
+        row.plain(row.title)?:row.plain(row.filename)?:if(video(row))"Untitled video" else "Untitled result"
+
     // Retained receipts can use the entire request URL as a missing title,
     // a source label or a detail. Keep the original only in the action target.
     fun sourceDetails(row:NexusUnifiedEntry):Pair<String,List<String>>{
@@ -367,7 +370,8 @@ private class RetainedWebsitePages(private val activity:Activity,private val que
 }
 @Composable
 internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew:Boolean,stopEpoch:Int,
-    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0){
+    onLaunchConsumed:()->Unit,onBusy:(Boolean)->Unit,onLibraryRefresh:()->Unit,watchRevision:Int=0,
+    onSuggestions:()->Unit){
     val activity=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val notifyBusy by rememberUpdatedState(onBusy)
@@ -439,7 +443,7 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             // Take only the current session's independent public responses,
             // never the merged catalogue cards or a previous search.
             key(session,query,mode){
-                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits})
+                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits},live.keys,onSuggestions)
             }
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))

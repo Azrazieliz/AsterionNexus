@@ -26,7 +26,14 @@ object AsterionContentSuggestions {
         "KOIKATSU","BOOKS","COMICS","GAMES","ASSETS")
     data class Pick(val title:String,val url:String,val preview:String?,val area:String,
         val kind:String,val source:String,val reason:String,val relevance:Int,
-        val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList())
+        val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList(),
+        val requestArea:String=area)
+
+    // A presentation group is not the permission scope. Adaptive resolvers
+    // need the precise registration, not the page which supplied the image.
+    private fun IndexedItem.pick(reason:String,score:Int)=Pick(
+        title,url,preview,suggestionArea(area),kind,providerName?:source,reason,score,
+        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area)
     private val noise=setOf("the","and","for","with","from","video","videos",
         "games","game","artist","model","comics","book","books","adult","all","pixiv")
     internal fun suggestionArea(sourceArea:String):String=when(sourceArea){
@@ -39,9 +46,10 @@ object AsterionContentSuggestions {
     internal fun relevance(interests:List<String>,title:String):Pair<Int,String>{
         return relevanceWords(interests.asSequence().flatMap{words(it).asSequence()}.toSet(),title)
     }
-    private fun relevanceWords(interests:Set<String>,title:String):Pair<Int,String>{
-        val target=words(title)
-        val matches=interests.filter{it in target}
+    private fun relevanceWords(interests:Set<String>,title:String)=relevanceWords(interests,words(title))
+    private fun relevanceWords(interests:Set<String>,target:Set<String>):Pair<Int,String>{
+        val matches=if(interests.size<=target.size)interests.filter{it in target}
+            else target.filter{it in interests}
         if(matches.isEmpty())return 0 to ""
         return (matches.size*14+if(matches.size>1)8 else 0) to
             "Related: "+matches.take(3).joinToString(", ")
@@ -69,35 +77,84 @@ object AsterionContentSuggestions {
         val terms:List<Pair<String,Int>>,val position:SourceIndexDb.DiscoveryPosition)
     internal data class Choice(val identity:String,val title:String,val accepted:Boolean,val updatedAt:Long)
 
+    // Keep explicitly local interests out of the old creator-search field:
+    // that field may be used in a later external search. This separate key
+    // is read only by the local Home/Suggestions ranking pass.
+    internal const val INTEREST_DRAFT_LIMIT=240*122
+    internal data class Interests(val text:String,val revision:String)
+    internal class InvalidInterests(val reason:String):IllegalArgumentException(reason)
+    internal fun interestTerms(raw:String):List<String>{
+        if(raw.length>INTEREST_DRAFT_LIMIT)
+            throw InvalidInterests("Choose up to 240 interests of 120 characters each.")
+        val unique=linkedMapOf<String,String>()
+        for((index,part) in raw.split('\n','\r',',',';').withIndex()){
+            if(part.isBlank())continue
+            val name=Normalizer.normalize(part.trim(),Normalizer.Form.NFKC).removePrefix("@").trim()
+            if(name.length>120||name.any{it in "\n\r,;"}||!Charsets.UTF_8.newEncoder().canEncode(name)||
+                !AsterionSearchHub.publicDraft(name)||preferenceTitle(name)!=name||words(name).isEmpty())
+                throw InvalidInterests("Check interest "+(index+1)+". Use a specific name or phrase up to 120 characters, not a link.")
+            val key=name.lowercase(Locale.ROOT).replace('ς','σ')
+            unique.putIfAbsent(key,name)
+            if(unique.size>240)throw InvalidInterests("Choose up to 240 distinct interests.")
+        }
+        return unique.values.toList()
+    }
+    @Synchronized internal fun interests(context:Context):Interests{
+        val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        return Interests(prefs.getString("private_suggestion_terms","").orEmpty(),
+            prefs.getString("private_suggestion_revision","").orEmpty())
+    }
+    @Synchronized internal fun updateInterests(context:Context,prior:Interests,raw:String):Boolean{
+        val text=interestTerms(raw).joinToString("\n")
+        if(prior!=interests(context))return false
+        val prefs=context.getSharedPreferences("asterion_recommendations",Context.MODE_PRIVATE)
+        check(prefs.edit().putString("private_suggestion_terms",text)
+            .putString("private_suggestion_revision",java.util.UUID.randomUUID().toString()).commit())
+        return true
+    }
+
     private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
 
     internal data class PreferenceUndo(val key:String,val installed:String,val previous:String?)
 
+    // A provider can supply the full request in place of a title. Do not
+    // save that request (or use its tokens as interests) even on dismissal.
+    private val requestField=Regex("""(?i)(?:[?&][^\s=?&]+|(?:^|\s)(?:token|access_token|sig|signature|x-amz-[\w-]+))=""")
+    internal fun preferenceTitle(title:String):String{
+        val clean=title.trim()
+        if(clean.isBlank()||clean.startsWith("/")||clean.contains("://")||
+            clean.contains("magnet:",true)||requestField.containsMatchIn(clean))return ""
+        return clean.take(240).trimEnd{it.isHighSurrogate()}
+    }
+
     /** Only explicit preference actions may train this ranking. Acquisition
      * submission, retry, failure and receipt collection are separate events. */
     @Synchronized
-    internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean):PreferenceUndo?{
-        val identity=SearchRanking.canonicalKey(url)
-        if(identity.isBlank()||title.isBlank())return null
+    internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean,
+                                    confirm:Boolean=false):PreferenceUndo?{
+        val identity=SearchRanking.discoveryKey(url)
+        val caption=preferenceTitle(title).takeUnless{it==url.trim()}.orEmpty()
+        if(identity.isBlank()||accepted&&words(caption).isEmpty())return null
         // Preferences need equality, never a replayable URL or signed query.
         val key=NexusOriginalStore.sourceKey(identity)
-        val row=JSONObject().put("identity_hash",key).put("title",title.take(240))
+        val row=JSONObject().put("identity_hash",key).put("title",caption)
             .put("accepted",accepted).put("evidence","owner_preference")
             .put("revision",java.util.UUID.randomUUID().toString()).put("updated",System.currentTimeMillis()).toString()
         val prefs=feedback(context)
-        val previous=prefs.all[key] as? String
-        prefs.edit().putString(key,row).apply()
+        val previous=prefs.getString(key,null)
+        val edit=prefs.edit().putString(key,row)
+        if(confirm)check(edit.commit()) else edit.apply()
         return PreferenceUndo(key,row,previous)
     }
 
     /** Undo never overwrites a newer choice from another suggestion surface. */
     @Synchronized
-    internal fun undoRecommendation(context:Context,change:PreferenceUndo):Boolean{
+    internal fun undoRecommendation(context:Context,change:PreferenceUndo,confirm:Boolean=false):Boolean{
         val prefs=feedback(context)
-        if(prefs.all[change.key]!=change.installed)return false
+        if(prefs.getString(change.key,null)!=change.installed)return false
         val edit=prefs.edit()
         if(change.previous==null)edit.remove(change.key) else edit.putString(change.key,change.previous)
-        edit.apply()
+        if(confirm)check(edit.commit()) else edit.apply()
         return true
     }
 
@@ -112,7 +169,9 @@ object AsterionContentSuggestions {
                 require(value.length==64&&value.all{it in 'a'..'f'||it in '0'..'9'})
             }
         }else NexusOriginalStore.sourceKey(row.getString("identity").also{require(it.isNotBlank())})
-        Choice(key,row.getString("title"),accepted,row.getLong("updated"))
+        val title=preferenceTitle(row.getString("title"))
+        if(accepted&&title.isBlank())return@runCatching null
+        Choice(key,title,accepted,row.getLong("updated"))
     }.getOrNull()
 
     private fun choices(context:Context):List<Choice> = feedback(context).all.mapNotNull { (key,raw) ->
@@ -121,29 +180,53 @@ object AsterionContentSuggestions {
     }
 
     private fun isDismissed(keys:Set<String>,url:String):Boolean =
-        keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.canonicalKey(url)) in keys
+        keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(url)) in keys
 
-    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
-        libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList()):List<Pick>{
-        val follow=interests.flatMap(::words).toSet()
-        val core=coreTerms.flatMap(::words).toSet()
-        val library=(libraryTerms+feedback.asSequence().filter{it.accepted}
-            .sortedByDescending{it.updatedAt}.take(120).map{it.title}.toList()).flatMap(::words).toSet()
+    /** Compile owner evidence once per page rather than once per scan
+     * chunk and again on the final candidates. Never conflate an explicit
+     * preference with a Library rating, creator identity or public watch. */
+    private class Profile(interests:List<String>,coreTerms:List<String>,libraryTerms:List<String>,
+                          feedback:List<Choice>,personal:List<String>){
+        val local=personal.flatMap{words(it)}.toSet()
+        val follow=local+interests.flatMap{words(it)}
+        val core=coreTerms.flatMap{words(it)}.toSet()
+        val activity=libraryTerms.flatMap{words(it)}.toSet()
+        val chosen=feedback.asSequence().filter{it.accepted}.sortedByDescending{it.updatedAt}
+            .take(120).flatMap{words(it.title).asSequence()}.toSet()
+        val library=activity+chosen
         val dismissed=feedback.asSequence().filter{!it.accepted}.map{it.identity}.toSet()
         val acceptedWords=feedback.asSequence().filter{it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
         val rejectedWords=feedback.asSequence().filter{!it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
-        return items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
+    }
+
+    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
+        libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList(),
+        personal:List<String> = emptyList()):List<Pick> =
+        ranked(items,Profile(interests,coreTerms,libraryTerms,feedback,personal))
+
+    private fun ranked(items:List<IndexedItem>,profile:Profile):List<Pick> = with(profile){
+        items.asSequence().filter{!it.queued&&!isDismissed(dismissed,it.url)}.map{x->
             val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
-            val (followScore,followReason)=relevanceWords(follow,evidenceText)
-            val (coreScore,coreReason)=relevanceWords(core,evidenceText)
-            val libraryScore=relevanceWords(library,evidenceText).first
-            val publicScore=x.discoveryQuery?.let{relevance(listOf(it),evidenceText).first}?:0
-            val reason=listOf(followReason.takeIf{followScore>0},
+            val terms=words(evidenceText)
+            val (followScore,followReason)=relevanceWords(follow,terms)
+            val (coreScore,coreReason)=relevanceWords(core,terms)
+            val libraryScore=relevanceWords(library,terms).first
+            val search=x.discoveryQuery?.takeIf(AsterionSearchHub::watchable)
+            val publicScore=search?.let{
+                val score=relevanceWords(words(it),terms).first
+                // A short title (e.g. "AI") can be an exact saved query
+                // even though it is not a suitable general preference token.
+                if(score==0&&SearchExactness.catalogueMatches(it,x.title,x.filename,x.creators))1 else score
+            }?:0
+            val personal=terms.filter{it in local}.take(3)
+            val reason=listOf(if(personal.isNotEmpty())"Your interests: "+personal.joinToString(", ")
+                    else followReason.takeIf{followScore>0},
                 coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
-                "Related to your library activity".takeIf{libraryScore>0},
-                x.discoveryQuery?.let{"Related to your search: "+it}?.takeIf{publicScore>0})
+                "Related to your library activity".takeIf{terms.any(activity::contains)},
+                "Related to a suggestion you preferred".takeIf{terms.any(chosen::contains)},
+                search?.let{"Related to your search: "+it}?.takeIf{publicScore>0})
                 .filterNotNull().joinToString(" · ")
             // Repeated negative feedback downranks similar titles without banning a
             // character, series or creator merely because one work was dismissed.
@@ -151,23 +234,23 @@ object AsterionContentSuggestions {
                 val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
                 if(term in follow || term in core || difference<2) 0 else minOf(difference*4,16)
             }.coerceAtMost(32)
-            Pick(x.title,x.url,x.preview,suggestionArea(x.area),x.kind,x.providerName?:x.source,reason,
-                (followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0),
-                x.referer?:x.source,x.filename,x.creators)
+            x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0))
         }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
-            .distinctBy{SearchRanking.canonicalKey(it.url)}.toList()
+            .distinctBy{SearchRanking.discoveryKey(it.url)}.toList()
+    }
+
+    private fun areas(mode:String)=when(mode){
+        "ALL"->emptyList()
+        "VIDEOS"->listOf("VIDEOS","ADULT","HENTAI")
+        else->listOf(mode)
     }
 
     /** Local candidate discovery, not a second view of previously downloaded previews.
      * The queued flags are evidence of submission, not proof of acquisition. */
     internal fun discoveryPage(a:Activity,mode:String,query:String,after:DiscoveryCursor?,
-                             pageSize:Int=40):DiscoveryPage{
+                             pageSize:Int=40,includeConnected:Boolean=false):DiscoveryPage{
         require(pageSize in 1..80&&(after==null||after.area==mode&&after.query==query))
-        val areas=when(mode){
-            "ALL"->emptyList()
-            "VIDEOS"->listOf("VIDEOS","ADULT","HENTAI")
-            else->listOf(mode)
-        }
+        val areas=areas(mode)
         val evidence=preferenceEvidence(a)
         val terms=after?.terms?:catalogueTerms(evidence)
         val candidates=ArrayList<IndexedItem>(pageSize)
@@ -182,17 +265,20 @@ object AsterionContentSuggestions {
             val scanLimit=512
             while(inspected<scanLimit&&candidates.size<pageSize){
                 val extent=minOf(128,scanLimit-inspected)
-                val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms)
+                val rows=db.discoveryRows(areas,through,asOf,position,extent+1,terms,
+                    includeConnected=includeConnected&&terms.isNotEmpty())
                 if(rows.isEmpty())return DiscoveryPage(ranked(candidates,evidence),null,inspected)
-                val scoped=available(a,rows.take(extent).map{it.item}).asSequence()
-                    .filter{!RegistrationMedia.videoArea(mode)||!RegistrationMedia.pictureResult(it.url,it.kind)}
-                    .filter{SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)}.map{it.url}.toHashSet()
-                val relevant=ranked(rows.take(extent).asSequence().map{it.item}.filter{it.url in scoped}.toList(),evidence)
-                    .map{it.url}.toHashSet()
+                // Only open donor queues for plausible matches. An unrelated
+                // video database must not disable book and artwork suggestions.
+                val scoped=rows.take(extent).map{it.item}.filter{
+                    SearchExactness.catalogueMatches(query,it.title,it.filename,it.creators)
+                }
+                val related=ranked(scoped,evidence).mapTo(hashSetOf()){it.url}
+                val relevant=available(a,mode,scoped.filter{it.url in related}).mapTo(hashSetOf()){it.url}
                 for((index,row)in rows.take(extent).withIndex()){
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                     inspected++;position=row.position
-                    if(row.item.url in relevant&&unique.add(SearchRanking.canonicalKey(row.item.url)))candidates.add(row.item)
+                    if(row.item.url in relevant&&unique.add(SearchRanking.discoveryKey(row.item.url)))candidates.add(row.item)
                     if(candidates.size==pageSize){
                         val next=if(index+1<rows.size)DiscoveryCursor(through,asOf,mode,query,terms,row.position)else null
                         return DiscoveryPage(ranked(candidates,evidence),next,inspected)
@@ -206,10 +292,12 @@ object AsterionContentSuggestions {
     }
 
     private fun ranked(items:List<IndexedItem>,evidence:Evidence):List<Pick> =
-        rankDiscovery(items,evidence.follows,evidence.core,evidence.library,evidence.feedback).filter{it.relevance>0}
+        ranked(items,evidence.profile).filter{it.relevance>0}
 
-    private data class Evidence(val follows:List<String>,val core:List<String>,
-        val library:List<String>,val feedback:List<Choice>)
+    private class Evidence(val follows:List<String>,val core:List<String>,
+        val library:List<String>,val feedback:List<Choice>,val personal:List<String>){
+        val profile=Profile(follows,core,library,feedback,personal)
+    }
     private var coreCache:List<String> = emptyList()
     private var coreCacheAt = -1L
     private var coreCacheRevision:String?=null
@@ -244,19 +332,60 @@ object AsterionContentSuggestions {
                 registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())
-        return Evidence(following(a),coreTerms(),library,choices(a))
+        return Evidence(following(a),coreTerms(),library,choices(a),interestTerms(interests(a).text))
     }
 
-    private fun available(a:Activity,indexed:List<IndexedItem>):List<IndexedItem>{
-        val registered=NexusSourceScope.registeredHosts(a)
-        return SearchResultsDb(a).use{saved->
-            VideoDb(a).use{videos->
-                indexed.filter{x->x.discoveryQuery!=null&&
-                    !NexusSourceScope.covered(registered,x.url,x.source,x.referer)&&
-                    !ProviderRetirement.isRetired(x.url)&&!ProviderRetirement.isRetired(x.source)&&
-                    !saved.hasQueuedUrl(x.url)&&(x.kind!="video"||!videos.hasVideo(x.url))}
-            }
+    /** Input comes only from discoveryRows. A missing discovery query means
+     * the SQL exact active-registration check passed, never a public result. */
+    internal fun eligible(item:IndexedItem,mode:String,registered:Set<String>):Boolean{
+        if(item.queued||item.title.isBlank()||preferenceTitle(item.title).isBlank()||
+            ProviderRetirement.isRetired(item.url)||ProviderRetirement.isRetired(item.source)||
+            ProviderRetirement.isRetired(item.referer.orEmpty()))return false
+        if(item.discoveryQuery!=null){
+            if(!AsterionSearchHub.watchable(item.discoveryQuery)||
+                NexusSourceScope.covered(registered,item.url,item.source,item.referer))return false
+        }else if(!SourceIndexParser.safe(item.url)||
+            !(AdaptiveProviderActions.isItem(item.kind)||SourceIndexParser.autoOriginal(item)||
+                IndexedMediaQuality.isMedia(item.url,item.title,item.preview,item.area)))return false
+        if((RegistrationMedia.videoArea(mode)||item.kind in setOf("video","provider_video"))&&
+            RegistrationMedia.pictureResult(item.url,item.kind))return false
+        return true
+    }
+
+    private fun available(a:Activity,mode:String,indexed:List<IndexedItem>):List<IndexedItem>{
+        if(indexed.isEmpty())return emptyList()
+        val registered=if(indexed.any{it.discoveryQuery!=null})NexusSourceScope.registeredHosts(a) else emptySet()
+        val placements=areas(mode)
+        val connected=if(indexed.any{it.discoveryQuery==null})SourceIndexDb(a).use{db->
+            db.sources().asSequence().filter{site->
+                site.enabled&&site.adapter!=AdaptiveProviderActions.PENDING&&
+                    (placements.isEmpty()||site.moduleArea in placements)&&
+                    (!RegistrationMedia.videoArea(mode)||RegistrationMedia.videoCatalogue(site))
+            }.mapTo(hashSetOf()){it.url}
+        }else emptySet()
+        val checked=SearchResultsDb(a).use{saved->
+            indexed.filter{(it.discoveryQuery!=null||it.source in connected)&&
+                eligible(it,mode,registered)&&!saved.hasQueuedUrl(it.url)}
         }
+        fun video(x:IndexedItem)=x.kind in setOf("video","provider_video")
+        if(checked.none(::video))return checked
+        return try{
+            VideoDb(a).use{videos->checked.filter{!video(it)||!videos.hasVideo(it.url)}}
+        }catch(e:android.database.sqlite.SQLiteException){
+            checked.filterNot(::video).ifEmpty{throw e}
+        }
+    }
+
+    /** Re-resolve the exact displayed entry before dispatch. A changed
+     * registration, changed original, queued item or dismissal is not a
+     * request to acquire the nearest current substitute. */
+    internal fun currentOriginal(a:Activity,mode:String,url:String):IndexedItem?{
+        val row=SourceIndexDb(a).use{db->
+            db.discoveryRows(areas(mode),Long.MAX_VALUE,System.currentTimeMillis(),null,1,
+                emptyList(),includeConnected=true,selected=url).singleOrNull()?.item
+        }?:return null
+        if(isDismissed(choices(a).filterNot{it.accepted}.mapTo(hashSetOf()){it.identity},url))return null
+        return available(a,mode,listOf(row)).singleOrNull()
     }
 
     /** Balanced, bounded evidence for catalogue-wide ordering. Private
@@ -283,7 +412,7 @@ object AsterionContentSuggestions {
         }
         return selected.entries.map{it.key to it.value}.take(12)
     }
-    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.follows,evidence.library,
+    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.personal+evidence.follows,evidence.library,
         evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
 
     /** Home and Discover use the same globally ordered candidate ledger. */
@@ -299,8 +428,7 @@ object AsterionContentSuggestions {
             if(mode!="ALL"&&area!=mode)return@mapNotNull null
             val (score,reason)=relevance(terms,(listOf(x.title)+x.creators).joinToString(" "))
             if(score<=0)return@mapNotNull null
-            Pick(x.title,x.url,x.preview,area,x.kind,x.providerName?:x.source,reason,score,
-                x.referer?:x.source,x.filename,x.creators)
+            x.pick(reason,score)
         }
         val saved=if(mode=="ALL"||mode=="VIDEOS")
             SearchResultsDb(a).use{it.list(250)}.asSequence().filter{!it.queued}
@@ -376,7 +504,7 @@ object AsterionContentSuggestions {
                 }
             }
         }
-        val dedup=(sources+saved+native).distinctBy{SearchRanking.canonicalKey(it.url)}
+        val dedup=(sources+saved+native).distinctBy{SearchRanking.discoveryKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}
                 .thenByDescending{it.preview!=null}.thenBy{it.title})
         val dismissed=choices(a).asSequence().filter{!it.accepted}.map{it.identity}.toSet()

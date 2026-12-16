@@ -298,6 +298,37 @@ class SourceIndexDb(context:Context):
         return fresh
     }
 
+    /**
+     * "Keep for Suggestions" is local and one-shot. The input is the public
+     * result snapshot the owner saw, not catalogue cards, a private filter or
+     * authority to repeat this search. Reuse the watch route sanitizer but
+     * never insert a seed, touch an existing watch or wake a worker.
+     */
+    internal fun keepForSuggestions(term:String,results:Map<Int,Sequence<AsterionSearchHub.Found>>):Int{
+        require(AsterionSearchHub.watchable(term)&&results.isNotEmpty())
+        require(results.keys.all{it in 0..AsterionSearchHub.MODELS})
+        val db=writableDatabase
+        val fresh:Int
+        db.beginTransactionNonExclusive()
+        try{
+            val now=System.currentTimeMillis()
+            val registered=NexusSourceScope.registeredHosts(this)
+            val items=results.asSequence().flatMap{(mode,hits)->
+                hits.mapNotNull{hit->
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                    if(mode<=2&&RegistrationMedia.pictureResult(hit.url,hit.kind))return@mapNotNull null
+                    AsterionSearchHub.savedMatch(hit,term,mode,now)?.takeUnless{
+                        NexusSourceScope.covered(registered,it.url,it.source,it.referer)
+                    }
+                }
+            }
+            fresh=writeDiscoveryRows(db,items,null)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+        return fresh
+    }
+
     private fun writeDiscoveryRows(db:SQLiteDatabase,items:Sequence<IndexedItem>,watch:DiscoverySeed?):Int{
         check(db.inTransaction())
         val hosts=if(watch?.externalOnly==true)NexusSourceScope.registeredHosts(this) else emptySet()
@@ -1461,9 +1492,22 @@ class SourceIndexDb(context:Context):
      * to their existing live stores before publication to the UI. */
     internal fun discoveryRows(areas:List<String>,through:Long,asOf:Long,
                               after:DiscoveryPosition?,limit:Int,
-                              preferences:List<Pair<String,Int>>):List<DiscoveryRow>{
+                              preferences:List<Pair<String,Int>>,
+                              includeConnected:Boolean=false,selected:String?=null):List<DiscoveryRow>{
         require(through>=0&&asOf>=0&&limit in 1..250)
-        val areaFilter=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
+        val placeholders=areas.joinToString(","){"?"}
+        val areaFilter=if(areas.isEmpty()) "" else " AND area IN ($placeholders)"
+        // A public discovery card never confers access to a registered
+        // publisher. Only a separate, unqueued native row from the exact
+        // active source is eligible for private preference matching.
+        val public="(discovery_only=1 AND length(trim(discovery_query))>0"+areaFilter+")"
+        val placements=if(includeConnected)RegistrationMedia.cataloguePlacements(areas.toSet()).toList() else emptyList()
+        val connected=if(!includeConnected)"" else {
+            val module=if(areas.isEmpty())"" else " AND "+moduleExpression("s")+
+                " IN ("+placements.joinToString(","){"?"}+")"
+            " OR (discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source"+
+                " AND s.enabled=1 AND s.adapter<>'adaptive_pending'"+module+"))"
+        }
         val terms=preferences.filter{it.first.length in 2..120&&it.second in 1..100}
             .distinctBy{it.first.lowercase(java.util.Locale.ROOT)}.take(12)
         val rankArgs=terms.flatMap{listOf(it.first,it.first,it.second.toString())}
@@ -1476,18 +1520,23 @@ class SourceIndexDb(context:Context):
         val remaining=if(after==null)"" else " WHERE find_rank<CAST(? AS INTEGER) OR "+
             "(find_rank=CAST(? AS INTEGER) AND (discovered_at<CAST(? AS INTEGER) OR "+
             "(discovered_at=CAST(? AS INTEGER) AND url>?)))"
-        val args=(rankArgs+listOf(through.toString(),asOf.toString())+areas+
+        val args=(rankArgs+listOf(through.toString(),asOf.toString())+listOfNotNull(selected)+areas+
+            placements+
             (after?.let{listOf(it.rank.toString(),it.rank.toString(),it.discovered.toString(),it.discovered.toString(),it.url)}
                 ?:emptyList())+listOf(limit.toString())).toTypedArray()
-        val sql="SELECT "+discoveryColumns+",find_rank FROM (SELECT "+discoveryColumns+
-            ","+rank+" AS find_rank FROM entries WHERE rowid<=? AND discovered_at<=? AND queued=0 AND discovery_query IS NOT NULL "+
-            "AND length(trim(discovery_query))>0"+areaFilter+")"+remaining+
+        val sql="SELECT "+discoveryColumns+",find_rank,discovery_only FROM (SELECT "+discoveryColumns+
+            ",discovery_only,"+rank+" AS find_rank FROM entries WHERE rowid<=? AND discovered_at<=? AND queued=0"+
+            (if(selected!=null)" AND url=?" else "")+" AND ("+public+connected+"))"+remaining+
             " ORDER BY find_rank DESC,discovered_at DESC,url ASC LIMIT ?"
         return readableDatabase.rawQuery(sql,args).use{c->
             buildList{
                 while(c.moveToNext()){
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
-                    val item=discoveryItem(c)
+                    val raw=discoveryItem(c)
+                    // A promoted search hit may have stale public resolver
+                    // fields. Never reuse them in place of its native route.
+                    val item=if(c.getInt(14)==1)raw else raw.copy(filename=null,referer=null,
+                        providerName=null,discoveryQuery=null,creators=emptyList())
                     add(DiscoveryRow(item,DiscoveryPosition(c.getInt(13),item.discoveredAt,item.url)))
                 }
             }
