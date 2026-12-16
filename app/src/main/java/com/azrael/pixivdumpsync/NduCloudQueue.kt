@@ -713,6 +713,11 @@ class NduCloudQueue(context: Context) :
             NduSettings.requestPhoneWake(app,oneOff)
         }
         val db=writableDatabase
+        // Never announce an inner transaction that the outer writer could
+        // roll back. Pause/cancel own their entire durable transition.
+        val stopping=row.obligationKey.startsWith("phone-upload:")&&
+            (action==PublicationAction.PAUSE||action==PublicationAction.CANCEL)
+        if(stopping&&db.inTransaction())return false
         db.beginTransactionNonExclusive()
         try{
             if(publication(row.ledgerId)!=row)return false
@@ -750,8 +755,12 @@ class NduCloudQueue(context: Context) :
                     arrayOf(row.scope,row.uri,row.obligationKey.substringAfter(':'),checkNotNull(row.folderId),oneOff))
             }
             db.setTransactionSuccessful()
-            return true
         }finally{db.endTransaction()}
+        // Only a committed stop can interrupt the prior worker. The UI
+        // revision changes for history too; the worker authority does not.
+        if(stopping)NduPhoneBodyCancellation.live.revoke(NduPhoneBodyCancellation.Owner(
+            row.scope,row.uri,row.obligationKey.substringAfter(':'),row.authorityGeneration))
+        return true
     }
     /** Continuations are scan positions, never proof of eligibility, cleanup
      * or receipt delivery. Bound each pass so a moving tail cannot starve

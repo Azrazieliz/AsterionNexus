@@ -5272,6 +5272,8 @@ object StandaloneRuntime {
         return if (ArtworkVisualPreferenceModel.valid(values)) values else emptyList()
     }
 
+    fun nexusVisualPageCurrent(page:NexusVisualPage):Boolean=page.stamp==artworkViewStamp()
+
     fun nexusVisualPage(imageId:Int?,filename:String,cursor:NexusVisualCursor?,
                         expected:NexusRatingSource?):NexusVisualPage {
         ensureInitialized()

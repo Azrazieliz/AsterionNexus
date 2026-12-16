@@ -377,7 +377,7 @@ class NduTeraboxClient(private val ndus: String,
                             val noteWire=feedback?.let{observer->
                                 {observer.startWriting(uploaded,part.bytes.toLong(),size)}
                             }
-                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled,noteWire)
+                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled,noteWire,feedback?.cancellationOwner)
                             active();session?.acknowledged(index,part.md5)
                         }finally{cache.delete()}
                     }
@@ -559,9 +559,10 @@ class NduTeraboxClient(private val ndus: String,
             if(item.has("thumbs"))com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
     }
 
+    private class BodyAborted:java.io.InterruptedIOException("Phone upload stopped before part acknowledgement")
     private fun uploadChunk(host:String, path:String, uploadId:String, part:Int,
                             name:String, data:File, md5:String,cancelled:()->Boolean,
-                            wire:(()->NduUploadWireMeter.Attempt?)?) {
+                            wire:(()->NduUploadWireMeter.Attempt?)?,owner:NduPhoneBodyCancellation.Owner?) {
         val uri="https://$host/rest/2.0/pcs/superfile2?"+formEncode(
             linkedMapOf("method" to "upload","path" to path,
                 "uploadid" to uploadId,"partseq" to part.toString(),
@@ -582,28 +583,47 @@ class NduTeraboxClient(private val ndus: String,
                 conn.setFixedLengthStreamingMode(prefix.size.toLong()+data.length()+
                     suffix.size.toLong())
                 try{
-                    conn.outputStream.use { output ->
-                        output.write(prefix)
-                        val attemptMeter=wire?.invoke()
-                        try{
-                            var sent=0L
-                            data.inputStream().buffered().use { input ->
-                                val buffer=ByteArray(128*1024)
-                                while(true){
-                                    NduBoundUpload.active(cancelled)
-                                    val n=input.read(buffer);if(n<0)break
-                                    if(n==0)throw java.io.IOException("Upload part made no progress")
-                                    output.write(buffer,0,n)
-                                    sent+=n
-                                    attemptMeter?.wrote(sent)
-                                }
-                            }
-                            NduBoundUpload.active(cancelled);output.write(suffix)
-                        }finally{
-                            // Waiting for the server response is not sending.
-                            attemptMeter?.close()
+                    val stream=conn.outputStream
+                    // Generic HttpURLConnection does not promise concurrent
+                    // cancellation. The Android HTTPS delegate cancels the
+                    // established request stream, not an application stream
+                    // being closed by another thread. Use no hidden API.
+                    val bodyLease=owner?.let{
+                        NduPhoneBodyCancellation.live.bind(it){
+                            if(conn.javaClass.name=="com.android.okhttp.internal.huc.HttpsURLConnectionImpl")
+                                conn.disconnect()
                         }
                     }
+                    try{
+                        stream.use { output ->
+                            NduBoundUpload.active(cancelled)
+                            output.write(prefix)
+                            val attemptMeter=wire?.invoke()
+                            try{
+                                var sent=0L
+                                data.inputStream().buffered().use { input ->
+                                    val buffer=ByteArray(128*1024)
+                                    while(true){
+                                        NduBoundUpload.active(cancelled)
+                                        val n=input.read(buffer);if(n<0)break
+                                        if(n==0)throw java.io.IOException("Upload part made no progress")
+                                        output.write(buffer,0,n)
+                                        sent+=n
+                                        attemptMeter?.wrote(sent)
+                                    }
+                                }
+                                NduBoundUpload.active(cancelled);output.write(suffix)
+                            }finally{
+                                // Waiting for the server response is not sending.
+                                attemptMeter?.close()
+                            }
+                        }
+                    }finally{
+                        // Include closing/flush in the abortable body. A
+                        // late event cannot close a reused reply connection.
+                        if(bodyLease?.finish()==true)throw BodyAborted()
+                    }
+                    NduBoundUpload.active(cancelled)
                     val result=JSONObject(read(conn))
                     if(result.has("errno"))ok(result,"Upload part")
                     val remoteHash=result.optString("md5")
@@ -613,6 +633,7 @@ class NduTeraboxClient(private val ndus: String,
                     return
                 }finally{conn.disconnect()}
             } catch (e:ProviderRejected) {throw e}
+              catch (e:BodyAborted) {throw e}
               catch (e:Exception) {NduBoundUpload.active(cancelled);failure=e}
         }
         throw java.io.IOException("TeraBox upload chunk failed: " +

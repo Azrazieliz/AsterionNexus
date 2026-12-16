@@ -143,8 +143,11 @@ object NduUploadEngine {
         // pass from byte zero forever. Android's lease, power, account,
         // source and row cancellation still apply to every in-flight read.
         fun expired()=SystemClock.elapsedRealtime()-begin>=durationMs
+        // A quick OFF/ON must not revive the old pass, including the gap
+        // before an HTTP body is bound or while reading a part reply.
+        val power=AppPower.ticket(context)
         fun cancelled()=stop()||Thread.currentThread().isInterrupted||
-            !NduSettings.allowsPass(context,oneOff)
+            !NduSettings.allowsPass(context,oneOff,power)
         if(cancelled()||expired())return Result(0,0,0,continuation=true)
         com.asterion.videoflow.VideoDb(context).use{videos->
         if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
@@ -262,11 +265,12 @@ object NduUploadEngine {
                         }
                         val progress:(Long,Long)->Unit=if(nexus&&job.category=="phone-upload"){
                             val app=context.applicationContext
-                            val power=AppPower.ticket(app)
                             val wireRow by lazy{
                                 try{queue.uploadWireRow(job,oneOff)}catch(_:android.database.SQLException){null}
                             }
                             object:NduUploadFeedback{
+                                override val cancellationOwner get()=
+                                    NduPhoneBodyCancellation.Owner(job.accountScope,job.uri,job.obligationKey,job.authority)
                                 override fun invoke(done:Long,total:Long)=Unit
                                 override fun acknowledged(bytes:Long,extent:Long){
                                     observe(NduCloudQueue.TransferPhase.ACCEPTED,bytes,extent)
@@ -276,8 +280,7 @@ object NduUploadEngine {
                                 override fun startWriting(accepted:Long,partBytes:Long,extent:Long):NduUploadWireMeter.Attempt?{
                                     val row=wireRow?:return null
                                     return NduUploadWireMeter.live.begin(row,accepted,partBytes,extent){
-                                        AppPower.current(app,power)&&NduSettings.policyEpoch(app)==row.epoch&&
-                                            NduSettings.allowsPass(app,oneOff)
+                                        NduSettings.policyEpoch(app)==row.epoch&&NduSettings.allowsPass(app,oneOff,power)
                                     }
                                 }
                             }

@@ -46,7 +46,7 @@ data class NexusVisualItem(val id:Int,val name:String,val mime:String,
                            val source:StandaloneRuntime.NexusRatingSource,val score:Double?)
 data class NexusVisualPage(val reference:NexusVisualItem?,val items:List<NexusVisualItem>,
                            val compared:Int?,val first:Int,val previous:NexusVisualCursor?,
-                           val next:NexusVisualCursor?)
+                           val next:NexusVisualCursor?,val stamp:String)
 
 internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
     data class Match(val imageId: Int, val score: Double)
@@ -225,6 +225,6 @@ internal class FusionVisualSearchIndex(private val db: SQLiteDatabase) {
             if(reverse)(first-limit).coerceAtLeast(0) else Math.addExact(first,items.size))
         return NexusVisualPage(reference,items,compared,first,
             if(first>0 && items.isNotEmpty())anchor(items.first(),true) else null,
-            if(more && items.isNotEmpty())anchor(items.last(),false) else null)
+            if(more && items.isNotEmpty())anchor(items.last(),false) else null,stamp)
     }
 }

@@ -47,8 +47,8 @@ object NduSettings {
         if(state.getBoolean(ENABLE,false))return 0L
         return state.getLong(PHONE_WAKE,0L).takeIf{it>0L&&it==state.getLong(UPLOAD_POLICY,1L)}?:0L
     }
-    internal fun allowsPass(ctx:Context,oneOff:Long):Boolean=
-        cloudOnly(ctx)&&AppPower.enabled(ctx)&&
+    internal fun allowsPass(ctx:Context,oneOff:Long,power:AppPower.Ticket?=null):Boolean=
+        cloudOnly(ctx)&&(if(power==null)AppPower.enabled(ctx) else AppPower.current(ctx,power))&&
             (if(oneOff==0L)enabled(ctx) else oneOff>0L&&oneOffEpoch(ctx)==oneOff)
     @Synchronized internal fun requestPhoneWake(ctx:Context,epoch:Long){
         check(epoch>0L&&epoch==policyEpoch(ctx)&&AppPower.enabled(ctx)&&cloudOnly(ctx))
@@ -60,6 +60,8 @@ object NduSettings {
             .putLong(UPLOAD_POLICY,Math.incrementExact(policyEpoch(ctx))).remove(PHONE_WAKE)
         if(forget)edit.remove(SECRET).remove(ACCOUNT_SCOPE)
         check(edit.commit()){"Could not persist the upload stop"}
+        // Revoke only after the policy epoch and wake removal are durable.
+        NduPhoneBodyCancellation.live.powerOff()
     }
     @Synchronized fun setEnabled(ctx: Context, yes: Boolean) {
         if(yes)check(ctx.getSharedPreferences(PREF,0).edit().putBoolean(ENABLE,true).commit())

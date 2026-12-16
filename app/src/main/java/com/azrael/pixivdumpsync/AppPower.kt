@@ -106,6 +106,9 @@ object AppPower {
                 step{com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)}
             }
         }else{
+            // The marker is durable. Capture the old body now, under the
+            // power transition, never inside delayed OFF effects after ON.
+            NduPhoneBodyCancellation.live.powerOff()
             runCatching{BackfillStatusNotification.hide(context)}
             // Persist the OFF state above before doing any cancellation.
             // Crucially, never block a frozen UI on JobScheduler, service
