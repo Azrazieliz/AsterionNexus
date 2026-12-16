@@ -6,6 +6,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Exercises Android's streaming JSON reader, not an external provider. */
 object NexusOrganizationHistoryFixture {
     fun verify(){
+        val uri="content://example/tree/f/document/book"
+        for(kind in listOf("book-cover","device-rar-cover")){
+            fun key(grant:String)=com.openlocal.office.core.ReaderCovers.deviceKey(kind,uri,83,12,grant)
+            check(key("")==com.openlocal.office.core.FgDerivedPreviewCache.identity(kind,uri,"83","12"))
+            check(key("first")!=key("second")&&key("first")!=key(""))
+        }
         val unsafe="/in/A\u202e\u200b📁.jpg"
         val shown=NexusCloudTreeActions.literal(unsafe)
         check(shown=="/in/A[U+202E][U+200B]📁.jpg")

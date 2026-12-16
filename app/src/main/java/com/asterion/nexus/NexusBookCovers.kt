@@ -31,7 +31,7 @@ internal object NexusBookCovers{
         if(!name.endsWith(".cbr",true)&&!name.endsWith(".rar",true))
             return ReaderCovers.load(context,uri,name,size,modified,objectId,regenerate)
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
-            val key=FgDerivedPreviewCache.identity("device-rar-cover",uri.toString(),size.toString(),modified.toString())
+            val key=ReaderCovers.deviceKey("device-rar-cover",uri.toString(),size,modified,objectId)
             return FgDerivedPreviewCache.load(context,key){
                 FgDerivedPreviewCache.Produced(NexusRarBook.scopedDocument(context,uri).use(::raster),
                     size>=0&&modified>0)

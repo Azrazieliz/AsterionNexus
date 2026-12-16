@@ -54,5 +54,9 @@ class NexusFederationPolicyTest {
         assertFalse(NexusFederationPolicy.sameSnapshot(3,10,3,11,true))
         assertFalse(NexusFederationPolicy.sameSnapshot(3,10,4,10,false))
         assertTrue(NexusFederationPolicy.sameSnapshot(3,10,3,11,false))
+        // A scratch catalogue can finish with the same generation number
+        // but more rows before we ask for another page.
+        assertFalse(NexusFederationPolicy.sameSnapshot(3,10,3,11,false,previousPartial=true))
+        assertTrue(NexusFederationPolicy.sameSnapshot(3,10,3,10,false,previousPartial=true))
     }
 }

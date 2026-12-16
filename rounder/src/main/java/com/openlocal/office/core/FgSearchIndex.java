@@ -375,8 +375,16 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                 }
                 requireAuthorized(tree,root);
                 State latest=state(db,root);
-                if((latest.active>0?latest.active:latest.building)!=gen)
-                    throw new java.io.IOException("Folder index changed; refresh results");
+                // A first scan publishes whole directories into one scratch
+                // generation. A cursor window can therefore change underneath
+                // the query *without* the generation number advancing.
+                if((latest.active>0?latest.active:latest.building)!=gen||
+                        (state.active==0&&latest.seen!=state.seen)){
+                    reply.put("catalogueChanged",true)
+                        .put("building",latest.building!=0&&latest.error.isEmpty())
+                        .put("error","Folder index changed; refresh results");
+                    rows=new JSONArray();more=false;
+                }
                 reply.put("items",rows).put("hasMore",more);
                 String json=reply.toString();
                 requireAuthorized(tree,root);
