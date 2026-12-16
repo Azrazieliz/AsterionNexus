@@ -1437,6 +1437,11 @@ private fun NexusHome(
                         }){Text("Keep "+chosen.size)}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                         NexusFloatingAction("Review","Select all loaded files"){selected=(selected+loadedVersions.keys).distinct()}
+                        val canOfferUpload=remember(chosen){chosen.any(NexusPhoneUpload::libraryCandidate)}
+                        if(canOfferUpload&&chosen.size==selected.size&&!loading&&!indexFailure)TextButton(onClick={
+                            homeHandoff.cancel()
+                            NexusPhoneUploadActions.offerLibraryBatch(activity,chosen)
+                        }){Text("Upload to TeraBox")}
                         if(chosen.size==selected.size&&!loading&&!indexFailure)TextButton(onClick={
                             val expected=selected
                             homeHandoff.cancel()

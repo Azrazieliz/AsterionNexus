@@ -140,6 +140,47 @@ internal object NexusPhoneUploadActions {
         }){item->chooseName(a,item)}
     }
 
+    /** Library originals are private locations, not system-picker documents.
+     * Preserve owner selection order (including same-byte aliases), and use
+     * the same exact destination and one-time outbox as Upload from phone. */
+    fun offerLibraryBatch(a:Activity,selection:List<NexusRegistry.Item>){
+        if(selection.isEmpty())return
+        val chosen=selection.toList()
+        NexusMixedStorageActions.chooseCloudFolder(a){browser,path,id->
+            destination(a,browser,path,id){folder->
+                task(a,"Review Library files","Checking selected originals. Nothing has been sent.",
+                    "The selection or access changed. Reopen this Library folder and try again. Nothing was queued.",{stop,status->
+                    val c=a.applicationContext
+                    val guard=NexusPhoneUpload.batchGuard(c,folder,stop)
+                    NexusPhoneUpload.inspectPicked(chosen.size,guard){index->
+                        val item=chosen[index]
+                        if(index%16==0||index==chosen.lastIndex)
+                            status("Checking original "+(index+1)+" of "+chosen.size+"…")
+                        if(!NexusPhoneUpload.libraryCandidate(item))
+                            throw NexusPhoneUpload.Refused("Only independent local originals can be sent here. Use the finished result for an edition.")
+                        NexusPhoneUpload.library(c,NexusLibraryProvider.uriForItem(c,item),item)
+                    }
+                }){checked->
+                    if(checked.unavailable.isEmpty())namedFiles(a,folder,checked.ready)
+                    else{
+                        val reasons=checked.unavailable.entries.joinToString("\n\n"){(ordinal,reason)->
+                            val item=chosen[ordinal-1]
+                            "$ordinal · "+NexusCloudTreeActions.literal(item.displayName)+" · "+item.sha256.take(10)+"…\n"+reason
+                        }
+                        val count=checked.ready.size
+                        val dialog=AlertDialog.Builder(a).setTitle("$count of "+chosen.size+" available")
+                            .setMessage("Nothing has been queued. These selections cannot be included:\n\n"+reasons)
+                            .setNegativeButton(if(count==0)"Close" else "Cancel",null)
+                        if(count>0)dialog.setPositiveButton("Review $count available"){_,_->
+                            namedFiles(a,folder,checked.ready)
+                        }
+                        dialog.show()
+                    }
+                }
+            }
+        }
+    }
+
     fun offerEdition(a:Activity,uri:Uri){
         task(a,"Upload to TeraBox","Checking the finished edition…",
             "Reopen the completed MP4, accepted English book or clean comic release. Drafts cannot be uploaded here.",{_,_->
@@ -168,7 +209,10 @@ internal object NexusPhoneUploadActions {
             setText(initial.removeSuffix(suffix));setSelection(text.length)
             hint="Remote filename"
         }
-        val source=item.pickedName?.let{NexusCloudTreeActions.literal(it)+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…\n\n"}.orEmpty()
+        val source=(item.pickedName?:item.registered?.displayName)?.let{
+            NexusCloudTreeActions.literal(it)+" · "+NexusDownloadMeter.size(item.bytes)+" · SHA-256 "+item.sha.take(10)+"…"+
+                (item.registered?.let{file->" · Library #"+file.locationId}?:"")+"\n\n"
+        }.orEmpty()
         val help=if(suffix.isEmpty())"Only the new remote copy uses this name."
             else "Enter the name without $suffix. Nexus keeps the extension and the original file."
         val dialog=AlertDialog.Builder(a).setTitle(title)
@@ -200,8 +244,8 @@ internal object NexusPhoneUploadActions {
             editAt(a,folder,items,index,title+" · ${index+1} of ${items.size}",onEnqueued)
             return
         }
-        task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{_,_->
-            NexusPhoneUpload.review(a.applicationContext,folder,items)
+        task(a,"Upload to TeraBox","Checking private storage…","Cannot prepare this selection. Reopen the folder and try again.",{stop,_->
+            NexusPhoneUpload.review(a.applicationContext,folder,items,stop)
         }){review(a,it,onEnqueued)}
     }
 
@@ -215,7 +259,8 @@ internal object NexusPhoneUploadActions {
             if(folder.deferred)append("Offline. Nexus will verify this exact folder when you reconnect. A replacement with the same name will not be used.\n\n")
             for((index,file) in files.withIndex()){
                 if(files.size>1)append(index+1).append(" · ")
-                file.pickedName?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
+                file.registered?.let{append("Library #").append(it.locationId).append(" · ").append(file.sha.take(10)).append("… · ")}
+                (file.pickedName?:file.registered?.displayName)?.takeIf{it!=file.name}?.let{append(NexusCloudTreeActions.literal(it)).append(" → ")}
                 append(NexusCloudTreeActions.literal(file.name)).append(" · ").append(NexusDownloadMeter.size(file.bytes)).append('\n')
             }
             append(if(files.all{it.libraryId!=null})"\nNexus verifies the Library original in place before sending it. "

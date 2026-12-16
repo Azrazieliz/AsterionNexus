@@ -27,7 +27,8 @@ internal object NexusPhoneUpload {
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
-                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null)
+                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null,
+                        val registered:NexusRegistry.Item?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
     private fun active(stopped:()->Boolean){
@@ -268,11 +269,24 @@ internal object NexusPhoneUpload {
             throw Refused("The selected document changed. Reopen it from device storage.")
     }
 
-    fun library(c:Context,uri:Uri):Original{
-        val selected=NexusLibraryProvider.selectedOriginal(c,uri)
-        if(uri!=NexusLibraryProvider.uriForItem(c,selected)||!NexusRegistry(c).phoneUploadSource(selected))
+    /** A display hint only: a device-direct original still requires the
+     * exact successful index receipt and every item needs a fresh grant. */
+    internal fun libraryCandidate(item:NexusRegistry.Item)=item.locationId>0&&item.accountKey=="device"&&
+        when(item.sourceKind){"document","torrent-local","device-direct"->true;else->false}
+
+    fun library(c:Context,uri:Uri,expected:NexusRegistry.Item?=null):Original{
+        val selected=try{NexusLibraryProvider.selectedOriginal(c,uri)}catch(_:IllegalArgumentException){
+            throw Refused("The selected original no longer exists here. Refresh the Library.")
+        }
+        if(expected!=null&&!NexusRegistry.sameDeviceChoice(expected,selected))
+            throw Refused("This file changed after selection. Choose the current original again.")
+        val registry=NexusRegistry(c)
+        if(uri!=NexusLibraryProvider.uriForItem(c,selected)||!registry.phoneUploadSource(selected))
             throw Refused("Reopen the original from this phone’s Library. Cloud-only and temporary copies are not eligible.")
-        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId)
+        if(selected.length !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+            throw Refused("Choose a non-empty original within the TeraBox transfer limit.")
+        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,
+            selected.locationId,registered=selected).also{requireEditionRoute(registry,it)}
     }
     fun edition(c:Context,uri:Uri):Original{
         val selected=NexusMediaEditionUpload.resolve(c,uri)
@@ -294,22 +308,25 @@ internal object NexusPhoneUpload {
             saved
         }else{
             val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)
-            check(item.uri==NexusLibraryProvider.uriForItem(c,saved)&&NexusRegistry(c).phoneUploadSource(saved))
+            if(!NexusRegistry.sameDeviceChoice(checkNotNull(item.registered),saved)||
+                item.uri!=NexusLibraryProvider.uriForItem(c,saved)||!NexusRegistry(c).phoneUploadSource(saved))
+                throw Refused("The selected Library file changed. Refresh it before trying again.")
             saved
         }
         check(selected.locationId==item.libraryId&&selected.length==item.bytes&&selected.sha256==item.sha&&selected.mime==item.mime)
         return selected
     }
 
-    fun review(c:Context,folder:Folder,originals:List<Original>):Request{
+    fun review(c:Context,folder:Folder,originals:List<Original>,stopped:()->Boolean={false}):Request{
         require(originals.isNotEmpty()&&NduSettings.policyEpoch(c)==folder.policy)
-        val guard=batchGuard(c,folder){false}
+        val guard=batchGuard(c,folder,stopped)
         guard()
         requirePickedGrants(c,originals)
         if(firstNameToEdit(originals.map{it.name})!=-1)throw Refused("Choose a distinct valid TeraBox filename for each document.")
         val registry=NexusRegistry(c)
         var total=0L
         for(item in originals){
+            guard()
             source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
             requireEditionRoute(registry,item)
             if(item.libraryId!=null||item.edition)selectedLocal(c,item,folder)
