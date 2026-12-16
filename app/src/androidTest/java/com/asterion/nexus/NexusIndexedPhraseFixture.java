@@ -109,7 +109,38 @@ public final class NexusIndexedPhraseFixture {
             check(actual.complete&&actual.text.contains("g20000x5b57")&&actual.scripts.equals("漢か한"));
         }
     }
+    private static void bookmarks(){
+        try(SQLiteDatabase db=SQLiteDatabase.create(null)){
+            db.setForeignKeyConstraintsEnabled(true);
+            db.execSQL("CREATE TABLE reader_bookmarks(sha256 TEXT PRIMARY KEY,chapter INTEGER,fraction REAL,updated_at INTEGER,legacy_key TEXT)");
+            String sha=NexusOriginalStore.sourceKey("private book");
+            String first=NexusOriginalStore.sourceKey("reader-revision:old");
+            String next=NexusOriginalStore.sourceKey("reader-revision:new");
+            db.execSQL("INSERT INTO reader_bookmarks VALUES(?,2,0.25,1,'legacy')",new Object[]{sha});
+            var old=NexusRegistry.readBookmark(db,sha,null);
+            check(old.chapter==2&&old.fraction==0.25&&old.layout<0&&old.available(0,3));
+            check(NexusRegistry.readBookmark(db,null,first)==null);
+            // The dominant page and the leading partially visible page
+            // are not always the same. Restore the actual leading offset.
+            NexusRegistry.writeBookmark(db,sha,null,new NexusRegistry.Bookmark(7,0.8,2,1,6));
+            var comic=NexusRegistry.readBookmark(db,sha,null);
+            check(comic.chapter==7&&comic.anchor==6&&comic.layout==1&&comic.fraction==0.8);
+            check(comic.available(2,8)&&!comic.available(1,8)&&!comic.available(2,7));
+            check(NexusReaderPagePolicy.anchorOffset(comic.fraction,1800)==1440);
+            check(NexusReaderPagePolicy.restoreLayout(comic.layout,true)==2);
+            try(Cursor c=db.rawQuery("SELECT legacy_key FROM reader_bookmarks",null)){
+                check(c.moveToFirst()&&"legacy".equals(c.getString(0)));
+            }
+            NexusRegistry.writeBookmark(db,null,first,new NexusRegistry.Bookmark(7,0.25,1,2,7));
+            check(NexusRegistry.readBookmark(db,null,first).fraction==0.25);
+            check(NexusRegistry.readBookmark(db,null,next)==null);
+            NexusRegistry.writeBookmark(db,sha,null,new NexusRegistry.Bookmark(3,0.0));
+            check(NexusRegistry.readBookmark(db,sha,null).mode==-1);
+            check(NexusRegistry.readBookmark(db,null,first).mode==1);
+        }
+    }
     public static void verify(){
+        bookmarks();
         scriptWindows();
         boundaries();
         String body="An early echo and a café, then echo again.";

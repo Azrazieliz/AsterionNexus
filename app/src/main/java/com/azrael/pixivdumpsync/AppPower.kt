@@ -59,11 +59,9 @@ object AppPower {
                 if(!current(app,request))return@resume
                 runCatching{NovelEpubService.ensure(app)}
                 runCatching{ChapterRecovery.ensure(app)}
-                runCatching{NduCloudScheduler.configure(app,NduSettings.enabled(app))}
-                if(enabled(app))runCatching{RounderDispatch.scanAsync(app)}
-                if(enabled(app))runCatching{
-                    com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)
-                }
+                step{NduCloudScheduler.restoreAfterPowerOn(app)}
+                step{RounderDispatch.scanAsync(app)}
+                step{com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)}
             }
         }else{
             BackfillStatusNotification.hide(context)

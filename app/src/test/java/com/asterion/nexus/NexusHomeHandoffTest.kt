@@ -1,9 +1,30 @@
 package com.asterion.nexus
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class NexusHomeHandoffTest {
+    @Test fun changingFolderStopsPreparationAndRetiresThePlayerCallback()=runBlocking{
+        val guard=NexusHomeHandoff()
+        val started=CompletableDeferred<Any>()
+        val stopped=CompletableDeferred<Unit>()
+        guard.prepare(this){ticket->
+            started.complete(ticket)
+            try{awaitCancellation()}finally{stopped.complete(Unit)}
+        }
+        val first=started.await()
+        val ready=CompletableDeferred<Any>()
+        guard.prepare(this){ticket->ready.complete(ticket)}
+        stopped.await()
+        val second=ready.await()
+        assertFalse(guard.accepts(first))
+        assertTrue(guard.accepts(second))
+        guard.cancel()
+        assertFalse(guard.accepts(second))
+    }
     @Test fun delayedQueueCannotReopenAfterLeavingAndReturningToHome(){
         val guard=NexusHomeHandoff()
         val tap=guard.begin()

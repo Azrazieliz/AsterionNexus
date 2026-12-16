@@ -132,6 +132,7 @@ internal fun deviceChildren(context:Context,tree:Uri,id:String,offset:Int,signal
 internal fun NexusDeviceFolders(
     category:String,query:String,modifier:Modifier=Modifier,
     onOpen:(Uri,String,String,Int)->Unit,
+    handoff:NexusHomeHandoff,
     searchVisible:Boolean,onClearQuery:()->Unit,previewEnabled:Boolean=false,
     requestedFolder:List<String> = emptyList(),
     onFolderRequestConsumed:()->Unit={},
@@ -185,7 +186,7 @@ internal fun NexusDeviceFolders(
     val treeText=trail?.tree.orEmpty()
     val history=trail?.ids.orEmpty()
     val names=trail?.names.orEmpty()
-    fun showPath(value:NexusDeviceTrail?){pathRecord=value?.record().orEmpty()}
+    fun showPath(value:NexusDeviceTrail?){handoff.cancel();pathRecord=value?.record().orEmpty()}
     var error by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
     val folderStates=rememberSaveableStateHolder()
@@ -505,7 +506,7 @@ internal fun NexusDeviceFolders(
                 if(ready&&span!=null&&span.before==0&&!span.hasMore)
                     selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,true)
             }
-            fun toggle(row:DeviceChild){requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
+            fun toggle(row:DeviceChild){handoff.cancel();requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
             gallerySelection?.let{chosen->
                 DeviceGallery(spool,spec,chosen){gallerySelection=null}
             }
@@ -513,9 +514,12 @@ internal fun NexusDeviceFolders(
             val currentSpec by rememberUpdatedState(spec)
             val currentSpool by rememberUpdatedState(spool)
             var opening by remember(spool,spec){mutableStateOf(false)}
+            var preparingQueue by remember(spool,spec){mutableStateOf<Any?>(null)}
+            DisposableEffect(spool,spec){onDispose{handoff.cancel()}}
             fun stillHere()=currentSpec==spec&&currentSpool===spool&&
                 lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
             fun open(row:DeviceChild,position:Long=-1L){
+                handoff.cancel()
                 if(selected.isNotEmpty()){toggle(row);return}
                 if(row.folder){
                     if(row.id in history){problem="This folder links to an earlier parent";return}
@@ -527,15 +531,17 @@ internal fun NexusDeviceFolders(
                 val kind=row.resolved.substringBefore('/')
                 if(kind!="video"&&kind!="audio"){onOpen(row.uri,row.resolved,row.name,-1);return}
                 if(opening)return
-                opening=true
-                openingScope.launch{
+                val extent=highWater
+                handoff.prepare(openingScope){ticket->
+                    preparingQueue=ticket
                     try{
-                        val queue=spool.playback(spec,highWater,row)
-                        if(stillHere()&&selected.isEmpty()&&gallerySelection==null)
+                        val queue=spool.playback(spec,extent,row)
+                        if(handoff.accepts(ticket)&&stillHere()&&selected.isEmpty()&&gallerySelection==null)
                             NexusFileOpen.openDeviceSnapshot(activity,queue.chosen,queue.token,position)
                     }catch(e:CancellationException){throw e}
-                    catch(_:Exception){problem="The exact playlist could not be opened. Check storage and folder access, then retry."}
-                    finally{opening=false}
+                    catch(_:Exception){if(handoff.accepts(ticket)&&stillHere())
+                        problem="The exact playlist could not be opened. Check storage and folder access, then retry."}
+                    finally{if(preparingQueue===ticket)preparingQueue=null}
                 }
             }
             fun addAllLoaded(){
@@ -573,6 +579,11 @@ internal fun NexusDeviceFolders(
                 }
             }
             if(busy||opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
+                TextButton(onClick={handoff.cancel()}){Text("Cancel")}
+            }
             if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}

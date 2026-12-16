@@ -238,6 +238,8 @@ internal object AcquisitionRecoverySimulation {
         }
         NduCloudQueue(context).use{queue->
             val permitted=queue.nextBatchScoped(scope,10,true,epoch).single()
+            val manualPass=NduCloudScheduler.Execution(context)
+            check(manualPass.current(context)&&manualPass.oneOff==epoch)
             check(permitted.name==name&&permitted.category=="phone-upload"&&permitted.destinationFolderId==40L)
             check(queue.nextBatchScoped(other,10,true,epoch).isEmpty())
             check(queue.pendingScoped(scope,true,epoch)==1&&queue.pendingScoped(scope,true)==2)
@@ -272,6 +274,8 @@ internal object AcquisitionRecoverySimulation {
             // never a revoked direct upload, even one with the same SHA.
             val prefs=context.getSharedPreferences("nocturne_ndus_cloud",0)
             check(prefs.edit().putBoolean("enabled",true).commit())
+            val automaticPass=NduCloudScheduler.Execution(context)
+            check(!manualPass.current(context)&&automaticPass.current(context)&&automaticPass.oneOff==0L)
             check(queue.nextBatchScoped(scope,10,true).single().category=="originals")
             check(!queue.command(shown(),NduCloudQueue.PublicationAction.RETRY))
             check(!queue.command(shown(),NduCloudQueue.PublicationAction.RETRY,epoch))
@@ -282,6 +286,7 @@ internal object AcquisitionRecoverySimulation {
             check(queue.nextBatchScoped(other,10,true).isEmpty())
             check(queue.command(shown(),NduCloudQueue.PublicationAction.PAUSE))
             check(prefs.edit().putLong("publication-epoch",epoch+2).commit())
+            check(!automaticPass.current(context)&&NduCloudScheduler.Execution(context).current(context))
             check(queue.command(shown(),NduCloudQueue.PublicationAction.RESUME,epoch+2))
             val resumed=queue.nextBatchScoped(scope,10,true).single{it.category=="phone-upload"}
             check(!queue.isRunnable(current)&&queue.isRunnable(resumed))

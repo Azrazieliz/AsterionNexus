@@ -87,7 +87,7 @@ class RestoreDownloadSchedulesJob:JobService() {
                     restore("comics"){ChapterRecovery.ensure(app)}
                     restore("x"){XPhotoScheduler.ensure(app)}
                     restore("terabox"){
-                        NduCloudScheduler.configure(app,NduSettings.enabled(app))
+                        NduCloudScheduler.restoreAfterPowerOn(app)
                     }
                     restore("cosplay"){com.azrael.galleryflow.Scheduler.ensure(app)}
                     restore("video"){com.asterion.videoflow.Scheduling.ensure(app)}

@@ -20,8 +20,6 @@ class NduUploadService : Service() {
         const val ACTION_STOP="com.azrael.nocturne.ndus.STOP"
         const val ACTION_QUEUE_EXISTING="com.azrael.nocturne.ndus.QUEUE_EXISTING"
         private val executor=Executors.newSingleThreadExecutor()
-        @Volatile private var running:Future<*>?=null
-        @Volatile private var stop=false
         @Volatile var currentStatus:String="Idle"
             private set
         fun launch(context:android.content.Context, backfill:Boolean=false) {
@@ -33,12 +31,26 @@ class NduUploadService : Service() {
         }
         /** Explicit TeraBox upload; does not turn on site backfill/sync. */
         fun uploadNow(context:android.content.Context):Boolean{
-            if(!NduSettings.cloudOnly(context) ||
+            if(!AppPower.enabled(context)||!NduSettings.cloudOnly(context) ||
                 !NduSettings.configured(context))return false
             context.startForegroundService(Intent(context,NduUploadService::class.java)
                 .setAction(ACTION_MANUAL_UPLOAD))
             return true
         }
+    }
+    // The main thread owns the service start IDs. A delayed worker from
+    // before OFF cannot dismiss the notification for a newer execution.
+    private class Run(val execution:NduCloudScheduler.Execution,var latestId:Int){
+        @Volatile var stopped=false
+        var future:Future<*>?=null
+        fun cancel(){stopped=true;future?.cancel(true)}
+    }
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private var running:Run?=null
+    private fun retire(){
+        val old=running
+        running=null
+        old?.cancel()
     }
     override fun onCreate() {
         super.onCreate()
@@ -51,61 +63,71 @@ class NduUploadService : Service() {
         // return, including paused sync and an already active uploader.
         startForeground(ID,notification("Preparing direct TeraBox uploads"))
         if(intent?.action==ACTION_STOP) {
-            stop=true;currentStatus="Upload stopping";running?.cancel(true)
-            if(running?.isDone!=false) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelfResult(startId)
-            }
-            return START_NOT_STICKY
-        }
-        val manual=intent?.action==ACTION_MANUAL_UPLOAD
-        if(!NduSettings.cloudOnly(this) ||
-            !AppPower.enabled(this)){
+            currentStatus="Upload stopping";retire()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if(running?.isDone==false) return START_NOT_STICKY
-        stop=false
-        running=executor.submit {
+        val manual=intent?.action==ACTION_MANUAL_UPLOAD
+        val execution=NduCloudScheduler.Execution(this)
+        // A one-off grant belongs to the constrained outbox worker, not
+        // the general remote-import / automatic foreground service.
+        if(execution.oneOff!=0L||!execution.current(this)){
+            retire()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val previous=running
+        if(previous!=null&&previous.execution.current(this)){
+            previous.latestId=startId
+            return START_NOT_STICKY
+        }
+        retire()
+        val run=Run(execution,startId)
+        running=run
+        run.future=executor.submit {
+            fun stopped()=run.stopped||Thread.currentThread().isInterrupted||!execution.current(this)
             try {
-                if(!NduSettings.cloudOnly(this) ||
-                    !NduSettings.configured(this))return@submit
+                if(stopped()||!NduSettings.configured(this))return@submit
                 // Cloud-first: only queue explicit originals. Do not scan
                 // historical Kuroha/device storage or manufacture new phone
                 // transfers from DownloadManager. Existing pending legacy
                 // uploads remain readable and may finish separately.
                 val remote=runCatching{
-                    TeraBoxRemoteQueue(this).use{q->q.drain(this,24){
-                        stop || !AppPower.enabled(this) ||
-                        Thread.currentThread().isInterrupted
-                    }}
+                    TeraBoxRemoteQueue(this).use{q->q.drain(this,24,::stopped)}
                 }
+                if(stopped())return@submit
                 if(remote.isFailure){
                     currentStatus="Remote cloud transfer not confirmed: "+
                         remote.exceptionOrNull()?.javaClass?.simpleName
                     notifyNow()
                 }
                 val outcome=NduUploadEngine.drain(this,20000,12*60_000L,
-                    stop={stop || !AppPower.enabled(this) ||
-                        Thread.currentThread().isInterrupted},
+                    stop=::stopped,
                     report={status->
-                        currentStatus=status
-                        notifyNow()
+                        if(!stopped()){currentStatus=status;notifyNow()}
                     },
                     manual=manual)
-                if(!stop)outcome.followUpMs()?.let{NduCloudScheduler.requestAfter(this,it)}
+                if(stopped())return@submit
+                outcome.followUpMs()?.let{NduCloudScheduler.requestAfter(this,it)}
                 if(outcome.connectionError!=null) {
                     currentStatus="Direct upload: "+outcome.connectionError
                     notifyNow()
                 }
             } catch(t:Throwable) {
+                if(stopped())return@submit
                 currentStatus="TeraBox connection failed: " +
                     NexusPublicationIssue.explain(t.message.orEmpty())
                 notifyNow()
             } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf(startId)
+                main.post{
+                    if(running===run){
+                        running=null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelfResult(run.latestId)
+                    }
+                }
             }
         }
         return START_NOT_STICKY
@@ -127,5 +149,6 @@ class NduUploadService : Service() {
         getSystemService(NotificationManager::class.java)
             .notify(ID,notification(currentStatus))
     }
+    override fun onDestroy(){retire();super.onDestroy()}
     override fun onBind(intent:Intent?):IBinder?=null
 }

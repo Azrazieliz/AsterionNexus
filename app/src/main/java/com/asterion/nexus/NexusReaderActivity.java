@@ -665,7 +665,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(current==indexedChapter&&!rasterMode()&&!indexedMatch.matched().isBlank())
                     menu.getMenu().add("Find matching text").setOnMenuItemClickListener(item->{focusIndexedText();return true;});
             }
-            if(canonicalSha!=null&&mode!=7&&current>=0)
+            if(bookmarkSource())
                 menu.getMenu().add("Bookmark").setOnMenuItemClickListener(item->{bookmarkDialog();return true;});
             // Review may require the paired remote edition. An explicitly
             // offline pin must first go through the registered-original choice.
@@ -924,7 +924,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // The archive or PDF may have changed while its index opened.
             verifyDeviceRevision();
             final NexusRegistry.Bookmark initialBookmark=bookmark;
-            final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.chapter<count;
+            final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.available(mode,count);
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
@@ -936,6 +936,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 boolean bound=canonicalSha!=null||cloudRevision!=null||deviceRevision!=null;
                 boolean restoredBound=bound&&restoredRevision!=null&&(restoredMode<0||restoredMode==mode);
                 int savedLayout=!supportsContinuous()?0:restoredBound&&restoredLayout>=0?restoredLayout:
+                    useBookmark&&initialBookmark.layout>=0?initialBookmark.layout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",1);
                 boolean selectedMatch=indexedMatch!=null&&!restoredSession&&initial==indexedChapter;
                 layoutMode=selectedMatch?0:NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
@@ -949,7 +950,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         (rasterContinuous()&&NexusReaderPagePolicy.canRestoreContinuousAnchor(savedScrollLayout,layoutMode,savedRasterFraction)));
                 if(restoredSession&&restoredBound&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
-                }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
+                }else if(useBookmark&&!rasterMode()){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
                 else if(!selectedMatch&&(!reviewed||unavailableReview)&&!rasterContinuous()&&samePosition){
                     restoreChapter=initial;restoreFraction=preferences.getFloat(sourceKey+":scroll-fraction",0f);
                 }
@@ -962,6 +963,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     int offset=exactInstance?(restoredLayout==layoutMode?restoredRasterOffset:0):
                         samePosition&&savedScrollLayout==layoutMode?preferences.getInt(sourceKey+":scroll-offset",0):0;
                     double relative=exactInstance?restoredRasterFraction:samePosition?savedRasterFraction:-1;
+                    if(useBookmark&&!exactInstance){
+                        anchor=initialBookmark.anchor;offset=0;
+                        relative=initialBookmark.layout>0?initialBookmark.fraction:-1;
+                    }
                     if(!NexusReaderPagePolicy.normalizedAnchor(relative))relative=-1;
                     if(anchor<0||anchor>=count){anchor=initial;offset=0;relative=-1;}
                     openContinuous(offset,anchor,relative);
@@ -1040,27 +1045,75 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             return client.openCompleteVerificationStream(revision.path,revision);
         }catch(Exception failure){throw new IOException("Could not open the cloud original",failure);}
     }
-    private void bookmarkDialog(){
-        if(canonicalSha==null||count<=0||mode==5||mode==7)return;
-        final int chapter=current;
-        final double offset=fraction();
+    private boolean bookmarkSource(){
+        return ready&&!readerClosed&&current>=0&&count>0&&mode!=5&&mode!=7&&
+            (canonicalSha!=null||cloudRevision!=null||deviceRevision!=null);
+    }
+    private NexusRegistry.Bookmark visibleBookmark(){
+        if(!bookmarkSource()||renderFailed||current!=requestedPage)return null;
+        if(rasterContinuous()){
+            var anchor=continuous==null?null:continuous.bookmarkAnchor(current);
+            return anchor==null?null:new NexusRegistry.Bookmark(current,anchor.getFraction(),mode,layoutMode,anchor.getIndex());
+        }
+        if(rasterMode()){
+            if(image.getVisibility()!=View.VISIBLE||image.getDrawable()==null)return null;
+        }else if(web.getVisibility()!=View.VISIBLE||htmlGeneration!=renderGeneration||restoreGeneration>=0||
+            web.getWidth()<=0||web.getHeight()<=0)return null;
+        return new NexusRegistry.Bookmark(current,fraction(),mode,layoutMode,current);
+    }
+    private void saveVisibleBookmark(){
+        NexusRegistry.Bookmark mark=visibleBookmark();
+        if(mark==null){
+            Toast.makeText(this,"Wait for the page to finish opening before saving.",Toast.LENGTH_SHORT).show();
+            return;
+        }
         work.execute(()->{
             try{
-                NexusRegistry.Bookmark saved=new NexusRegistry(this).bookmark(canonicalSha);
+                verifyDeviceRevision();verifyPageScope();
+                new NexusRegistry(this).saveBookmark(canonicalSha,sourceKey,mark);
+                runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark saved",Toast.LENGTH_SHORT).show();});
+            }catch(Exception failure){
+                runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark not saved. Check the original and retry.",Toast.LENGTH_SHORT).show();});
+            }
+        });
+    }
+    private void goToBookmark(NexusRegistry.Bookmark mark){
+        if(!bookmarkSource()||!mark.available(mode,count))return;
+        int chosen=mark.layout<0?layoutMode:NexusReaderPagePolicy.restoreLayout(mark.layout,landscape());
+        if(chosen!=layoutMode){
+            renderGeneration++;
+            if(renderTask!=null)renderTask.cancel(true);
+            if(prefetchTask!=null)prefetchTask.cancel(true);
+            closeContinuous();layoutMode=chosen;updateLayoutControls();
+        }
+        if(rasterContinuous()){
+            requestedPage=mark.chapter;renderFailed=false;
+            opening.setVisibility(View.VISIBLE);
+            position.setText("Opening page "+(mark.chapter+1)+" / "+count);
+            double relative=mark.layout>0?mark.fraction:-1;
+            if(continuous==null)openContinuous(0,mark.anchor,relative);
+            else continuous.jump(mark.chapter,mark.anchor,relative);
+        }else{
+            if(!rasterMode()){restoreChapter=mark.chapter;restoreFraction=mark.fraction;}
+            display(mark.chapter);
+        }
+    }
+    private void bookmarkDialog(){
+        if(!bookmarkSource())return;
+        work.execute(()->{
+            try{
+                verifyDeviceRevision();verifyPageScope();
+                NexusRegistry.Bookmark saved=new NexusRegistry(this).bookmark(canonicalSha,sourceKey);
                 runOnUiThread(()->{
-                    if(isDestroyed()||isFinishing())return;
+                    if(isDestroyed()||isFinishing()||!bookmarkSource())return;
+                    boolean available=saved!=null&&saved.available(mode,count);
                     android.app.AlertDialog.Builder d=new android.app.AlertDialog.Builder(this).setTitle("Reading bookmark")
-                        .setMessage(saved==null?"No saved bookmark":"Saved chapter / page "+(saved.chapter+1))
-                        .setPositiveButton("Save current position",(dialog,which)->work.execute(()->{
-                            try{new NexusRegistry(this).saveBookmark(canonicalSha,chapter,offset);
-                                runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark saved",Toast.LENGTH_SHORT).show();});}
-                            catch(Exception failure){runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark not saved",Toast.LENGTH_SHORT).show();});}
-                        })).setNegativeButton("Close",null);
-                    if(saved!=null&&saved.chapter<count)d.setNeutralButton("Go to bookmark",(dialog,which)->{
-                        if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
-                        restoreChapter=saved.chapter;restoreFraction=saved.fraction;
-                        display(saved.chapter);
-                    });
+                        .setMessage(saved==null?"No saved bookmark for this edition.":!available?
+                            "The saved bookmark does not match these pages. Saving will replace it.":
+                            (mode==0?"Saved chapter ":"Saved page ")+(saved.chapter+1)+(saved.layout>0?" · Continuous":""))
+                        .setPositiveButton(saved==null?"Save position":"Replace bookmark",(dialog,which)->saveVisibleBookmark())
+                        .setNegativeButton("Close",null);
+                    if(available)d.setNeutralButton("Go to bookmark",(dialog,which)->goToBookmark(saved));
                     d.show();
                 });
             }catch(Exception failure){runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark unavailable",Toast.LENGTH_SHORT).show();});}

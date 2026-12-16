@@ -2123,14 +2123,56 @@ public final class NexusRegistry {
     }
     public static final class Bookmark{
         public final int chapter;public final double fraction;
-        Bookmark(int chapter,double fraction){this.chapter=chapter;this.fraction=fraction;}
+        final int mode,layout,anchor;
+        Bookmark(int chapter,double fraction){this(chapter,fraction,-1,-1,chapter);}
+        Bookmark(int chapter,double fraction,int mode,int layout,int anchor){
+            if(chapter<0||!Double.isFinite(fraction)||fraction<0||fraction>1||
+                anchor<0||anchor>chapter||mode< -1||mode>6||mode==5||
+                (mode<0?layout!=-1:layout<0||layout>2)||
+                ((layout<=0||mode==0)&&anchor!=chapter)||
+                (layout>0&&mode!=0&&mode!=1&&mode!=2&&mode!=6))
+                throw new IllegalArgumentException("Invalid bookmark viewport");
+            this.chapter=chapter;this.fraction=fraction;
+            this.mode=mode;this.layout=layout;this.anchor=anchor;
+        }
+        boolean available(int reader,int count){return (mode<0||mode==reader)&&chapter<count;}
     }
     public Bookmark bookmark(String sha){
         requireRatingIdentity(sha);
+        return bookmark(sha,null);
+    }
+    Bookmark bookmark(String sha,String revisionKey){
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT chapter,fraction FROM reader_bookmarks WHERE sha256=?",new String[]{sha})){
-            return c.moveToFirst()?new Bookmark(c.getInt(0),c.getDouble(1)):null;
-        }finally{helper.close();}
+        try{return readBookmark(helper.getReadableDatabase(),sha,revisionKey);}
+        finally{helper.close();}
+    }
+    // A Library bookmark remains content-keyed, including its legacy
+    // import link. A directly opened file has only a private digest of
+    // the admitted revision; its URI alone can never address a bookmark.
+    private static String bookmarkKey(String sha,String revisionKey){
+        if(sha!=null){requireRatingIdentity(sha);return "book:"+sha;}
+        requireRatingIdentity(revisionKey);
+        return "revision:"+revisionKey;
+    }
+    static Bookmark readBookmark(SQLiteDatabase db,String sha,String revisionKey){
+        String key=bookmarkKey(sha,revisionKey);
+        boolean hasViewports;
+        try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reader_bookmark_viewports'",null)){
+            hasViewports=c.moveToFirst();
+        }
+        if(!hasViewports&&sha==null)return null;
+        String sql=sha==null?
+            "SELECT chapter,fraction,mode,layout,anchor FROM reader_bookmark_viewports WHERE view_key=? AND sha256 IS NULL":
+            hasViewports?
+            "SELECT b.chapter,b.fraction,v.mode,v.layout,v.anchor FROM reader_bookmarks b "+
+            "LEFT JOIN reader_bookmark_viewports v ON v.sha256=b.sha256 AND v.updated_at=b.updated_at "+
+            "AND v.chapter=b.chapter AND v.fraction=b.fraction WHERE b.sha256=?":
+            "SELECT chapter,fraction,NULL,NULL,NULL FROM reader_bookmarks WHERE sha256=?";
+        try(Cursor c=db.rawQuery(sql,new String[]{sha==null?key:sha})){
+            if(!c.moveToFirst())return null;
+            return c.isNull(2)?new Bookmark(c.getInt(0),c.getDouble(1)):
+                new Bookmark(c.getInt(0),c.getDouble(1),c.getInt(2),c.getInt(3),c.getInt(4));
+        }
     }
     private static void validateBookmark(int chapter,double fraction){
         if(chapter<0||chapter>1000000||!Double.isFinite(fraction)||fraction<0||fraction>1)
@@ -2138,19 +2180,37 @@ public final class NexusRegistry {
     }
     public void saveBookmark(String sha,int chapter,double fraction){
         requireRatingIdentity(sha);validateBookmark(chapter,fraction);
+        saveBookmark(sha,null,new Bookmark(chapter,fraction));
+    }
+    void saveBookmark(String sha,String revisionKey,Bookmark mark){
         Database helper=new Database(app);
+        try{writeBookmark(helper.getWritableDatabase(),sha,revisionKey,mark);}
+        finally{helper.close();}
+    }
+    static void writeBookmark(SQLiteDatabase db,String sha,String revisionKey,Bookmark mark){
+        String key=bookmarkKey(sha,revisionKey);
+        if(sha==null&&mark.mode<0)throw new IllegalArgumentException("Missing reader mode");
+        ContentValues row=new ContentValues();
+        row.put("chapter",mark.chapter);row.put("fraction",mark.fraction);row.put("updated_at",System.currentTimeMillis());
+        db.beginTransactionNonExclusive();
         try{
-            SQLiteDatabase db=helper.getWritableDatabase();
-            ContentValues row=new ContentValues();
-            row.put("chapter",chapter);row.put("fraction",fraction);row.put("updated_at",System.currentTimeMillis());
-            db.beginTransaction();
-            try{
+            db.execSQL("CREATE TABLE IF NOT EXISTS reader_bookmark_viewports(view_key TEXT PRIMARY KEY,"+
+                "sha256 TEXT UNIQUE REFERENCES reader_bookmarks(sha256) ON DELETE CASCADE,"+
+                "chapter INTEGER NOT NULL,fraction REAL NOT NULL,updated_at INTEGER NOT NULL,"+
+                "mode INTEGER NOT NULL,layout INTEGER NOT NULL,anchor INTEGER NOT NULL)");
+            if(sha!=null){
                 if(db.update("reader_bookmarks",row,"sha256=?",new String[]{sha})==0){
                     row.put("sha256",sha);db.insertOrThrow("reader_bookmarks",null,row);
                 }
-                db.setTransactionSuccessful();
-            }finally{db.endTransaction();}
-        }finally{helper.close();}
+            }
+            db.delete("reader_bookmark_viewports","view_key=?",new String[]{key});
+            if(mark.mode>=0){
+                row.put("sha256",sha);row.put("view_key",key);
+                row.put("mode",mark.mode);row.put("layout",mark.layout);row.put("anchor",mark.anchor);
+                db.insertOrThrow("reader_bookmark_viewports",null,row);
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     /** The bookmark remains content-keyed. The separate exact location is
      * only a reopening receipt. Changing it cannot overwrite reading progress,

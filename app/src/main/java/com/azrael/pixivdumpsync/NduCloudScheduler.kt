@@ -51,15 +51,24 @@ object NduCloudScheduler {
     private const val CONTINUE_ID=9323
     private const val DUE="saving-wake-at"
     private val wakes=SavingWakeOrder()
+    /** A later ON must never let a previous worker continue through a
+     * cancellation boundary. This ticket grants no work by itself; each
+     * row still needs its exact live authority and destination. */
+    internal class Execution(ctx:Context){
+        private val power=AppPower.ticket()
+        val policy=NduSettings.policyEpoch(ctx)
+        val oneOff=NduSettings.oneOffEpoch(ctx)
+        fun current(ctx:Context)=AppPower.current(ctx,power)&&policy==NduSettings.policyEpoch(ctx)&&
+            NduSettings.allowsPass(ctx,oneOff)
+    }
     internal fun allowed(ctx:Context)=NduSettings.cloudOnly(ctx)&&AppPower.enabled(ctx)&&
         (NduSettings.enabled(ctx)||NduSettings.oneOffEpoch(ctx)>0L)
     /** Android may discard even a persisted job after a force stop. This
      * does not enable automation, enqueue, retry or change row state. The
      * regular worker rechecks authority and all evidence after the wake. */
-    internal fun restorePhoneWake(ctx:Context){
-        if(!allowed(ctx))return
-        val policy=NduSettings.policyEpoch(ctx)
-        val mode=NduSettings.oneOffEpoch(ctx)
+    internal fun restorePhoneWake(ctx:Context,execution:Execution=Execution(ctx)){
+        if(!execution.current(ctx))return
+        val policy=execution.policy
         val scopes=NduSettings.phoneWakeScopes(ctx)
         if(scopes.isEmpty())return
         val due=NduCloudQueue(ctx).use{queue->
@@ -70,10 +79,18 @@ object NduCloudScheduler {
             else if(com.asterion.nexus.NexusPhoneUpload.interruptedIntake(ctx,queue,scopes,policy))0L
             else at
         }?:return
-        if(NduSettings.policyEpoch(ctx)!=policy||!NduSettings.allowsPass(ctx,mode)||
-            NduSettings.phoneWakeScopes(ctx)!=scopes)return
+        if(!execution.current(ctx)||NduSettings.phoneWakeScopes(ctx)!=scopes)return
         val now=System.currentTimeMillis()
         requestAfter(ctx,due.coerceAtLeast(now)-now)
+    }
+    /** Off-main restore sites only. Auto-save normally wakes every fifteen
+     * minutes; a waiting approved direct upload should not have to wait for
+     * that interval after the owner turns Nexus back on or the phone reboots. */
+    internal fun restoreAfterPowerOn(ctx:Context){
+        val execution=Execution(ctx)
+        if(!execution.current(ctx))return
+        configure(ctx,execution.oneOff==0L)
+        if(execution.oneOff==0L)restorePhoneWake(ctx,execution)
     }
     fun requestImmediate(ctx:Context):Boolean=requestAfter(ctx,1_000L)
     @Synchronized fun requestAfter(ctx:Context,delayMs:Long):Boolean{
@@ -112,10 +129,10 @@ object NduCloudScheduler {
             for(id in listOf(JOB_ID,NOW_ID,CONTINUE_ID))scheduler.cancel(id)
             return
         }
-        if(!enabled){
+        if(!enabled||!NduSettings.enabled(ctx)){
             // After a reboot or emergency stop, restore a single constrained
             // wake for expressly approved rows. No periodic automatic work.
-            requestImmediate(ctx)
+            if(NduSettings.oneOffEpoch(ctx)>0L)requestImmediate(ctx)
             return
         }
         if(scheduler.getPendingJob(JOB_ID)!=null)return
@@ -138,13 +155,15 @@ class NduCloudJobService : JobService() {
     }
     private var active:Run?=null
     override fun onStartJob(params:JobParameters):Boolean{
+        val execution=NduCloudScheduler.Execution(this)
+        if(!execution.current(this))return false
         val lease=NduCloudScheduler.start(this,params.jobId)?:return false
         val run=Run(lease)
         active=run
         run.future=executor.submit{
             var next:Long?=null
-            val oneOff=NduSettings.oneOffEpoch(this)
-            fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!NduSettings.allowsPass(this,oneOff)
+            val oneOff=execution.oneOff
+            fun stopped()=lease.stopped.get()||Thread.currentThread().isInterrupted||!execution.current(this)
             fun sooner(delay:Long){next=minOf(next?:delay,delay)}
             try{
                 if(oneOff==0L&&!stopped())try{
@@ -164,7 +183,9 @@ class NduCloudJobService : JobService() {
                 main.post{
                     if(active===run){
                         active=null
-                        val scheduled=runCatching{NduCloudScheduler.finish(this,lease,next)}.getOrDefault(false)
+                        // Withdraw a stale worker's retry, but preserve an
+                        // independent wake coalesced by the new power cycle.
+                        val scheduled=runCatching{NduCloudScheduler.finish(this,lease,next.takeIf{execution.current(this)})}.getOrDefault(false)
                         if(!lease.stopped.get())jobFinished(params,!scheduled&&NduCloudScheduler.allowed(this))
                     }
                 }

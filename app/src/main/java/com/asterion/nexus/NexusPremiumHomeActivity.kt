@@ -448,7 +448,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onCategory=::changeCategory,
                     registeredView=registeredView,onRegisteredView=::changeRegisteredView,
                     cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
-                    onStorage=::changeStorage,searchSession=showSearch,onShowSearch={showSearch=it},
+                    onStorage=::changeStorage,searchSession=showSearch,onShowSearch={homeHandoff.cancel();showSearch=it},
                     loading=loading,
                     hasMore=hasMore,
                     indexComplete=indexComplete,indexFailure=indexFailure,
@@ -570,7 +570,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onPause(){
         com.azrael.pixivdumpsync.PublisherAccessReview.pause(this)
-        homeHandoff.cancel();retryFocus=null;registeredTicket++;openingRegistered?.cancel();coldLaunch=false
+        homeHandoff.cancel();retryFocus=null;coldLaunch=false
         previewEnabled=false;super.onPause()
     }
 
@@ -604,6 +604,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 android.widget.Toast.LENGTH_LONG).show()
             return
         }
+        homeHandoff.cancel()
         query=value
         queryTask?.let(queryHandler::removeCallbacks)
         generation.incrementAndGet() // stale async search cannot overwrite newer text
@@ -617,18 +618,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         queryHandler.postDelayed(task,220L)
     }
 
-    private var openingRegistered:kotlinx.coroutines.Job?=null
-    private var registeredTicket=0L
-
     /** Keep the loaded, filtered order. A fresh folder read could splice a new
      * result into the owner's queue. The provider rechecks each exact location
      * again on actual open; this list is navigation, not an access grant. */
     private fun openRegistered(item:NexusRegistry.Item,position:Long=-1L){
-        openingRegistered?.cancel()
-        val ticket=++registeredTicket
         val origin=frame()
         val shown=records.toList()
-        openingRegistered=lifecycleScope.launch{
+        homeHandoff.prepare(lifecycleScope){ticket->
             try{
                 val app=applicationContext
                 val result=runInterruptible(Dispatchers.IO){
@@ -650,16 +646,16 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     check(index>=0)
                     playlist to index
                 }
-                if(origin!=frame()||!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                    return@launch
+                if(!homeHandoff.accepts(ticket)||origin!=frame()||
+                    !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@prepare
                 if(result==null)NexusFileOpen.open(this@NexusPremiumHomeActivity,
                     NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName)
                 else NexusFileOpen.openPlaybackQueue(this@NexusPremiumHomeActivity,result.first,result.second,position,null){
-                    ticket==registeredTicket&&origin==frame()
+                    homeHandoff.accepts(ticket)&&origin==frame()
                 }
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(_:Exception){
-                if(origin==frame())android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
+                if(homeHandoff.accepts(ticket)&&origin==frame())android.widget.Toast.makeText(this@NexusPremiumHomeActivity,
                     "This original could not be opened. Refresh the list and check access.",android.widget.Toast.LENGTH_LONG).show()
             }
         }
@@ -1270,7 +1266,7 @@ private fun NexusHome(
             }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
-                        onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
+                        handoff=homeHandoff,onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
                         onFolderRequestConsumed={requestedFolderState=emptyList()},
                         searchVisible=searchSession,onClearQuery=::closeFolderSearch){onRoute("Cloud")}
                 }
@@ -1279,7 +1275,7 @@ private fun NexusHome(
             }else if(section=="Library:DeviceFolders"){
             if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
             else NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
-                searchVisible=searchSession,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
+                handoff=homeHandoff,searchVisible=searchSession,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
                 requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             DisposableEffect(Unit){
                 registeredVisible=true
@@ -1315,16 +1311,19 @@ private fun NexusHome(
                     selected=NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,indexComplete)
                 }
                 val choose:(NexusRegistry.Item)->Unit={item->
+                    homeHandoff.cancel()
                     revealFolderActions()
                     val version=registeredVersion(item)
                     selected=if(version in selected)selected-version else selected+version
                 }
                 val details:(NexusRegistry.Item)->Unit={item->
+                    homeHandoff.cancel()
                     NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                 }
                 val visible=visibleRecords
                 var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
                 fun openEntry(item:NexusRegistry.Item){
+                    homeHandoff.cancel()
                     if(item.mime.startsWith("image/"))gallerySelection=registeredVersion(item)
                     else onOpen(item)
                 }

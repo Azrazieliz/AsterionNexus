@@ -212,6 +212,7 @@ internal fun NexusCloudMediaPane(
     previewEnabled: Boolean,
     accountScope: String,
     onOpen: (Uri, String, String, Int) -> Unit,
+    handoff:NexusHomeHandoff,
     onCategory: (String) -> Unit,
     onAccount: (String) -> Unit = {},
     requestedFolder:NexusFolderTarget?=null,
@@ -316,6 +317,7 @@ internal fun NexusCloudMediaPane(
     DisposableEffect(directory) { onDispose { paging?.cancel() } }
 
     fun navigate(target: String, owner: String, observed:Long?=null) {
+        handoff.cancel()
         val changed=folder!=target||folderScope!=owner
         if(searchVisible||query.isNotBlank())onClearQuery()
         observedFolderId=when{
@@ -594,21 +596,52 @@ internal fun NexusCloudMediaPane(
     }
     val requestChrome=LocalNexusRequestChrome.current
     fun toggle(item:CloudMedia){
+        handoff.cancel()
         requestChrome()
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
     }
+    val visibleVersions=rememberUpdatedState(loadedVersions)
+    var preparingQueue by remember(directoryKey,query){mutableStateOf<Any?>(null)}
+    DisposableEffect(directoryKey,query){onDispose{handoff.cancel()}}
     fun open(item: CloudMedia,position:Long=-1L) {
+        handoff.cancel()
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
             gallerySelection=galleryWitness(item.version)
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
-            val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
-            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position,
-                directory.playbackCursor(item,path,query,viewOrder,metadataFilter))
+            // Freeze the ordered rows and the matching page cursor together,
+            // then perform potentially thousands of URI conversions off UI.
+            val displayed=rows
+            handoff.prepare(scope){ticket->
+                preparingQueue=ticket
+                fun current()=handoff.accepts(ticket)&&visibleVersions.value[item.version]==item&&
+                    selectedKeys.isEmpty()&&gallerySelection==null
+                try{
+                    val cursor=directory.playbackCursor(item,path,query,viewOrder,metadataFilter)
+                    val (queue,index)=runInterruptible(Dispatchers.IO){
+                        check(FgTeraboxClient.scopeActive(context,item.scope))
+                        val family=item.mime.substringBefore('/')
+                        val entries=ArrayList<NexusFileOpen.PlaybackItem>()
+                        var selectedIndex=-1
+                        for(entry in displayed){
+                            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+                            if(entry.scope!=item.scope||entry.mime.substringBefore('/')!=family)continue
+                            if(entry==item)selectedIndex=entries.size
+                            entries.add(entry.playbackItem())
+                        }
+                        check(selectedIndex>=0)
+                        entries to selectedIndex
+                    }
+                    if(current())NexusFileOpen.openPlaybackQueue(activity,queue,index,position,cursor){current()}
+                }catch(cancel:CancellationException){throw cancel}
+                catch(_:Exception){if(handoff.accepts(ticket))android.widget.Toast.makeText(context,
+                    "This playlist is unavailable. Check TeraBox access and refresh the folder.",android.widget.Toast.LENGTH_LONG).show()}
+                finally{if(preparingQueue===ticket)preparingQueue=null}
+            }
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
-    fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
+    fun details(item: CloudMedia) { handoff.cancel();NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
 
     BackHandler(enabled=selectedKeys.isNotEmpty()){selectedKeys=emptyList()}
 
@@ -636,6 +669,11 @@ internal fun NexusCloudMediaPane(
         val folderTools=accounts.isNotEmpty()&&LocalNexusChromeVisible.current
         Box(Modifier.fillMaxSize()){
         Column(Modifier.fillMaxSize().padding(top=if(folderTools)64.dp else 0.dp)){
+            if(preparingQueue!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text("Preparing playlist…",Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.muted)
+                TextButton(onClick={handoff.cancel()}){Text("Cancel")}
+            }
             if(selected.isNotEmpty() && (path=="/" || failed)){
                 val affected=selected.filter{it.scope in directory.errors || it.scope in directory.refreshErrors}
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp),
