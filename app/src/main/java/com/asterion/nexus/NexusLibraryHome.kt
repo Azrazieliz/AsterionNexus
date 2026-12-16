@@ -216,7 +216,7 @@ internal fun NexusLibraryHome(
         "Astra:Writer" to "Writer","Astra:Foundry" to "Foundry","Astra:Executables" to "Executables")
     var shortcuts by remember{mutableStateOf(prefs.getStringSet("shortcuts",emptySet()).orEmpty().toSet())}
     var suggestionEpoch by remember{mutableIntStateOf(0)}
-    var preferenceUndo by remember{mutableStateOf<AsterionContentSuggestions.PreferenceUndo?>(null)}
+    val preference=rememberSuggestionFeedback(activity)
     var acquiring by remember{mutableStateOf(false)}
     var status by remember { mutableStateOf("") }
     var historyFilter by rememberSaveable{mutableStateOf(HomeHistoryFilter.All)}
@@ -302,12 +302,18 @@ internal fun NexusLibraryHome(
         }catch(_:Exception){android.widget.Toast.makeText(activity,"Could not open retained operations.",
             android.widget.Toast.LENGTH_SHORT).show()}
     }
-    val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
+    var recommendationsFailed by remember{mutableStateOf(false)}
+    val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,
+        showRecommendations,suggestionEpoch,preference.revision){
+        recommendationsFailed=false
         value=if(!refresh||!showRecommendations)emptyList() else try{
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 AsterionContentSuggestions.homeRecommendations(activity).distinctBy{it.url}.take(6)
             }
-        }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
+        }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){
+            recommendationsFailed=true
+            emptyList()
+        }
     }
     var assemblyUnavailable by remember{mutableStateOf(false)}
     val assembly by produceState<androidx.work.WorkInfo?>(null,activity,refresh,resumeEpoch){
@@ -1024,29 +1030,23 @@ internal fun NexusLibraryHome(
         if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))item(key="loading-library"){
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         }
-        if(showRecommendations)preferenceUndo?.let{change->
-            item(key="suggestion-preference-undo"){
-                TextButton(onClick={
-                    val undone=AsterionContentSuggestions.undoRecommendation(activity,change)
-                    preferenceUndo=null
-                    if(undone)suggestionEpoch++
-                }){Text("Undo suggestion preference")}
-            }
-        }
-        if(showRecommendations&&recommendations.isNotEmpty())item(key="recommendations"){
+        if(showRecommendations&&(recommendations.isNotEmpty()||recommendationsFailed||
+            preference.message.isNotEmpty()))item(key="recommendations"){
             Column{
                 HomeShelfHeader("Suggestions","More"){onRoute("Suggestions")}
+                NexusSuggestionNotice(activity,preference)
+                if(recommendationsFailed)Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("Couldn’t read saved suggestions.",modifier=Modifier.weight(1f))
+                    TextButton(onClick={suggestionEpoch++}){Text("Retry")}
+                }
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(recommendations,key={it.url}){pick->
-                        val entry=NexusUnifiedEntry(pick.title,pick.reason,pick.source,web=pick.url,preview=pick.preview,
-                            area=pick.area,kind=pick.kind,origin=pick.origin,filename=pick.filename,creators=pick.creators)
+                        val entry=pick.suggestionEntry()
                         Box(Modifier.width(154.dp)){
                             NexusSearchTile(entry,onDismissRecommendation={
-                                preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,false)
-                                suggestionEpoch++
+                                preference.choose(activity,pick.url,pick.title,false)
                             },onPreferRecommendation={
-                                preferenceUndo=AsterionContentSuggestions.noteRecommendation(activity,pick.url,pick.title,true)
-                                suggestionEpoch++
+                                preference.choose(activity,pick.url,pick.title,true)
                             }){
                                 if(!acquiring){
                                     acquiring=true;status="Resolving selected original"

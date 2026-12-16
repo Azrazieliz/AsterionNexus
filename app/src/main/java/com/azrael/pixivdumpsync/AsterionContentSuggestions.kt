@@ -26,7 +26,14 @@ object AsterionContentSuggestions {
         "KOIKATSU","BOOKS","COMICS","GAMES","ASSETS")
     data class Pick(val title:String,val url:String,val preview:String?,val area:String,
         val kind:String,val source:String,val reason:String,val relevance:Int,
-        val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList())
+        val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList(),
+        val requestArea:String=area)
+
+    // A presentation group is not the permission scope. Adaptive resolvers
+    // need the precise registration, not the page which supplied the image.
+    private fun IndexedItem.pick(reason:String,score:Int)=Pick(
+        title,url,preview,suggestionArea(area),kind,providerName?:source,reason,score,
+        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area)
     private val noise=setOf("the","and","for","with","from","video","videos",
         "games","game","artist","model","comics","book","books","adult","all","pixiv")
     internal fun suggestionArea(sourceArea:String):String=when(sourceArea){
@@ -73,20 +80,31 @@ object AsterionContentSuggestions {
 
     internal data class PreferenceUndo(val key:String,val installed:String,val previous:String?)
 
+    // A provider can supply the full request in place of a title. Do not
+    // save that request (or use its tokens as interests) even on dismissal.
+    private val requestField=Regex("""(?i)(?:[?&][^\s=?&]+|(?:^|\s)(?:token|access_token|sig|signature|x-amz-[\w-]+))=""")
+    internal fun preferenceTitle(title:String):String{
+        val clean=title.trim()
+        if(clean.isBlank()||clean.startsWith("/")||clean.contains("://")||
+            clean.contains("magnet:",true)||requestField.containsMatchIn(clean))return ""
+        return clean.take(240).trimEnd{it.isHighSurrogate()}
+    }
+
     /** Only explicit preference actions may train this ranking. Acquisition
      * submission, retry, failure and receipt collection are separate events. */
     @Synchronized
     internal fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean):PreferenceUndo?{
-        val identity=SearchRanking.canonicalKey(url)
-        if(identity.isBlank()||title.isBlank())return null
+        val identity=SearchRanking.discoveryKey(url)
+        val caption=preferenceTitle(title).takeUnless{it==url.trim()}.orEmpty()
+        if(identity.isBlank()||accepted&&caption.isBlank())return null
         // Preferences need equality, never a replayable URL or signed query.
         val key=NexusOriginalStore.sourceKey(identity)
-        val row=JSONObject().put("identity_hash",key).put("title",title.take(240))
+        val row=JSONObject().put("identity_hash",key).put("title",caption)
             .put("accepted",accepted).put("evidence","owner_preference")
             .put("revision",java.util.UUID.randomUUID().toString()).put("updated",System.currentTimeMillis()).toString()
         val prefs=feedback(context)
-        val previous=prefs.all[key] as? String
-        prefs.edit().putString(key,row).apply()
+        val previous=prefs.getString(key,null)
+        check(prefs.edit().putString(key,row).commit())
         return PreferenceUndo(key,row,previous)
     }
 
@@ -94,10 +112,10 @@ object AsterionContentSuggestions {
     @Synchronized
     internal fun undoRecommendation(context:Context,change:PreferenceUndo):Boolean{
         val prefs=feedback(context)
-        if(prefs.all[change.key]!=change.installed)return false
+        if(prefs.getString(change.key,null)!=change.installed)return false
         val edit=prefs.edit()
         if(change.previous==null)edit.remove(change.key) else edit.putString(change.key,change.previous)
-        edit.apply()
+        check(edit.commit())
         return true
     }
 
@@ -112,7 +130,9 @@ object AsterionContentSuggestions {
                 require(value.length==64&&value.all{it in 'a'..'f'||it in '0'..'9'})
             }
         }else NexusOriginalStore.sourceKey(row.getString("identity").also{require(it.isNotBlank())})
-        Choice(key,row.getString("title"),accepted,row.getLong("updated"))
+        val title=preferenceTitle(row.getString("title"))
+        if(accepted&&title.isBlank())return@runCatching null
+        Choice(key,title,accepted,row.getLong("updated"))
     }.getOrNull()
 
     private fun choices(context:Context):List<Choice> = feedback(context).all.mapNotNull { (key,raw) ->
@@ -121,7 +141,7 @@ object AsterionContentSuggestions {
     }
 
     private fun isDismissed(keys:Set<String>,url:String):Boolean =
-        keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.canonicalKey(url)) in keys
+        keys.isNotEmpty()&&NexusOriginalStore.sourceKey(SearchRanking.discoveryKey(url)) in keys
 
     internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
         libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList()):List<Pick>{
@@ -151,11 +171,9 @@ object AsterionContentSuggestions {
                 val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
                 if(term in follow || term in core || difference<2) 0 else minOf(difference*4,16)
             }.coerceAtMost(32)
-            Pick(x.title,x.url,x.preview,suggestionArea(x.area),x.kind,x.providerName?:x.source,reason,
-                (followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0),
-                x.referer?:x.source,x.filename,x.creators)
+            x.pick(reason,(followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0))
         }.sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null}.thenBy{it.url})
-            .distinctBy{SearchRanking.canonicalKey(it.url)}.toList()
+            .distinctBy{SearchRanking.discoveryKey(it.url)}.toList()
     }
 
     /** Local candidate discovery, not a second view of previously downloaded previews.
@@ -191,7 +209,7 @@ object AsterionContentSuggestions {
                 for((index,row)in rows.take(extent).withIndex()){
                     if(Thread.currentThread().isInterrupted)throw InterruptedException("Recommendation lookup stopped")
                     inspected++;position=row.position
-                    if(row.item.url in relevant&&unique.add(SearchRanking.canonicalKey(row.item.url)))candidates.add(row.item)
+                    if(row.item.url in relevant&&unique.add(SearchRanking.discoveryKey(row.item.url)))candidates.add(row.item)
                     if(candidates.size==pageSize){
                         val next=if(index+1<rows.size)DiscoveryCursor(through,asOf,mode,query,terms,row.position)else null
                         return DiscoveryPage(ranked(candidates,evidence),next,inspected)
@@ -298,8 +316,7 @@ object AsterionContentSuggestions {
             if(mode!="ALL"&&area!=mode)return@mapNotNull null
             val (score,reason)=relevance(terms,(listOf(x.title)+x.creators).joinToString(" "))
             if(score<=0)return@mapNotNull null
-            Pick(x.title,x.url,x.preview,area,x.kind,x.providerName?:x.source,reason,score,
-                x.referer?:x.source,x.filename,x.creators)
+            x.pick(reason,score)
         }
         val saved=if(mode=="ALL"||mode=="VIDEOS")
             SearchResultsDb(a).use{it.list(250)}.asSequence().filter{!it.queued}
@@ -375,7 +392,7 @@ object AsterionContentSuggestions {
                 }
             }
         }
-        val dedup=(sources+saved+native).distinctBy{SearchRanking.canonicalKey(it.url)}
+        val dedup=(sources+saved+native).distinctBy{SearchRanking.discoveryKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}
                 .thenByDescending{it.preview!=null}.thenBy{it.title})
         val dismissed=choices(a).asSequence().filter{!it.accepted}.map{it.identity}.toSet()

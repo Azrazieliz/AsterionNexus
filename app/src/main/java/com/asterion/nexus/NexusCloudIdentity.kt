@@ -47,12 +47,12 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
             client.requireScope(scope)
-            val row=client.fileDetails(path)
+            val row=client.selectedFileDetails(path)
             client.requireScope(scope)
             return pin.bind(scope,path,hinted,requested,row)
         }
         val bound=current()
-        val revision=bound.revision
+        val revision=bound.deferredRevision()
         val remote=NexusCloudOperations.Remote(scope,revision.objectId,path,revision.size,bound.md5)
         check(remote.bytes in 1..256L*1024*1024){"Original is empty or exceeds analysis staging limit"}
         val store=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore()
@@ -167,12 +167,12 @@ object NexusCloudIdentity{
         fun current():NexusViewerOriginalPin.Bound{
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             client.requireScope(file.scope)
-            val row=client.fileDetails(file.path)
+            val row=client.selectedFileDetails(file.path)
             client.requireScope(file.scope)
             return pin.bind(file.scope,file.path,file.size,requested,row)
         }
         val selected=current()
-        val revision=selected.revision
+        val revision=selected.deferredRevision()
         check(selected.hasChecksum){"Cloud checksum unavailable"}
         val remote=NexusCloudOperations.Remote(file.scope,revision.objectId,file.path,revision.size,selected.md5)
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}

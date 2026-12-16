@@ -91,12 +91,12 @@ internal object NexusCardMarker {
             fun refresh():NexusViewerOriginalPin.Bound{
                 checkActive()
                 client.requireScope(file.scope)
-                val bound=pin.bind(file.scope,file.path,file.size,requested,client.fileDetails(file.path))
+                val bound=pin.bind(file.scope,file.path,file.size,requested,client.selectedFileDetails(file.path))
                 if(expected!=null)check(expected==NexusCloudOperations.Remote(file.scope,bound.revision.objectId,
                     file.path,bound.revision.size,bound.md5))
                 return bound
             }
-            val selected=if(automatic)requireNotNull(requested) else refresh().revision
+            val selected=if(automatic)requireNotNull(requested) else refresh().deferredRevision()
             val evidence=KoikatsuCards.inspect(file.size){offset,count->
                 checkActive()
                 client.requireScope(file.scope)

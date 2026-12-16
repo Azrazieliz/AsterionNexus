@@ -59,6 +59,22 @@ class NexusViewerOriginalPinTest {
         assertSame(requested, selection.revision)
     }
 
+    @Test fun deferredReadsCarryTheChecksumEvenWhenTheOriginalUriDidNot() {
+        for (prior in listOf(null, requested)) {
+            val bound = NexusViewerOriginalPin().bind("scope", path, 3L, prior, details())
+            assertNull(bound.revision.md5)
+            val deferred = bound.deferredRevision()
+            assertEquals(requested.suffix() + "~" + md5, deferred.suffix())
+            deferred.requireDetails(details().put("md5", md5.uppercase()))
+            assertThrows(IOException::class.java) { deferred.requireDetails(details().put("md5", "f".repeat(32))) }
+            assertThrows(IOException::class.java) { deferred.requireDetails(details().apply { remove("md5") }) }
+            val next = NexusViewerOriginalPin().bind("scope", path, 3L, deferred, details())
+            assertSame(deferred, next.deferredRevision())
+        }
+        val unverified = NexusViewerOriginalPin().bind("scope", path, 3L, requested, details().apply { remove("md5") })
+        assertSame(requested, unverified.deferredRevision())
+    }
+
     @Test fun legacyUriIsUpgradedOnceAndRetryCannotRebind() {
         val pin = NexusViewerOriginalPin()
         val first = pin.bind("scope", path, -1L, null, details())

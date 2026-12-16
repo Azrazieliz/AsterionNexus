@@ -15,6 +15,12 @@ internal class NexusViewerOriginalPin {
     ) {
         val hasChecksum get() = md5.isNotEmpty()
 
+        /** Keep the original selection as the retry witness, but never drop
+         * an observed checksum when a proxy, range or fresh URL is opened. */
+        fun deferredRevision(): FgCloudRevision.Selection =
+            if (!hasChecksum || revision.md5 != null) revision
+            else FgCloudRevision.Selection(revision.path, revision.objectId, revision.size, revision.modified, md5)
+
         fun verifyDigest(digest: ByteArray) {
             if (hasChecksum && digest.joinToString("") { "%02x".format(it.toInt() and 255) } != md5)
                 throw NexusCloudReadback.ChecksumMismatch("Original image checksum mismatch")

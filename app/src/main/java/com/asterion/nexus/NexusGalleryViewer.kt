@@ -819,12 +819,12 @@ internal object NexusOriginalImage {
         fun current():NexusViewerOriginalPin.Bound{
             if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
             client.requireScope(scope)
-            val row=client.fileDetails(path)
+            val row=client.selectedFileDetails(path)
             client.requireScope(scope)
             return pin.bind(scope,path,hint,requested,row)
         }
         val selected=current()
-        val revision=selected.revision
+        val revision=selected.deferredRevision()
         fun confirm(){current()}
         fun stage(complete:Boolean=false):Decoded{
             val digest=java.security.MessageDigest.getInstance("MD5")
@@ -864,8 +864,8 @@ internal object NexusOriginalImage {
             allowed=true,stop={Thread.currentThread().isInterrupted},confirm=::confirm,attempt=::stage)
         // The proxy reader must not use a length-only URI for the first decode
         // or later zoom requests. Legacy grants were bound by clientForUri.
-        val pinnedUri=if(requested!=null)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
-            scope,path,revision.size,revision.objectId.toString(),revision.modified)
+        val pinnedUri=if(requested===revision)uri else FgTeraboxDocumentsProvider.uriForAccountVersion(
+            scope,path,revision.size,revision.objectId.toString(),revision.modified,revision.md5)
         if(FgTeraboxDocumentsProvider.revisionForUri(pinnedUri)?.suffix()!=revision.suffix())
             throw IOException("Selected original has no matching file revision")
         val source=ImageDecoder.createSource(context.contentResolver,pinnedUri)

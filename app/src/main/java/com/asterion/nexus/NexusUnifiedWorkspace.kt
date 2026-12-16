@@ -1387,7 +1387,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         "KOIKATSU" to "Character assets")
     var area by rememberSaveable(initialArea){mutableStateOf(if(suggestions)"ALL" else initialArea)}
     var message by remember{mutableStateOf("")}
-    var preferenceUndo by remember{mutableStateOf<AsterionContentSuggestions.PreferenceUndo?>(null)}
+    val preference=rememberSuggestionFeedback(ctx)
     var acquiring by remember{mutableStateOf(false)}
     var refresh by remember{mutableIntStateOf(0)}
     var catalogQuery by rememberSaveable{mutableStateOf("")}
@@ -1408,7 +1408,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var controls by remember{mutableStateOf(false)}
     var filtersOpen by remember{mutableStateOf(false)}
     var pendingAreaAction by remember{mutableStateOf("")}
-    val feedKey=NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,refresh)
+    val feedKey=NexusCatalogScope.FeedKey(area,appliedQuery,sourceFilter,discovery,suggestions,
+        if(suggestions)refresh+preference.revision else refresh)
     var rows by remember(feedKey){mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providers by remember(feedKey){mutableStateOf<List<IndexedSource>>(emptyList())}
     var busy by remember(feedKey){mutableStateOf(true)}
@@ -1442,11 +1443,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 if(suggestions){
                     val page=AsterionContentSuggestions.discoveryPage(ctx,feedKey.area,feedKey.query,recommendationCursor)
                     check(page.next==null||page.next!=recommendationCursor){"Recommendation cursor did not advance"}
-                    FeedBatch(page.picks.map{
-                        NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
-                            preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
-                            filename=it.filename,creators=it.creators)
-                    },emptyList(),page.hasMore,scanned=page.scanned,recommendationNext=page.next)
+                    FeedBatch(page.picks.map{it.suggestionEntry()},emptyList(),page.hasMore,
+                        scanned=page.scanned,recommendationNext=page.next)
                 }else{
                     val page=SourceIndex.nexusCatalogueSlice(ctx,feedKey.query,feedKey.area,feedKey.source,cursor)
                     check(page.next==null||page.next!=cursor){"Catalogue cursor did not advance"}
@@ -1465,7 +1463,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 first||suggestions&&!discovery->batch.entries
                 else->rows+batch.entries
             }
-            rows=combined.distinctBy{if(suggestions)it.web?.let(SearchRanking::canonicalKey)?:it.title else it.web?:it.title}
+            rows=combined.distinctBy{if(suggestions)it.web?.let(SearchRanking::discoveryKey)?:it.title else it.web?:it.title}
             emptyPageCount=if(rows.size==before)(if(first)1 else emptyPageCount+1)else 0
             providers=batch.sources;discoveryHasMore=batch.more&&!missing
             catalogueNext=batch.next.takeUnless{missing};suggestionNext=batch.recommendationNext
@@ -1709,14 +1707,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(suggestions)preferenceUndo?.let{change->
-            TextButton(onClick={
-                val undone=AsterionContentSuggestions.undoRecommendation(ctx,change)
-                preferenceUndo=null
-                if(undone){message="Suggestion preference undone";refresh++}
-                else message="A newer suggestion preference is already saved"
-            }){Text("Undo suggestion preference")}
-        }
+        if(suggestions)NexusSuggestionNotice(ctx,preference)
         if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
         if(localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it.take(180)},
@@ -1736,18 +1727,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }){entry->
                 val source=entry.web
                 val dismiss:(()->Unit)?=if(suggestions&&source!=null){
-                    {
-                        preferenceUndo=AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,false)
-                        rows=rows.filterNot{it.web==source}
-                        message="Suggestion dismissed"
-                    }
+                    {preference.choose(ctx,source,entry.title,false)}
                 }else null
                 val prefer:(()->Unit)?=if(suggestions&&source!=null){
-                    {
-                        preferenceUndo=AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,true)
-                        message="Preference saved. It will inform future suggestions."
-                        refresh++
-                    }
+                    {preference.choose(ctx,source,entry.title,true)}
                 }else null
                 NexusSearchTile(entry,onDismissRecommendation=dismiss,onPreferRecommendation=prefer){
                     if(!acquiring){
