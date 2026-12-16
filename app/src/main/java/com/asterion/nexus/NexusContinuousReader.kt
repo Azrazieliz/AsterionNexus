@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +62,26 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+
+/** Raster headers describe the full original, not a safe Compose measure
+ * request. Fit the scrolling axis first and reduce the cross-axis uniformly
+ * only when a full-width strip cannot be represented. Never trim the tail. */
+internal object NexusReaderStripLayout{
+    fun frame(cross:Int,ratio:Float,horizontal:Boolean):Constraints{
+        require(cross in 1 until Constraints.Infinity && ratio.isFinite() && ratio>0f)
+        val width=if(horizontal)cross*ratio.toDouble() else cross.toDouble()
+        val height=if(horizontal)cross.toDouble() else cross/ratio.toDouble()
+        fun finite(pixels:Double)=pixels.roundToInt().coerceIn(1,Constraints.Infinity-1)
+        val w=finite(width)
+        val h=finite(height)
+        val fit=if(horizontal)Constraints.fitPrioritizingWidth(0,w,0,h)
+            else Constraints.fitPrioritizingHeight(0,w,0,h)
+        if(w==fit.maxWidth && h==fit.maxHeight)return Constraints.fixed(w,h)
+        val scale=minOf(fit.maxWidth/width,fit.maxHeight/height)
+        return Constraints.fixed((width*scale).roundToInt().coerceIn(1,fit.maxWidth),
+            (height*scale).roundToInt().coerceIn(1,fit.maxHeight))
+    }
+}
 
 /** Virtualized native scrolling with one shared bounded page decoder. */
 internal class NexusContinuousReader(
@@ -209,9 +230,8 @@ internal class NexusContinuousReader(
                 }
             }
             BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(readingScroll).background(NexusVisual.imageBackdrop)) {
-                val viewportPixels = with(LocalDensity.current) {
-                    if (horizontal) maxHeight.roundToPx() else maxWidth.roundToPx()
-                }
+                val viewportPixels=if(horizontal)constraints.maxHeight else constraints.maxWidth
+                if(viewportPixels<=0 || viewportPixels==Constraints.Infinity)return@BoxWithConstraints
                 LaunchedEffect(list,viewportPixels,horizontal){
                     // Wait for a genuinely displayed, settled page, then
                     // fill its two immediate neighbours. Scrolling cancels
@@ -231,11 +251,11 @@ internal class NexusContinuousReader(
                     }
                 }
                 if (horizontal) {
-                    LazyRow(state = list, modifier = Modifier.fillMaxSize()) {
+                    LazyRow(state=list,modifier=Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
                         items(count,key={it}) { index -> Page(index, viewportPixels, true, decoder, cached,knownAspect) }
                     }
                 } else {
-                    LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(state=list,modifier=Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
                         items(count,key={it}) { index -> Page(index, viewportPixels, false, decoder, cached,knownAspect) }
                     }
                 }
@@ -312,10 +332,21 @@ internal class NexusContinuousReader(
             }
         }}
         val bitmap = result?.getOrNull()
-        var tile by remember(bitmap,index,viewportPixels){mutableStateOf<NexusComicPageDetail.Tile?>(null)}
+        val measured=knownAspect.ratio(index)
+        // Retain original aspect even if this bitmap was evicted. This
+        // prevents page placeholders collapsing a previously read scroll position.
+        // If a decode failed, keep the retry affordance at a readable size.
+        val ratio=measured.takeIf{it.isFinite() && it>0f && result?.isFailure!=true}
+            ?:bitmap?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}
+            ?:if(horizontal)0.68f else 0.78f
+        val frame=remember(viewportPixels,ratio,horizontal){
+            NexusReaderStripLayout.frame(viewportPixels,ratio,horizontal)
+        }
+        val shownCross=if(horizontal)frame.maxHeight else frame.maxWidth
+        var tile by remember(bitmap,index,frame){mutableStateOf<NexusComicPageDetail.Tile?>(null)}
         val overviewCross=if(horizontal)bitmap?.height else bitmap?.width
-        if(comicDetail!=null&&overviewCross!=null&&overviewCross<viewportPixels){
-            LaunchedEffect(index,bitmap,viewportPixels,detailAttempt){
+        if(comicDetail!=null&&overviewCross!=null&&overviewCross<shownCross){
+            LaunchedEffect(index,bitmap,frame,detailAttempt){
                 snapshotFlow{foregroundReading&&navigationSettled&&displayedIndex()==index}.collectLatest{focused->
                     if(!focused){
                         tile=null
@@ -326,7 +357,7 @@ internal class NexusContinuousReader(
                     var notSharper=false
                     var last:NexusComicPageDetail.Window?=null
                     try{
-                        snapshotFlow{visibleComicWindow(index,viewportPixels,overviewCross,horizontal)}.collectLatest window@{visible->
+                        snapshotFlow{visibleComicWindow(index,shownCross,overviewCross,horizontal)}.collectLatest window@{visible->
                             if(visible==null||visible==last||notSharper)return@window
                             delay(180L)
                             var pending:NexusComicPageDetail.Tile?=null
@@ -337,7 +368,7 @@ internal class NexusContinuousReader(
                                 }
                                 currentCoroutineContext().ensureActive()
                                 if(!foregroundReading || displayedIndex()!=index ||
-                                    visible!=visibleComicWindow(index,viewportPixels,overviewCross,horizontal))return@window
+                                    visible!=visibleComicWindow(index,shownCross,overviewCross,horizontal))return@window
                                 tile=pending
                                 pending=null
                                 if(!notSharper)detailNotice=if(tile==null)index else null
@@ -368,14 +399,12 @@ internal class NexusContinuousReader(
         }
         LaunchedEffect(index,bitmap){displayedPages[index]=bitmap!=null}
         DisposableEffect(index){onDispose{displayedPages.remove(index)}}
-        val measured=knownAspect.ratio(index)
-        // Retain original aspect even if this bitmap was evicted. This
-        // prevents page placeholders collapsing a previously read scroll position.
-        val ratio=measured.takeIf{it.isFinite()&&it>0f}
-            ?:bitmap?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}
-            ?:if(horizontal)0.68f else 0.78f
-        val dimensions = if (horizontal) Modifier.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
-            else Modifier.fillMaxWidth().aspectRatio(ratio)
+        // Retain exact physical pixels, avoiding density rounding across a
+        // packed measurement boundary. List anchors use this same item size.
+        val dimensions=Modifier.layout{measurable,_->
+            val page=measurable.measure(frame)
+            layout(page.width,page.height){page.placeRelative(0,0)}
+        }
         Box(dimensions, contentAlignment = Alignment.Center) {
             when {
                 bitmap != null -> {
