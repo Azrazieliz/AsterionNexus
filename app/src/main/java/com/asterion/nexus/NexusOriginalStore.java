@@ -253,6 +253,26 @@ public final class NexusOriginalStore {
         });
     }
 
+    // The global offline-transfer lock covers this single private scratch
+    // slot (including cleanup). It cannot point to an existing original.
+    static File pinCandidate(File privateRoot)throws IOException {
+        File area=new File(privateRoot.getCanonicalFile(),"offline-pin");
+        directory(area);
+        File file=new File(area,"incoming.part");
+        if(!file.getCanonicalFile().equals(file)||Files.isSymbolicLink(file.toPath())||
+           (Files.exists(file.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            !Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)))
+            throw new IOException("Invalid private transfer area");
+        return file;
+    }
+
+    static VerifiedFile adoptPin(File privateRoot,long length,String sha,
+                                 java.util.function.BooleanSupplier stopped)throws IOException {
+        if(length<=0||sha==null||!sha.matches("[0-9a-f]{64}"))
+            throw new IOException("Invalid pin identity");
+        return adoptPrivateEdition(privateRoot,pinCandidate(privateRoot),length,sha,stopped);
+    }
+
     public static boolean matches(File file,long length,String sha) throws IOException {
         return matches(file,length,sha,null);
     }

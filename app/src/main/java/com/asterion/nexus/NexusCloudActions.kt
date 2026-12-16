@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
 import android.widget.*
+import com.azrael.pixivdumpsync.AppPower
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.asterion.nexus.NexusCloudTreeActions.literal
 import java.util.concurrent.Executors
@@ -27,10 +28,54 @@ object NexusCloudActions {
             }
         }
     }
-    fun pin(a:Activity,uri:Uri,title:String,mime:String){
-        run(a,"Pin offline",{NexusCloudOperations.pin(a.applicationContext,uri,title,mime)}){item->
+    private fun <T> offlineTask(a:Activity,title:String,action:(()->Boolean,(Long,Long)->Unit)->T,
+                                success:(T)->Unit){
+        val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+        val progress=AlertDialog.Builder(a).setTitle(title).setMessage("Checking the selected file")
+            .setCancelable(false).setNegativeButton("Stop",null).show()
+        val button=progress.getButton(AlertDialog.BUTTON_NEGATIVE)
+        button.setOnClickListener{
+            stop.set(true)
+            button.isEnabled=false
+            progress.setMessage("Stopping after the current read…")
+        }
+        worker.execute{
+            val running={active(a)&&!stop.get()}
+            val result=runCatching{action(running){read,total->
+                a.runOnUiThread{
+                    if(running()&&progress.isShowing){
+                        val size=android.text.format.Formatter.formatFileSize(a,total)
+                        val done=android.text.format.Formatter.formatFileSize(a,read)
+                        progress.setMessage(if(read==total)"Checking the complete local copy · $size" else "$done / $size")
+                    }
+                }
+            }}
+            a.runOnUiThread{
+                if(!active(a))return@runOnUiThread
+                progress.dismiss()
+                // If Stop races an already committed save, report the truth.
+                result.onSuccess(success).onFailure{
+                    if(!stop.get())error(a,it.message.orEmpty().ifBlank{"Could not verify the offline file"})
+                }
+            }
+        }
+    }
+
+    private fun openOffline(a:Activity,item:NexusRegistry.Item){
+        val uri=NexusLibraryProvider.uriForCollection(a,item.sha256,item.locationId,true)
+        NexusFileOpen.open(a,uri,item.mime,item.displayName)
+    }
+
+    fun pin(a:Activity,uri:Uri,title:String,mime:String,complete:()->Unit={}){
+        val app=a.applicationContext
+        val ticket=AppPower.ticket()
+        if(!AppPower.current(app,ticket)){error(a,"Turn Nexus on before starting an offline download.");return}
+        offlineTask(a,"Pin offline",{active,progress->
+            NexusCloudOperations.pin(app,uri,title,mime,{active()&&AppPower.current(app,ticket)},progress)
+        }){item->
+            complete()
             AlertDialog.Builder(a).setTitle("Pinned offline").setMessage(literal(item.displayName)+"\nVerified local copy retained.")
-                .setPositiveButton("Open"){_,_->NexusFileOpen.open(a,NexusLibraryProvider.uriFor(a,item.sha256),item.mime,item.displayName)}
+                .setPositiveButton("Open"){_,_->openOffline(a,item)}
                 .setNegativeButton("Close",null).show()
         }
     }
@@ -219,30 +264,70 @@ object NexusCloudActions {
             }
         }
     }
-    fun pins(a:Activity,offset:Int=0){
-        run(a,"Read offline pins",{NexusRegistry(a).pinned(80,offset)}){rows->
-            val options=rows.map{literal(it.path.substringAfterLast('/'))+" · "+android.text.format.Formatter.formatFileSize(a,it.length)}.toMutableList()
-            if(rows.size==80)options.add("Next page")
-            if(offset>0)options.add("Previous page")
+    fun pins(a:Activity)=pinPage(a,"",null,false)
+    private fun pinPage(a:Activity,query:String,edge:NexusRegistry.RemoteLocation?,before:Boolean){
+        run(a,"Offline pins",{NexusRegistry(a).pinned(query,edge,before)}){page->
+            val options=page.rows.map{remote->
+                literal(remote.path.substringAfterLast('/'))+" · "+android.text.format.Formatter.formatFileSize(a,remote.length)+
+                    "\n"+literal(remote.path.substringBeforeLast('/').ifEmpty{"/"})
+            }.toMutableList()
+            val next=if(page.next&&page.rows.isNotEmpty())options.size.also{options.add("Next page")} else -1
+            if(page.previous&&page.rows.isNotEmpty())options.add("Previous page")
+            val title=if(query.isEmpty())"Offline pins" else "Offline pins · "+literal(query)
+            val dialog=AlertDialog.Builder(a).setTitle(title).setNegativeButton("Close",null)
             if(options.isEmpty()){
-                AlertDialog.Builder(a).setTitle("Offline pins").setMessage("No pinned files.").setPositiveButton("Close",null).show();return@run
+                dialog.setMessage(when{
+                    edge!=null->"The saved list changed. Reopen the first page."
+                    query.isNotEmpty()->"No pinned paths match this search."
+                    else->"No offline pins. Choose Pin offline from a TeraBox file’s details."
+                })
+            }else{
+                dialog.setItems(options.toTypedArray()){_,index->
+                    when{
+                        index<page.rows.size->pinDetails(a,page.rows[index]){
+                            pinPage(a,query,edge,before)
+                        }
+                        index==next->pinPage(a,query,page.rows.last(),false)
+                        else->pinPage(a,query,page.rows.first(),true)
+                    }
+                }
             }
-            AlertDialog.Builder(a).setTitle("Offline pins").setItems(options.toTypedArray()){_,index->
-                if(index>=rows.size){
-                    pins(a,if(options[index]=="Next page")offset+80 else maxOf(0,offset-80));return@setItems
-                }
-                val remote=rows[index]
-                run(a,"Verify pinned original",{
-                    val registry=NexusRegistry(a);val item=registry.find(remote.sha256)?:error("Original missing")
-                    check(registry.verifyOriginal(item)){"Pinned bytes missing or changed"};item
-                }){item->
-                    AlertDialog.Builder(a).setTitle(literal(item.displayName)).setMessage(literal(remote.path))
-                        .setPositiveButton("Open"){_,_->NexusFileOpen.open(a,NexusLibraryProvider.uriFor(a,item.sha256),item.mime,item.displayName)}
-                        .setNeutralButton("Unpin"){_,_->
-                            run(a,"Remove pin",{NexusRegistry(a).unpin(remote.account,remote.fsId)}){pins(a,offset)}
-                        }.setNegativeButton("Close",null).show()
-                }
-            }.setPositiveButton("Close",null).show()
+            if(edge!=null&&page.rows.isEmpty())dialog.setNeutralButton("First page"){_,_->pinPage(a,query,null,false)}
+            else if(query.isNotEmpty())dialog.setNeutralButton("Clear"){_,_->pins(a)}
+            dialog.setPositiveButton("Search"){_,_->
+                val field=EditText(a).apply{hint="File name or folder";setSingleLine(true);setText(query)}
+                AlertDialog.Builder(a).setTitle("Search offline pins").setView(field)
+                    .setPositiveButton("Find"){_,_->pinPage(a,field.text.toString().trim(),null,false)}
+                    .setNegativeButton("Back"){_,_->pinPage(a,query,edge,before)}.show()
+            }.show()
         }
+    }
+
+    private fun pinDetails(a:Activity,remote:NexusRegistry.RemoteLocation,back:()->Unit){
+        AlertDialog.Builder(a).setTitle(literal(remote.path.substringAfterLast('/')))
+            .setMessage(literal(remote.path)+"\n"+android.text.format.Formatter.formatFileSize(a,remote.length)+
+                " · Offline copy\nUnpin removes the offline hold. It does not delete the file.")
+            .setNegativeButton("Back"){_,_->back()}
+            .setNeutralButton("Unpin"){_,_->
+                run(a,"Remove offline pin",{
+                    check(NexusRegistry(a).unpin(remote)){"This pin changed. Select it again."}
+                }){back()}
+            }
+            .setPositiveButton("Open"){_,_->
+                offlineTask(a,"Verify pinned original",{active,progress->
+                    val registry=NexusRegistry(a)
+                    val item=checkNotNull(registry.pinnedOriginal(remote)){
+                        "This exact offline copy is unavailable. Reopen its TeraBox details and pin it again."
+                    }
+                    var last=0L
+                    check(NexusOriginalStore.matches(registry.original(item),item.length,item.sha256){read->
+                        if(!active())throw java.io.InterruptedIOException("Stopped")
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-last>=500L){progress(read,item.length);last=now}
+                    }){"Offline bytes are missing or changed"}
+                    check(active()&&NexusOfflinePins.same(remote,registry.exactOfflinePin(item))){"This pin changed. Select it again."}
+                    item
+                }){item->openOffline(a,item)}
+            }.show()
     }
 }

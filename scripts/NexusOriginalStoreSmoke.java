@@ -17,6 +17,24 @@ public final class NexusOriginalStoreSmoke {
         NexusOriginalStore.VerifiedFile again=NexusOriginalStore.ingest(
             new ByteArrayInputStream(bytes),root,bytes.length,first.sha256);
         if(!first.file.equals(again.file))throw new AssertionError("Duplicate original not deduplicated");
+        File pinRoot=new File(root,"pin");
+        File candidate=NexusOriginalStore.pinCandidate(pinRoot);
+        Files.write(candidate.toPath(),bytes);
+        try {
+            NexusOriginalStore.adoptPin(pinRoot,bytes.length,first.sha256,()->true);
+            throw new AssertionError("A stopped pin was published");
+        } catch(InterruptedIOException stopped) {
+            if(!candidate.isFile())throw new AssertionError("Stop consumed the staged transfer");
+        }
+        try {
+            NexusOriginalStore.adoptPin(pinRoot,bytes.length,"b".repeat(64),()->false);
+            throw new AssertionError("Offline bytes did not match their selection");
+        } catch(IOException expected) {}
+        NexusOriginalStore.VerifiedFile pinned=NexusOriginalStore.adoptPin(pinRoot,bytes.length,first.sha256,()->false);
+        if(!pinned.created||candidate.exists()||!NexusOriginalStore.matches(pinned.file,bytes.length,first.sha256))
+            throw new AssertionError("Offline pin did not atomically consume its verified candidate");
+        if(NexusOriginalStore.adoptPin(pinRoot,bytes.length,first.sha256,()->false).created)
+            throw new AssertionError("Verified original duplicated on pin recovery");
         try {
             NexusOriginalStore.evictVerified(root,bytes.length,first.sha256,()->false);
             throw new AssertionError("Revoked release was accepted");

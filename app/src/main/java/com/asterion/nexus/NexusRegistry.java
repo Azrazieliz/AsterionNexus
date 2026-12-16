@@ -415,16 +415,7 @@ public final class NexusRegistry {
         return NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
                 sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,staging));
     }
-    private Item ingestLocked(InputStream input,String displayName,String mime,String sourceKind,
-                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
-                       boolean staging) throws IOException {
-        if(sourceIdentifier==null||sourceIdentifier.isBlank())
-            throw new IllegalArgumentException("Selected source identity required");
-        String kind=label(sourceKind,"local").toLowerCase(Locale.ROOT);
-        if(kind.equals("nexus-comic-release")||kind.equals("nexus-translation"))
-            throw new IOException("Reviewed books require a verified edition handoff");
-        String account=label(accountKey,"device");
-        String origin=NexusOriginalStore.sourceKey(sourceIdentifier);
+    private static String registeredMime(String displayName,String mime){
         String type=label(mime,"application/octet-stream").toLowerCase(Locale.ROOT);
         if(!type.matches("[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*"))
             type="application/octet-stream";
@@ -444,7 +435,20 @@ public final class NexusRegistry {
             else if(filename.endsWith(".gltf"))type="model/gltf+json";
             else if(filename.endsWith(".cbr"))type="application/vnd.comicbook-rar";
         }
-        type=canonicalComicMime(displayName,type);
+        return canonicalComicMime(displayName,type);
+    }
+
+    private Item ingestLocked(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
+                       boolean staging) throws IOException {
+        if(sourceIdentifier==null||sourceIdentifier.isBlank())
+            throw new IllegalArgumentException("Selected source identity required");
+        String kind=label(sourceKind,"local").toLowerCase(Locale.ROOT);
+        if(kind.equals("nexus-comic-release")||kind.equals("nexus-translation"))
+            throw new IOException("Reviewed books require a verified edition handoff");
+        String account=label(accountKey,"device");
+        String origin=NexusOriginalStore.sourceKey(sourceIdentifier);
+        String type=registeredMime(displayName,mime);
         boolean artwork=staging&&type.startsWith("image/")&&
                 (kind.equals("downloader/x")||kind.equals("downloader/kuroha"));
         String intake=artwork?NexusOriginalStore.sourceKey(kind+"\n"+account+"\n"+origin):null;
@@ -601,6 +605,12 @@ public final class NexusRegistry {
     private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
                          String kind,String account,String origin,boolean staging,String intake,
                          Item translationSource,String revision,boolean movedDirect) throws IOException {
+        return registerVerified(bytes,displayName,type,kind,account,origin,staging,intake,translationSource,revision,movedDirect,null);
+    }
+
+    private Item registerVerified(NexusOriginalStore.VerifiedFile bytes,String displayName,String type,
+                         String kind,String account,String origin,boolean staging,String intake,
+                         Item translationSource,String revision,boolean movedDirect,NexusOfflinePins.Approval pin) throws IOException {
         long now=System.currentTimeMillis();
         Database helper=new Database(app);
         try {
@@ -670,6 +680,7 @@ public final class NexusRegistry {
                 }
                 if(new File(new File(privateRoot,"originals"),bytes.sha256).isFile())
                     db.delete("local_evictions","sha256=?",new String[]{bytes.sha256});
+                if(pin!=null)pin.record(db,bytes);
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
             try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=? LIMIT 1",new String[]{bytes.sha256,kind,account,origin})){
@@ -1331,18 +1342,18 @@ public final class NexusRegistry {
         }finally{helper.close();}
         return rows;
     }
-    public void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,boolean pinned)throws IOException{
-        bindRemote(item,account,fsId,path,bytes,md5,pinned,0L);
-    }
+    // Only the explicit offline approval path can add a pin. Readback and
+    // publication may preserve a pin but cannot create one.
     /** Only callers that read and verified every final remote byte against
      * the registered original use this path. Preserve the existing location
      * and commit its exact-content proof with the binding in one transaction. */
     void bindReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,long verifiedAt)throws IOException{
         if(md5==null||!md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
-        bindRemote(item,account,fsId,path,bytes,md5,false,verifiedAt);
+        bindRemote(item,account,fsId,path,bytes,md5,verifiedAt);
     }
-    private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,boolean pinned,long readbackAt)throws IOException{
+    private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,long readbackAt)throws IOException{
+        boolean pinned=false;
         remoteIdentity(account,fsId,path,bytes,md5);
         if(item==null||item.length!=bytes)throw new IOException("Verified content required for remote binding");
         Database helper=new Database(app);
@@ -1396,20 +1407,55 @@ public final class NexusRegistry {
                 new Object[]{newPath,System.currentTimeMillis(),account,fsId,bytes,oldPath,md5,md5});
         }finally{helper.close();}
     }
-    /** An unpin never deletes bytes. Removal requires the separate verified
-     * cleanup proposal, which is not inferred from a missing remote record. */
-    public void unpin(String account,long fsId){
+    File offlineCandidate()throws IOException{return NexusOriginalStore.pinCandidate(privateRoot);}
+
+    // The folder and scratch locks are held until this call returns. All
+    // expensive readback finishes before opening the writable transaction.
+    Item adoptOfflinePin(String name,String mime,long length,String sha,NexusOfflinePins.Approval approval,
+                         java.util.function.BooleanSupplier ready)throws IOException{
+        remoteIdentity(approval.account,approval.fsId,approval.path,length,approval.md5);
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->{
+            if(!ready.getAsBoolean())throw new InterruptedIOException("Offline selection changed");
+            NexusOriginalStore.VerifiedFile file=NexusOriginalStore.adoptPin(privateRoot,length,sha,approval.stopped);
+            if(approval.stopped.getAsBoolean())throw new InterruptedIOException("Offline pin stopped");
+            return registerVerified(file,name,registeredMime(name,mime),"terabox",approval.account,
+                    NexusOfflinePins.origin(approval.account,approval.fsId),false,null,null,null,false,approval);
+        });
+    }
+
+    RemoteLocation exactOfflinePin(Item item){
+        if(item==null)return null;
+        if("cloud-verified".equals(item.sourceKind)){
+            RemoteLocation exact=exactVerifiedCloudLocation(item);
+            return exact!=null&&exact.pinned?exact:null;
+        }
+        if(!"terabox".equals(item.sourceKind))return null;
         Database helper=new Database(app);
-        try{helper.getWritableDatabase().execSQL("UPDATE remote_locations SET pinned=0 WHERE account=? AND fs_id=?",new Object[]{account,fsId});}
+        try{return NexusOfflinePins.exactDownload(helper.getReadableDatabase(),item);}
         finally{helper.close();}
     }
-    public List<RemoteLocation> pinned(int limit,int offset){
-        if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid pin page");
-        Database helper=new Database(app);ArrayList<RemoteLocation> rows=new ArrayList<>();
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT account,fs_id,path,bytes,remote_md5,sha256,pinned,verified_at FROM remote_locations WHERE pinned=1 ORDER BY verified_at DESC,account,fs_id LIMIT ? OFFSET ?",new String[]{Integer.toString(limit),Integer.toString(offset)})){
-            while(c.moveToNext())rows.add(new RemoteLocation(c));
-        }finally{helper.close();}
-        return rows;
+
+    Item pinnedOriginal(RemoteLocation selected){
+        if(selected==null||!selected.pinned)return null;
+        String source="terabox:"+selected.account+":"+selected.fsId;
+        for(String kind:new String[]{"terabox","cloud-verified"}){
+            Item item=findSourceIdentity(kind,selected.account,source);
+            if(item!=null&&NexusOfflinePins.same(selected,exactOfflinePin(item))&&localPresent(item))return item;
+        }
+        return null;
+    }
+
+    /** Unpin is an exact compare-and-set. It does not remove any bytes. */
+    boolean unpin(RemoteLocation selected){
+        Database helper=new Database(app);
+        try{return NexusOfflinePins.unpin(helper.getWritableDatabase(),selected);}
+        finally{helper.close();}
+    }
+
+    NexusOfflinePins.Page pinned(String query,RemoteLocation edge,boolean before){
+        Database helper=new Database(app);
+        try{return NexusOfflinePins.page(helper.getReadableDatabase(),query,edge,before,64);}
+        finally{helper.close();}
     }
     public void recordDerivedPdfReceipt(String output,String source,long bytes,String format){
         if(output==null||source==null||!output.matches("[0-9a-f]{64}")||!source.matches("[0-9a-f]{64}")||

@@ -3068,14 +3068,12 @@ private fun NexusUnifiedCloud(
                 TextButton(onClick={
                     selected=null
                     val path=entry.path?:return@TextButton
-                    scope.launch{
-                        status="Verifying selected offline pin"
-                        runCatching{withContext(Dispatchers.IO){
-                            val selection=FgTeraboxDocumentsProvider.uriForAccountVersion(
-                                entry.account,path,entry.size,entry.objectId,entry.modified)
-                            NexusCloudOperations.pin(ctx,selection,entry.title,entry.mime)
-                        }}.onSuccess{status="Pinned: "+it.displayName;onRefresh()}
-                            .onFailure{status="Offline copy incomplete. Retry without changing the original."}
+                    val selection=runCatching{FgTeraboxDocumentsProvider.uriForAccountVersion(
+                        entry.account,path,entry.size,entry.objectId,entry.modified)}.getOrElse{
+                        status="Refresh the folder to verify this file.";return@TextButton
+                    }
+                    NexusCloudActions.pin(ctx as Activity,selection,entry.title,entry.mime){
+                        status="Pinned: "+entry.title;onRefresh()
                     }
                 }){Text("Pin offline")}
             }

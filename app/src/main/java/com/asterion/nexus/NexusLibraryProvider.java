@@ -46,7 +46,7 @@ public final class NexusLibraryProvider extends ContentProvider {
         if(uri.getQueryParameter("localPin")!=null){
             if(location==null||uri.getQueryParameters("localPin").size()!=1||!"1".equals(uri.getQueryParameter("localPin")))
                 throw new IllegalArgumentException("Invalid retained pin");
-            NexusRegistry.RemoteLocation exact=registry.exactVerifiedCloudLocation(item);
+            NexusRegistry.RemoteLocation exact=registry.exactOfflinePin(item);
             if(exact==null||!exact.pinned||!registry.localPresent(item))
                 throw new IllegalArgumentException("The retained pin is no longer available");
         }

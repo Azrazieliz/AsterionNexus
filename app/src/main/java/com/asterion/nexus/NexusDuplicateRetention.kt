@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import com.azrael.pixivdumpsync.AppPower
 import com.ailm.android.runtime.DuplicateCopies
 import com.ailm.android.runtime.DuplicateRetention
 import com.openlocal.office.core.FgTeraboxClient
@@ -80,6 +81,8 @@ internal class NexusDuplicateRetention(private val context:Context):DuplicateRet
         val item=local(copies)
         val remote=checkNotNull(NexusRegistry(context).evictedLocation(item))
         check(matches(copies,remote) && active())
-        NexusCloudOperations.restoreDuplicate(context,item,remote){active() && copies.current()}
+        val ticket=AppPower.ticket()
+        val authorised={active()&&AppPower.current(context,ticket)}
+        NexusCloudOperations.restoreDuplicate(context,item,remote,authorised){authorised() && copies.current()}
     }
 }
