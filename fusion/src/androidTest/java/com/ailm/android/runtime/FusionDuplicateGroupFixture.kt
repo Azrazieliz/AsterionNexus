@@ -41,6 +41,20 @@ object FusionDuplicateGroupFixture {
                 val b=groups.members(group,a.rows.last().id,false,signal)
                 check((a.rows+b.rows).map{it.id}==(1..23).toList())
                 check(groups.members(group,b.rows.first().id,true,signal)==a)
+                // Open a specific location that is not on the first page.
+                val pin=b.rows.last()
+                val chosen=groups.selection(pin.id,pin.source,signal)
+                check(chosen.reference==pin&&chosen.group?.count==23L)
+                val other=groups.members(group,null,false,signal,pin)
+                val rest=groups.members(group,other.rows.last().id,false,signal,pin)
+                check((other.rows+rest.rows).map{it.id}==(1..22).toList())
+                check(runCatching{groups.selection(1,pin.source,signal)}.isFailure)
+                check(runCatching{groups.selection(pin.id,pin.source.copy(modified=11L),signal)}.isFailure)
+                db.execSQL("UPDATE images SET active=0 WHERE image_id=23")
+                check(runCatching{groups.selection(pin.id,pin.source,signal)}.isFailure)
+                db.execSQL("UPDATE images SET active=0 WHERE image_id BETWEEN 2 AND 22")
+                val only=a.rows.first()
+                check(groups.selection(only.id,only.source,signal).group==null)
                 check(db.rawQuery("SELECT 1 FROM review_items LIMIT 1",null).use{!it.moveToFirst()})
             }
         } finally { context.deleteDatabase(name) }

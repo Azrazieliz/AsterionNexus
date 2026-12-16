@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.collectLatest
@@ -147,6 +148,10 @@ internal object NexusGalleryRows {
         return rows.indexOfFirst{entry>=it.start&&entry<it.end}
     }
     fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
+    // The row ratio is a preview hint, never a request to measure or decode
+    // the original. Even bounded ratios can exceed packed layout limits.
+    fun viewerFrame(cross:Int,hint:Float,horizontal:Boolean):Constraints=
+        NexusReaderStripLayout.frame(cross,ratio(hint),horizontal)
     fun plan(values:List<Float>,density:Int):List<Row>{
         val target=density.coerceIn(2,5)*.76f
         val rows=ArrayList<Row>()

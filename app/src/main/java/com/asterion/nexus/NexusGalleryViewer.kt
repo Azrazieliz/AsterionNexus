@@ -191,6 +191,11 @@ internal fun NexusGalleryDialog(
         val metadataItem=inspected
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+            // Never mount a list of zero-sized items during window changes:
+            // otherwise the lazy layout can request every thumbnail at once.
+            if(!constraints.hasBoundedWidth||!constraints.hasBoundedHeight||
+                constraints.maxWidth<=0||constraints.maxHeight<=0)return@BoxWithConstraints
+            val cross=if(horizontal)constraints.maxHeight else constraints.maxWidth
             val wide=maxWidth>=600.dp&&maxWidth>maxHeight
             val panelWidth=(maxWidth*.48f).coerceAtLeast(184.dp).coerceAtMost(maxWidth)
             val panelHeight=(maxHeight*(if(wide)0.48f else 0.45f)).coerceAtLeast(136.dp).coerceAtMost(maxHeight)
@@ -272,10 +277,10 @@ internal fun NexusGalleryDialog(
                     if(metadataKey!=null)return@LaunchedEffect
                     snapshotFlow{
                         val info=list.layoutInfo
-                        info.visibleItemsInfo.maxByOrNull{entry->
-                            (minOf(entry.offset+entry.size,info.viewportEndOffset)-
-                                maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
-                        }?.key as? String
+                        fun visible(entry:androidx.compose.foundation.lazy.LazyListItemInfo)=
+                            NexusReaderPagePolicy.visibleExtent(-1,entry.index,true,entry.offset,entry.size,
+                                info.viewportStartOffset,info.viewportEndOffset)
+                        info.visibleItemsInfo.maxByOrNull(::visible)?.takeIf{visible(it)>0}?.key as? String
                     }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
                 }
                 LaunchedEffect(list.isScrollInProgress){
@@ -291,7 +296,6 @@ internal fun NexusGalleryDialog(
                     delay(150L)
                     loadedKey=items.getOrNull(at)?.key
                 }
-                val horizontal=horizontalContinuous
                 val itemContent:@Composable (Int)->Unit={index->
                     val original=admitted(items[index])
                     val item=original?:items[index]
@@ -302,10 +306,10 @@ internal fun NexusGalleryDialog(
                     val measured=thumbnail?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}
                     val ratio=remember(item.key,item.geometryKey,horizontal){
                         val fallback=measured?:.82f
-                        (item.geometryKey?.let{NexusGalleryRows.known(it,fallback)}?:fallback).coerceIn(.18f,8f)
+                        item.geometryKey?.let{NexusGalleryRows.known(it,fallback)}?:fallback
                     }
-                    val dimensions=(if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
-                        else Modifier.fillMaxWidth().aspectRatio(ratio)).activeTarget(item)
+                    val frame=remember(cross,ratio,horizontal){NexusGalleryRows.viewerFrame(cross,ratio,horizontal)}
+                    val dimensions=Modifier.nexusStripFrame(frame).activeTarget(item)
                     if(original!=null&&(loadedKey==item.key||zoomed==item.key)){
                         NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
@@ -316,9 +320,11 @@ internal fun NexusGalleryDialog(
                     }else if(original==null&&item.key==target.key)Box(dimensions.background(NexusVisual.imageBackdrop))
                     else NexusPendingImage(item,dimensions)
                 }
-                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null&&metadataKey==null){
+                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,
+                    userScrollEnabled=zoomed==null&&metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
-                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null&&metadataKey==null){
+                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally,
+                    userScrollEnabled=zoomed==null&&metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }
             }

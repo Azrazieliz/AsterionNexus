@@ -57,7 +57,7 @@ object NexusFileDetails {
         if(actions.isEmpty())return
         actions.forEach{body.removeView(it)}
         val primary=when{
-            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork","Find native visual matches")
+            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork","Find exact copies","Find native visual matches")
             type.startsWith("video/")->setOf("Edit cloud video / transcode","Edit video / transcode")
             NexusBookIndex.supported(type)->setOf("Offline translation","Offline translation & book tools")
             else->setOf("Extract archive")
@@ -360,6 +360,7 @@ object NexusFileDetails {
         lateinit var dialog:AlertDialog
         fun visible()=panel?.visible?:dialog.isShowing
         fun closeSheet(){if(panel!=null)panel.close() else dialog.dismiss()}
+        val reads=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
         var target:Target?=null
         var relatedButton:android.widget.Button?=null
         var relatedSheet:AlertDialog?=null
@@ -761,47 +762,85 @@ object NexusFileDetails {
                 override fun onViewAttachedToWindow(v:android.view.View){}
                 override fun onViewDetachedFromWindow(v:android.view.View){comparisonSignal.cancel()}
             })
-            val similar=android.widget.Button(activity).apply{
-                text="Find similar artwork";isEnabled=false
-            }
+            val similar=android.widget.Button(activity).apply{text="Find similar artwork"}
+            val copies=android.widget.Button(activity).apply{text="Find exact copies"}
             body.addView(similar)
-            similar.setOnClickListener{
-                val identity=target?:return@setOnClickListener
-                val id=identity.coreId?:return@setOnClickListener
-                similar.isEnabled=false;similar.text="Checking original…"
-                worker.execute{
-                    val result=runCatching{
-                        val reopened=identify(activity,uri,type)
-                        check(reopened.coreId==id && reopened.remote==identity.remote &&
-                            (identity.sha==null || reopened.sha==identity.sha) &&
-                            reopened.localSource==identity.localSource &&
-                            (!identity.boundCloud || reopened.boundCloud && reopened.coreUri==identity.coreUri)){
-                            "The selected artwork changed. Reopen details."
-                        }
-                        checkNotNull(StandaloneRuntime.nexusRatingSource(id)){
-                            "The selected artwork is no longer available."
-                        }
+            body.addView(copies)
+            // Do not put an explicit file action behind rating startup: the
+            // rating may time out independently of this original and its pin.
+            fun compareArtwork(exact:Boolean){
+                val chosen=if(exact)copies else similar
+                if(!chosen.isEnabled||!chosen.hasWindowFocus()||!visible())return
+                val identity=target
+                similar.isEnabled=false;copies.isEnabled=false
+                chosen.text="Checking original…"
+                reads.launch{
+                    val job=coroutineContext[kotlinx.coroutines.Job]!!
+                    val observer=chosen.viewTreeObserver
+                    val cancel=android.view.ViewTreeObserver.OnWindowFocusChangeListener{focused->
+                        if(!focused)job.cancel()
                     }
-                    activity.runOnUiThread{
-                        if(activity.isFinishing||activity.isDestroyed||!visible())return@runOnUiThread
-                        similar.text="Find similar artwork";similar.isEnabled=target?.coreId!=null
-                        if(identity!==target)return@runOnUiThread
-                        result.onSuccess{source->
-                            showNexusVisualComparison(activity,id,source)
-                        }.onFailure{
-                            AlertDialog.Builder(activity).setMessage("Visual search unavailable: "+it.message.orEmpty().take(120))
-                                .setPositiveButton("Close",null).show()
+                    observer.addOnWindowFocusChangeListener(cancel)
+                    fun active()=job.isActive && visible() && chosen.isAttachedToWindow &&
+                        chosen.hasWindowFocus() && !activity.isFinishing && !activity.isDestroyed
+                    try{
+                        val result=NexusMetadataRead.read{
+                            StandaloneRuntime.initialize(activity.applicationContext)
+                            if(observed!=null){
+                                val now=checkNotNull(NexusDeviceRevision.observe(activity,uri))
+                                check(observed.matches(now.size(),now.modified()))
+                            }
+                            val reopened=identify(activity,uri,type)
+                            if(identity!=null)check(reopened.coreId==identity.coreId &&
+                                reopened.remote==identity.remote &&
+                                (identity.sha==null || reopened.sha==identity.sha) &&
+                                reopened.localSource==identity.localSource &&
+                                (!identity.boundCloud || reopened.boundCloud && reopened.coreUri==identity.coreUri))
+                            val id=reopened.coreId?:return@read null
+                            val source=checkNotNull(StandaloneRuntime.nexusRatingSource(id))
+                            if(exact){
+                                // A matching SHA elsewhere can give this file
+                                // a rating. It cannot nominate a different
+                                // location as a duplicate survivor.
+                                val remote=reopened.remote
+                                if(remote==null){
+                                    check(source==reopened.localSource)
+                                    if(source.uri!=uri.toString())return@read null
+                                }else check(source.account==remote.account && source.path==remote.path &&
+                                    source.remoteId==remote.fsId && source.bytes==remote.bytes &&
+                                    remote.md5.isNotBlank() && source.checksum.equals(remote.md5,true))
+                            }
+                            if(source.sha256==null)null else id to source
                         }
+                        if(!active() || (identity!=null && target!==identity))return@launch
+                        if(result==null){
+                            AlertDialog.Builder(activity).setTitle("Analyse this artwork first")
+                                .setMessage("This location has no saved fingerprint. Analyse the selected original, then reopen its details to compare it.")
+                                .setPositiveButton("Analyse artwork"){_,_->
+                                    if(visible()&&!activity.isFinishing&&!activity.isDestroyed){
+                                        closeSheet()
+                                        NexusArtworkAnalysis.show(activity,uri,type,title?:"Artwork")
+                                    }
+                                }.setNegativeButton("Cancel",null).show()
+                        }else if(exact)showNexusExactComparison(activity,result.first,result.second)
+                        else showNexusVisualComparison(activity,result.first,result.second)
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){
+                        if(active())AlertDialog.Builder(activity)
+                            .setMessage("Could not verify this original. Check access or reopen the selected file.")
+                            .setPositiveButton("Close",null).show()
+                    }finally{
+                        if(observer.isAlive)observer.removeOnWindowFocusChangeListener(cancel)
+                        copies.text="Find exact copies";copies.isEnabled=true
+                        similar.text="Find similar artwork";similar.isEnabled=true
                     }
                 }
             }
-            // The same verified Core identity used for rating controls access
-            // to similarity search. Generic files do not invent a Core ID.
-            val originalStatus=status
-            originalStatus.addTextChangedListener(object:android.text.TextWatcher{
+            similar.setOnClickListener{compareArtwork(false)}
+            copies.setOnClickListener{compareArtwork(true)}
+            status.addTextChangedListener(object:android.text.TextWatcher{
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
                 override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
-                    if(similar.text=="Find similar artwork")similar.isEnabled=target?.coreId!=null
                     nativeSimilar.isEnabled=!comparisonBusy&&target?.sha!=null
                 }
                 override fun afterTextChanged(s:android.text.Editable?){}
@@ -815,7 +854,6 @@ object NexusFileDetails {
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
         val scroll=android.widget.ScrollView(activity).apply{addView(body)}
-        val reads=kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate)
         fun stopWatching(){
             if(cancelled.getAndSet(true))return
             reads.cancel()

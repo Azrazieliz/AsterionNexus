@@ -83,6 +83,13 @@ internal object NexusReaderStripLayout{
     }
 }
 
+/** Keep the same physical pixel frame for placeholders and originals. A
+ * round-trip through dp near a packed size boundary can invalidate the fit. */
+internal fun Modifier.nexusStripFrame(frame:Constraints)=layout{measurable,_->
+    val page=measurable.measure(frame)
+    layout(page.width,page.height){page.placeRelative(0,0)}
+}
+
 /** Virtualized native scrolling with one shared bounded page decoder. */
 internal class NexusContinuousReader(
     context: Context,
@@ -399,13 +406,7 @@ internal class NexusContinuousReader(
         }
         LaunchedEffect(index,bitmap){displayedPages[index]=bitmap!=null}
         DisposableEffect(index){onDispose{displayedPages.remove(index)}}
-        // Retain exact physical pixels, avoiding density rounding across a
-        // packed measurement boundary. List anchors use this same item size.
-        val dimensions=Modifier.layout{measurable,_->
-            val page=measurable.measure(frame)
-            layout(page.width,page.height){page.placeRelative(0,0)}
-        }
-        Box(dimensions, contentAlignment = Alignment.Center) {
+        Box(Modifier.nexusStripFrame(frame), contentAlignment = Alignment.Center) {
             when {
                 bitmap != null -> {
                     Image(bitmap.asImageBitmap(),"Page ${index + 1}",

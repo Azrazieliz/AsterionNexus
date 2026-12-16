@@ -53,6 +53,35 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import java.util.Locale
 
+/** Use the very same paged Review picker and decision sheet as Organising.
+ * It owns its modal sheet. The host exists only to supply the lifecycle and
+ * the verified viewer for this activity, including in-panel file details. */
+internal fun showNexusExactComparison(activity:Activity,id:Int,source:StandaloneRuntime.NexusRatingSource){
+    if(activity.isDestroyed||activity.isFinishing)return
+    val dialog=ComponentDialog(activity)
+    dialog.setOwnerActivity(activity)
+    dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+    dialog.setContentView(ComposeView(activity).apply {
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent{
+            com.ailm.android.ui.theme.AsterionTheme{
+                com.ailm.android.ui.screens.NexusSelectedExactCopies(id,source,{number,name,expected->
+                    val item=NexusVisualItem(number,name,"image/*",expected,null)
+                    val original=runInterruptible(Dispatchers.IO){
+                        verifiedVisualUri(activity.applicationContext,item,true)
+                    }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    check(dialog.isShowing&&!activity.isDestroyed&&!activity.isFinishing)
+                    check((activity as? LifecycleOwner)?.lifecycle?.currentState
+                        ?.isAtLeast(Lifecycle.State.RESUMED)!=false)
+                    original.open(activity,item)
+                }){dialog.dismiss()}
+            }
+        }
+    })
+    dialog.show()
+}
+
 internal fun showNexusVisualComparison(activity: Activity,id: Int,source: StandaloneRuntime.NexusRatingSource) {
     val dialog=ComponentDialog(activity)
     dialog.setOwnerActivity(activity)

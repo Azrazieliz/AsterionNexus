@@ -1,9 +1,23 @@
 package com.asterion.nexus
 
+import androidx.compose.ui.unit.Constraints
 import org.junit.Assert.*
 import org.junit.Test
 
 class NexusStableGalleryTest {
+    @Test fun continuousViewerKeepsTheHintWithoutAnUnboundedMeasure(){
+        assertEquals(Constraints.fixed(1080,1440),NexusGalleryRows.viewerFrame(1080,.75f,false))
+        assertEquals(Constraints.fixed(1080,1440),NexusGalleryRows.viewerFrame(1440,.75f,true))
+        assertEquals(Constraints.fixed(1080,1080),NexusGalleryRows.viewerFrame(1080,Float.NaN,true))
+        for(horizontal in listOf(false,true)){
+            val hint=if(horizontal)Float.MAX_VALUE else Float.MIN_VALUE
+            val frame=NexusGalleryRows.viewerFrame(65535,hint,horizontal)
+            assertEquals(Constraints.fixed(frame.maxWidth,frame.maxHeight),frame)
+            assertTrue((if(horizontal)frame.maxHeight else frame.maxWidth) in 1 until 65535)
+            assertEquals(NexusGalleryRows.ratio(hint),frame.maxWidth.toFloat()/frame.maxHeight,.001f)
+        }
+    }
+
     @Test fun appendAndLateGeometryPreserveExistingRows(){
         val first=NexusGalleryRows.layout(null,listOf("a","b"),listOf(.8f,.9f),3)
         val next=NexusGalleryRows.layout(first,listOf("a","b","c"),listOf(1.7f,.5f,2f),3)
