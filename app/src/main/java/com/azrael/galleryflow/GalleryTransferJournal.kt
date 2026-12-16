@@ -137,6 +137,10 @@ internal class GalleryTransferJournal private constructor(
     fun discardUncommitted(){
         if(!committed&&!partialRecord.baseFile.isFile){record.delete();payload.delete()}
     }
+    fun replacementOpened(){
+        check(!committed&&payload.isFile&&payload.length()==0L)
+        partialRecord.delete()
+    }
     fun complete(){record.delete();partialRecord.delete();payload.delete();committed=false}
     override fun close(){try{lock.release()}finally{handle.close()}}
     companion object{

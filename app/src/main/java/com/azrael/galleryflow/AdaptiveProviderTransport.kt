@@ -357,7 +357,7 @@ internal class AdaptiveProviderTransport(
     }
 
     companion object {
-        private const val PROBE_BYTES = 192 * 1024
+        internal const val PROBE_BYTES = 192 * 1024
         private const val MAX_HTML = 2 * 1024 * 1024
         internal const val MAX_REQUESTS = 220
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)

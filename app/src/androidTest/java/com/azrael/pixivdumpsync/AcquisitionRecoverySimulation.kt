@@ -773,6 +773,13 @@ internal object AcquisitionRecoverySimulation {
         }
         GalleryTransferJournal.open(context,media).use{journal->
             val saved=checkNotNull(journal.partial{})
+            val html="<html>Sign in</html>".toByteArray().inputStream().buffered()
+            check(runCatching{GalleryRangePolicy.replacementPrefix(html,-1L,media.kind,null){}}.isFailure)
+            check(runCatching{GalleryRangePolicy.requireSpace(1L,saved.pin.total,saved.pin.offset)}.isFailure)
+            journal.discardUncommitted()
+        }
+        GalleryTransferJournal.open(context,media).use{journal->
+            val saved=checkNotNull(journal.partial{})
             check(saved.pin.offset==first.size.toLong()&&saved.tailBytes==saved.pin.offset)
             check(saved.prefix.copyOf(first.size).contentEquals(first))
             check(journal.payload.readBytes().contentEquals(first))

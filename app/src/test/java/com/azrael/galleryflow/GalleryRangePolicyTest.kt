@@ -4,6 +4,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryRangePolicyTest{
+    @Test fun replacingTheSamePrivateFileDoesNotRequireTwoFilesOrSpendTheReserve(){
+        val floor=512L*1024*1024
+        val space=floor+128
+        GalleryRangePolicy.requireSpace(space,128)
+        GalleryRangePolicy.requireSpace(space,192,64)
+        assertThrows(java.io.IOException::class.java){GalleryRangePolicy.requireSpace(space,193,64)}
+        assertThrows(java.io.IOException::class.java){GalleryRangePolicy.requireSpace(floor,1)}
+        assertThrows(java.io.IOException::class.java){GalleryRangePolicy.requireSpace(space,Long.MAX_VALUE,1)}
+        val high=32L shl 30
+        val allowed=com.asterion.nexus.NexusPhoneBudget.spendableFrom(high)
+        GalleryRangePolicy.requireSpace(high,allowed)
+        assertThrows(java.io.IOException::class.java){GalleryRangePolicy.requireSpace(high,allowed+1)}
+    }
+
+    @Test fun onlyALiveReplacementWithTheExpectedBodyCanSupersedeAPrefix(){
+        val image=byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte())+ByteArray(1024)
+        val archive=byteArrayOf(0x50,0x4b,0x03,0x04)+ByteArray(256*1024)
+        for((raw,kind) in listOf(image to MediaKind.IMAGE,archive to MediaKind.ARCHIVE)){
+            val input=raw.inputStream().buffered(31)
+            assertEquals(minOf(raw.size,AdaptiveProviderTransport.PROBE_BYTES),
+                GalleryRangePolicy.replacementPrefix(input,raw.size.toLong(),kind,null){})
+            assertArrayEquals(raw,input.readBytes())
+        }
+        val pdf=("%PDF-1.7\n"+"0".repeat(58)).toByteArray()
+        val source=pdf.inputStream().buffered()
+        assertEquals(pdf.size,GalleryRangePolicy.replacementPrefix(source,-1L,MediaKind.FILE,AdaptiveFileFormat.PDF){})
+        assertArrayEquals(pdf,source.readBytes())
+        assertThrows(java.io.IOException::class.java){
+            GalleryRangePolicy.replacementPrefix(image.inputStream().buffered(),image.size+1L,MediaKind.IMAGE,null){}
+        }
+        assertThrows(java.io.IOException::class.java){
+            GalleryRangePolicy.replacementPrefix(image.inputStream().buffered(),image.size-1L,MediaKind.IMAGE,null){}
+        }
+        assertThrows(AdapterException::class.java){
+            GalleryRangePolicy.replacementPrefix(image.inputStream().buffered(),-1L,MediaKind.FILE,AdaptiveFileFormat.PDF){}
+        }
+        assertThrows(InterruptedException::class.java){
+            GalleryRangePolicy.replacementPrefix(image.inputStream().buffered(),-1L,MediaKind.IMAGE,null){
+                throw InterruptedException()
+            }
+        }
+    }
+
     @Test fun smallOriginalRequiresTheSamePositiveTransportProof(){
         val url="https://publisher.example/page.png?version=1"
         fun pin(tag:String?="\"rev\"",size:Long=77,encoding:String?=null,range:String?=null)=

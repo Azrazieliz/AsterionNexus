@@ -7,6 +7,48 @@ internal data class GalleryRangePin(val offset:Long,val total:Long,val etag:Stri
 /** A strong validator is scoped to the exact effective resource, not to an
  * arbitrary CDN or a same-sized file. No weak ETag or Last-Modified fallback. */
 internal object GalleryRangePolicy{
+    private const val ORIGINAL_RESERVE=512L*1024*1024
+
+    /** Only an already rehashed private prefix of the file about to be
+     * truncated can be reclaimed. An actual append needs just its suffix. */
+    fun requireSpace(usable:Long,needed:Long,reclaimable:Long=0L){
+        if(usable<=0L||needed<=0L||reclaimable<0L)
+            throw java.io.IOException("Insufficient temporary original storage")
+        val projected=usable+minOf(reclaimable,Long.MAX_VALUE-usable)
+        val free=minOf(projected-ORIGINAL_RESERVE,
+            com.asterion.nexus.NexusPhoneBudget.spendableFrom(projected))
+        if(needed>free)throw java.io.IOException("Insufficient temporary original storage")
+    }
+
+    /** HTTP 200 after a saved Range is a replacement, never an append.
+     * Reject empty, truncated and unrecognised responses before discarding
+     * the previous receipt. Replay the bounded observation into the same
+     * transfer; the complete file still needs the ordinary verifier. */
+    fun replacementPrefix(input:java.io.BufferedInputStream,total:Long,kind:MediaKind,
+                          format:AdaptiveFileFormat?,active:()->Unit):Int{
+        val window=AdaptiveProviderTransport.PROBE_BYTES
+        val target=if(total in 1L until window.toLong())total.toInt()+1 else window
+        val bytes=ByteArray(target)
+        input.mark(target+1)
+        var count=0
+        while(count<target){
+            active()
+            val n=input.read(bytes,count,target-count)
+            if(n<0)break
+            if(n==0)throw java.io.IOException("Original did not advance")
+            count+=n
+        }
+        if(count==0||total>=0L&&count.toLong()!=minOf(total,window.toLong()))
+            throw java.io.IOException("Incomplete or changed original extent")
+        if(kind==MediaKind.FILE){
+            if(count<32||format==null||!format.matchesPrefix(if(count==target)bytes else bytes.copyOf(count)))
+                throw AdapterException("Original does not match the selected format")
+        }else OriginalPayloadVerifier.verify(kind,count.toLong(),bytes,minOf(40,count))
+        input.reset()
+        active()
+        return count
+    }
+
     fun strong(value:String?)=value!=null&&value.length in 2..1024&&
         value.first()=='"'&&value.last()=='"'&&value.substring(1,value.length-1)
             .none{it=='"'||it.code<=32||it.code==127}
