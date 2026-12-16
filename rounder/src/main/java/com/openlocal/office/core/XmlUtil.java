@@ -11,9 +11,10 @@ import org.xml.sax.InputSource;
 
 final class XmlUtil {
   private XmlUtil() {}
+  static final int MAX_XML_BYTES=32*1024*1024;
 
   static Document parse(byte[] bytes) throws Exception {
-    if(bytes==null||bytes.length==0||bytes.length>32*1024*1024)
+    if(bytes==null||bytes.length==0||bytes.length>MAX_XML_BYTES)
         throw new IOException("XML part exceeds safe extent");
     java.nio.charset.Charset charset=StandardCharsets.UTF_8;
     if(bytes.length>=2){

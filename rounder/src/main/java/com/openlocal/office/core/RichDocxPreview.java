@@ -14,20 +14,52 @@ public final class RichDocxPreview {
     private static final String R="http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static final String A="http://schemas.openxmlformats.org/drawingml/2006/main";
     private final ZipPackage pkg;
+    /** A projected preview cannot be serialized or used as a DocxSession.
+     * Image tokens are supplied by the active reader, never by Word XML. */
+    interface Projection {
+        byte[] xml(String name)throws java.io.IOException;
+        String imageToken(String path,String mime);
+    }
+    private final Projection projection;
     private final ArrayList<Element> blocks=new ArrayList<>();
+    private final int[] previous;
     private final Map<String,String> images=new HashMap<>();
     private final Map<String,String> numberFormats=new HashMap<>();
 
     private RichDocxPreview(byte[] bytes)throws Exception{
-        pkg=ZipPackage.read(bytes);
-        byte[] data=pkg.entries.get("word/document.xml");
+        this(ZipPackage.read(bytes),null);
+    }
+    RichDocxPreview(Projection source)throws Exception{
+        this(null,Objects.requireNonNull(source));
+    }
+    private byte[] xml(String name)throws java.io.IOException{
+        return pkg==null?projection.xml(name):pkg.entries.get(name);
+    }
+    private RichDocxPreview(ZipPackage pkg,Projection source)throws Exception{
+        this.pkg=pkg;projection=source;
+        byte[] data=xml("word/document.xml");
         if(data==null)throw new IllegalArgumentException("DOCX has no document body");
         Document document=XmlUtil.parse(data);
         NodeList bodies=document.getElementsByTagNameNS(W,"body");
         if(bodies.getLength()==0)throw new IllegalArgumentException("DOCX has no Word body");
         gather((Element)bodies.item(0));
         if(blocks.size()>75000)throw new IllegalArgumentException("DOCX exceeds paragraph preview limit");
-        byte[] rels=pkg.entries.get("word/_rels/document.xml.rels");
+        // A random jump and a sequential scan must share the same list
+        // counters without walking the whole prefix on every 36-block page.
+        previous=new int[blocks.size()];
+        Map<String,Integer> values=new HashMap<>();
+        for(int i=0;i<blocks.size();i++){
+            if((i&255)==0&&Thread.currentThread().isInterrupted())
+                throw new java.io.InterruptedIOException("Document preview cancelled");
+            Element block=blocks.get(i);
+            if(!"p".equals(block.getLocalName()))continue;
+            String key=listKey(block);
+            if(key!=null){
+                previous[i]=values.getOrDefault(key,0);
+                values.put(key,previous[i]+1);
+            }
+        }
+        byte[] rels=xml("word/_rels/document.xml.rels");
         if(rels!=null){
             Document relations=XmlUtil.parse(rels);
             NodeList items=relations.getElementsByTagName("Relationship");
@@ -41,7 +73,7 @@ public final class RichDocxPreview {
                 if(path.startsWith("word/media/")&&!path.contains(".."))images.put(id,path);
             }
         }
-        byte[] numbering=pkg.entries.get("word/numbering.xml");
+        byte[] numbering=xml("word/numbering.xml");
         if(numbering!=null){
             Document numberingDoc=XmlUtil.parse(numbering);
             Map<String,String> abstractFormats=new HashMap<>(),numAbstract=new HashMap<>();
@@ -92,14 +124,23 @@ public final class RichDocxPreview {
 
     /** Stable bounded ordered blocks. Each item is [blockIndex,safeMarkup]. */
     public static String window(byte[] bytes,int start,int count)throws Exception{
-        RichDocxPreview doc=new RichDocxPreview(bytes);
-        int from=Math.max(0,start),to=Math.min(doc.blocks.size(),from+Math.max(0,Math.min(36,count)));
+        return new RichDocxPreview(bytes).window(start,count);
+    }
+
+    int blockCount(){return blocks.size();}
+    String window(int start,int count)throws java.io.IOException{
+        int from=Math.min(blocks.size(),Math.max(0,start)),to=Math.min(blocks.size(),from+Math.max(0,Math.min(36,count)));
         Map<String,Integer> numbers=new HashMap<>();
-        for(int i=0;i<from&&i<doc.blocks.size();i++)doc.accumulateListCounters(doc.blocks.get(i),numbers);
         StringBuilder output=new StringBuilder("[");
         for(int i=from;i<to;i++){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Document preview cancelled");
             if(i>from)output.append(',');
-            String html=doc.block(doc.blocks.get(i),numbers);
+            Element part=blocks.get(i);
+            if("p".equals(part.getLocalName())){
+                String key=listKey(part);
+                if(key!=null)numbers.put(key,previous[i]);
+            }
+            String html=block(part,numbers);
             output.append('[').append(i).append(',')
                 .append(UniversalReader.quote(html)).append(']');
         }
@@ -124,12 +165,6 @@ public final class RichDocxPreview {
     private String block(Element e,Map<String,Integer> counters){
         if("tbl".equals(e.getLocalName()))return table(e,0);
         return paragraph(e,counters,false);
-    }
-
-    private void accumulateListCounters(Element element,Map<String,Integer> counts){
-        if(!"p".equals(element.getLocalName()))return;
-        String key=listKey(element);
-        if(key!=null)counts.put(key,counts.getOrDefault(key,0)+1);
     }
 
     private String listKey(Element p){
@@ -301,16 +336,23 @@ public final class RichDocxPreview {
             Element blip=(Element)blips.item(i);
             String path=images.get(blip.getAttributeNS(R,"embed"));
             if(path==null)continue;
-            byte[] image=pkg.entries.get(path);
-            if(image==null||image.length>2_000_000){
-                out.append("<span class=\"fg-docx-image-fallback\">[Embedded image too large to preview]</span>");
-                continue;
-            }
             String ext=path.substring(path.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
             String mime=ext.equals("jpg")||ext.equals("jpeg")?"image/jpeg":
                 ext.equals("png")?"image/png":ext.equals("gif")?"image/gif":
                 ext.equals("webp")?"image/webp":"";
             if(mime.isEmpty())continue;
+            if(projection!=null){
+                String token=projection.imageToken(path,mime);
+                if(token==null)out.append("<span class=\"fg-docx-image-fallback\">[Embedded image unavailable in preview]</span>");
+                else out.append("<img loading=\"lazy\" alt=\"Document image\" src=\"https://fg-assets.invalid/word/")
+                    .append(escape(token)).append("\">");
+                continue;
+            }
+            byte[] image=pkg.entries.get(path);
+            if(image==null||image.length>2_000_000){
+                out.append("<span class=\"fg-docx-image-fallback\">[Embedded image too large to preview]</span>");
+                continue;
+            }
             out.append("<img loading=\"lazy\" alt=\"Document image\" src=\"data:")
                 .append(mime).append(";base64,")
                 .append(java.util.Base64.getEncoder().encodeToString(image)).append("\">");

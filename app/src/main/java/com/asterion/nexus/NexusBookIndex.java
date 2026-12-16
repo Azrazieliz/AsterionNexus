@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
 import com.openlocal.office.core.BookArchive;
 import com.openlocal.office.core.RichDocxPreview;
+import com.openlocal.office.core.SeekableDocxPreview;
 import org.jsoup.Jsoup;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -567,14 +568,15 @@ public final class NexusBookIndex {
         if(input==null)throw new IOException("Verified original unavailable");
         return input;
     }
-    private byte[] readDocx(NexusRegistry.Item item,int limit)throws IOException {
+    private byte[] readDocx(NexusRegistry.Item item,int limit,AtomicBoolean stop)throws IOException {
         if(item.length<=0||item.length>limit)
             throw new IOException("DOCX exceeds bounded offline text-index limit");
         try(InputStream in=openSource(item)){
             ByteArrayOutputStream out=new ByteArrayOutputStream((int)item.length);
             byte[] buf=new byte[32768];int n;
             while((n=in.read(buf))!=-1){
-                if(n>item.length-out.size())throw new IOException("DOCX source expanded unexpectedly");
+                if(interrupted(stop))throw new InterruptedIOException("Document indexing stopped");
+                if(n==0||n>item.length-out.size())throw new IOException("DOCX source expanded unexpectedly");
                 out.write(buf,0,n);
             }
             if(out.size()!=item.length)throw new IOException("DOCX source was incomplete");
@@ -582,17 +584,43 @@ public final class NexusBookIndex {
         }
     }
     private void indexDocx(Pending p,NexusRegistry.Item item,AtomicBoolean stop)throws Exception {
-        byte[] source=readDocx(item,24*1024*1024);
-        int blocks=RichDocxPreview.blockCount(source);
+        Uri original=NexusLibraryProvider.uriForItem(app,item);
+        SeekableDocxPreview preview;
+        try{
+            preview=SeekableDocxPreview.open(app.getContentResolver().openFileDescriptor(original,"r"),
+                item.length,false,stop);
+        }catch(IOException failure){
+            // Only a genuinely streaming source can fall back to the old
+            // small, complete package. Never retry around CRC/member errors.
+            if(!(failure.getCause() instanceof android.system.ErrnoException os)||
+                    os.errno!=android.system.OsConstants.ESPIPE)throw failure;
+            byte[] source=readDocx(item,24*1024*1024,stop);
+            indexDocxPages(p,item,stop,RichDocxPreview.blockCount(source),
+                page->RichDocxPreview.window(source,page*36,36));
+            return;
+        }
+        try(preview){
+            indexDocxPages(p,item,stop,preview.blockCount(),page->preview.window(page*36,36));
+        }
+    }
+    private interface WordPage { String load(int page)throws Exception; }
+    private void indexDocxPages(Pending p,NexusRegistry.Item item,AtomicBoolean stop,int blocks,WordPage page)throws Exception {
         int chunks=(blocks+35)/36;
-        if(chunks<=0||chunks>MAX_CHAPTERS)throw new IOException("Document block count invalid");
+        if(chunks<=0||chunks>MAX_CHAPTERS||p.next<0||p.next>chunks)
+            throw new IOException("Document block count invalid");
+        long started=android.os.SystemClock.elapsedRealtime();
         for(int i=p.next;i<chunks;i++){
-            if(interrupted(stop)){mark(p.sha,"queued","",i,chunks);return;}
-            JSONArray fragments=new JSONArray(RichDocxPreview.window(source,i*36,36));
+            if(interrupted(stop)||i>p.next&&android.os.SystemClock.elapsedRealtime()-started>=45000L){
+                mark(p.sha,"queued","",i,chunks);return;
+            }
+            JSONArray fragments=new JSONArray(page.load(i));
+            if(fragments.length()!=Math.min(36,blocks-i*36))throw new IOException("Incomplete document page");
             StringBuilder plain=new StringBuilder();
             for(int j=0;j<fragments.length();j++){
-                JSONArray row=fragments.optJSONArray(j);
-                if(row!=null)plain.append(Jsoup.parseBodyFragment(row.optString(1)).text()).append('\n');
+                if(interrupted(stop))throw new InterruptedIOException("Document indexing stopped");
+                JSONArray row=fragments.getJSONArray(j);
+                if(row.getInt(0)!=i*36+j)throw new IOException("Word block order changed");
+                plain.append(Jsoup.parseBodyFragment(row.getString(1)).text()).append('\n');
                 if(plain.length()>MAX_TEXT_CHARS)throw new IOException("Document page exceeds index limit");
             }
             record(p.sha,i,"Blocks "+(i*36+1)+"–"+Math.min(blocks,(i+1)*36),plain.toString(),chunks);
