@@ -14,4 +14,16 @@ internal object GalleryOriginalUrl {
             uri.userInfo==null){"Expected public HTTP(S) gallery original"}
         return uri.toASCIIString()
     }
+
+    /** Use HTTP URL resolution for query-only Location fields. A fragment
+     * cannot select different file bytes, and two destinations are ambiguous. */
+    fun redirect(current:String,locations:List<String>):String? {
+        val location=locations.singleOrNull()?.trim()?:return null
+        if('#' in location)return null
+        return AdaptiveProviderUrl.resolve(current,location)?.takeUnless{it==current}
+    }
+
+    fun redirectReferer(referer:String?):String?=referer?.let{
+        AdaptiveProviderUrl.parse(it)?.newBuilder()?.encodedPath("/")?.query(null)?.build()?.toString()
+    }
 }

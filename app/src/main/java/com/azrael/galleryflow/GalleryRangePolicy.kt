@@ -55,6 +55,13 @@ internal object GalleryRangePolicy{
     fun identityEncoding(value:String?)=value.isNullOrBlank()||value.trim().equals("identity",true)
     fun hash(url:String)=MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
         .joinToString(""){"%02x".format(it)}
+    /** Check before sending either header, not just after the response.
+     * A publisher landing page and another URL on the same CDN are not the
+     * effective resource that issued this validator. */
+    fun atTarget(pin:GalleryRangePin?,address:String):GalleryRangePin?=pin?.takeIf{
+        it.offset>0L&&it.offset<it.total&&strong(it.etag)&&it.urlHash==hash(address)&&
+            '#' !in address&&AdaptiveProviderUrl.parse(address)!=null
+    }
     fun newPin(response:GalleryMediaResponse,total:Long):GalleryRangePin?{
         val tag=response.entityTag
         if(total<=1L||response.statusCode!=200||response.contentRange!=null||

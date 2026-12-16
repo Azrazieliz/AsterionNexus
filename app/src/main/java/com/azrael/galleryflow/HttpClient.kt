@@ -1,6 +1,7 @@
 package com.azrael.galleryflow
 
 import android.webkit.CookieManager
+import com.asterion.videoflow.NetworkRoute
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.io.BufferedInputStream
@@ -484,49 +485,74 @@ open class HttpClient(private val context:android.content.Context?=null) {
         // publisher identity remains unchanged, including signed query data.
         val destination=GalleryOriginalUrl.requestTarget(url)
         val app=context?:throw java.io.IOException("Acquisition context unavailable")
-        val conn=com.asterion.videoflow.NetworkRoute.acquisitionConnection(app,routedSite,destination)
-        NetworkRequestRegistry.register(conn)
-        try {
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 90_000
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty("Accept", "*/*")
-            conn.setRequestProperty("Accept-Encoding","identity")
-            if(resume!=null){
-                conn.setRequestProperty("Range","bytes="+resume.offset+"-")
-                conn.setRequestProperty("If-Range",resume.etag)
+        val route=NetworkRoute.acquisitionRoute(app,routedSite,destination)
+        val binding=NetworkRoute.bindAcquisition(app,routedSite,destination)
+        val visited=hashSetOf<String>()
+        var current=destination
+        while(true){
+            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            if('#' in current||AdaptiveProviderUrl.parse(current)==null||
+                com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current)||
+                visited.size>=6||!visited.add(current))
+                throw AdapterException("The selected original needs a distinct, valid HTTPS destination")
+            check(NetworkRoute.acquisitionRoute(app,routedSite,current)==route){
+                "Acquisition route changed; resume the retained original"
             }
-            if (!referer.isNullOrBlank()) conn.setRequestProperty("Referer", referer)
-            val sessionCookie = cookie?.takeIf { it.isNotBlank() } ?: webCookies(url)
-            if (!sessionCookie.isNullOrBlank()) conn.setRequestProperty("Cookie", sessionCookie)
-
-            val code = conn.responseCode
-            if (code == 206 && resume==null) {
-                conn.disconnect()
-                NetworkRequestRegistry.unregister(conn)
-                throw java.io.IOException(
+            val conn=binding.open(current)
+            NetworkRequestRegistry.register(conn)
+            var handedOff=false
+            try {
+                // Never allow the platform to carry a previous hop's
+                // validator, supplied cookie or signed referer to a new URL.
+                conn.instanceFollowRedirects=false
+                conn.connectTimeout=15_000
+                conn.readTimeout=90_000
+                conn.setRequestProperty("User-Agent",USER_AGENT)
+                conn.setRequestProperty("Accept","*/*")
+                conn.setRequestProperty("Accept-Encoding","identity")
+                val target=conn.url.toString()
+                val suffix=GalleryRangePolicy.atTarget(resume,target)
+                if(suffix!=null){
+                    conn.setRequestProperty("Range","bytes="+suffix.offset+"-")
+                    conn.setRequestProperty("If-Range",suffix.etag)
+                }
+                val initial=current==destination
+                val from=if(initial)referer else GalleryOriginalUrl.redirectReferer(referer)
+                if(!from.isNullOrBlank())conn.setRequestProperty("Referer",from)
+                val sessionCookie=when{
+                    initial->cookie?.takeIf{it.isNotBlank()}?:webCookies(url)
+                    hostOf(current)==hostOf(destination)&&SiteSession.bound(app,current)->
+                        SiteSession.cookie(app,current)
+                    else->null
+                }
+                if(!sessionCookie.isNullOrBlank())conn.setRequestProperty("Cookie",sessionCookie)
+                if(!SyncControl.checkpoint())throw SyncCancelledException()
+                binding.checkCurrent()
+                val code=conn.responseCode
+                if(conn.url.toString()!=target)throw AdapterException("Unexpected original redirect")
+                if(code in setOf(301,302,303,307,308)){
+                    val locations=conn.headerFields.entries.filter{"Location".equals(it.key,true)}
+                        .flatMap{it.value}
+                    current=GalleryOriginalUrl.redirect(target,locations)
+                        ?:throw AdapterException("Publisher redirect lacked a unique HTTPS destination")
+                    continue
+                }
+                if(code==206&&suffix==null)throw java.io.IOException(
                     "Unsolicited HTTP 206 partial original; no Range was requested")
+                if(code !in 200..299)throw HttpStatusException(code,"Publisher returned HTTP "+code)
+                binding.checkCurrent()
+                conn.headerFields["Set-Cookie"]?.let{persistResponseCookies(target,it)}
+                val opened=OpenResponse(conn,BufferedInputStream(conn.inputStream),
+                    conn.contentType?.substringBefore(';'),conn.contentLengthLong,
+                    conn.getHeaderField("Content-Disposition"),target)
+                handedOff=true
+                return opened
+            }finally{
+                if(!handedOff){
+                    NetworkRequestRegistry.unregister(conn)
+                    runCatching{conn.disconnect()}
+                }
             }
-            if (code !in 200..299) {
-                conn.disconnect()
-                NetworkRequestRegistry.unregister(conn)
-                throw HttpStatusException(code,"Publisher returned HTTP "+code)
-            }
-
-            conn.headerFields["Set-Cookie"]?.let { persistResponseCookies(conn.url.toString(), it) }
-            return OpenResponse(
-                connection = conn,
-                input = BufferedInputStream(conn.inputStream),
-                contentType = conn.contentType?.substringBefore(';'),
-                contentLength = conn.contentLengthLong,
-                contentDisposition = conn.getHeaderField("Content-Disposition"),
-                finalUrl = conn.url.toString()
-            )
-        } catch (t: Throwable) {
-            NetworkRequestRegistry.unregister(conn)
-            runCatching { conn.disconnect() }
-            throw t
         }
     }
 

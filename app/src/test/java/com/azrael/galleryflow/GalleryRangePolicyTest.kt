@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryRangePolicyTest{
+    @Test fun onlyTheExactEffectiveDestinationCanReceiveResumeHeaders(){
+        val target="https://media.example.org/item.jpg?part=2&part=1&sig=A%2FB"
+        val pin=GalleryRangePin(17,50,"\"verified\"",GalleryRangePolicy.hash(target))
+        assertSame(pin,GalleryRangePolicy.atTarget(pin,target))
+        assertNull(GalleryRangePolicy.atTarget(pin,target.replace("media.","www.")))
+        assertNull(GalleryRangePolicy.atTarget(pin,target.replace("item.jpg","landing")))
+        assertNull(GalleryRangePolicy.atTarget(pin,target.replace("part=2&part=1","part=1&part=2")))
+        assertNull(GalleryRangePolicy.atTarget(pin,target.replace("A%2FB","A%2FC")))
+        assertNull(GalleryRangePolicy.atTarget(pin.copy(offset=0L),target))
+        assertNull(GalleryRangePolicy.atTarget(pin.copy(offset=50L),target))
+        assertNull(GalleryRangePolicy.atTarget(pin.copy(etag="W/\"weak\""),target))
+        val plain=target.replace("https:","http:")
+        assertNull(GalleryRangePolicy.atTarget(pin.copy(urlHash=GalleryRangePolicy.hash(plain)),plain))
+    }
+
     @Test fun replacingTheSamePrivateFileDoesNotRequireTwoFilesOrSpendTheReserve(){
         val floor=512L*1024*1024
         val space=floor+128

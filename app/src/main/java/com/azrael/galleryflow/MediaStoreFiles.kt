@@ -660,7 +660,8 @@ class MediaStoreFiles @JvmOverloads constructor(
                 last = e
                 if (e.code !in listOf(401, 403)) throw e
             } catch (t: Exception) {
-                if(t is SyncCancelledException || t is InterruptedException ||
+                if(t is AdapterException||t is IllegalStateException||t is IllegalArgumentException||
+                    t is SyncCancelledException || t is InterruptedException ||
                     Thread.currentThread().isInterrupted)throw t
                 last = t
                 // Connection/TLS failures can also be referer/path dependent on CDNs.

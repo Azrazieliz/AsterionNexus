@@ -304,9 +304,14 @@ internal class AdaptiveProviderTransport(
             throw AdapterException("Selection is outside the registered provider")
         NetworkRoute.requireVpn(context, provider)
         var current = initial
+        val visited=hashSetOf<String>()
+        var pinnedNetwork:android.net.Network?=null
         repeat(5) {
             if (!checkpoint()) throw SyncCancelledException()
             if (++requests > MAX_REQUESTS) throw AdaptiveInspectionLimit()
+            if(transfer&&(!visited.add(current.toString())||
+                com.azrael.pixivdumpsync.ProviderRetirement.isRetired(current.toString())))
+                throw AdapterException("Original destination repeated or no longer supported")
             val inProvider = AdaptiveProviderUrl.sameProvider(provider, current.toString())
             if (page && !inProvider || !page && current.host != initial.host && !(inProvider &&
                     AdaptiveProviderUrl.sameProvider(provider, initial.toString())))
@@ -316,16 +321,18 @@ internal class AdaptiveProviderTransport(
                 .header("Accept-Encoding", "identity")
             if (json) request.header("Accept", "application/json,application/ld+json")
             if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
-            if(resume!=null){
-                check(transfer&&!range&&!page)
-                request.header("Range","bytes="+resume.offset+"-").header("If-Range",resume.etag)
+            if(resume!=null)check(transfer&&!range&&!page)
+            val suffix=GalleryRangePolicy.atTarget(resume,current.toString())
+            if(suffix!=null){
+                request.header("Range","bytes="+suffix.offset+"-").header("If-Range",suffix.etag)
             }
             if (!page) {
                 // A third-party CDN gets only the publisher's origin.
                 val origin = selected.newBuilder().encodedPath("/").query(null).build().toString()
-                request.header("Referer", if (selected.host == current.host) selected.toString() else origin)
+                request.header("Referer", if (selected.host == current.host&&(!transfer||current==initial))
+                    selected.toString() else origin)
             }
-            if (inProvider && SiteSession.bound(context, current.toString()))
+            if (inProvider&&(!transfer||current.host==initial.host)&&SiteSession.bound(context,current.toString()))
                 SiteSession.cookie(context, current.toString())?.let { request.header("Cookie", it) }
             val response = try {
                 val route=NetworkRoute.configured(context,provider)
@@ -335,6 +342,12 @@ internal class AdaptiveProviderTransport(
                     NetworkRoute.isVpnActive(context)->NetworkRoute.activeVpnNetwork(context)
                     else->null
                 }
+                if(transfer){
+                    if(pinnedNetwork!=null&&network!=pinnedNetwork)
+                        throw AdapterException("Acquisition route changed; resume the retained original")
+                    pinnedNetwork=network
+                    if(!checkpoint())throw SyncCancelledException()
+                }
                 (if(network!=null)routedClient(network,transfer) else if(transfer)throw IOException("Acquisition route unavailable") else inspectionClient)
                     .newCall(request.build()).execute()
             } catch (e: IOException) {
@@ -342,10 +355,11 @@ internal class AdaptiveProviderTransport(
             }
             if (response.code in REDIRECTS) {
                 val next = response.use {
-                    AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
+                    if(transfer)GalleryOriginalUrl.redirect(current.toString(),it.headers("Location"))
+                    else AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
                 } ?: throw AdapterException("Provider returned an invalid redirect")
                 current = requireNotNull(AdaptiveProviderUrl.parse(next))
-            } else if (response.code == 200 || (range||resume!=null) && response.code == 206) return response
+            } else if (response.code == 200 || (range||suffix!=null) && response.code == 206) return response
             else {
                 val code = response.code
                 response.close()
