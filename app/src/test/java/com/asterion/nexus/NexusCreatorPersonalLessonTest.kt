@@ -72,4 +72,17 @@ class NexusCreatorPersonalLessonTest {
         assertTrue(runCatching { r.copy(roots=r.roots.drop(1)+r.roots.last()) }.isFailure)
         assertTrue(runCatching { Recipe.read(r.wire().put("approved",true)) }.isFailure)
     }
+
+    @Test fun visibleMotionNoteLimitsAreTheSignedUtf8Limits() {
+        val mark=NexusCreatorPersonalLesson.Note.MARK
+        val valid="猫".repeat(4)+"ab"
+        assertNull(mark.problem(valid))
+        assertEquals(valid,r.copy(marker=valid).marker)
+        for(rejected in listOf(valid+"c","a\tb","a\u200Db")){
+            assertNotNull(mark.problem(rejected))
+            assertTrue(runCatching{r.copy(marker=rejected)}.isFailure)
+        }
+        assertNotNull(NexusCreatorPersonalLesson.Note.REQUEST.problem("x".repeat(91)))
+        assertNull(NexusCreatorPersonalLesson.Note.IMAGE.problem("x".repeat(150)))
+    }
 }

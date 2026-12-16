@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +28,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.asterion.nexus.NexusCreatorLessonSet.Problem
 import com.asterion.nexus.NexusCreatorPersonalLesson.Basis
+import com.asterion.nexus.NexusCreatorPersonalLesson.Note
 import com.asterion.nexus.NexusCreatorPersonalLesson.Point
 import com.asterion.nexus.NexusCreatorPersonalLesson.Recipe
 import com.asterion.nexus.NexusCreatorPersonalSource.Details
@@ -39,6 +42,7 @@ import java.nio.ByteOrder
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** Draft only. Configuration changes do not change frame order or targets.
  * Approval, native actions and picker grants are never restored from here. */
@@ -57,6 +61,7 @@ internal class NexusCreatorPersonalDraft:ViewModel() {
     var basis by mutableStateOf<Basis?>(null)
     var fps by mutableStateOf("")
     var ms by mutableStateOf("0")
+    var timeEdited by mutableStateOf(false)
     var marker by mutableStateOf("")
     var request by mutableStateOf("")
     var picture by mutableStateOf("")
@@ -77,7 +82,7 @@ internal class NexusCreatorPersonalDraft:ViewModel() {
     fun clear() {
         resetMarks()
         frames=emptyList();sound=null;reserved=null;picker=null;repair=null
-        fps="";ms="0";marker="";request="";picture="";audio="";movement=""
+        fps="";ms="0";timeEdited=false;marker="";request="";picture="";audio="";movement=""
         basis=null;allowance="";message="";page=Page.PICK
     }
 
@@ -227,7 +232,7 @@ internal fun NexusCreatorPersonalUi(
             if(uri in d.frames || expected==NexusCreatorPersonalDraft.Slot.RESERVE && uri==d.sound)
                 d.message="Choose a different original."
             else if(expected==NexusCreatorPersonalDraft.Slot.SOUND){
-                d.sound=uri;d.ms="0";protect(uri);d.message=""
+                d.sound=uri;d.ms="0";d.timeEdited=false;d.audio="";protect(uri);d.message=""
             } else if(expected==NexusCreatorPersonalDraft.Slot.RESERVE){
                 work("Checking the reserved original…") { signal->
                     val hash=withContext(Dispatchers.IO){sources.reserve(app,uri,signal)}
@@ -293,6 +298,7 @@ internal fun NexusCreatorPersonalUi(
             signal.throwIfCanceled()
             d.resetMarks()
             d.overview=source
+            if(!d.timeEdited)d.ms=(source.recording.guide?.suggestedMs?:0L).toString()
             d.page=NexusCreatorPersonalDraft.Page.MARK
             d.message=""
         }
@@ -361,7 +367,7 @@ internal fun NexusCreatorPersonalUi(
             OutlinedButton(enabled=ready,onClick={choose(NexusCreatorPersonalDraft.Slot.FRAMES)},modifier=Modifier.fillMaxWidth()){
                 Text(if(d.frames.size==4)"Four frames selected · Change" else "Choose four frames")
             }
-            Text("Add a stereo 16-bit PCM WAV. You’ll choose a short excerpt.")
+            Text("Add a stereo 16-bit PCM WAV. Your phone will check short excerpts and suggest a starting point for review.")
             OutlinedButton(enabled=ready,onClick={choose(NexusCreatorPersonalDraft.Slot.SOUND)},modifier=Modifier.fillMaxWidth()){
                 Text(if(d.sound!=null)"Recording selected · Change" else "Choose sound")
             }
@@ -454,24 +460,58 @@ private fun CreatorMarkers(d:NexusCreatorPersonalDraft,idle:Boolean) {
 private fun CreatorNotes(d:NexusCreatorPersonalDraft,idle:Boolean,review:()->Unit) {
     val source=checkNotNull(d.overview)
     Text("What should Creator learn?",style=MaterialTheme.typography.titleLarge)
-    @Composable fun field(label:String,value:String,update:(String)->Unit) {
-        OutlinedTextField(value=value,onValueChange={ if(it.length<=192){ update(it);d.message="" } },
-            label={Text(label)},singleLine=true,enabled=idle,modifier=Modifier.fillMaxWidth())
+    @Composable fun field(label:String,value:String,note:Note?=null,update:(String)->Unit) {
+        val error=if(value.isEmpty())null else note?.problem(value.trim())
+        OutlinedTextField(value=value,onValueChange={
+            if(it.length>192)d.message=label+": use a shorter entry. This edit wasn’t applied."
+            else {update(it);d.message=""}
+        },label={Text(label)},singleLine=true,enabled=idle,isError=error!=null,modifier=Modifier.fillMaxWidth())
+        if(error!=null)Text(error,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
     }
-    field("Moving detail · short name",d.marker){d.marker=it}
-    field("Your request",d.request){d.request=it}
-    field("What’s in the first frame?",d.picture){d.picture=it}
-    field("How does it move?",d.movement){d.movement=it}
-    field("Original frames per second",d.fps){if(it.length<=3 && it.all(Char::isDigit))d.fps=it}
+    field("Moving detail · short name",d.marker,Note.MARK){d.marker=it}
+    field("Your request",d.request,Note.REQUEST){d.request=it}
+    field("What’s in the first frame?",d.picture,Note.IMAGE){d.picture=it}
+    field("How does it move?",d.movement,Note.MOTION){d.movement=it}
+    val rates=listOf("12","24","25","30","60")
+    var custom by remember {mutableStateOf(d.fps.isNotEmpty() && d.fps !in rates)}
+    Text("Original frame rate",style=MaterialTheme.typography.titleMedium)
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        for(rate in rates)FilterChip(selected=!custom && d.fps==rate,enabled=idle,
+            onClick={custom=false;d.fps=rate;d.message=""},label={Text(rate+" fps")})
+        FilterChip(selected=custom,enabled=idle,onClick={custom=true},label={Text("Other")})
+    }
+    if(custom)field("Frames per second · 1 to 240",d.fps){if(it.length<=3 && it.all(Char::isDigit))d.fps=it}
     Text("Measure the marked point",style=MaterialTheme.typography.titleMedium)
     for(basis in Basis.values()) {
         FilterChip(selected=d.basis==basis,enabled=idle,onClick={d.basis=basis;d.message=""},label={Text(basis.description)})
     }
     Text("Sound",style=MaterialTheme.typography.titleMedium)
-    Text("Pick the start of a 32 ms detail (0–${source.recording.lastMs} ms). The two channels are measured at 8 kHz.",
-        style=MaterialTheme.typography.bodySmall)
-    field("Start in milliseconds",d.ms){if(it.length<=12 && it.all(Char::isDigit))d.ms=it}
-    field("What can you hear there?",d.audio){d.audio=it}
+    val last=source.recording.lastMs
+    val at=d.ms.toLongOrNull()?.takeIf{it in 0..last}
+    val guide=source.recording.guide
+    val suggested=guide?.suggestedMs
+    fun position(ms:Long)=(ms/1000).toString()+"."+(ms%1000).toString().padStart(3,'0')+" s"
+    fun move(ms:Long){d.ms=ms.coerceIn(0L,last).toString();d.timeEdited=true;d.message=""}
+    if(at!=null)Text("32 ms from "+position(at)+" · stereo at 8 kHz")
+    if(last>0L){
+        when{
+            guide==null || suggested==null -> Text("The sampled points were silent. Pick a different start or another recording.")
+            at==suggested -> Text("Suggested start · strongest of "+guide.positions+" checked excerpts.",
+                style=MaterialTheme.typography.bodySmall)
+            else -> TextButton(enabled=idle,onClick={move(suggested)}){Text("Use suggested start · "+position(suggested))}
+        }
+        Slider(value=(at?:0L).toFloat(),valueRange=0f..last.toFloat(),enabled=idle,onValueChange={move(it.roundToLong())})
+        var exact by remember {mutableStateOf(at==null)}
+        Row {
+            TextButton(enabled=idle&&at!=null&&at>0,onClick={move((at?:0L)-32)}){Text("−32 ms")}
+            TextButton(enabled=idle&&at!=null&&at<last,onClick={move((at?:0L)+32)}){Text("+32 ms")}
+            TextButton(enabled=idle,onClick={exact=!exact}){Text(if(exact)"Hide time" else "Set time")}
+        }
+        if(exact || at==null)field("Start in milliseconds · 0 to "+last,d.ms){
+            if(it.length<=12 && it.all(Char::isDigit)){d.ms=it;d.timeEdited=true}
+        }
+    }
+    field("What can you hear there?",d.audio,Note.SOUND){d.audio=it}
     var options by remember { mutableStateOf(false) }
     TextButton(enabled=idle,onClick={options=!options}){Text(if(options)"Hide storage" else "Private storage · ${d.allowance} MiB")}
     if(options)field("Maximum storage in MiB",d.allowance){ if(it.length<=12 && it.all(Char::isDigit))d.allowance=it }

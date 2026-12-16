@@ -26,6 +26,21 @@ internal object NexusCreatorPersonalLesson {
     }
     data class Point(val x:Int,val y:Int)
 
+    enum class Note(val title:String,val maximum:Int) {
+        MARK("Moving detail",14),REQUEST("Request",90),IMAGE("Picture",150),
+        SOUND("Sound",150),MOTION("Movement",150);
+
+        fun problem(value:String):String? {
+            if(value.isBlank())return "Add a short description for "+title.lowercase()+"."
+            val bytes=p.utf8(value)
+            if(bytes.size>maximum)return "Shorten this description ("+bytes.size+" of "+maximum+" bytes)."
+            if(value!=value.trim() || bytes.toString(Charsets.UTF_8)!=value ||
+                value.any { it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt() })
+                return "Use one line without hidden characters."
+            return null
+        }
+    }
+
     /** No filenames, thumbnail, path or bytes of the excluded work. */
     data class Recipe(
         val addresses:List<String>, val roots:List<String>, val reserved:String, val width:Int, val height:Int,
@@ -44,13 +59,9 @@ internal object NexusCreatorPersonalLesson {
             require(fps in 1..240 && audioMs in 0..134217727L && rate in 8000..192000)
             require(start > 0L && end < 9_007_199_254_740_991L)
             NexusCreatorSpans.range(maximum)
-            for ((label,s) in listOf("Landmark" to marker,"Request" to instruction,
-                "Picture" to image,"Sound" to sound,"Movement" to motion)) {
-                val bytes=p.utf8(s)
-                val limit=when(label){"Landmark"->14;"Request"->90;else->150}
-                if(s.isBlank() || s!=s.trim() || bytes.toString(Charsets.UTF_8)!=s || bytes.size>limit ||
-                    s.any { it.isISOControl() || Character.getType(it)==Character.FORMAT.toInt() })
-                    throw NexusCreatorLessonSet.Problem("$label needs a short, single-line description (up to $limit UTF-8 bytes).")
+            for ((kind,s) in listOf(Note.MARK to marker,Note.REQUEST to instruction,
+                Note.IMAGE to image,Note.SOUND to sound,Note.MOTION to motion)) {
+                kind.problem(s)?.let{throw NexusCreatorLessonSet.Problem(kind.title+": "+it)}
             }
         }
         fun wire():JSONObject = JSONObject().put("schema","nexus.creator-personal-motion/1")

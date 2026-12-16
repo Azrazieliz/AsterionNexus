@@ -49,7 +49,11 @@ class NexusCreatorCaseDraftTest {
         assertNull(editor.cases())
         for(i in 1..3){editor.edit(draft.copy(brief="Different "+i));editor.next()}
         assertEquals(listOf("novel","novel","difficult","difficult"),editor.cases()?.map{it.purpose})
-        editor.select(2)
+        editor.revise(NexusCreatorAdvance.CaseConflict(2))
+        assertNull(editor.cases())
+        assertEquals(2,editor.index)
+        assertEquals("Different 3",editor.drafts.last().brief)
+        assertTrue(editor.problem.isNotBlank())
         editor.edit(draft.copy(kind=""))
         editor.next()
         assertNull(editor.cases())

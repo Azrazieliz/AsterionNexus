@@ -412,9 +412,17 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 clearDraft()
             } catch(cancel:CancellationException){throw cancel}
             catch(_:LinkageError){message="The native Creator runtime is unavailable."}
-            catch(_:Exception){
-                message=if(signal.isCanceled)"Stopped. Check the campaign for any saved approval."
-                    else "Check the pending trial, fresh source permissions and four distinct cases. Reopen Improvement campaign for the current status."
+            catch(failure:Exception){
+                message=when {
+                    signal.isCanceled -> "Stopped. Check the campaign for any saved approval."
+                    failure is NexusCreatorAdvance.CaseConflict -> {
+                        cases.revise(failure)
+                        "Change "+cases.label(failure.slot)+" and check it again. Your other cases are still here."
+                    }
+                    failure is NexusCreatorLessonSet.Problem || failure is NexusCreatorSpans.StorageUnavailable ->
+                        checkNotNull(failure.message)
+                    else -> "Check the pending trial and lesson permissions in Advanced options → Improvement campaign."
+                }
             } finally {
                 signal.cancel()
                 if(active===signal)active=null
@@ -450,6 +458,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }else{
                 Text(purposeProblem)
+                if(host is NexusExecutableLearningActivity)
+                    Text("On this screen, open Advanced options → Improvement campaign.",style=MaterialTheme.typography.bodySmall)
                 OutlinedButton(enabled=free,onClick={refresh++}) { Text("Check again") }
                 if(chosen!=null)TextButton(enabled=free,onClick={clearSelection()}) { Text("Clear selection") }
             }

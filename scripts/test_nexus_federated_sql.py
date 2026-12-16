@@ -134,7 +134,7 @@ class FederatedSqlTest(unittest.TestCase):
           CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT,account_key TEXT,created_at INTEGER);
           CREATE TABLE publication_staging(sha256 TEXT);CREATE TABLE local_evictions(sha256 TEXT);
           CREATE TABLE files(root TEXT,generation INTEGER,doc TEXT,name TEXT,lookup TEXT,mime TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent_path TEXT);
-          CREATE TABLE objects(scope TEXT,generation INTEGER,path TEXT,name TEXT,needle TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent TEXT,listing_page INTEGER,preview_missing INTEGER,fs_id INTEGER);
+          CREATE TABLE objects(scope TEXT,generation INTEGER,path TEXT,name TEXT,needle TEXT,kind TEXT,folder INTEGER,size INTEGER,modified INTEGER,parent TEXT,listing_page INTEGER,preview_missing INTEGER,fs_id INTEGER,checksum TEXT);
           CREATE TABLE preview_marks(scope TEXT,path TEXT,marked INTEGER);
           CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT,updated INTEGER,mime TEXT,chapter_count INTEGER,source_location INTEGER);
           CREATE TABLE chapters(rowid INTEGER PRIMARY KEY,sha TEXT,chapter INTEGER,title TEXT,cjk_ready INTEGER,cjk_full INTEGER,declared_title INTEGER);
@@ -158,8 +158,15 @@ class FederatedSqlTest(unittest.TestCase):
             db.execute("INSERT INTO chapters VALUES(?,?,?,?,0,0,NULL)",(i+1,sha,0,"Chapter"))
             db.execute("INSERT INTO book_text(docid,chapter_id,title,body) VALUES(?,?,?,?)",(i+1,i+1,"Chapter","needle 日本髪"))
             db.execute("INSERT INTO files VALUES('fixture',1,?,?,?,?,?,?,?,?,?)",(f"{i:019}",name,name.lower(),"text/plain","document",0,[-1,0,7,10000000000][i%4],modified,"Folder"))
-            db.execute("INSERT INTO objects VALUES('fixture',1,?,?,?,'document',0,?,?,'/',1,0,?)",(f"/{i}",name,name.lower(),size,modified,i+1))
+            db.execute("INSERT INTO objects VALUES('fixture',1,?,?,?,'document',0,?,?,'/',1,0,?,?)",(f"/{i}",name,name.lower(),size,modified,i+1,f"{i:032x}"))
         db.commit();return db
+
+    def test_cloud_query_carries_exact_identity_and_checksum(self):
+        with self.population() as db:
+            db.execute("UPDATE objects SET name='Single witness',fs_id=? WHERE path='/1'",(9007199254740993,))
+            sql,*args=self.query("cloud",phrase="witness")
+            rows=db.execute(sql,args).fetchall()
+            self.assertEqual([(9007199254740993,f"{1:032x}")],[(r[10],r[11]) for r in rows])
 
     def test_unicode_literal_and_partitioned_words_match_old_indexes_without_reindex(self):
         # lookup / needle columns deliberately retain their old values.

@@ -24,7 +24,8 @@ internal object NexusCreatorPersonalSource {
     private val p=NexusCorpusProtocol
     private val lesson=NexusCreatorPersonalLesson
     class Frame(val width:Int,val height:Int,val preview:Bitmap)
-    class Recording(val rate:Int,val frames:Long,val offset:Long) {
+    data class SoundGuide(val positions:Int,val suggestedMs:Long?)
+    data class Recording(val rate:Int,val frames:Long,val offset:Long,val guide:SoundGuide?=null) {
         val lastMs get() = frames*1000/rate-32
     }
     class Overview(val documents:List<Uri>,val roots:List<String>,val held:String,val frames:List<Frame>,
@@ -205,6 +206,31 @@ internal object NexusCreatorPersonalSource {
         return projectPcm(part(fd,wave.offset+first*4,count*4),wave.rate,phase)
     }
 
+    /** A bounded seek guide, not a transcription or an assertion about
+     * unsampled sound. Use the actual 8 kHz study projection, including the
+     * final complete interval. Retain no audio here. Observation and signing
+     * independently reopen the selected interval against the full hash. */
+    internal fun guide(lastMs:Long,excerpt:(Long)->ByteArray):SoundGuide {
+        require(lastMs in 0..134217727L)
+        val positions=minOf(128L,1L+(lastMs+31L)/32L).toInt()
+        var best=0.0
+        var suggested:Long?=null
+        for(i in 0 until positions){
+            val at=if(positions==1)0L else lastMs*i/(positions-1)
+            val sample=excerpt(at)
+            require(sample.size==NexusCreatorIntake.bytes(1))
+            val values=ByteBuffer.wrap(sample).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            var energy=0.0
+            while(values.hasRemaining()){
+                val value=values.get().toDouble()
+                require(value in -1.0..1.0)
+                energy+=value*value
+            }
+            if(energy>best){ best=energy;suggested=at }
+        }
+        return SoundGuide(positions,suggested)
+    }
+
     fun preview(c:Context,documents:List<Uri>,held:String,signal:CancellationSignal):Overview {
         require(documents.size==lesson.COUNT && documents.distinct()==documents && p.sha.matches(held))
         val hashes=documents.map { uri -> read(c,uri,signal,false){fd,size->digest(fd,size,signal)} }
@@ -219,7 +245,16 @@ internal object NexusCreatorPersonalSource {
         }
         if(frames.any { it.width!=frames.first().width || it.height!=frames.first().height })
             throw Problem("Choose four consecutive frames at the same dimensions.")
-        val audio=read(c,documents.last(),signal,false){fd,size->wave(fd,size,signal)}
+        val audio=read(c,documents.last(),signal,false){fd,size->
+            val recording=wave(fd,size,signal)
+            val suggestion=guide(recording.lastMs){at->
+                signal.throwIfCanceled()
+                excerpt(fd,recording,at)
+            }
+            if(recording.lastMs==0L && suggestion.suggestedMs==null)
+                throw Problem("The only complete sound interval is silent. Choose another recording.")
+            recording.copy(guide=suggestion)
+        }
         check(c,documents.last(),hashes.last(),signal,false)
         return Overview(documents.toList(),hashes,held,frames,audio)
     }

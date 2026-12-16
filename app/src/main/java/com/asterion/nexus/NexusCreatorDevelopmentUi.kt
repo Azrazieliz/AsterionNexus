@@ -131,6 +131,11 @@ internal class NexusCreatorFollowUpDraft {
         private set
     fun label(i:Int)=(if(purposes[i]=="novel")"Unfamiliar" else "Difficult")+" "+(i%2+1)
     fun select(i:Int){ require(i in drafts.indices); index=i;problem="" }
+    fun revise(conflict:NexusCreatorAdvance.CaseConflict) {
+        select(conflict.slot)
+        edit(drafts[index])
+        problem=checkNotNull(conflict.message)
+    }
     fun edit(draft:NexusCreatorCaseDraft){
         if(index !in drafts.indices)return
         checked=checked.toMutableList().apply{set(index,null)}

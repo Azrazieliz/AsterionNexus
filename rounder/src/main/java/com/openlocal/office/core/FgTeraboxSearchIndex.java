@@ -1029,7 +1029,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(!scope.isEmpty()&&gen>0&&text!=null&&
                    (!text.trim().isEmpty()||affected||"books".equals(category)||"video".equals(category)||"assets".equals(category)||"image".equals(category))){
                     ArrayList<String> params=new ArrayList<>();
-                    String sql="SELECT o.path,o.name,o.kind,o.folder,o.size,o.modified,o.parent,o.listing_page,o.preview_missing,COALESCE(mark.marked,0),o.fs_id FROM objects o LEFT JOIN preview_marks mark ON mark.scope=o.scope AND mark.path=o.path WHERE o.scope=? AND o.generation=?";
+                    String sql="SELECT o.path,o.name,o.kind,o.folder,o.size,o.modified,o.parent,o.listing_page,o.preview_missing,COALESCE(mark.marked,0),o.fs_id,o.checksum FROM objects o LEFT JOIN preview_marks mark ON mark.scope=o.scope AND mark.path=o.path WHERE o.scope=? AND o.generation=?";
                     params.add(scope);params.add(Integer.toString(gen));
                     FgFilenameSearch.Field column=android.os.Build.VERSION.SDK_INT>=30?
                         FgFilenameSearch.Field.CLOUD:FgFilenameSearch.Field.LEGACY_CLOUD;
@@ -1071,6 +1071,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                                 .put("size",cursor.isNull(4)?-1:cursor.getLong(4))
                                 .put("modified",cursor.getLong(5))
                                 .put("fs_id",Long.toString(cursor.getLong(10)))
+                                .put("md5",FgCloudRevision.checksum(cursor.getString(11)))
                                 .put("searchPath",cursor.getString(6)).put("listingPage",cursor.getInt(7))
                                 .put("terabox",true).put("indexedSearch",true)
                                 .put("uri","fgterabox://file/"+Uri.encode(path));
@@ -1430,18 +1431,20 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     /** Existing authenticated metadata only: bounded Home selection, no scan,
      * provider listing, original read or acquisition is triggered here. */
     public static final class HomeMedia {
-        public final String scope,path,name,kind,parent,objectId;
+        public final String scope,path,name,kind,parent,objectId,checksum;
         public final long size,modified;
         public final int page;
         HomeMedia(String scope,Cursor row){
             this(scope,row.getString(0),row.getString(1),row.getString(2),
-                row.isNull(3)?-1:row.getLong(3),row.isNull(4)?0:row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7));
+                row.isNull(3)?-1:row.getLong(3),row.isNull(4)?0:row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7),
+                row.getString(row.getColumnIndexOrThrow("checksum")));
         }
-        HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page){
+        HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page,String md5){
             this.scope=scope;this.path=path;this.name=name;this.kind=kind;this.size=size;
+            this.checksum=FgCloudRevision.checksum(md5);
             this.modified=modified;this.objectId=objectId;this.parent=parent;this.page=page;
         }
-        public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified);}
+        public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified,checksum);}
     }
     public static final class PreviewItem {
         public final HomeMedia media;
@@ -1462,7 +1465,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         int gen=s.active>0?s.active:s.building;
         return new PreviewFrontier(gen,s.intakeRevision,s.completedAt>0&&s.building==0&&s.error.isEmpty());
     }
-    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')";
+    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')";
     public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
         String scope=connectedScope();cloud.requireScope(scope);
         if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
@@ -1532,7 +1535,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         ArrayList<HomeMedia> rows=new ArrayList<>(limit);
         boolean more=false;
-        try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects "+
+        try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects "+
             "WHERE scope=? AND generation=? AND parent=? AND path>? ORDER BY path LIMIT ?",
             new String[]{scope,Integer.toString(gen),directory,cursor,Integer.toString(limit+1)})){
             while(c.moveToNext()){
@@ -1601,7 +1604,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }
             args.add(Integer.toString(limit+1));
             ArrayList<HomeMedia> rows=new ArrayList<>(limit);boolean more=false;
-            try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects WHERE "+where+
+            try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects WHERE "+where+
                     " ORDER BY "+FgDirectoryOrder.orderBy(order)+" LIMIT ?",args.toArray(new String[0]))){
                 while(c.moveToNext()){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Folder query cancelled");
@@ -1717,7 +1720,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State snapshot=state(db,scope);
             int generation=snapshot.active>0?snapshot.active:snapshot.building;
             if(generation>0){
-                try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects "+
+                try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page,checksum FROM objects "+
                     "WHERE scope=? AND generation=? AND kind=? AND folder=0 AND size>0 AND fs_id>0 AND modified>0 "+
                     "ORDER BY modified DESC,path LIMIT ?",new String[]{scope,Integer.toString(generation),kind,Integer.toString(count)})){
                     while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
@@ -1802,7 +1805,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     long size=FgCloudRevision.number(row,"size",-1),modified=FgCloudRevision.fromProviderSeconds(FgCloudRevision.number(row,"server_mtime",0));
                     long id=FgCloudRevision.number(row,"fs_id",0);
                     if(size<=0||modified<=0||id<=0)continue;
-                    matches.put(path,new HomeMedia(scope,path,name,kind,size,modified,Long.toString(id),folder,page));
+                    matches.put(path,new HomeMedia(scope,path,name,kind,size,modified,Long.toString(id),folder,page,row.optString("md5")));
                     missing.remove(homeShelf(kind));
                 }
                 if(rows.length()<FgTeraboxClient.pageSize())break;

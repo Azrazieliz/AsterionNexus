@@ -726,7 +726,9 @@ internal object NexusCorpusInventory{
     /** One provider page and its next-folder position commit together. On
      * interruption, the uncommitted page is read again, never skipped. */
     private fun cloudBoundary(folder:String,rows:JSONArray):String{
-        val basic=NexusCloudPlaybackCursor.providerFingerprint(folder,rows)
+        // This receipt has always hashed the raw checksum array below.
+        // Keep its historical shape independent of the playback format.
+        val basic=NexusCloudPlaybackCursor.providerFingerprint(folder,rows,includeChecksum=false)
         val checksums=JSONArray()
         for(n in 0 until rows.length())checksums.put(rows.getJSONObject(n).optString("md5"))
         return P.digest(basic+":"+P.canonical(checksums))

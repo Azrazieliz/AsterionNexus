@@ -34,6 +34,8 @@ internal object NexusCreatorAdvance {
     data class Case(val purpose:String, val kind:String="", val brief:String="", val expected:String="") {
         fun row() = NexusProductionComparison.creatorCase(purpose, brief, kind, expected)
     }
+    class CaseConflict(val slot:Int):IllegalArgumentException(
+        "Use a different request for this case. It overlaps a lesson, another case or protected evidence.")
 
     fun offer(s:JSONObject):Offer? {
         if (s.optString("phase")!="review" || !NexusCreatorSuccession.enabled(s) ||
@@ -148,7 +150,8 @@ internal object NexusCreatorAdvance {
             for(key in listOf("source","sha256","identity","work"))if(row.has(key))
                 pins.add((row.get(key) as String).also{require(p.sha.matches(it))})
             if(row.has("lineage"))pins.include(row.getJSONArray("lineage"))
-            require(pins.none { it in excluded }){"A retained case repeats an instruction or overlaps protected evidence."}
+            if(pins.any { it in excluded })throw NexusCreatorLessonSet.Problem(
+                "A retained case overlaps protected evidence. Keep the existing trial and review its comparisons before adding another job.")
             excluded.addAll(pins)
         }
         // preserve() itself puts the protected rows' pins into used.
@@ -156,18 +159,15 @@ internal object NexusCreatorAdvance {
         if(current.has("used"))excluded.include(current.getJSONArray("used"))
         val incoming=teaching.toMutableSet()
         for(prompt in lessons)incoming.addAll(identities(prompt))
-        require(incoming.none { it in excluded }){
-            "Choose fresh teaching sources outside previous trials, protected cases and comparison controls."
-        }
+        if(incoming.any { it in excluded })throw NexusCreatorLessonSet.Problem(
+            "Choose Edit inputs and use fresh lessons outside previous trials, protected cases and comparison controls.")
         excluded.addAll(incoming)
         val rows=JSONArray()
-        for(case in cases){
+        for((index,case) in cases.withIndex()){
             check()
             val row=case.row()
             val pins=identities(row.getString("brief"))
-            require(pins.none { it in excluded }){
-                "Choose distinct instructions outside the lessons, earlier trials and protected cases."
-            }
+            if(pins.any { it in excluded })throw CaseConflict(index)
             excluded.addAll(pins)
             rows.put(row)
         }
