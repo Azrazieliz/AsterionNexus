@@ -44,10 +44,10 @@ internal object RenderedCatalogueEvidence {
             }
             const controls=document.querySelectorAll('link[rel~=next i],button,'+
                 '[data-file-url][data-filename],[data-download-url][data-filename],'+
-                'a:not([href]):is([rel~=next i],.next,[title],[aria-label]),[data-next-url],'+
+                'a:not([href]),[role=button],[data-next],[data-next-url],'+
                 '[data-next-page],[data-has-more],[data-next-cursor],[data-load-more],'+
                 '[data-infinite-scroll],.load-more,.load-more-pages,.load-more-chapters,'+
-                ':is('+navigation+') :is([data-next],[role=button],[aria-current=page],.active,.current)');
+                ':is('+navigation+') :is([aria-current=page],.active,.current)');
             if(controls.length>2500)return null;
             let extra='';
             for(const el of controls){

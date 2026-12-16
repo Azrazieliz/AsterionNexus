@@ -269,6 +269,37 @@ class AdaptiveProviderEngineTest {
         assertThrows(AdapterException::class.java){ engine.album(root,first,listOf(recipe)) }
     }
 
+    @Test fun browserRecoveryCannotEraseACountOrReplaceThePublishersCursor(){
+        val photo="<main><img data-full='/one.jpg'></main>"
+        val nextLink="<a href='?page=2' rel=next>Next</a>"
+        for(initial in listOf("<h1>First | 2 photos</h1>",
+            "<meta name=description content='2 photos'>",
+            "<span role=button>Load more</span>","<a>Page suivante</a>",
+            "<div data-next='unresolved'></div>",nextLink)){
+            evidence.pages[first]=initial
+            evidence.renderedPages[first]=photo
+            assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        }
+        evidence.pages[first]=nextLink
+        evidence.renderedPages[first]=photo+"<a href='?after=different' rel=next>Next</a>"
+        evidence.pages["$first?after=different"]="<main><img data-full='/wrong.jpg'></main>"
+        assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        assertFalse("$first?after=different" in evidence.requests)
+        evidence.renderedPages[first]=photo+nextLink
+        evidence.pages["$first?page=2"]="<main><img data-full='/two.jpg'></main>"
+        assertEquals(listOf(root+"one.jpg",root+"two.jpg"),
+            engine.album(first,first,emptyList()).originals.map{it.candidate.url})
+    }
+
+    @Test fun numberedSuccessorCannotContradictTheNextControl(){
+        fun parse(fragment:String)=AdaptiveProviderEngine.continuation(
+            Jsoup.parse("<a href='?page=2' rel=next>Next</a><nav class=pager>$fragment</nav>",root),
+            true,{AdaptiveProviderUrl.sameProvider(root,it)})
+        assertTrue(parse("<a href='?page=3'>2</a>").blocked)
+        assertTrue(parse("<span class=current>1</span><span class=current>2</span>").blocked)
+        assertEquals(next,parse("<a href='?page=2'>2</a><a href='?page=3'>3</a>").address)
+    }
+
     @Test fun exactProbeReuseIsLimitedToOneSelectionAndRechecksStops(){
         var running=true
         val once=AdaptiveProbePass(evidence){running}
@@ -659,6 +690,20 @@ class AdaptiveProviderEngineTest {
         assertTrue(end("<div class='pager' data-has-more='false'></div>"))
         assertFalse(end("<aside><button disabled rel='next'>Next</button></aside>"))
         assertFalse(end("<a rel='next' href='?page=2'>Next</a><button disabled rel='next'>Next</button>"))
+    }
+
+    @Test fun onlyAnOrderedBoundaryOverlapCanContinueAnAlbum(){
+        fun photos(vararg ids:String)="<main>"+ids.joinToString(""){"<img data-full='/original/$it.jpg'>"}+"</main>"
+        evidence.pages[first]=photos("one","two")+"<a rel=next href='?page=2'>More</a>"
+        for(malformed in listOf(photos("two","one","three"),photos("three","two"),
+            photos("one","two").replace(".jpg'",".jpg?X-Amz-Signature=new'"))){
+            evidence.pages["$first?page=2"]=malformed
+            assertThrows(AdapterException::class.java){engine.album(first,first,emptyList())}
+        }
+        evidence.pages["$first?page=2"]=photos("two","three")
+        val complete=engine.album(first,first,emptyList())
+        assertEquals(listOf("one.jpg","two.jpg","three.jpg"),
+            complete.originals.map{it.candidate.url.substringAfterLast('/')})
     }
 
     @Test fun renderedContinuationReplacesStaleStaticOriginalWithoutPartialCommit(){

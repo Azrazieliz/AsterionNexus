@@ -2439,6 +2439,21 @@ class AppViewModel : ViewModel() {
     private var subjectRead:Job?=null
     private var ratingSelection=0L
     private var ratingSource:StandaloneRuntime.NexusRatingSource?=null
+    private var ratingImageId:Int?=null
+
+    /** Same immutable, revision-pinned selection the displayed score uses.
+     * Do not replace a stale selection by resolving just its ID on tap. */
+    internal fun comparisonSource(displayed:Map<String,Any>?):StandaloneRuntime.NexusRatingSource?{
+        val selected=_uiState.value.selectedImage?:return null
+        if(selected!=displayed)return null
+        val source=ratingSource?:return null
+        val id=selected["image_id"]?.toString()?.toIntOrNull()?:return null
+        val metadata=selected["metadata"] as? Map<*,*>
+        val bytes=(metadata?.get("size_bytes") as? Number)?.toLong()
+        val modified=((metadata?.get("modified_at_ms")?:metadata?.get("last_modified_ms")) as? Number)?.toLong()
+        return source.takeIf{id==ratingImageId && selected["uri"]==source.uri &&
+            (bytes==null || bytes==source.bytes) && (modified==null || modified==source.modified)}
+    }
 
     private fun loadRating(imageId:Int){
         ratingRead?.cancel()
@@ -2463,6 +2478,7 @@ class AppViewModel : ViewModel() {
                 }
                 if(!stillSelected())return@launch
                 ratingSource=source
+                ratingImageId=imageId
                 _uiState.value=_uiState.value.copy(artworkRating=_uiState.value.artworkRating+
                     mapOf("manual_score" to manual,"read_state" to "checking"))
                 val scores=com.ailm.android.runtime.NexusMetadataRead.read{
@@ -2482,6 +2498,7 @@ class AppViewModel : ViewModel() {
     fun selectImage(image: Map<String, Any>) {
         ratingSelection++
         ratingSource=null
+        ratingImageId=null
         ratingRead?.cancel()
         subjectRead?.cancel()
         val normalized = normalizeSelectedImage(image)

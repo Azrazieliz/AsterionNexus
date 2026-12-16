@@ -630,6 +630,7 @@ fun ScreenScaffold(
 
         AppDestination.RecognitionResults -> RecognitionWorkbenchScreen(
             state = state,
+            comparisonSource = { appViewModel.comparisonSource(state.selectedImage) },
             onRefreshAi = appViewModel::refreshLocalAiState,
             onDetectHardware = appViewModel::detectAiHardwareProfile,
             onValidateInfrastructure = appViewModel::validateLocalAiInfrastructure,
@@ -4238,6 +4239,7 @@ private fun ReviewQueueScreen(
 @Composable
 private fun RecognitionWorkbenchScreen(
     state: AppUiState,
+    comparisonSource: () -> StandaloneRuntime.NexusRatingSource?,
     onRefreshAi: () -> Unit,
     onDetectHardware: () -> Unit,
     onValidateInfrastructure: () -> Unit,
@@ -4278,12 +4280,10 @@ private fun RecognitionWorkbenchScreen(
         "metadata_extraction" to "Metadata",
         "prompt_generation" to "Prompt",
         "embedding_generation" to "Embedding",
-        "duplicate_detection" to "Duplicates",
         "classification" to "Classification",
         "detection" to "Detection",
         "face_feature_extraction" to "Face Features",
         "knowledge_pack_execution" to "Knowledge Pack",
-        "similarity_search" to "Similarity",
     )
     val backendTasks = state.aiBackends
         .flatMap { backend -> (backend["supported_tasks"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList() }
@@ -4312,6 +4312,60 @@ private fun RecognitionWorkbenchScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if(!LocalEmbeddedCore.current)Text("AI Workbench", style = MaterialTheme.typography.headlineMedium)
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Artwork", style = MaterialTheme.typography.titleMedium)
+                if (selected == null || selectedId == null) {
+                    Text("Choose an image in the Library to compare copies or run a task.")
+                } else {
+                    if (!selectedThumb.isNullOrBlank()) {
+                        ImageTile(
+                            model = selectedThumb,
+                            contentDescription = selectedName,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Text(selectedName)
+                    val compare=LocalNexusArtworkComparison.current
+                    val source=comparisonSource()
+                    when{
+                        compare==null->TextButton(onClick={onNavigate(AppDestination.ReviewQueue)}){
+                            Text("Exact matches in Review")
+                        }
+                        source==null->Text(if(state.artworkRating["read_state"]=="checking")
+                            "Checking this original…" else "Reopen this image in the Library to check its location.",
+                            style=MaterialTheme.typography.bodySmall)
+                        source.sha256==null->Text("Open the original and choose Analyse artwork before comparing it.",
+                            style=MaterialTheme.typography.bodySmall)
+                        else->{
+                            var stale by remember(selectedId,source){mutableStateOf(false)}
+                            fun open(exact:Boolean){
+                                if(comparisonSource()!=source){stale=true;return}
+                                compare.open(selectedId,source,exact)
+                            }
+                            if(stale)Text("This selection changed. Reopen it in the Library.",
+                                style=MaterialTheme.typography.bodySmall)
+                            else{
+                                Text("Exact copies use saved fingerprints. Similar artwork compares visual features.",
+                                    style=MaterialTheme.typography.bodySmall)
+                                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    TextButton(onClick={open(true)}){Text("Find exact copies")}
+                                    TextButton(onClick={open(false)}){Text("Find similar artwork")}
+                                }
+                            }
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Open Library") }
+                    if (selectedId != null) TextButton(onClick = { onNavigate(AppDestination.ImageViewer) }) { Text("Open viewer") }
+                }
+            }
+        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4346,32 +4400,6 @@ private fun RecognitionWorkbenchScreen(
             }
         }
 
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Selected Image", style = MaterialTheme.typography.titleMedium)
-                if (selected == null || selectedId == null) {
-                    Text("Open an image from Library Browser or Search before running AI pipelines.")
-                } else {
-                    if (!selectedThumb.isNullOrBlank()) {
-                        ImageTile(
-                            model = selectedThumb,
-                            contentDescription = selectedName,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp),
-                            contentScale = ContentScale.Fit,
-                        )
-                    }
-                    Text("Image #$selectedId")
-                    Text(selectedName)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onNavigate(AppDestination.LibraryBrowser) }) { Text("Open Library") }
-                    Button(onClick = { onNavigate(AppDestination.ImageViewer) }, enabled = selectedId != null) { Text("Open Viewer") }
-                }
-            }
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {

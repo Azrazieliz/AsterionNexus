@@ -133,6 +133,12 @@ fun interface NexusArtworkOpener {
     fun open(uri:String,title:String):Boolean
 }
 val LocalNexusArtworkOpener=staticCompositionLocalOf<NexusArtworkOpener?>{null}
+/** Reuse Nexus's selected-image viewers. An image ID by itself never
+ * authorizes a comparison or supplies an input to a numeric model. */
+fun interface NexusArtworkComparison {
+    fun open(imageId:Int,source:StandaloneRuntime.NexusRatingSource,exact:Boolean)
+}
+val LocalNexusArtworkComparison=staticCompositionLocalOf<NexusArtworkComparison?>{null}
 typealias NexusArtworkRenderer = @Composable (String,String,Modifier,()->Unit,(Boolean)->Unit)->Unit
 val LocalNexusArtworkRenderer=staticCompositionLocalOf<NexusArtworkRenderer?>{null}
 typealias NexusArtworkPreviewRenderer = @Composable (String,String,Modifier,androidx.compose.ui.layout.ContentScale,Boolean,((Float)->Unit)?)->Boolean

@@ -323,9 +323,20 @@ internal class AdaptiveProviderEngine(
             if(candidates.isEmpty())return null
             val accepted=linkedMapOf<String,AdaptiveOriginal>()
             var area=fileArea
+            val prior=originals.keys.withIndex().associate{it.value to it.index}
+            var lastRetained=-1
             for(candidate in candidates){
                 val identity=mediaIdentity(candidate.url)
-                if(identity in originals||identity in accepted)continue
+                val retained=prior[identity]
+                if(retained!=null){
+                    // A publisher may repeat the last few originals at a
+                    // page boundary. That overlap is an ordered prefix, not
+                    // a licence to reorder the selected album or hide gaps.
+                    if(accepted.isNotEmpty()||retained<=lastRetained)return null
+                    lastRetained=retained
+                    continue
+                }
+                if(identity in accepted)return null
                 if(originals.size+accepted.size>=MAX_ALBUM_ORIGINALS)
                     throw AdapterException("Album exceeds the original verification limit")
                 val verified=verify(candidate)?:return null
@@ -340,7 +351,8 @@ internal class AdaptiveProviderEngine(
             // publishers return the first screen for every stale cursor.
             // Try that exact continuation rendered, never claim its end.
             val membership=GalleryListing.membership(candidates.asSequence().map{it.url})
-            if(!memberships.add(membership)&&!next(document,catalog=false).explicitEnd)return null
+            if((accepted.isEmpty()||!memberships.add(membership))&&
+                !next(document,catalog=false).explicitEnd)return null
             return accepted to area
         }
         while (true) {
@@ -368,11 +380,12 @@ internal class AdaptiveProviderEngine(
                 !paginationSibling(first.location(),continuation.location()))return null
             page=continuation
         }
-        val advertised = SelectedAlbumScope.advertisedCount(title(first),
-            first.selectFirst("meta[property=og:description],meta[name=description]")
-                ?.attr("content").orEmpty())
-        if (recipe.kind == MediaKind.IMAGE && advertised != null && originals.size != advertised)
-            throw CandidateCountMismatch("Publisher lists $advertised photos. Verified ${originals.size}.")
+        if(recipe.kind==MediaKind.IMAGE){
+            for(advertised in advertisedCounts(first)+beforeRender[first]?.counts.orEmpty()){
+                if(originals.size!=advertised)
+                    throw CandidateCountMismatch("Publisher lists $advertised photos. Verified ${originals.size}.")
+            }
+        }
         val confirmed = if (recipe.kind == MediaKind.FILE) recipe.copy(fileArea = fileArea) else recipe
         return AdaptiveAlbum(title(first), confirmed, originals.values.toList(), pages.toList())
     }
@@ -423,6 +436,13 @@ internal class AdaptiveProviderEngine(
                     !includesInOrder(current.members,required))return null
             }
         }
+        // The compact DOM need not carry the original title, meta tags,
+        // or a pending load-more control. Retain the publisher's evidence,
+        // not the full HTTP document, for this exact rendering only.
+        fun cursor(catalog:Boolean)=try{
+            continuation(page,catalog,sameProvider)
+        }catch(_:AdapterException){Continuation(blocked=true)}
+        beforeRender[rendered]=PageProof(advertisedCounts(page),cursor(false),cursor(true))
         return rendered
     }
 
@@ -835,8 +855,24 @@ internal class AdaptiveProviderEngine(
 
     internal data class Continuation(val address:String?=null,val blocked:Boolean=false,val explicitEnd:Boolean=false)
 
-    private fun next(page:Document,catalog:Boolean):Continuation=
-        continuation(page,catalog,sameProvider)
+    private data class PageProof(val counts:Set<Int>,val album:Continuation,val listing:Continuation)
+    private val beforeRender=java.util.WeakHashMap<Document,PageProof>()
+    private fun advertisedCounts(page:Document):Set<Int> = buildSet {
+        SelectedAlbumScope.advertisedCount(title(page))?.let{add(it)}
+        for(meta in page.select("meta[property=og:description],meta[name=description]")){
+            if(!ignored(meta))SelectedAlbumScope.advertisedCount(meta.attr("content"))?.let{add(it)}
+        }
+    }
+
+    private fun next(page:Document,catalog:Boolean):Continuation{
+        val current=continuation(page,catalog,sameProvider)
+        val proof=beforeRender[page]?:return current
+        val original=if(catalog)proof.listing else proof.album
+        if(original.blocked||original.explicitEnd&&current.address!=null||
+            original.address!=null&&(current.address==null||!sameCursor(original.address,current.address)))
+            return Continuation(blocked=true)
+        return current
+    }
 
     private fun ignored(element: Element): Boolean = element.closest(EXCLUDED) != null
     private fun title(page: Document): String =
@@ -884,7 +920,6 @@ internal class AdaptiveProviderEngine(
         }.joinToString(",")
         private val PAGER_LINKS=inPager("a[href]")+",a.page-numbers[href]"
         private val PAGER_MARKERS=inPager("[aria-current=page]",".active",".current")
-        private val PAGER_CONTROLS=inPager("[role=button]","[data-next]")
         private fun nextLabel(value:String):Boolean {
             if(value.length !in 1..96)return false
             val label=value.trim{it.isWhitespace()||it in "›»→⟩❯▶>"}
@@ -898,7 +933,11 @@ internal class AdaptiveProviderEngine(
             val current=page.location()
             val accepted=linkedSetOf<String>()
             val advertised=linkedSetOf<String>()
-            var unsupported=false
+            val selectedOrdinals=page.select(PAGER_MARKERS).asSequence().filterNot{
+                it.closest("[hidden],aside,.related,.recommended,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null
+            }.mapNotNull{it.text().trim().toIntOrNull()}.toSet()
+            val ordinal=orderOf(current)?:selectedOrdinals.singleOrNull()?:1
+            var unsupported=selectedOrdinals.any{it!=ordinal}
             var hasMore=false
             var explicitEnd=false
             // A plain link (including a nested text span) or JS-only load
@@ -906,7 +945,7 @@ internal class AdaptiveProviderEngine(
             // of rel=next or a .pagination wrapper with complete coverage.
             val controls=page.select("a,link[rel],button,[data-next-url],[data-next-page],[data-load-more],"+
                 "[data-has-more],[data-next-cursor],[data-infinite-scroll],"+
-                ".load-more,.load-more-pages,.load-more-chapters,"+PAGER_CONTROLS)
+                ".load-more,.load-more-pages,.load-more-chapters,[role=button],[data-next]")
             for(control in controls){
                 val marker=control.attr("data-has-more").trim().lowercase()
                 val more=marker=="true"||marker=="1"||control.attr("data-next-cursor").isNotBlank()||
@@ -920,7 +959,7 @@ internal class AdaptiveProviderEngine(
                 // or expose it only as a tooltip. Use that as evidence of
                 // direction, never as a template for constructing a URL.
                 val actionable=control.normalName()=="a"||control.normalName()=="button"||
-                    control.attr("role").equals("button",true)&&control.closest(PAGERS)!=null
+                    control.attr("role").equals("button",true)
                 val explicit=rel || control.hasClass("next") || nextLabel(control.attr("aria-label")) ||
                     control.hasAttr("data-next-url") || control.hasAttr("data-next-page") ||
                     actionable&&(
@@ -973,26 +1012,23 @@ internal class AdaptiveProviderEngine(
                     advertised+=url
                     if(advertised.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
                     val to=orderOf(url)?.toLong()
-                    val from=orderOf(current)?.toLong()?:1L
-                    if(to!=null&&to!=from+1L)unsupported=true else accepted+=url
+                    if(to!=null&&to!=ordinal+1L)unsupported=true else accepted+=url
                 }
                 // A next-album link is navigation, never an instruction to merge
                 // unrelated albums. Same-path unknown cursors are not exhaustion.
                 else if(catalog || selectionPath(URI(current))==selectionPath(URI(url)))unsupported=true
             }
-            if(accepted.isEmpty()&&!unsupported){
+            if(!unsupported){
                 // Numbered controls alone are meaningful only when the exact
-                // successor exists. Never skip a gap or re-enter a prior slice.
-                val selectedOrdinal=page.select(PAGER_MARKERS).asSequence().filterNot{
-                    it.closest("[hidden],aside,.related,.recommended,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null
-                }.mapNotNull{it.text().trim().toIntOrNull()}.firstOrNull()
-                val ordinal=orderOf(current)?:selectedOrdinal?:1
+                // successor exists. Also compare a separately advertised
+                // Next with the numbered successor; one cannot mask the other.
                 var later=false
                 val scoped=page.select(PAGER_LINKS)
                 // Never reparse the pager selector for every unrelated
                 // anchor on native listings with thousands of cards.
-                val markers:Set<Element> = if(native)scoped.toHashSet() else emptySet()
-                val numbered=if(native)page.select("a[href]") else scoped
+                val discover=native&&accepted.isEmpty()
+                val markers:Set<Element> = if(discover)scoped.toHashSet() else emptySet()
+                val numbered=if(discover)page.select("a[href]") else scoped
                 for(control in numbered){
                     if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
                         control.hasClass("disabled")||control.closest("[hidden],[aria-disabled=true],.disabled,"+
@@ -1000,7 +1036,7 @@ internal class AdaptiveProviderEngine(
                     val raw=control.attr("href")
                     val url=if('#' in raw)null else AdaptiveProviderUrl.resolve(current,raw)
                     val paging=url!=null&&sameProvider(url)&&sibling(current,url)
-                    if(native&&!paging&&control !in markers)continue
+                    if(discover&&!paging&&control !in markers)continue
                     if(!paging&&url!=null&&orderOf(url)==null&&
                         selectionPath(URI(current))!=selectionPath(URI(url)))continue
                     val label=control.text().trim().replace(",","").toIntOrNull()
@@ -1009,7 +1045,9 @@ internal class AdaptiveProviderEngine(
                     if(number<=ordinal)continue
                     later=true
                     if(number.toLong()!=ordinal+1L)continue
-                    if(paging&&url!=null&&orderOf(url)==number)accepted+=url
+                    if(paging&&url!=null&&(orderOf(url)==number||orderOf(url)==null&&url in accepted))
+                        accepted+=url
+                    else unsupported=true
                 }
                 if(later&&accepted.isEmpty())unsupported=true
             }
