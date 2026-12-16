@@ -290,9 +290,7 @@ object AsterionSearchHub {
         }.thenByDescending{SearchRanking.relevance(term,it.title,it.detail)})
         if(indexPage==0&&saveManualHistory)SearchResultsDb(ctx).use{db->
             db.save("SEARCH:"+mode+":"+term,items.filter(SearchRanking::videoDiscoveryCandidate)
-                .filter{SearchExactness.mediaMatches(term,it.title)&&stablePublicLink(it.url)&&
-                    publicText(it.title)&&publicLabel(it.source)}
-                .map{it.copy(thumbnail=it.thumbnail?.takeIf(::stablePublicLink))})
+                .filter{SearchExactness.mediaMatches(term,it.title)}.mapNotNull(::manualHistoryHit))
         }
         return Reply(ordered,errors,checked+peerCompleted,
             routePages.any{it.paged&&(it.count>0||it.index?.next!=null)},routePages)
@@ -314,6 +312,20 @@ object AsterionSearchHub {
         com.azrael.galleryflow.GalleryListing.retainable(url)&&publicText(url.substringAfter('?',""))
 
     private fun publicLabel(value:String)=publicText(value)||stablePublicLink(value)
+
+    internal fun manualHistoryHit(hit:RankedHit):RankedHit?{
+        if(!stablePublicLink(hit.url)||ProviderRetirement.isRetired(hit.url)||
+            !publicText(hit.title)||!publicLabel(hit.source))return null
+        return hit.copy(thumbnail=hit.thumbnail?.takeIf(::stablePublicLink))
+    }
+
+    // Neither the general index nor a torrent index grants the broader
+    // All videos (including adult indexes) or Games search.
+    internal fun exactVideoWatch(area:VideoSearchArea):Int?=when(area){
+        VideoSearchArea.PORN->1
+        VideoSearchArea.HENTAI->2
+        else->null
+    }
 
     // Keep an exact public magnet or leave it in the transient result only.
     // Never strip a private tracker token and silently substitute a new route.

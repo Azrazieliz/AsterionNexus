@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun legacySearchOptInCannotBecomeAnUnrelatedPerformerOrGamesWatch(){
+        assertEquals(1,AsterionSearchHub.exactVideoWatch(VideoSearchArea.PORN))
+        assertEquals(2,AsterionSearchHub.exactVideoWatch(VideoSearchArea.HENTAI))
+        assertNull(AsterionSearchHub.exactVideoWatch(VideoSearchArea.PIRACY_DARKWEB))
+        assertNull(AsterionSearchHub.exactVideoWatch(VideoSearchArea.GENERAL))
+    }
+
     @Test fun videoCategoryCursorsFollowObservedPositionsNotRequestedPageSize(){
         fun page(link:String)=KeywordSources.videoIndexPage(
             "<a class='sb_pagN' href='$link'>Next</a>","small publisher",VideoSearchArea.GENERAL,1L)

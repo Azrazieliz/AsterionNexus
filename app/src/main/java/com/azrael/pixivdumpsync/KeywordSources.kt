@@ -180,8 +180,46 @@ object KeywordSources {
         return call
     }
 
-    private fun htmlDocument(context:Context,url:String):Document =
-        DiscoveryPageBody.checked(connection(context,url).execute(),DiscoveryPageBody.PROVIDER).parse()
+    // URI.resolve("?page=…") drops the final path segment on Android/JVM.
+    // Keep the literal selected route, repeated fields and encoded slashes.
+    private fun reference(base:String,raw:String):URI?=runCatching{
+        val target=raw.trim()
+        if(target.isEmpty()||target.startsWith('#'))return@runCatching null
+        if(target.startsWith('?'))URI(base.substringBefore('#').substringBefore('?')+target)
+        else URI(base).resolve(URI(target))
+    }.getOrNull()
+    private fun endpoint(uri:URI)=when{
+        uri.port!=-1->uri.port
+        uri.scheme=="https"->443
+        else->80
+    }
+
+    internal fun publisherRedirect(root:String,current:String,location:String):String?{
+        val target=reference(current,location)?:return null
+        val source=runCatching{URI(root)}.getOrNull()?:return null
+        if(target.rawFragment!=null||!eligibleDiscoveryUrl(target.toString())||
+            SiteControls.key(root).isBlank()||SiteControls.key(root)!=SiteControls.key(target.toString()))return null
+        val same=source.scheme==target.scheme&&endpoint(source)==endpoint(target)
+        val upgrade=source.scheme=="http"&&target.scheme=="https"&&endpoint(source)==80&&endpoint(target)==443
+        if(!same&&!upgrade||current.startsWith("https:")&&target.scheme!="https")return null
+        return target.toString()
+    }
+
+    private fun htmlDocument(context:Context,url:String):Document{
+        var current=url
+        val seen=hashSetOf<String>()
+        repeat(6){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            check(seen.add(current)){"Repeated publisher redirect"}
+            val response=connection(context,current).followRedirects(false).ignoreHttpErrors(true).execute()
+            if(response.statusCode() in setOf(301,302,303,307,308)){
+                current=checkNotNull(publisherRedirect(url,current,response.header("Location").orEmpty())){
+                    "Search redirected outside the selected publisher"
+                }
+            }else return DiscoveryPageBody.checked(response,DiscoveryPageBody.PROVIDER).parse()
+        }
+        error("Too many publisher redirects")
+    }
 
     internal fun peerTubePage(context:Context,query:String,page:Int):JSONObject{
         val response=connection(context,PeerTubeResultPolicy.peerTubeSearchUrl(query,page))
@@ -278,32 +316,56 @@ object KeywordSources {
      * a /search URL, redirect to a search-engine page, or send a keyword elsewhere. */
     internal fun searchFormUrl(html:String,base:String,keyword:String):String?{
         val origin=runCatching{URI(base)}.getOrNull()?:return null
+        if(!eligibleDiscoveryUrl(base)||origin.scheme!="https"||keyword.isBlank()||
+            !AsterionSearchHub.publicDraft(keyword))return null
         val doc=Jsoup.parse(html,base)
-        val inputs="input[name=s],input[name=q],input[name=query],"+
-            "input[name=search],input[name=keyword],input[name=k],"+
-            "input[name=searchword],input[name=wd]"
+        val names=setOf("s","q","query","search","keyword","k","searchword","wd","search_query","searchterm")
+        val validName=Regex("[a-zA-Z0-9_\\[\\]-]{1,80}")
         for(form in doc.select("form")){
             if(form.attr("method").isNotBlank() &&
                 !form.attr("method").equals("get",true))continue
-            val input=form.selectFirst(inputs)?:continue
-            val action=form.attr("action").ifBlank{base}
-            val url=runCatching{origin.resolve(action)}.getOrNull()?:continue
-            if(url.scheme!="https" || url.host?.lowercase()!=origin.host?.lowercase())
-                continue
-            val params=ArrayList<String>()
-            for(field in form.select("input[name]").take(30)){
-                val name=field.attr("name")
-                if(!name.matches(Regex("[a-zA-Z0-9_-]{1,40}")))continue
-                if(field.attr("type").equals("submit",true) ||
-                    field.attr("type").equals("password",true) ||
-                    field.attr("type").equals("file",true))continue
-                val value=if(field===input)keyword else field.attr("value")
-                if(field===input || value.isNotBlank())params+=
-                    URLEncoder.encode(name,"UTF-8")+"="+URLEncoder.encode(value,"UTF-8")
+            if(form.selectFirst("input[type=password],input[type=file]")!=null)continue
+            val fields=form.select("input[name],select[name]").filterNot{
+                it.hasAttr("disabled")||it.closest("fieldset[disabled]")!=null
             }
-            if(params.isEmpty())continue
-            return url.toString()+(if(url.rawQuery.isNullOrBlank())"?" else "&")+
-                params.joinToString("&")
+            val input=fields.singleOrNull{field->
+                field.normalName()=="input"&&field.attr("type").lowercase(Locale.ROOT) in setOf("","text","search")&&
+                    field.attr("name").lowercase(Locale.ROOT) in names
+            }?:continue
+            val termName=input.attr("name")
+            val action=form.attr("action").ifBlank{base}
+            val url=reference(base,action)?:continue
+            if(url.scheme!="https"||url.rawUserInfo!=null||url.rawFragment!=null||
+                !url.host.equals(origin.host,true)||endpoint(url)!=endpoint(origin))continue
+            val params=ArrayList<String>()
+            val fixed=runCatching{
+                url.rawQuery.orEmpty().split('&').filter{
+                    it.isNotBlank()&&!java.net.URLDecoder.decode(it.substringBefore('='),"UTF-8").equals(termName,true)
+                }
+            }.getOrNull()?:continue
+            params.addAll(fixed)
+            for(field in fields){
+                val name=field.attr("name")
+                if(!validName.matches(name)||field!==input&&name.equals(termName,true))continue
+                val type=field.attr("type").lowercase(Locale.ROOT)
+                val values=when{
+                    field===input->listOf(keyword)
+                    field.normalName()=="select"->{
+                        val options=field.select("option").filterNot{it.hasAttr("disabled")||it.closest("optgroup[disabled]")!=null}
+                        val selected=options.filter{it.hasAttr("selected")}.ifEmpty{
+                            if(field.hasAttr("multiple"))emptyList() else options.take(1)
+                        }
+                        selected.map{if(it.hasAttr("value"))it.attr("value") else it.text()}
+                    }
+                    type=="hidden"->listOf(field.attr("value"))
+                    type in setOf("checkbox","radio")&&field.hasAttr("checked")->
+                        listOf(if(field.hasAttr("value"))field.attr("value") else "on")
+                    else->emptyList()
+                }
+                for(value in values)params+=URLEncoder.encode(name,"UTF-8")+"="+URLEncoder.encode(value,"UTF-8")
+            }
+            val result=url.toString().substringBefore('?')+"?"+params.joinToString("&")
+            if(result.length<=8192)return result
         }
         return null
     }
@@ -347,9 +409,7 @@ object KeywordSources {
             "table.torrent-list a[href], .coll-1 a[href], tr a[href], a[href]"
         for(node in doc.select(selectors).take(5000)){
             if(node.closest("header,footer,nav,aside,.menu,.sidebar,.navigation")!=null)continue
-            val absolute=runCatching{
-                URI(doc.location()).resolve(node.attr("href")).toString()
-            }.getOrNull()?:continue
+            val absolute=reference(doc.location(),node.attr("href"))?.toString()?:continue
             val indexedTorrent=area==VideoSearchArea.PIRACY_DARKWEB &&
                 SearchRanking.isIndexPage(absolute)
             // Owner-supplied websites may publish relevant video DETAIL
@@ -366,7 +426,8 @@ object KeywordSources {
                     customArticle))continue
             val resultHost=runCatching{URI(absolute).host.orEmpty().removePrefix("www.")}.getOrDefault("")
             val searchHost=URI(url).host.orEmpty().removePrefix("www.")
-            if(resultHost!=searchHost && !resultHost.endsWith("."+searchHost))continue
+            if(resultHost!=searchHost&&!resultHost.endsWith("."+searchHost)&&
+                SiteControls.key(absolute)!=SiteControls.key(url))continue
             val container=node.closest(
                 ".cat-card, li.pcVideoListItem, .videoBox, .thumb-block, "+
                 "[class*=video-thumb], [class*=video-card], article, "+
@@ -676,7 +737,7 @@ object KeywordSources {
                        area:VideoSearchArea=VideoSearchArea.PORN,
                        indexPage:Int=0,externalOnly:Boolean=false,
                        cursor:SearchIndexCursor=SearchIndexCursor()):SearchOutcome {
-        require(keyword.trim().isNotBlank()){"Enter a search term"}
+        require(keyword.trim().isNotBlank()&&AsterionSearchHub.publicDraft(keyword.trim())){"Enter search text only"}
         require(indexPage>=0){"Negative search page"}
         val registered=if(externalOnly)NexusSourceScope.registeredHosts(context) else emptySet()
         val providers=searchProviders(context,area).filterNot{provider->
@@ -779,6 +840,7 @@ object KeywordSources {
     }
     /** Search one explicitly supplied site, including HTML sites with unusual page URLs. */
     fun searchCustom(context:Context,keyword:String,address:String):SearchOutcome {
+        require(keyword.trim().isNotBlank()&&AsterionSearchHub.publicDraft(keyword.trim())){"Enter search text only"}
         require(SearchRanking.validUrl(
             address.replace("{query}","sample").replace("{name}","sample"))) {
             "Invalid user-supplied source URL"

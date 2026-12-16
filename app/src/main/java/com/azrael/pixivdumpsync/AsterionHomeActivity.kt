@@ -699,7 +699,9 @@ class AsterionHomeActivity:Activity(){
             12f,theme.secondary))
         val searchPrefs=getSharedPreferences("asterion_video_search",MODE_PRIVATE)
         val query=edit("Creator, title or keywords")
-        query.setText(searchPrefs.getString("last_query",""))
+        val savedQuery=searchPrefs.getString("last_query","").orEmpty().takeIf(AsterionSearchHub::publicDraft).orEmpty()
+        query.isSaveEnabled=false
+        query.setText(savedQuery)
         put(byName,query)
         put(byName,text("SEARCH AREA",12f,theme.secondary,true),9)
         val scopes=listOf(
@@ -714,12 +716,32 @@ class AsterionHomeActivity:Activity(){
         val activeArea=text("Selected: "+scopes.firstOrNull{it.second.name==selectedArea}
             ?.first.orEmpty().ifBlank{"Porn"},12f,theme.primary)
         put(byName,activeArea,3)
+        val follow=CheckBox(this).apply{
+            setTextColor(theme.secondary)
+            isSaveEnabled=false
+        }
+        var presentedArea=VideoSearchArea.valueOf(selectedArea)
+        fun offerWatch(area:VideoSearchArea){
+            presentedArea=area
+            follow.isChecked=false
+            follow.isEnabled=AsterionSearchHub.exactVideoWatch(area)!=null
+            follow.text=if(follow.isEnabled)
+                "Repeat this public search about every six hours when enabled. No automatic downloads. Manage in Search › Watched searches."
+                else "This index supports one-time searches only."
+        }
+        offerWatch(presentedArea)
+        query.addTextChangedListener(object:android.text.TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){follow.isChecked=false}
+            override fun afterTextChanged(s:android.text.Editable?){}
+        })
         for(group in scopes.chunked(3)){
             val r=theme.row(this)
             group.forEachIndexed { index,pair ->
                 val b=button(pair.first) {
-                    searchPrefs.edit().putString("area",pair.second.name).apply()
+                    searchPrefs.edit().putString("area",pair.second.name).remove("last_request").remove("last_error").apply()
                     activeArea.text="Selected: "+pair.first
+                    offerWatch(pair.second)
                 }
                 r.addView(b,LinearLayout.LayoutParams(0,-2,1f).apply{
                     if(index>0)leftMargin=dp(5)
@@ -727,47 +749,80 @@ class AsterionHomeActivity:Activity(){
             }
             put(byName,r,6)
         }
-        val follow=CheckBox(this).apply{
-            text="Keep checking for new videos"
-            setTextColor(theme.secondary)
-            isChecked=false
-        }
         put(byName,follow)
         put(byName,theme.action(this,"SEARCH VIDEOS",true){
             val value=query.text.toString().trim()
             if(value.isBlank()){toast("Enter a name or keywords");return@action}
-            val area=runCatching{VideoSearchArea.valueOf(
-                searchPrefs.getString("area","PORN") ?: "PORN")}
-                .getOrDefault(VideoSearchArea.PORN)
+            if(!AsterionSearchHub.publicDraft(value)){toast("Search text only. Open a link in Add a link.");return@action}
+            val area=presentedArea
+            val watchMode=if(follow.isChecked)AsterionSearchHub.exactVideoWatch(area) else null
+            if(follow.isChecked&&(watchMode==null||!AsterionSearchHub.watchable(value))){
+                toast("A watch needs at least two characters and a supported category.");return@action
+            }
+            follow.isChecked=false
             val queryKey=area.name+":"+value
-            searchPrefs.edit().putString("last_query",value)
+            val request=java.util.UUID.randomUUID().toString()
+            val requestedPage=page
+            searchPrefs.edit().putString("area",area.name).putString("last_query",value).putString("last_request",request)
                 .remove("last_error").apply()
-            if(follow.isChecked)NameWatchDb(this).use{it.add(value)}
             toast("Searching your saved video sources…")
             Thread {
-                val outcome=runCatching{KeywordSources.searchDetailed(applicationContext,value,
-                    area)}
-                outcome.onSuccess { result->
-                    SearchResultsDb(applicationContext).use{it.save(queryKey,result.hits)}
-                    val failures=result.failures.take(5).joinToString(" | ")
+                val app=applicationContext
+                // Capture an explicit grant before the request. Stopping it
+                // mid-search must never recreate it when a response arrives.
+                val grant=watchMode?.let{mode->runCatching{
+                    SourceIndexDb(app).use{db->
+                        db.watchSearch(value,setOf(mode)).single()
+                    }
+                }.getOrNull()}
+                if(grant!=null&&AppPower.enabled(app))runCatching{SourceIndex.scheduleCatchup(app,delayMs=6L*60*60*1000)}
+                val outcome=runCatching{
+                    val result=KeywordSources.searchDetailed(app,value,area)
+                    val kept=result.hits.mapNotNull(AsterionSearchHub::manualHistoryHit)
+                    SearchResultsDb(app).use{it.save(queryKey,kept)}
+                    if(grant!=null){
+                        val now=System.currentTimeMillis()
+                        val matches=kept.filter{SearchRanking.videoDiscoveryCandidate(it)&&
+                            SearchExactness.mediaMatches(value,it.title)}.mapNotNull{item->
+                            AsterionSearchHub.savedMatch(AsterionSearchHub.Found(item.title,item.url,item.source,
+                                item.thumbnail.orEmpty(),kind="video"),value,grant.mode,now)
+                        }
+                        SourceIndexDb(app).use{it.upsertDiscovery(matches,grant)}
+                    }
+                    kept.size to result
+                }
+                runOnUiThread{
+                    if(searchPrefs.getString("last_request",null)!=request)return@runOnUiThread
+                    val saved=outcome.getOrNull()
+                    val result=saved?.second
+                    val count=saved?.first?:0
+                    val failures=buildList{
+                        if(watchMode!=null&&grant==null)add("Watch not confirmed. Check Watched searches.")
+                        if(result==null)add("Search or local save unavailable. Retry.")
+                        else{
+                            if(result.failures.isNotEmpty())add("${result.failures.size} source checks incomplete.")
+                            if(result.hits.size>count)add("Temporary links were not saved.")
+                        }
+                    }.joinToString(" ")
                     searchPrefs.edit().putString("last_error",failures).apply()
-                    runOnUiThread{
-                        toast("${result.hits.size} matches from ${result.checked} sources")
+                    if(!isFinishing&&!isDestroyed&&page==requestedPage&&query.isAttachedToWindow&&
+                        query.text.toString().trim()==value&&!follow.isChecked){
+                        toast(if(result==null)failures else "$count reusable matches · ${result.successful} sources responded")
                         render()
                     }
-                }.onFailure{error->
-                    searchPrefs.edit().putString("last_error",error.message).apply()
-                    runOnUiThread{toast("Search error: ${error.message}");render()}
                 }
-            }.start()
+            }.apply{name="nexus-video-search"}.start()
         })
         put(body,byName,12)
 
-        val lastQuery=searchPrefs.getString("last_query","").orEmpty()
+        val lastQuery=savedQuery
         val queryKey=selectedArea+":"+lastQuery
         val hits=if(lastQuery.isBlank())emptyList() else
-            SearchResultsDb(this).use{it.listForQuery(queryKey,60)}
-        val sourceErrors=searchPrefs.getString("last_error","").orEmpty()
+            SearchResultsDb(this).use{it.listForQuery(queryKey,60)}.mapNotNull{row->
+                AsterionSearchHub.manualHistoryHit(RankedHit(row.title,row.url,row.source,thumbnail=row.thumbnail))
+                    ?.let{row.copy(thumbnail=it.thumbnail)}
+            }
+        val sourceErrors=searchPrefs.getString("last_error","").orEmpty().takeIf(AsterionSearchHub::publicDraft).orEmpty()
         if(lastQuery.isNotBlank()){
             section("Results for: "+lastQuery,
                 "${hits.size} saved candidates · ranked by match. Results are not completed downloads.")

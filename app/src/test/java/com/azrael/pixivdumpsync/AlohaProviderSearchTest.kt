@@ -4,6 +4,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AlohaProviderSearchTest {
+    @Test fun exactGetFormUsesTheRealInputAndRetainsSelectedCategory(){
+        val base="https://publisher.example/list/a%2Fb?old=1"
+        val fillers=(1..35).joinToString(""){"<input type='hidden' name='k$it' value='$it'>"}
+        val page="""<form action="?category=one&amp;category=two&amp;%71=old">
+            <input name="q" type="hidden" value="stale">$fillers
+            <input name="q" type="search" value="old">
+            <input name="email" type="text" value="unrelated">
+            <input name="s" disabled>
+            <input type="checkbox" name="unselected" value="yes">
+            <select name="lang"><option>de</option><option selected value="en">English</option></select>
+            </form>"""
+        val result=checkNotNull(KeywordSources.searchFormUrl(page,base,"Moon Rise"))
+        assertTrue(result.startsWith("https://publisher.example/list/a%2Fb?category=one&category=two&"))
+        assertTrue(result.endsWith("k35=35&q=Moon+Rise&lang=en"))
+        assertFalse("unrelated" in result||"stale" in result||"old" in result||"unselected" in result)
+        assertNull(KeywordSources.searchFormUrl("<form><input name=q><input name=s></form>",base,"Search"))
+        assertNull(KeywordSources.searchFormUrl("<form><input type=hidden name=q></form>",base,"Search"))
+        assertNull(KeywordSources.searchFormUrl("<form><input type=password><input name=q></form>",base,"Search"))
+    }
+
+    @Test fun queryOnlyRedirectsKeepTheSelectedPathAndDoNotDiscloseSearchAcrossOrigins(){
+        val base="https://publisher.example/list/A%2FB?x=3"
+        assertEquals("https://publisher.example/list/A%2FB?id=1&id=2",
+            KeywordSources.publisherRedirect(base,base,"?id=1&id=2"))
+        for(action in listOf("https://other.invalid/search","https://publisher.example:8443/search",
+            "https://different@publisher.example/search","/search#route","http://publisher.example/search")){
+            assertNull(KeywordSources.publisherRedirect(base,base,action))
+            assertNull(KeywordSources.searchFormUrl("<form action='$action'><input name=q></form>",base,"Test"))
+        }
+    }
+
     @Test fun independentWebSourcesRunBeforeSlowSiteSearchTasks(){
         val providers=listOf(
             "JAV Guru" to "slow", "Porneec" to "slow",

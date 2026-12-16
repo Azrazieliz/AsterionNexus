@@ -211,12 +211,14 @@ class SourceIndexDb(context:Context):
     /** One transaction for a deliberate, exact set of public categories.
      * An already active watch keeps its due time and its immutable grant. */
     internal fun watchSearch(term:String,modes:Set<Int>,externalOnly:Boolean=false,
-        initial:(Int)->Sequence<AsterionSearchHub.Found> = {emptySequence()}){
+        initial:(Int)->Sequence<AsterionSearchHub.Found> = {emptySequence()}):List<DiscoverySeed>{
         require(AsterionSearchHub.watchable(term)&&modes.isNotEmpty()&&modes.all{it in 0..6})
         val db=writableDatabase
+        val selected=ArrayList<DiscoverySeed>(modes.size)
         db.beginTransactionNonExclusive()
         try{
-            val active=watches(term).mapTo(hashSetOf()){it.mode}
+            selected.addAll(watches(term).filter{it.mode in modes})
+            val active=selected.mapTo(hashSetOf()){it.mode}
             val now=System.currentTimeMillis()
             val due=now+6L*60*60*1000L
             for(mode in modes-active){
@@ -231,10 +233,14 @@ class SourceIndexDb(context:Context):
                 // is not a new check, and grants no acquisition authority.
                 val items=initial(mode).mapNotNull{AsterionSearchHub.savedMatch(it,term,mode,now)}
                 writeDiscoveryRows(db,items,watch)
+                selected.add(watch)
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         DownloadStateSignals.catalogChanged(signalContext)
+        // Never reselect after commit: a stop and re-grant could race an
+        // in-flight manual request and attach it to the newer authority.
+        return selected
     }
 
     /** Revocation must not remove a replacement watch with the same spelling. */
