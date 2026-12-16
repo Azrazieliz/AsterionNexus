@@ -297,6 +297,45 @@ class SourceIndexTest {
             Jsoup.parse(html,"https://example.org/post/2"),source("COMICS"),100L)
         assertEquals(listOf("book.epub"),books.map{it.title})
         assertEquals(listOf("chapter.zip"),comics.map{it.title})
+        assertEquals("book.epub",SourceIndexParser.publisherBookName(books.single()))
+        assertEquals("chapter.zip",SourceIndexParser.publisherBookName(comics.single()))
+        assertFalse(SourceIndexParser.autoOriginal(books.single()))
+        assertFalse(SourceIndexParser.autoOriginal(comics.single()))
+    }
+
+    @Test fun namedOpaqueControlsStayOnTheExactPostAndDoNotPromoteAWatch(){
+        val page="https://example.org/post/a%2Fb?index=2"
+        val source=IndexedItem(page,"Volume",null,"https://example.org/series","COMICS","comics",1L,false)
+        val html="""<main>
+          <button data-filename="Chapter 12.zip" data-download-url="?files=3&amp;files=1">Read</button>
+          <a download="wrong.zip" href="/books/wrong.rar">Wrong concrete type</a>
+          <a download="session.zip" href="/api/b?token=temporary">Transient</a>
+          <a download="fragment.zip" href="/api/b#choice">Fragment</a>
+          <a download="../alias.zip" href="/api/c">Not a basename</a>
+          <a download="blocked.zip" href="/api/d" disabled>Not available</a>
+          <aside><a href="/api/e" download="related.zip">Other series</a></aside>
+          <a href="/api/f">Title alone.zip</a>
+        </main>"""
+        val file=SourceIndexParser.detailOriginals(Jsoup.parse(html,page),source,123L).single()
+        assertEquals("https://example.org/post/a%2Fb?files=3&files=1",file.url)
+        assertEquals("Chapter 12.zip",file.filename)
+        assertEquals("Chapter 12.zip",SourceIndexParser.publisherBookName(file))
+        assertFalse(SourceIndexParser.autoOriginal(file))
+        assertTrue(SourceIndexParser.detailOriginals(Jsoup.parse(html,"https://example.org/post/other"),source,123L).isEmpty())
+        val conflict="""<main><a download="A.zip" href="/api/4"></a><a download="B.zip" href="/api/4"></a></main>"""
+        assertThrows(IllegalArgumentException::class.java){
+            SourceIndexParser.detailOriginals(Jsoup.parse(conflict,page),source,124L)
+        }
+    }
+
+    @Test fun stagingKeepsTheDeclaredTypeWithinTheByteBudget(){
+        fun original(path:String,title:String,kind:String)=SourceIndexParser.stagingFilename(IndexedItem(
+            "https://example.org/files/"+path,title,null,"https://example.org/","STUDIO",kind,2L,false))
+        assertEquals("actual.zip",original("actual.zip","wrong.rar","archive"))
+        val long=original("a".repeat(160)+".motion3.json","Motion","creative")
+        assertTrue(long.length<=100&&long.endsWith(".motion3.json"))
+        val unicode=original("本".repeat(150)+".epub","Novel","epub")
+        assertTrue(unicode.startsWith("本")&&unicode.endsWith(".epub")&&unicode.toByteArray().size<=180)
     }
 
     @Test fun galleriesWithHundredsOfOriginalsAreNotSilentlyTruncatedAt150(){

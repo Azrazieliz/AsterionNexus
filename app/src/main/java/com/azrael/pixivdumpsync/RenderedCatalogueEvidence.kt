@@ -8,7 +8,7 @@ internal object RenderedCatalogueEvidence {
     const val UNREADABLE="ASTERION_EXACT_DOM_INVALID_METADATA"
     fun projection():String="""
         (function(){
-            const names=['aria-label','aria-current','aria-disabled','download',
+            const names=['aria-label','aria-current','aria-disabled','download','data-filename',
                 'data-next-page','data-next-url','data-has-more','data-next-cursor',
                 'data-load-more','data-infinite-scroll','data-next','data-file-url','data-download-url'];
             const navigation='.pagination,.pager,nav[aria-label*="pagination" i]';
@@ -33,10 +33,13 @@ internal object RenderedCatalogueEvidence {
                     return '<div class="pagination-next">'+markup+'</div>';
                 if(el.closest(navigation))return '<nav class="pagination">'+markup+'</nav>';
                 if(el.closest('nav,header,footer,.preview,.trailer,.teaser'))return '<nav>'+markup+'</nav>';
+                if(el.matches('[download],[data-filename]')&&el.closest('article,.post,.entry,.attachments,.download'))
+                    return '<article>'+markup+'</article>';
                 if(el.closest('main'))return '<main>'+markup+'</main>';
                 return markup;
             }
             const controls=document.querySelectorAll('link[rel~=next i],button,'+
+                '[data-file-url][data-filename],[data-download-url][data-filename],'+
                 'a[rel~=next i]:not([href]),a.next:not([href]),[data-next-url],'+
                 '[data-next-page],[data-has-more],[data-next-cursor],[data-load-more],'+
                 '[data-infinite-scroll],.pagination [data-next],'+

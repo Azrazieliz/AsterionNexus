@@ -141,7 +141,8 @@ data class NexusUnifiedEntry(
     val sources:List<String> = listOf(source),
     val modified:Long=0,
     val objectId:String="",
-    val listingPage:Int=-1
+    val listingPage:Int=-1,
+    val publisherBook:com.azrael.pixivdumpsync.PublisherBookOffer?=null
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,
                                      modifier:Modifier=Modifier){
@@ -1305,7 +1306,7 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
     preview=preview,area=area,kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
-    filename=filename,creators=creators)
+    filename=filename,creators=creators,publisherBook=publisherBook)
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
@@ -1317,6 +1318,17 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,requestedArea)
         ?:requestedArea
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
+    item.publisherBook?.let{offer->
+        if(item.queued)return "Already submitted. Check Downloads for publication status."
+        check(area==requestedArea&&source==item.origin&&item.filename==offer.name){
+            "Publisher selection changed. Refresh the catalogue and choose the file again."
+        }
+        val queued=withContext(Dispatchers.IO){
+            SourceIndex.submitPublisherBook(activity.applicationContext,IndexedItem(url,item.title,item.preview,source,
+                area,item.kind,offer.discoveredAt,false,filename=offer.name,publisherBook=offer))
+        }
+        return if(queued)"Edition queued for TeraBox · file verification pending" else "This edition is already tracked"
+    }
     if (AdaptiveProviderActions.isItem(item.kind))
         return AdaptiveProviderActions.acquire(activity, source, url, item.title)
     if (AdultGalleryActions.isAlbum(source, url))

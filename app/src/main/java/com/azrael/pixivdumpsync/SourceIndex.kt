@@ -34,13 +34,17 @@ data class IndexedSource(val url:String,val name:String,val area:String,val enab
     val cursor:String?,val lastCheck:Long,val error:String?,val discovered:Int,
     val adapter:String,val historyComplete:Boolean=false,val historyEpoch:Long=0L,
     val moduleArea:String=area)
+/** Only a current registered detail can offer a ZIP/EPUB at an opaque URL.
+ * The name is a routing hint, never a permission or payload receipt. */
+data class PublisherBookOffer(val name:String,val epoch:Long,val discoveredAt:Long)
 data class IndexedItem(val url:String,val title:String,val preview:String?,val source:String,
     val area:String,val kind:String,val discoveredAt:Long,val queued:Boolean,
     val filename:String?=null,val referer:String?=null,val providerName:String?=null,
-    val discoveryQuery:String?=null,val creators:List<String> = emptyList())
+    val discoveryQuery:String?=null,val creators:List<String> = emptyList(),
+    val publisherBook:PublisherBookOffer?=null)
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,17) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,18) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -64,7 +68,7 @@ class SourceIndexDb(context:Context):
             discovery_only INTEGER NOT NULL DEFAULT 0,
             discovery_filename TEXT,discovery_referer TEXT,discovery_provider TEXT,
             discovery_query TEXT,discovery_creators TEXT,
-            adaptive_recipe TEXT,adaptive_recipe_epoch INTEGER)""")
+            adaptive_recipe TEXT,adaptive_recipe_epoch INTEGER,publisher_file TEXT)""")
         createDiscoverySeeds(db)
         createAdaptiveHistory(db)
         createAdaptiveAcquisition(db)
@@ -157,6 +161,9 @@ class SourceIndexDb(context:Context):
             db.execSQL("ALTER TABLE adaptive_history_pages ADD COLUMN membership TEXT")
             createAdaptiveHistory(db)
         }
+        // A title, guessed suffix or earlier discovery watch is not
+        // evidence of a publisher's explicit download control.
+        if(a<18)db.execSQL("ALTER TABLE entries ADD COLUMN publisher_file TEXT")
     }
     private fun createDispatchIndexes(db:SQLiteDatabase){
         db.execSQL("""CREATE INDEX IF NOT EXISTS eligible_detail ON entries(source,detail_retry_after,discovered_at,url)
@@ -1213,7 +1220,16 @@ class SourceIndexDb(context:Context):
                 AND detail_checked=0 AND EXISTS(SELECT 1 FROM sources s WHERE s.url=entries.source
                 AND s.area=entries.area AND s.adapter='generic' AND s.history_epoch=?)""",args)
             if(changed!=1)return false
-            for(file in files)upsertRow(db,file)
+            for(file in files){
+                upsertRow(db,file)
+                val name=SourceIndexParser.publisherBookName(file)?:continue
+                // Do not adopt another registration's canonical row or
+                // alter an active dispatch, queued file or prior receipt.
+                db.update("entries",ContentValues().apply{put("publisher_file",name)},
+                    """url=? AND source=? AND area=? AND kind=? AND discovery_only=0
+                       AND queued=0 AND dispatch_until<=?""",
+                    arrayOf(file.url,source.url,file.area,file.kind,System.currentTimeMillis().toString()))
+            }
             if(!active())return false
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -1319,9 +1335,15 @@ class SourceIndexDb(context:Context):
      * callback can neither release a newer lease nor mark a replacement
      * source, item, or discovery as queued after a process interruption. */
     internal data class Dispatch(val item:IndexedItem,val token:String)
-    private fun identity(item:IndexedItem)=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString())
-    private val directIdentity="url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0"
+    private fun identity(item:IndexedItem)=arrayOf(item.url,item.source,item.area,item.kind,item.discoveredAt.toString(),
+        item.publisherBook?.name.orEmpty(),(item.publisherBook?.epoch?:-1L).toString())
+    private val directIdentity="""url=? AND source=? AND area=? AND kind=? AND discovered_at=? AND discovery_only=0
+        AND COALESCE(publisher_file,'')=? AND (publisher_file IS NULL OR EXISTS (SELECT 1 FROM sources s
+            WHERE s.url=entries.source AND s.area=entries.area AND s.adapter='generic' AND s.history_epoch=?))"""
     internal fun claimDirect(item:IndexedItem):Dispatch?{
+        item.publisherBook?.let{
+            if(item.discoveredAt!=it.discoveredAt||SourceIndexParser.publisherBookName(item)!=it.name)return null
+        }
         val now=System.currentTimeMillis()
         val claim=Dispatch(item,java.util.UUID.randomUUID().toString())
         val row=ContentValues().apply{
@@ -1378,6 +1400,16 @@ class SourceIndexDb(context:Context):
      * bounded batch forever, or make unresolved eligible rows disappear. */
     private fun manualDirect(item:IndexedItem):Boolean=
         item.kind!="video"&&SourceIndexParser.autoOriginal(item)
+    private val bookColumns="""publisher_file,CASE WHEN publisher_file IS NOT NULL THEN
+        (SELECT s.history_epoch FROM sources s WHERE s.url=entries.source AND s.area=entries.area
+         AND s.adapter='generic' AND entries.discovery_only=0) END"""
+    private fun bookProjection(c:android.database.Cursor,index:Int,item:IndexedItem):IndexedItem{
+        if(c.isNull(index)||c.isNull(index+1))return item
+        val name=c.getString(index)
+        val row=item.copy(title=name,filename=name,referer=item.source,providerName=null,discoveryQuery=null)
+        if(SourceIndexParser.publisherBookName(row)!=name)return item
+        return row.copy(publisherBook=PublisherBookOffer(name,c.getLong(index+1),row.discoveredAt))
+    }
     private fun manualRows(source:String,details:Boolean,limit:Int,dueOnly:Boolean):List<Pair<IndexedItem,Long>>{
         val due=if(details)"detail_retry_after" else "MAX(retry_after,dispatch_until)"
         val condition=if(details)
@@ -1386,11 +1418,12 @@ class SourceIndexDb(context:Context):
         val where="source=? AND discovery_only=0 AND "+condition+(if(dueOnly)" AND $due<=CAST(? AS INTEGER)" else "")
         val args=if(dueOnly)arrayOf(source,System.currentTimeMillis().toString())else arrayOf(source)
         val out=ArrayList<Pair<IndexedItem,Long>>()
-        readableDatabase.rawQuery("SELECT url,title,preview,source,area,kind,discovered_at,queued,$due FROM entries WHERE $where "+
+        readableDatabase.rawQuery("SELECT url,title,preview,source,area,kind,discovered_at,queued,$due,$bookColumns FROM entries WHERE $where "+
             "ORDER BY $due,discovered_at,url",args).use{c->
             while(out.size<limit&&c.moveToNext()){
-                val item=IndexedItem(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
-                    c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1)
+                val item=bookProjection(c,9,IndexedItem(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+                    c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1))
+                if(!c.isNull(9)&&item.publisherBook==null)continue
                 if(if(details)!manualDirect(item) else manualDirect(item))out.add(item to c.getLong(8))
             }
         }
@@ -1426,11 +1459,11 @@ class SourceIndexDb(context:Context):
         if(source!=null){where.add("source=?");args.add(source)}
         if(unqueuedOnly)where.add("queued=0")
         args.add(limit.coerceIn(1,250).toString());args.add(offset.coerceAtLeast(0).toString())
-        val sql="SELECT "+discoveryColumns+" FROM entries "+
+        val sql="SELECT "+discoveryColumns+","+bookColumns+" FROM entries "+
             (if(where.isEmpty())"" else "WHERE "+where.joinToString(" AND ")+" ")+
             "ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?"
         readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
-            while(c.moveToNext())out+=discoveryItem(c)
+            while(c.moveToNext())out+=bookProjection(c,13,discoveryItem(c))
         }
         return out
     }
@@ -1459,7 +1492,7 @@ class SourceIndexDb(context:Context):
             args.add(after.discoveredAt.toString());args.add(after.discoveredAt.toString());args.add(after.url)
         }
         args.add((scanLimit+1).toString())
-        val sql="SELECT "+discoveryColumns+" FROM entries WHERE "+where.joinToString(" AND ")+
+        val sql="SELECT "+discoveryColumns+","+bookColumns+" FROM entries WHERE "+where.joinToString(" AND ")+
             " ORDER BY discovered_at DESC,url ASC LIMIT ?"
         var inspected=0
         var last:SourceIndex.NexusCatalogueCursor?=null
@@ -1468,7 +1501,7 @@ class SourceIndexDb(context:Context):
             while(c.moveToNext()){
                 if(Thread.currentThread().isInterrupted)throw InterruptedException("Catalogue query cancelled")
                 if(inspected>=scanLimit||out.size>=pageSize){more=true;break}
-                val row=discoveryItem(c)
+                val row=bookProjection(c,13,discoveryItem(c))
                 inspected++
                 last=SourceIndex.NexusCatalogueCursor(row.discoveredAt,row.url)
                 if(!ProviderRetirement.isRetired(row.url)&&!ProviderRetirement.isRetired(row.source)&&
@@ -1582,7 +1615,10 @@ internal object SourceIndexParser {
             (x==y || x.endsWith("."+y) || y.endsWith("."+x))
     }
     internal fun kind(url:String,area:String):String {
-        val path=runCatching{URI(url).path.lowercase()}.getOrDefault("")
+        val path=runCatching{URI(url).path.lowercase(Locale.ROOT)}.getOrDefault("")
+        return pathKind(path,area)
+    }
+    private fun pathKind(path:String,area:String):String{
         return when{
             path.endsWith(".epub")->"epub"
             path.endsWith(".torrent")->"torrent"
@@ -1599,15 +1635,67 @@ internal object SourceIndexParser {
             else->area.lowercase(Locale.ROOT)
         }
     }
+
+    private fun plainName(name:String)=name.length in 3..180&&name==name.trim()&&
+        !name.startsWith('.')&&".." !in name&&name.none{it in "/\\:*?\"<>|#"}&&AsterionSearchHub.publicDraft(name)
+
+    /** Only extensionless, stable, explicitly named controls qualify.
+     * An archive of another type, transient token, title or watch cannot
+     * turn a series page into a ZIP download. */
+    internal fun publisherBookName(item:IndexedItem):String?{
+        val suffix=when{
+            item.area=="COMICS"&&item.kind=="archive"->".zip"
+            item.area=="BOOKS"&&item.kind=="epub"->".epub"
+            else->return null
+        }
+        val name=item.filename?.takeIf{plainName(it)&&it.endsWith(suffix,true)}?:return null
+        val target=AdaptiveProviderUrl.parse(item.url)?.pathSegments?.lastOrNull()?:return null
+        if(target.isBlank()||target.any{it in "./\\"})return null
+        if(!listOf(item.source,item.url).all{safe(it)&&!ProviderRetirement.isRetired(it)&&GalleryListing.retainable(it)&&
+                AsterionSearchHub.publicDraft(it.substringAfter('?',""))})return null
+        return name
+    }
+
+    /** Preserve the publisher's actual extension, including compound
+     * Live2D suffixes, when the phone's staging name must be shortened. */
+    internal fun stagingFilename(item:IndexedItem):String{
+        val raw=URI(item.url).path.orEmpty().substringAfterLast('/')
+        val concrete=pathKind(raw.lowercase(Locale.ROOT),"")
+        val selected=if(item.publisherBook!=null){
+            checkNotNull(publisherBookName(item)?.takeIf{it==item.publisherBook.name})
+        }else item.title.takeIf{
+            if(!plainName(it))return@takeIf false
+            val type=pathKind(it.lowercase(Locale.ROOT),"")
+            type.isNotEmpty()&&type!="torrent"&&(type==item.kind||item.kind=="original")&&
+                (concrete.isEmpty()||raw.substringAfterLast('.').equals(it.substringAfterLast('.'),true))
+        }?:raw
+        if(selected.isBlank()){
+            val suffix=when(item.kind){"epub"->".epub";"apk"->".apk";"archive"->".zip";else->".bin"}
+            return "original_"+item.discoveredAt+suffix
+        }
+        val compound=listOf(".model3.json",".motion3.json",".physics3.json").firstOrNull{selected.endsWith(it,true)}
+        val clean=if(compound==null)AuthorizedEndpointInspector.safeName(selected)
+            else AuthorizedEndpointInspector.safeName(selected.dropLast(compound.length)).take(100-compound.length)+selected.takeLast(compound.length)
+        val suffix=compound?.let{clean.takeLast(it.length)}?:clean.substringAfterLast('.',"")
+            .takeIf{it.length in 1..16}?.let{"."+it}.orEmpty()
+        var stem=clean.dropLast(suffix.length)
+        val budget=180-suffix.toByteArray(Charsets.UTF_8).size
+        while(stem.toByteArray(Charsets.UTF_8).size>budget)
+            stem=stem.substring(0,Character.offsetByCodePoints(stem,stem.length,-1))
+        return stem+suffix
+    }
     /** Exact original formats for auto-acquisition. Never pass page metadata or
      * thumbnails to a generic download: native provider adapters resolve those.
      * Books remain EPUB-only; comics remain ZIP-only; videos use VideoFlow.
      */
     internal fun autoOriginal(item:IndexedItem):Boolean=when(item.area){
-        "BOOKS"->item.kind=="epub" ||
+        "BOOKS"->(item.kind=="epub"&&
+            (runCatching{URI(item.url).path.endsWith(".epub",true)}.getOrDefault(false)||
+                item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
             (item.kind=="books" && NovelEpubParser.supportedSeries(item.url))
         "COMICS"->(item.kind=="archive" &&
-            runCatching{URI(item.url).path.endsWith(".zip",true)}.getOrDefault(false)) ||
+            (runCatching{URI(item.url).path.endsWith(".zip",true)}.getOrDefault(false)||
+                item.publisherBook?.let{it.name==publisherBookName(item)}==true)) ||
             (item.kind=="comics" && (NhentaiChapters.isGallery(item.url) ||
                 MangaDexChapters.isSeries(item.url)))
         "GAMES"->item.kind in setOf("apk","archive")
@@ -1785,6 +1873,10 @@ internal object SourceIndexParser {
         // Large gallery pages may contain hundreds of originals. Hitting the
         // bounded cap must be visible, not silently reported as full backfill.
         val maxOriginals=5000
+        val book=source.area=="BOOKS"||source.area=="COMICS"
+        fun usableControl(node:Element)=!book||node.closest(
+            "nav,header,footer,aside,.related,.recommendations,.ads,.advertisement,[data-ad],"+
+            ".preview,.trailer,.teaser,[hidden],[disabled],[aria-disabled=true],.disabled")==null
         /** Creator image links can be thumbnails: accept non-video files only from
          * explicit attachments or download controls, never preview listings.
          */
@@ -1799,9 +1891,9 @@ internal object SourceIndexParser {
             // Signed CDN endpoints often have no extension. Only an explicit
             // provider-supplied download filename may identify the file type.
             val pathType=kind(url,source.area)
-            val type=if(explicitAttachment && filenameHint.isNotBlank() &&
-                pathType==source.area.lowercase(Locale.ROOT))
-                kind(filenameHint,source.area) else pathType
+            val named=filenameHint.takeIf{explicitAttachment&&plainName(it)}
+            val opaque=named!=null&&pathType==source.area.lowercase(Locale.ROOT)
+            val type=if(opaque)pathKind(checkNotNull(named).lowercase(Locale.ROOT),source.area) else pathType
             val creatorOriginal=source.area=="CREATORS" && explicitAttachment &&
                 type in setOf("image","archive","model","epub")
             val galleryOriginal=source.area in setOf("COSPLAY","ARTWORK") &&
@@ -1813,8 +1905,7 @@ internal object SourceIndexParser {
             val allowed=when(source.area){
                 "BOOKS"->type=="epub"
                 "COMICS"->type=="archive" &&
-                    (path.endsWith(".zip") ||
-                        filenameHint.endsWith(".zip",ignoreCase=true))
+                    (path.endsWith(".zip") || opaque&&named.orEmpty().endsWith(".zip",ignoreCase=true))
                 "GAMES"->type in setOf("apk","archive")
                 "ASSETS"->type in setOf("model","archive")
                 "STUDIO","MMD","LIVE2D","ANIMATION"->type in
@@ -1827,35 +1918,50 @@ internal object SourceIndexParser {
                 else->false
             }
             if(!allowed || results.size>=maxOriginals)return
-            val name=filenameHint.ifBlank{caption}.ifBlank{source.title}.take(180)
-            results.putIfAbsent(url,IndexedItem(url,name,source.preview,
+            val name=named?:caption.ifBlank{source.title}.take(180)
+            val candidate=IndexedItem(url,name,source.preview,
                 source.source,source.area,
                 if(creatorOriginal || galleryOriginal ||
                     (verticalOriginal && type=="image"))"original" else type,
-                clock,false))
+                clock,false,filename=named.takeIf{opaque&&source.area in setOf("BOOKS","COMICS")})
+            if(candidate.filename!=null&&(!AdaptiveProviderUrl.sameSelection(source.url,doc.location())||
+                    publisherBookName(candidate)==null))return
+            val previous=results.putIfAbsent(url,candidate)
+            require(previous==null||previous.filename==candidate.filename){
+                "Conflicting publisher download names on the same original"
+            }
         }
-        for(link in content.take(10_000)){
+        fun bounded(nodes:org.jsoup.select.Elements):org.jsoup.select.Elements{
+            require(nodes.size<=10_000){"Original controls exceed the generic page limit"}
+            return nodes
+        }
+        for(link in bounded(content)){
+            if(!usableControl(link))continue
             val explicit=link.hasAttr("download") ||
                 link.hasClass("download") ||
                 link.closest(".attachments,.attachment,.downloads,.download")!=null
             val nameHint=link.attr("download").ifBlank{link.attr("data-filename")}
-            record(link.absUrl("href").substringBefore('#'),
+            val target=link.attr("href").trim()
+            if(book&&'#' in target)continue
+            val selected=if(target.startsWith('?'))AdaptiveProviderUrl.resolve(doc.location(),target)?:continue
+                else link.absUrl("href").substringBefore('#')
+            record(selected,
                 nameHint.ifBlank{link.attr("title")}.ifBlank{link.text()},
                 explicit,nameHint)
             if(results.size>=maxOriginals)break
         }
         // Publicly exposed file URLs on a post may be stored in button
         // attributes rather than href. A page preview alone is not an original.
-        for(node in doc.select("main [data-download-url],main [data-file-url],"+
+        for(node in bounded(doc.select("main [data-download-url],main [data-file-url],"+
                 "article [data-download-url],article [data-file-url],"+
                 ".post [data-download-url],.post [data-file-url],"+
                 ".attachments [data-download-url],.attachments [data-file-url],"+
-                ".download [data-download-url],.download [data-file-url]").take(10_000)){
+                ".download [data-download-url],.download [data-file-url]"))){
+            if(!usableControl(node))continue
             for(attr in listOf("data-download-url","data-file-url")){
                 val raw=node.attr(attr)
-                if(raw.isBlank())continue
-                val resolved=runCatching{URI(doc.location()).resolve(raw).toString()}
-                    .getOrDefault("")
+                if(raw.isBlank()||book&&'#' in raw)continue
+                val resolved=AdaptiveProviderUrl.resolve(doc.location(),raw.trim())?:continue
                 val hint=node.attr("data-filename").ifBlank{node.attr("download")}
                 record(resolved.substringBefore('#'),
                     hint.ifBlank{node.attr("title")}.ifBlank{node.text()},
@@ -1875,12 +1981,11 @@ internal object SourceIndexParser {
                 ".gallery img[data-original],.gallery img[data-full],"+
                 ".gallery img[data-full-src],.gallery img[data-highres],"+
                 ".post img[data-original],.post img[data-full]"
-            for(image in doc.select(selectors).take(10_000)){
+            for(image in bounded(doc.select(selectors))){
                 for(attr in listOf("data-original","data-full","data-full-src","data-highres")){
                     val raw=image.attr(attr)
                     if(raw.isBlank())continue
-                    val url=runCatching{URI(doc.location()).resolve(raw).toString()}
-                        .getOrDefault("")
+                    val url=AdaptiveProviderUrl.resolve(doc.location(),raw.trim())?:continue
                     record(url.substringBefore('#'),image.attr("alt"),true)
                 }
                 if(results.size>=maxOriginals)break
@@ -2579,7 +2684,8 @@ object SourceIndex {
         fun renderedCatalog(current:String):Document {
             check(active()){"Source check interrupted"}
             browserAttempted=true
-            val html=BrowserPageFetch.html(context,current,null,null,exactAdaptivePage=catalogue)
+            val exactBooks=source.adapter=="generic"&&source.area in setOf("BOOKS","COMICS")
+            val html=BrowserPageFetch.html(context,current,null,null,exactAdaptivePage=catalogue||exactBooks)
             if(GalleryAccessGate.isMaskedForbidden(current,200,html))
                 throw com.azrael.galleryflow.HttpStatusException(403,
                     "4KGirl publisher still forbids this browser session")
@@ -2712,7 +2818,7 @@ object SourceIndex {
                         SourceIndexParser.detailOriginals(doc,item,clock))
                         .distinctBy{it.url}
                         .filter{file->
-                            IndexedMediaQuality.isMedia(
+                            SourceIndexParser.publisherBookName(file)!=null||IndexedMediaQuality.isMedia(
                                 file.url,file.title,file.preview,file.area) ||
                             (file.kind in setOf("original","epub","archive",
                                 "model","video","image","torrent") &&
@@ -2900,10 +3006,33 @@ object SourceIndex {
      * books, comics, games or media from an auto-seeded provider.
      */
     internal fun originalRequested(context:Context,item:IndexedItem):Boolean =
-        item.area!="COSPLAY" &&
+        item.area!="COSPLAY" && item.publisherBook==null &&
         DownloadConsentPolicy.automaticAllowed(item.area,
             SiteControls.explicitlyEnabled(context,item.source)) &&
         SourceIndexParser.autoOriginal(item)
+
+    /** A tap on a registered opaque publisher control is the same
+     * dispatch as a manual backfill, not a series or a fresh web lookup. */
+    internal fun submitPublisherBook(context:Context,item:IndexedItem):Boolean{
+        val offer=checkNotNull(item.publisherBook)
+        val changed="Publisher selection changed. Refresh the catalogue and choose the file again."
+        check(!item.queued&&offer.name==SourceIndexParser.publisherBookName(item)&&
+            !ProviderRetirement.isRetired(item.source)&&!ProviderRetirement.isRetired(item.url)){changed}
+        val power=AppPower.ticket()
+        return SourceIndexDb(context).use{db->
+            val claim=db.claimDirect(item)?:error("This edition changed or is already being submitted. Check Downloads.")
+            try{
+                check(db.owns(claim,manual=true)){changed}
+                check(AppPower.current(context,power)&&!Thread.currentThread().isInterrupted){"Resume downloads first"}
+                var created=false
+                check(submitOriginal(context,item){created=true}){
+                    "Could not queue this edition. Check the TeraBox upload destination and download connection."
+                }
+                db.markQueued(claim)
+                created
+            }finally{db.releaseDirect(claim)}
+        }
+    }
 
     internal fun submitOriginal(context:Context,item:IndexedItem,
                                  onDirectEnqueued:(Long)->Unit={}):Boolean=runCatching{
@@ -2929,7 +3058,7 @@ object SourceIndex {
             return false
         }
         if(!SourceIndexParser.autoOriginal(item))return false
-        if(item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
+        if(item.publisherBook==null&&item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
             MangaDexChapters.isSeries(item.url))){
             ChapterQueue(context).use{it.enqueue(item.url,item.title)}
             ChapterArchives.start(context)
@@ -2939,17 +3068,7 @@ object SourceIndex {
             NovelEpubService.enqueue(context,item.url,item.title)
             return true
         }
-        val suffix=when(item.kind){
-            "epub"->".epub";"apk"->".apk";"archive"->".zip";else->".bin"
-        }
-        // Keep the explicit original filename for signed endpoints whose URL
-        // is only an opaque file ID. Never use arbitrary post titles as paths.
-        val suppliedName=item.title.takeIf{
-            it.matches(Regex("""(?i)[^/\\]{1,150}\.(?:epub|zip|7z|rar|png|jpg|jpeg|gif|webp|avif|blend|fbx|obj|glb|gltf|stl|pmx|pmd|vmd|vpd|vrm|moc3|psd|kra|clip|unitypackage|pak|xp3|rpa|rpy|mp3|flac|m4a|wav|ogg|opus|mp4|webm|mkv|apk)"""))
-        }
-        val filename=(suppliedName?:URI(item.url).path.substringAfterLast('/'))
-            .replace(Regex("[^A-Za-z0-9._-]"),"_").take(100)
-            .ifBlank{"original_"+System.currentTimeMillis()+suffix}
+        val filename=SourceIndexParser.stagingFilename(item)
         val folder=ModuleOriginalAgents.folder(item.area)
         val id=NexusDownloadStaging.enqueue(context,item.url,folder,filename,item.source)
         if(id!=null)runCatching{onDirectEnqueued(id)}

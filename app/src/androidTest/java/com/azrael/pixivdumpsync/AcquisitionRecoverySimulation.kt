@@ -75,6 +75,7 @@ internal object AcquisitionRecoverySimulation {
             com.asterion.nexus.NexusArtworkStorageSimulation.phoneStageOwnership(context)
             galleryReceipts(context)
             listingMigration(context)
+            registeredBookOffer(context)
             nativeGalleryTerminal(context)
             status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
         }finally{context.dispose()}
@@ -86,6 +87,8 @@ internal object AcquisitionRecoverySimulation {
             older.openOrCreateDatabase("asterion_source_index.sqlite",Context.MODE_PRIVATE,null).use{db->
                 db.execSQL("CREATE TABLE adaptive_history_pages(source TEXT NOT NULL,page TEXT NOT NULL,PRIMARY KEY(source,page))")
                 db.execSQL("INSERT INTO adaptive_history_pages(source,page) VALUES(?,?)",arrayOf(site,site))
+                db.execSQL("CREATE TABLE entries(url TEXT PRIMARY KEY,title TEXT,discovery_filename TEXT,queued INTEGER)")
+                db.execSQL("INSERT INTO entries VALUES(?,'Claimed.zip','Watch.zip',1)",arrayOf(site))
                 db.version=16
             }
             SourceIndexDb(older).use{db->
@@ -93,8 +96,50 @@ internal object AcquisitionRecoverySimulation {
                 db.readableDatabase.rawQuery("SELECT membership FROM adaptive_history_pages",null).use{
                     check(it.moveToFirst()&&it.isNull(0)&&!it.moveToNext())
                 }
+                db.readableDatabase.rawQuery("SELECT publisher_file,title,discovery_filename,queued FROM entries",null).use{
+                    check(it.moveToFirst()&&it.isNull(0)&&it.getString(1)=="Claimed.zip"&&
+                        it.getString(2)=="Watch.zip"&&it.getInt(3)==1)
+                }
             }
         }finally{older.dispose()}
+    }
+
+    private fun registeredBookOffer(context:IsolatedContext){
+        val isolated=IsolatedContext(context)
+        val site="https://books.example.org/series"
+        val page=site+"/item/5"
+        val link=page+"?part=2&part=1"
+        val detail=IndexedItem(page,"Selected",null,site,"COMICS","comics",5L,false)
+        try{
+            SourceIndexDb(isolated).use{db->
+                db.add(site,"Series","COMICS","generic")
+                check(db.upsert(detail))
+                db.upsertDiscovery(listOf(detail.copy(url=link,kind="archive",title="Old.zip",filename="Watch.zip")))
+                val watch=db.nexusPage("","COMICS",site,0,10,false).single{it.url==link}
+                check(watch.publisherBook==null&&!SourceIndexParser.autoOriginal(watch))
+                val doc=org.jsoup.Jsoup.parse(
+                    """<article><button data-download-url="?part=2&amp;part=1" data-filename="Real chapter.zip"></button></article>""",page)
+                val offered=SourceIndexParser.detailOriginals(doc,detail,10L)
+                check(offered.single().url==link)
+                check(db.commitResolvedDetails(detail,offered,checkNotNull(db.exactSource(site)),false){true})
+            }
+            SourceIndexDb(isolated).use{db->
+                val row=db.pendingForSource(site,false).single()
+                val visible=db.nexusCatalogueSlice("Real chapter",setOf("COMICS"),site,null,10).entries.single()
+                check(row.filename=="Real chapter.zip"&&row.publisherBook!=null&&row.publisherBook==visible.publisherBook)
+                check(visible.referer==site&&SourceIndexParser.stagingFilename(row)=="Real_chapter.zip")
+                check(SourceIndexParser.autoOriginal(row)&&!SourceIndex.originalRequested(isolated,row))
+                check(db.claimDirect(row.copy(filename="Watch.zip"))==null)
+                check(db.claimDirect(row.copy(source=site+"/sibling"))==null)
+                db.reset(site)
+                check(db.claimDirect(row)==null)
+                val fresh=db.pendingForSource(site,false).single()
+                val claim=checkNotNull(db.claimDirect(fresh))
+                check(db.owns(claim,true)&&!db.owns(claim,false)&&db.claimDirect(fresh)==null)
+                check(db.markQueued(claim)&&db.pendingForSource(site,false).isEmpty())
+                check(db.nexusCatalogueSlice("",null,site,null,10).entries.single{it.url==link}.queued)
+            }
+        }finally{isolated.dispose()}
     }
 
     private fun nativeGalleryTerminal(context:IsolatedContext){
