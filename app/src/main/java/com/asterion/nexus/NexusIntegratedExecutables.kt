@@ -160,6 +160,9 @@ internal object NexusIntegratedExecutables {
     fun acquisition(c: Context, profile: String): JSONObject? = locked(c, profile) {
         state(it, profile).optJSONObject("acquisition")?.let(p::copy)
     }
+    internal fun creatorSelection(c: Context, running: Boolean): NexusCreatorResume.Address? =
+        locked(c, "E09") { NexusCreatorResume.address(state(it, "E09"), running) }
+
     /** A navigation hint only. Unlike current(), this cannot select a revision,
      * repair its journal, or open a measured route for general production. */
     internal fun firstUse(c: Context, profile: String): NexusFirstUse.State {
@@ -640,6 +643,19 @@ internal object NexusIntegratedExecutables {
         if(NexusMeasuredProduction.domain(profile)==null)return null
         return locked(c,profile){dir->routing(dir,state(dir,profile),profile)?.limited}
     }
+    /** Metadata only: a general Creator study must keep its exact producer
+     * through the chooser, original selection and Knowledge publication. A
+     * measured K03 edition is never its fallback. Native admission still
+     * runs separately when the owner starts work. */
+    internal fun creatorStudyPin(c:Context,expected:NexusPrivateReviewSource.Binding?):NexusPrivateReviewSource.Binding? =
+        locked(c,"E09"){dir->
+            val general=routing(dir,state(dir,"E09"),"E09")?.general
+            val pin=general?.binding
+            require(general?.candidate!=true && (expected==null || expected==pin)){
+                "The selected Creator edition changed. Return to File Creator and choose again."
+            }
+            pin
+        }
     internal fun generalUse(c:Context,head:Revision,signal:CancellationSignal):Revision{
         val profile=head.binding.profile
         if(NexusMeasuredProduction.domain(profile)==null)return head

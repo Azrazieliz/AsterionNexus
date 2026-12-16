@@ -21,14 +21,15 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 @Composable
-internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other:()->Unit){
+internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
+                                    producer:NexusPrivateReviewSource.Binding,permit:String?,other:()->Unit){
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
-    val permit=activity.intent.getStringExtra(NexusMeasuredProduction.EXTRA)
     val restricted=permit!=null
     val scope=rememberCoroutineScope()
-    val draft = remember(activity, type) {
-        androidx.lifecycle.ViewModelProvider(activity)["study:$type", NexusKnowledgeDraft::class.java]
+    val draft = remember(activity, type, producer, permit) {
+        val id="study:$type:${producer.sha}:${permit.orEmpty()}"
+        androidx.lifecycle.ViewModelProvider(activity)[id, NexusKnowledgeDraft::class.java]
     }
     var artist by draft.artist
     var fps by draft.fps
@@ -363,7 +364,6 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     val meshes = shapes.toList()
                     val regions = motionAreas
                     val project = activity.intent.getStringExtra("project")
-                    val requested = activity.intent.data
                     val signal=CancellationSignal()
                     active=signal
                     message=""
@@ -372,12 +372,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     scope.launch{
                         try{
                             val row=withContext(Dispatchers.IO){
-                                val route=if(permit==null)null else {
-                                    val pin=NexusPrivateReviewSource.parse(c,requireNotNull(requested))
-                                    checkNotNull(NexusMeasuredProduction.current(c,pin,permit))
-                                }
+                                val route=NexusMeasuredProduction.current(c,producer,permit)
                                 studies.create(c,type,purpose,originals,previous,chosen,signal,clock,credit,writing,meshes,
-                                    project=project,reviewed=route,motion=regions){step->
+                                    producer=producer,project=project,reviewed=route,motion=regions){step->
                                     scope.launch(Dispatchers.Main){if(active===signal&&!signal.isCanceled)message=step}
                                 }
                             }
@@ -389,14 +386,11 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                             documents=emptyList()
                             shapes=emptyList()
                             links=emptyList()
-                            val comparison=row.getJSONObject("comparison")
-                            if(type=="K01")message="Appearance comparison retained. Canonical identity and original representations are unchanged."
-                            else if(type=="K05")message="Recorded user attribution. Independent authorship and intent remain unknown."
-                            else if(type=="K06")message="Motion retained. Timing transfer remains unqualified."
-                            else{
-                            val best=comparison.getJSONArray("alternatives").getJSONObject(comparison.getInt("selected"))
-                            message="Saved and reopened. Selected channel errors "+(comparison.optJSONArray("composedChannelMAE")?:best.getJSONArray("channelMAE"))+
-                                ". Independent quality remains unevaluated."
+                            message=when(type){
+                                "K01"->"Alternate views saved. The original Character and canonical identity are unchanged."
+                                "K05"->"Study saved with the credit you entered. Authorship has not been verified."
+                                "K06"->"Digital motion saved. Timing transfer has not been independently evaluated."
+                                else->"Saved and reopened. Compare the result on another image before using it."
                             }
                         }catch(cancel:CancellationException){throw cancel}
                         catch(_:LinkageError){message="The native runtime is unavailable."}
@@ -435,7 +429,16 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,other
                     }
                 }){Text("Open signed comparison")}
             }
-            SignedStudyReport(type, visible, reportView, enabled) { active = it }
+            if (reportView != null) {
+                if (type=="K06" && visible!=null) reportView.optJSONObject("motion")?.optJSONObject("drivers")?.let { paths ->
+                    key(visible.getString("sha256")) { MotionPreviewPane(c,visible,paths,enabled) { active=it } }
+                }
+                var details by remember(visible?.optString("sha256")) { mutableStateOf(false) }
+                TextButton(enabled=enabled,onClick={details=!details}) {
+                    Text(if(details)"Hide comparison details" else "Show comparison details")
+                }
+                if(details) SignedStudyReport(type, visible, reportView)
+            }
             result?.takeIf{!it.optBoolean("selected")}?.let{row->
                 Text("This revision is retained for review. The previous revision remains selected. Switching does not change pinned dependents.")
                 OutlinedButton(enabled=enabled,onClick={
@@ -523,16 +526,14 @@ internal fun NexusKnowledgeStudyReview(pin: NexusPrivateReviewSource.Binding, ma
                     OutlinedButton(onClick = { retry++ }) { Text("Retry this revision") }
                 }
                 report == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                else -> SignedStudyReport(pin.profile, null, report, false)
+                else -> SignedStudyReport(pin.profile, null, report)
             }
         }
     }
 }
 
 @Composable
-private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JSONObject?, enabled: Boolean,
-                              preview: ((CancellationSignal?) -> Unit)? = null) {
-    val c = LocalContext.current.applicationContext
+private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JSONObject?) {
     reportView?.let { report ->
         if (type in setOf("K02", "K03", "K04") && !report.has("composedChannelMAE") &&
             !report.has("previousChannelMAE")) {
@@ -858,9 +859,6 @@ private fun SignedStudyReport(type: String, visible: JSONObject?, reportView: JS
                     Text("Animation uses regional and overall timing. Joint identities and physical contact remain unresolved.")
                     Text("Variation",style=MaterialTheme.typography.titleMedium)
                     Text("Only full paths can move matching screen regions. A stationary or unmatched region does not establish contact.")
-                    if(preview!=null&&visible!=null&&type=="K06")motion.optJSONObject("drivers")?.let{paths->
-                        key(visible.getString("sha256")){MotionPreviewPane(c,visible,paths,enabled){preview(it)}}
-                    }
                 }
                 report.optJSONObject("structure")?.let{structure->
                     Text(structure.getString("method")+" · "+report.getInt("detailExtent")+" px",style=MaterialTheme.typography.titleMedium)

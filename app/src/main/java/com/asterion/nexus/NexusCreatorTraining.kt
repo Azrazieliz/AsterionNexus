@@ -258,6 +258,53 @@ internal object NexusCreatorTraining {
             return result
         }
 
+        private fun creatorRefinement(): String {
+            require(store().containsAlias(prefix + "refinement"))
+            val signed = readSigned(AtomicFile(File(dir, "refinement.signed")), 0)
+            val row = signed.json()
+            require(row.get("schema") == "nexus.refinement-selection/1" &&
+                row.get("job") == id && row.get("profile") == "E09")
+            return sha(signed.raw)
+        }
+
+        /** Saved only inside the actual enrolled foreground request and
+         * refinement leases. The shortcut is independent of the worker's
+         * campaign locator and cannot enable a charging continuation. */
+        fun rememberCreator(c: Context, intake: NexusCreatorForeground, request: String) {
+            require(intake.rememberSelection && intake.job == id)
+            val address = checkNotNull(NexusIntegratedExecutables.creatorSelection(c, true))
+            require(address.job == id)
+            val body = NexusCreatorResume.record(address, request, creatorRefinement(), intake.source())
+            val file = AtomicFile(File(dir, NexusCreatorResume.FILE))
+            val backup = File(file.baseFile.path + ".bak")
+            require(file.baseFile.canonicalFile == file.baseFile && backup.canonicalFile == backup)
+            if (!file.baseFile.exists() && !backup.exists()) {
+                checkActive()
+                publishSigned(file, 0, sign(p.utf8(p.canonical(body))))
+            }
+            val stored = readSigned(file, 0)
+            require(p.same(body, stored.json()))
+            intake.resuming?.let { require(it.record == sha(stored.raw) && it.address == address) }
+        }
+
+        fun creatorSelection(address: NexusCreatorResume.Address): Pair<NexusCreatorResume.Witness, NexusCreatorResume.Source> {
+            require(address.job == id)
+            val step = checkNotNull(head())
+            val request = read(0)
+            val row = request.json()
+            val route = checkNotNull(NexusFullAcquisition.route("E09"))
+            NexusFullAcquisition.admit(row, route, id, true)
+            val binding = row.getJSONObject("proposal").getJSONObject("architecture")
+                .getJSONObject("source").getString("approvalBinding")
+            val file = File(dir, NexusCreatorResume.FILE)
+            require(file.canonicalFile == file)
+            val record = readSigned(AtomicFile(file), 0)
+            val witness = NexusCreatorResume.Witness(address, sha(request.raw), creatorRefinement(),
+                sha(record.raw), step, if (step == 0) "" else sha(read(step).raw))
+            val source = NexusCreatorResume.verify(record.json(), address, witness.request, witness.refinement, binding)
+            return witness to source
+        }
+
         // A terminal receipt needs the exact visual scope. The digest already
         // belongs to the signed request. This copy grants no future URI access.
         fun visualScope(binding:String,approved:String?=null):String?{
@@ -955,11 +1002,44 @@ internal object NexusCreatorTraining {
         return WritingHead(approved, request, latest, previous, matrices)
     }
 
+    /** Recheck a paused foreground selection without opening a draft,
+     * creating a grant, enrolling a staged slice or performing learning.
+     * The owner must explicitly approve the same witness again to resume. */
+    internal fun reviewPausedCreator(c: Context, address: NexusCreatorResume.Address,
+                                    signal: CancellationSignal): NexusCreatorForeground.Review =
+        NexusIntegratedExecutables.learningLease(c, "E09") {
+            signal.throwIfCanceled()
+            require(address == NexusCreatorResume.available(c))
+            NexusCreatorDrafts(c, address.job).exclusive {
+                val route = checkNotNull(NexusFullAcquisition.route("E09"))
+                val journal = Journal(c, address.job, full = route, signal = signal)
+                val (witness, source) = journal.creatorSelection(address)
+                val review = NexusCreatorForeground.resume(c, source, witness, signal)
+                if (witness.step > 0) NexusNativeHost.initialize(c)
+                val head = fullHead(journal, route, address.job, signal)
+                require(head.step == witness.step && sha(head.approved.raw) == witness.request &&
+                    (head.previous?.let { sha(it.raw) } ?: "") == witness.checkpoint)
+                signal.throwIfCanceled()
+                require(address == NexusCreatorResume.available(c))
+                review
+            }
+        }
+
     fun runFull(c: Context, intake: NexusForegroundIntake, signal: CancellationSignal,
                 backgroundCampaign:String?=null,backgroundRequest:String?=null,
                 progress: (String) -> Unit): JSONObject {
         require((backgroundCampaign==null)==(backgroundRequest==null))
         return NexusIntegratedExecutables.learningLease(c,intake.profile) {
+            if (intake is NexusCreatorForeground) intake.resuming?.let { witness ->
+                signal.throwIfCanceled()
+                require(backgroundCampaign == null && witness.address == NexusCreatorResume.available(c))
+                NexusCreatorDrafts(c, intake.job).exclusive {
+                    val journal = Journal(c, intake.job, full = NexusFullAcquisition.route("E09"), signal = signal)
+                    val (now, source) = journal.creatorSelection(witness.address)
+                    require(now == witness && source == intake.source())
+                    intake.recheck(c, signal)
+                }
+            }
             if(backgroundCampaign!=null)NexusImprovementCampaign.checkTrainingWorker(c,intake,
                 backgroundCampaign,checkNotNull(backgroundRequest),signal)
             NexusIntegratedExecutables.learning(c,intake.profile,intake.job,"running","Learning from approved originals")
@@ -1115,6 +1195,11 @@ internal object NexusCreatorTraining {
             var step = head.step
             val window=if(campaign==null)null else NexusImprovementCampaign.authorize(c,head.request,requestSha,
                 parent?.checkpointSha,journal.frozenComparison(),signal)
+            if (intake is NexusCreatorForeground && intake.rememberSelection && window == null &&
+                backgroundCampaign == null && creatorStart == null) {
+                authorize()
+                journal.rememberCreator(c, intake, requestSha)
+            }
             if(backgroundCampaign!=null)require(window!=null&&requestSha==backgroundRequest&&head.step<route.steps)
             else if(window!=null){
                 authorize()

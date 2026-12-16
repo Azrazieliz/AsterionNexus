@@ -14,6 +14,7 @@ internal object NexusTranslationSimulation {
         NexusTranslationLocationFixture.checkAliases(context)
         NexusEpubRangeProofFixture.verify()
         NexusEpubRangeProofFixture.verifiedRange(context)
+        NexusWordFlowFixture.verify(context)
         NexusComicDialogueFixture.checkHistory()
         NexusComicAcceptanceFixture.checkCoverage()
         val lore=NexusLoreStore(context)

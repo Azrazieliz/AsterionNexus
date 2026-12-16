@@ -225,7 +225,7 @@ object AsterionUnifiedFollowing {
             // show the site's real listing covers, not failed full-file URLs.
             val thumbnail=first?.firstUri
             val cached=KyoraCreatorPreviews.cached(a,entity.canonicalUrl)
-            val cover=thumbnail?:cached?.entries?.firstOrNull()?.cover
+            val cover=thumbnail?:cached?.entries?.firstOrNull()?.cover?.takeUnless{first?.hasReceipt==true}
             val isProvider=entity.kind=="site"
             val siteHost=SiteControls.key(entity.canonicalUrl)
             val shortName=if(isProvider){
@@ -293,7 +293,17 @@ object AsterionUnifiedFollowing {
                     12f,ui.secondary),8)
             }
             if(nativePreviews.isNotEmpty())images(a,holder,nativePreviews,true)
-            else{
+            val withoutCovers=gallery.filter{it.hasReceipt&&it.firstUri==null}
+            for(item in withoutCovers){
+                put(a,holder,ui.chip(a,"Open · "+item.title.take(62)){
+                    a.startActivity(Intent(a,GalleryDetailActivity::class.java).apply{
+                        putExtra(GalleryDetailActivity.EXTRA_GALLERY_ID,item.galleryId)
+                        putExtra(GalleryDetailActivity.EXTRA_SOURCE,item.source.wireName)
+                        putExtra(GalleryDetailActivity.EXTRA_TITLE,item.title)
+                    })
+                })
+            }
+            if(nativePreviews.isEmpty()&&withoutCovers.isEmpty()){
                 drawSite(cached)
                 // Fetch only cards rendered by the current "Show more" page;
                 // existing per-site TTL and shared two-thread pool limit requests.

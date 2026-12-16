@@ -7,8 +7,8 @@ import java.util.zip.*;
 /** Shared inherited Office/Notes container. All unchanged member bytes are
  * verified during save; duplicate or ambiguous paths are never overwritten. */
 final class ZipPackage {
-    private static final long DEFAULT_MAX_UNCOMPRESSED_BYTES=96L*1024*1024;
-    private static final int MAX_ENTRIES=10000;
+    static final long DEFAULT_MAX_UNCOMPRESSED_BYTES=96L*1024*1024;
+    static final int MAX_ENTRIES=10000;
     final LinkedHashMap<String,byte[]> entries;
     private final LinkedHashMap<String,ZipEntry> metadata;
     private ZipPackage(LinkedHashMap<String,byte[]> entries,LinkedHashMap<String,ZipEntry> metadata){
@@ -41,7 +41,7 @@ final class ZipPackage {
         if(map.isEmpty())throw new IOException("Not an Office/ZIP package");
         return new ZipPackage(map,info);
     }
-    private static void validateName(String name)throws IOException{
+    static void validateName(String name)throws IOException{
         if(name.isEmpty()||name.length()>4096||name.startsWith("/")||name.indexOf('\\')>=0||
            name.indexOf('\0')>=0||name.indexOf(':')>=0)throw new IOException("Invalid Office package path");
         String plain=name.endsWith("/")?name.substring(0,name.length()-1):name;

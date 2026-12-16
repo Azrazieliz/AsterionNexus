@@ -367,7 +367,7 @@ internal object AdaptiveProviderActions {
         check(page.next==null || (page.next!=address && AdaptiveProviderUrl.samePublisher(site.url,page.next))){
             "Provider catalogue returned an invalid continuation"
         }
-        val step=SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next)
+        val step=SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next,explicitEnd=page.explicitEnd)
         val entries = index(context,page,site.area,
             history=step,allowDisabledHistory=true,expected=site,active=::active)
             ?: error("The provider changed during pagination; reopen the catalogue")
@@ -414,7 +414,7 @@ internal object AdaptiveProviderActions {
                 check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }
                 check(AdaptiveProviderUrl.samePublisher(source.url,next)) { "Provider pagination left its registered origin" }
             }
-            val step=SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next)
+            val step=SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next,explicitEnd=page.explicitEnd)
             if(index(context,page,source.area,history=step,allowDisabledHistory=manual,
                     expected=source,active=::canCommit)==null)return
             if(page.continuationBlocked)throw com.azrael.galleryflow.AdapterException(CONTINUATION_BLOCKED)

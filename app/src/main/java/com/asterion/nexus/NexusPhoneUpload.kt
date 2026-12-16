@@ -27,7 +27,8 @@ internal object NexusPhoneUpload {
     data class Folder(val browser:String,val label:String,val upload:String,val path:String,val id:Long,val policy:Long,
                       val deferred:Boolean=false)
     data class Original(val uri:Uri,val name:String,val mime:String,val bytes:Long,val sha:String,
-                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null)
+                        val libraryId:Long?=null,val edition:Boolean=false,val pickedName:String?=null,
+                        val registered:NexusRegistry.Item?=null)
     data class Request(val folder:Folder,val originals:List<Original>)
 
     /** Queue identity may name private staged bytes or one exact Library
@@ -233,13 +234,15 @@ internal object NexusPhoneUpload {
         }
     }
 
-    private data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
-    private fun document(c:Context,uri:Uri):Document{
+    // Shared with an explicit private Library copy. A successful local
+    // observation conveys neither a grant to upload nor a saved permission.
+    internal data class Document(val name:String,val bytes:Long,val mime:String,val origin:Origin)
+    internal fun document(c:Context,uri:Uri,signal:android.os.CancellationSignal?=null):Document{
         if(!local(c,uri))throw Refused("Select a local file from Internal storage, Downloads or an SD card.")
         val resolver=c.contentResolver
         val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_FLAGS)
-        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null)?.use{
+        val (name,bytes,lineage)=resolver.query(uri,columns,null,null,null,signal)?.use{
             if(!it.moveToFirst())throw Refused("The selected document is no longer available on this phone.")
             val id=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID))
             val flags=it.getString(it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_FLAGS))
@@ -268,7 +271,14 @@ internal object NexusPhoneUpload {
         val limit=minOf(available,NduBoundUpload.MAX_SOURCE_BYTES)
         if(expected!=null&&expected !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
             throw Refused("Choose a non-empty file within the TeraBox transfer limit.")
-        if(limit<=0L||expected!=null&&expected>limit)throw Refused("Not enough space above the phone reserve for this file.")
+        return measureDocument(input,expected,limit,stopped,progress)
+    }
+
+    /** Cloud size policy belongs to inspectBytes. A private copy has only
+     * its actual on-device storage allowance and the verified source extent. */
+    internal fun measureDocument(input:java.io.InputStream,expected:Long?,limit:Long,stopped:()->Boolean,
+                                progress:(Long,Long)->Unit):Pair<Long,String>{
+        if(limit<=0L||expected!=null&&expected !in 1..limit)throw Refused("Not enough space above the phone reserve for this file.")
         val ceiling=expected?:limit
         val sha=java.security.MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(128*1024)
@@ -276,7 +286,7 @@ internal object NexusPhoneUpload {
         var next=0L
         while(true){
             active(stopped)
-            val n=input.read(buffer,0,minOf(ceiling-count+1,buffer.size.toLong()).toInt())
+            val n=input.read(buffer,0,minOf(ceiling-count,buffer.size.toLong()-1L).toInt()+1)
             if(n<0)break
             if(n==0||n>ceiling-count)throw Refused("The selected file changed or exceeds the available transfer space.")
             sha.update(buffer,0,n);count+=n
@@ -337,10 +347,20 @@ internal object NexusPhoneUpload {
     }
 
     fun library(c:Context,uri:Uri):Original{
-        val selected=NexusLibraryProvider.selectedOriginal(c,uri)
-        if(uri!=NexusLibraryProvider.uriForItem(c,selected)||!NexusRegistry(c).phoneUploadSource(selected))
+        // A receipt cannot silently switch to a remote copy. Resolve the
+        // exact local URI first, then use the existing registered-source
+        // intake for an explicit upload. Never accept pins or loose hashes.
+        val selected=try{NexusLibraryProvider.selectedOriginal(c,uri)}catch(_:IllegalArgumentException){
+            throw Refused("The selected original no longer exists here. Refresh the Library.")
+        }
+        val registry=NexusRegistry(c)
+        val canonical=NexusLibraryProvider.uriForItem(c,selected)
+        if((uri!=canonical&&uri!=NexusLibraryProvider.uriForLocalReceipt(c,selected))||!registry.phoneUploadSource(selected))
             throw Refused("Reopen the original from this phone’s Library. Cloud-only and temporary copies are not eligible.")
-        return Original(uri,selected.displayName,selected.mime,selected.length,selected.sha256,selected.locationId)
+        if(selected.length !in 1..NduBoundUpload.MAX_SOURCE_BYTES)
+            throw Refused("Choose a non-empty original within the TeraBox transfer limit.")
+        return Original(canonical,selected.displayName,selected.mime,selected.length,selected.sha256,
+            selected.locationId,registered=selected).also{requireEditionRoute(registry,it)}
     }
     fun edition(c:Context,uri:Uri):Original{
         val selected=NexusMediaEditionUpload.resolve(c,uri)
@@ -362,7 +382,9 @@ internal object NexusPhoneUpload {
             saved
         }else{
             val saved=NexusLibraryProvider.selectedOriginal(c,item.uri)
-            check(item.uri==NexusLibraryProvider.uriForItem(c,saved)&&NexusRegistry(c).phoneUploadSource(saved))
+            if(!NexusRegistry.sameDeviceChoice(checkNotNull(item.registered),saved)||
+                item.uri!=NexusLibraryProvider.uriForItem(c,saved)||!NexusRegistry(c).phoneUploadSource(saved))
+                throw Refused("The selected Library file changed. Refresh it before trying again.")
             saved
         }
         check(selected.locationId==item.libraryId&&selected.length==item.bytes&&selected.sha256==item.sha&&selected.mime==item.mime)

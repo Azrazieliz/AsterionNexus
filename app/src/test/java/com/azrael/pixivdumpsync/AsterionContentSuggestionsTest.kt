@@ -205,4 +205,25 @@ class AsterionContentSuggestionsTest {
         }
     }
 
+    @Test fun cachedBookSuggestionRetainsExactOfferAndCurrentPostDecision(){
+        val offer=PublisherBookOffer("Moon.epub",4L,12L,"https://publisher.example/release/moon")
+        val original=IndexedItem("https://publisher.example/download/42","Moon study",null,
+            "https://publisher.example/books","BOOKS","epub",12L,false,
+            "Moon.epub","https://publisher.example/books",publisherBook=offer)
+        val pick=AsterionContentSuggestions.rankDiscovery(listOf(original),listOf("Moon"),emptyList()).single()
+        assertEquals(offer,pick.publisherBook)
+        assertFalse(pick.reviewCurrentPost)
+        assertTrue(AsterionContentSuggestions.matchesOriginal(pick,original))
+        for(changed in listOf(original.copy(publisherBook=null),
+            original.copy(publisherBook=offer.copy(epoch=5L)),
+            original.copy(publisherBook=offer.copy(post="https://publisher.example/release/other")),
+            original.copy(reviewCurrentPost=true))){
+            assertFalse(AsterionContentSuggestions.matchesOriginal(pick,changed))
+        }
+        val review=original.copy(publisherBook=null,reviewCurrentPost=true)
+        val reviewPick=AsterionContentSuggestions.rankDiscovery(listOf(review),listOf("Moon"),emptyList()).single()
+        assertTrue(reviewPick.reviewCurrentPost)
+        assertNull(reviewPick.publisherBook)
+    }
+
 }

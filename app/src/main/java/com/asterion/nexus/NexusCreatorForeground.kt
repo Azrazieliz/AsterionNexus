@@ -9,22 +9,28 @@ import java.io.DataInputStream
 /** No acquisition by picker or grant alone. Reopen current authority
  * before reading any of the three separate local originals. */
 internal class NexusCreatorForeground private constructor(
-    private val reviewed: Review, private val active: CancellationSignal
+    private val reviewed: Review, private val active: CancellationSignal,
+    internal val rememberSelection: Boolean
 ) : NexusForegroundIntake {
     override val profile = "E09"
     override val job = reviewed.pin.job
     override val binding = reviewed.pin.binding
     override val maximumStorageBytes = reviewed.approval.maximumStorageBytes
+    internal val resuming get() = reviewed.resuming
+    internal fun source() = NexusCreatorResume.Source(reviewed.owner, reviewed.approval.sheetSha, binding,
+        (listOf(reviewed.sheet) + reviewed.media).map { NexusCorpusProtocol.digest(it.toString()) })
     override fun continuation()=NexusRetainedTrainingIntake.locator(this,listOf(reviewed.sheet)+reviewed.media,reviewed.owner)
 
     class Review internal constructor(
         val owner: String, val sheet: Uri, val media: List<Uri>,
-        val approval: NexusCreatorApproval, val pin: NexusCreatorIntake.Pin
+        val approval: NexusCreatorApproval, val pin: NexusCreatorIntake.Pin,
+        val resuming: NexusCreatorResume.Witness? = null
     ) {
-        fun start(signal: CancellationSignal): NexusCreatorForeground {
+        fun start(signal: CancellationSignal, remember: Boolean = false): NexusCreatorForeground {
             signal.throwIfCanceled()
             require(approval.current(System.currentTimeMillis()))
-            return NexusCreatorForeground(this, signal)
+            require(resuming == null || remember)
+            return NexusCreatorForeground(this, signal, remember)
         }
     }
 
@@ -39,8 +45,12 @@ internal class NexusCreatorForeground private constructor(
             }
         }
 
-        private fun permit(c: Context, sheet: Uri, owner: String, signal: CancellationSignal) =
+        private fun permit(c: Context, sheet: Uri, owner: String, signal: CancellationSignal) = try {
             NexusCreatorApproval.read(bytes(c, sheet, signal, NexusCreatorApproval.MAX_BYTES), owner, System.currentTimeMillis())
+        } catch (_: Exception) {
+            signal.throwIfCanceled()
+            throw NexusCreatorLessonSet.Problem("The Creator sheet could not be verified. Check the trusted owner key, permission dates and signed eight-lesson selection.")
+        }
 
         private fun read(c: Context, media: List<Uri>, permission: NexusCreatorApproval, signal: CancellationSignal) =
             media.mapIndexed { i, uri ->
@@ -58,6 +68,23 @@ internal class NexusCreatorForeground private constructor(
             val permission=permit(c,sheet,owner,signal)
             val originals=read(c,media,permission,signal)
             return Review(owner,sheet,media,permission,NexusCreatorIntake.inspect(originals,permission)).start(signal)
+        }
+
+        internal fun resume(c: Context, source: NexusCreatorResume.Source,
+                            witness: NexusCreatorResume.Witness, signal: CancellationSignal): Review {
+            val files = NexusCreatorResume.documents(c, source, signal)
+            val sheet = files.first()
+            val media = files.drop(1)
+            val permission = permit(c, sheet, source.owner, signal)
+            if (permission.sheetSha != source.sheet)
+                throw NexusCreatorLessonSet.Problem("The saved lesson sheet changed. Restore the exact signed sheet before resuming.")
+            val originals = read(c, media, permission, signal)
+            val pin = NexusCreatorIntake.inspect(originals, permission)
+            require(pin.job == witness.address.job && pin.binding == source.binding)
+            NexusCreatorSpans.review(c, "E09", pin.job, permission.maximumStorageBytes, signal)
+            signal.throwIfCanceled()
+            require(permission.current(System.currentTimeMillis()))
+            return Review(source.owner, sheet, media, permission, pin, witness)
         }
 
         fun inspect(c: Context, files: List<Uri>, owner: String, signal: CancellationSignal,
@@ -79,7 +106,11 @@ internal class NexusCreatorForeground private constructor(
                     require(permission.current(System.currentTimeMillis()))
                     NexusCreatorIntake.Source(uri.toString(), bytes(c, uri, signal, limit))
                 }
-                NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+                try {
+                    NexusCreatorIntake.mediaOrder(inputs, permission.roots).map { media[it] }
+                } catch (_: IllegalArgumentException) {
+                    throw NexusCreatorLessonSet.Problem("The sheet is signed, but these observations do not match. Choose the exact image, audio and video supplied with it.")
+                }
             } else media
             // Re-read through the ordinary per-role limits and live hash
             // checks. A change during matching can never sign another job.

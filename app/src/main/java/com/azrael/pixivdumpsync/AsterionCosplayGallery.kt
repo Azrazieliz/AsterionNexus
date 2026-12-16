@@ -117,7 +117,7 @@ object AsterionCosplayGallery {
             val galleryEntities=nativeBySite[host].orEmpty()
             val galleries=GalleryDb(a).use{db->
                 galleryEntities.flatMap{db.galleryCards(it.entityId,5,it.source)}
-            }.distinctBy{it.galleryId}.take(12)
+            }.distinctBy{it.source to it.galleryId}.take(12)
             // Restore the complete Kyora gallery/creator previews.
             // Filtering all covers by known POST routes hides legitimate
             // albums on JavaScript-backed sites before their adapter can
@@ -128,19 +128,22 @@ object AsterionCosplayGallery {
             }
             val public=snapshots[host]?.entries.orEmpty()
 
-            val nativeTiles=galleries.mapNotNull{item->
+            val albums=galleries.associateBy{
+                com.azrael.galleryflow.GalleryArchive.key(it.source,it.galleryId,"cover","","")
+            }
+            val nativeTiles=albums.mapNotNull{(key,item)->
                 // A saved ZIP/archive is not a cover, and a pending 4KHD
                 // full-resolution bridge is HTML rather than an image.
                 // Only genuine image originals may become gallery thumbnails.
                 val cover=item.firstUri?:
-                    item.firstUrl?.takeIf{KyoraGalleryCoverPolicy.isImageUrl(it)}
-                if(cover.isNullOrBlank())null
+                    item.previewUrl?.takeIf{KyoraGalleryCoverPolicy.isImageUrl(it)}
+                if(cover.isNullOrBlank()&&!item.hasReceipt)null
                 else KurohaMediaPreview.Tile(
-                    url="gallery:"+item.galleryId,
+                    url=key,
                     title=item.title,
-                    thumbnail=cover,
+                    thumbnail=cover.orEmpty(),
                     attribution=site.name,
-                    referer=site.url)
+                    referer=site.url,savedGallery=item.hasReceipt)
             }
             val indexedTiles=indexedItems.map{item->KurohaMediaPreview.Tile(
                 url=item.url,title=item.title,thumbnail=item.preview.orEmpty(),
@@ -161,7 +164,7 @@ object AsterionCosplayGallery {
             visual.firstOrNull()?.let{cover->
                 if(cover.thumbnail.startsWith("content://"))
                     CreatorPreviews.galleryThumbnail(a,avatar,cover.thumbnail,null)
-                else RemoteImageLoader.load(a,avatar,cover.thumbnail,site.url)
+                else if(cover.thumbnail.isNotBlank())RemoteImageLoader.load(a,avatar,cover.thumbnail,site.url)
             }
             val labels=LinearLayout(a).apply{
                 orientation=LinearLayout.VERTICAL
@@ -175,31 +178,31 @@ object AsterionCosplayGallery {
             // visible without another tap or an exclusive expansion state.
             card.addView(head)
 
+            fun incomplete(album:GalleryDb.GalleryCard):Boolean{
+                val declared=com.azrael.galleryflow.SelectedAlbumScope.advertisedCount(album.title)
+                return album.state!="complete"||declared!=null&&declared!=album.count
+            }
+            fun retry(album:GalleryDb.GalleryCard,tile:KurohaMediaPreview.Tile){
+                thread(name="asterion-cosplay-retry-album"){
+                    val message=runCatching{
+                        val original=GalleryDb(a).use{it.retryAddress(album)}
+                        if(original.isNullOrBlank()||!ApprovedCosplayActions.isGalleryPage(original))
+                            "Album changed or unavailable. Refresh its card before retrying."
+                        else ApprovedCosplayActions.selectedGallery(a,site.url,
+                            tile.copy(url=original,savedGallery=false,thumbnail=""))
+                    }.getOrElse{"Could not retry this album. Saved files were kept."}
+                    toast(a,message)
+                }
+            }
             KurohaMediaPreview.render(a,card,"pixiv:cosplay:"+host,visual){tile->
-                val gallery=galleries.firstOrNull{"gallery:"+it.galleryId==tile.url}
+                val gallery=albums[tile.url]
                 val item=indexedItems.firstOrNull{it.url==tile.url}
                 when {
                     gallery!=null -> {
-                        // Saved albums open locally. An incomplete indexed
-                        // album must retry THIS gallery only, not the parent
-                        // artist/tag or every gallery on its source website.
-                        val original=GalleryDb(a).use{db->
-                            db.galleryCanonicalUrl(gallery.source,gallery.galleryId)
-                        }
-                        val declared=com.azrael.galleryflow.SelectedAlbumScope
-                            .advertisedCount(gallery.title)
-                        val needsReconciliation=declared!=null && declared!=gallery.count
-                        if((gallery.state!="complete" || needsReconciliation) &&
-                            !original.isNullOrBlank() &&
-                            ApprovedCosplayActions.isGalleryPage(original)){
-                            thread(name="asterion-cosplay-retry-album"){
-                                val message=runCatching{
-                                    ApprovedCosplayActions.selectedGallery(
-                                        a,site.url,tile.copy(url=original))
-                                }.getOrElse{it.message?:"Album retry unavailable"}
-                                toast(a,message)
-                            }
-                        }else a.startActivity(
+                        // Opening a retained album must never re-arm cancelled
+                        // jobs, even if a publisher title claims a larger count.
+                        if(!gallery.hasReceipt&&incomplete(gallery))retry(gallery,tile)
+                        else a.startActivity(
                             Intent(a,GalleryDetailActivity::class.java).apply{
                                 putExtra(GalleryDetailActivity.EXTRA_GALLERY_ID,gallery.galleryId)
                                 putExtra(GalleryDetailActivity.EXTRA_SOURCE,gallery.source.wireName)
@@ -252,6 +255,19 @@ object AsterionCosplayGallery {
                     }
                 }
             }
+            val partial=nativeTiles.filter{it.savedGallery&&incomplete(albums.getValue(it.url))}
+            if(partial.isNotEmpty())card.addView(ui.chip(a,"Retry missing album files…"){
+                android.app.AlertDialog.Builder(a)
+                    .setTitle("Choose one album to retry")
+                    .setItems(partial.map{it.title}.toTypedArray()){_,position->
+                        val tile=partial[position]
+                        val album=albums.getValue(tile.url)
+                        android.app.AlertDialog.Builder(a).setTitle(album.title)
+                            .setMessage("Check the publisher again for missing files? This also resumes cancelled unsaved items in this album. Saved originals stay in place.")
+                            .setNegativeButton("Cancel",null)
+                            .setPositiveButton("Retry missing files"){_,_->retry(album,tile)}.show()
+                    }.setNegativeButton("Cancel",null).show()
+            },ui.lp(a,5))
             val previewStatus=snapshots[host]
             val checked=when{
                 !previewStatus?.error.isNullOrBlank() && visual.isEmpty()->
@@ -263,10 +279,10 @@ object AsterionCosplayGallery {
                 visual.isNotEmpty()->"Public media covers · originals not verified"
                 else->"Not checked"
             }
-            val verifiedGalleries=galleries.count{it.state=="complete"}
+            val verifiedGalleries=galleries.count{it.state=="complete"&&it.hasReceipt}
             val queuedCount=queuedGalleryJobs.count{it.siteHost==host}
             card.addView(ui.text(a,
-                visual.size.toString()+
+                visual.count{it.thumbnail.isNotBlank()}.toString()+
                     (if(host=="pimpbunny.com")" model/photo previews" else " gallery covers")+
                     " · "+verifiedGalleries+" recently saved galleries"+
                     (if(queuedCount>0)

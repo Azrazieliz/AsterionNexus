@@ -1,0 +1,235 @@
+package com.asterion.nexus
+
+import com.asterion.nexus.NexusVisualIntake.Profile
+import kotlinx.serialization.json.Json
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.util.zip.Adler32
+import java.util.zip.CRC32
+import kotlin.math.abs
+
+/**
+ * A local, owner-authored edit, not a teacher guessed from an image. The
+ * displayed result and the exact supervised result use the same rasterizer.
+ * No generated pixels, labels or camera data stand in for held-out evidence.
+ */
+internal object NexusVisualLesson {
+    private val p = NexusCorpusProtocol
+    const val SCHEMA = "nexus.owned-visual-lesson/1"
+    const val PERMIT_MS = 24 * 60 * 60 * 1000L
+    const val DECLARATION = "I own these originals and the edit. The study and each reserved original are independent, " +
+        "with no shared subject, work, source or ancestry. None of the reserved originals has been used for learning or review."
+    const val PURPOSE = "Private learning and retention on this phone only. No sharing, publication or qualification."
+
+    class Problem(message: String) : IllegalArgumentException(message)
+
+    data class Crop(val x: Int, val y: Int, val width: Int, val height: Int) {
+        init { require(x >= 0 && y >= 0 && NexusVisualGrid.accepts(width, height)) }
+        fun check(w: Int, h: Int) = require(x <= w - width && y <= h - height)
+        fun wire(): JSONObject = JSONObject().put("x", x).put("y", y).put("width", width).put("height", height)
+        companion object {
+            fun read(row: JSONObject) = Crop(row.getInt("x"), row.getInt("y"), row.getInt("width"), row.getInt("height"))
+        }
+    }
+
+    /** All positions are indices in the selected original-resolution crop. */
+    data class Line(val from: Int, val to: Int, val color: Int) {
+        init { require(color ushr 24 == 255 && from >= 0 && to >= 0 && from != to) }
+        fun wire(): JSONObject = JSONObject().put("from", from).put("to", to).put("color", color)
+        companion object {
+            fun read(row: JSONObject) = Line(row.getInt("from"), row.getInt("to"), row.getInt("color"))
+        }
+    }
+
+    class Pairing(val before: IntArray, val after: IntArray, val coverage: String) {
+        init {
+            require(before.size == after.size && coverage.length == before.size)
+            require(coverage.indices.all { (coverage[it] == 'P' && before[it] == after[it]) ||
+                (coverage[it] == 'E' && before[it] != after[it]) })
+            if ('E' !in coverage || 'P' !in coverage)
+                throw Problem("Choose a different ink or line. The lesson needs both changed pixels and unchanged pixels.")
+        }
+    }
+
+    fun draw(crop: Crop, pixels: IntArray, line: Line): Pairing {
+        val w = crop.width
+        require(pixels.size == w * crop.height && line.from in pixels.indices && line.to in pixels.indices)
+        val edited = pixels.copyOf()
+        var x = line.from % w
+        var y = line.from / w
+        val endX = line.to % w
+        val endY = line.to / w
+        val dx = abs(endX - x)
+        val dy = -abs(endY - y)
+        val sx = if (x < endX) 1 else -1
+        val sy = if (y < endY) 1 else -1
+        var error = dx + dy
+        while (true) {
+            edited[y * w + x] = line.color
+            if (x == endX && y == endY) break
+            val twice = error * 2
+            if (twice >= dy) { error += dy; x += sx }
+            if (twice <= dx) { error += dx; y += sy }
+        }
+        val coverage = String(CharArray(pixels.size) { if (edited[it] != pixels[it]) 'E' else 'P' })
+        return Pairing(pixels, edited, coverage)
+    }
+
+    /** Stable RGBA8 PNG: a single uncompressed DEFLATE block. The lattice
+     * admits at most 8,192 pixels. Never delegate signed bytes to a changing
+     * platform compressor or include photo metadata in a teaching page. */
+    internal fun png(crop: Crop, pixels: IntArray): ByteArray {
+        require(pixels.size == crop.width * crop.height)
+        val raw = ByteArrayOutputStream().apply {
+            for (y in 0 until crop.height) {
+                write(0)
+                for (x in 0 until crop.width) {
+                    val argb = pixels[y * crop.width + x]
+                    write(argb ushr 16); write(argb ushr 8); write(argb); write(argb ushr 24)
+                }
+            }
+        }.toByteArray()
+        val out = ByteArrayOutputStream()
+        val data = DataOutputStream(out)
+        fun chunk(tag: String, payload: ByteArray) {
+            val name = p.utf8(tag)
+            data.writeInt(payload.size); data.write(name); data.write(payload)
+            data.writeInt(CRC32().apply { update(name); update(payload) }.value.toInt())
+        }
+        data.writeLong(0x89504e470d0a1a0aUL.toLong())
+        val header = ByteArrayOutputStream()
+        DataOutputStream(header).apply {
+            writeInt(crop.width); writeInt(crop.height); write(byteArrayOf(8, 6, 0, 0, 0))
+        }
+        chunk("IHDR", header.toByteArray())
+        val body = ByteArrayOutputStream()
+        DataOutputStream(body).apply {
+            require(raw.size in 1..65535)
+            write(0x78); write(0x01); write(1)
+            write(raw.size); write(raw.size ushr 8)
+            write(raw.size.inv()); write(raw.size.inv() ushr 8)
+            write(raw); writeInt(Adler32().apply { update(raw) }.value.toInt())
+        }
+        chunk("IDAT", body.toByteArray())
+        chunk("IEND", byteArrayOf())
+        return out.toByteArray()
+    }
+
+    /** The compact input grammar is stricter than Android's JSONObject escaping. */
+    internal fun bytes(value: JSONObject) = p.utf8(Json.parseToJsonElement(p.canonical(value)).toString())
+    private fun sha(value: ByteArray) = NexusVisualRights.hash(value)
+    private fun digest(value: String) = require(p.sha.matches(value) && value.any { it != '0' })
+
+    class Teaching(val pair: Pairing, val brief: String, val construction: JSONObject, val direct: JSONObject,
+                   val inverse: JSONObject? = null, val bracket: IntArray? = null)
+
+    fun drawing(crop: Crop, pixels: IntArray, line: Line): Teaching {
+        val pair = draw(crop, pixels, line)
+        val w = crop.width
+        // The acquired E01 template owns the command grammar, not a full
+        // anatomical drawing document. Supply the actual endpoint and bind
+        // both points and RGB to the 16-node native conditioning tree.
+        val command = JSONObject().put("op", "line").put("point", JSONArray()
+            .put(JSONObject().put("constant", line.to % w)).put(JSONObject().put("constant", line.to / w)))
+        val fields = JSONObject().put("frame", "grid").put("unit", "px").put("op", "line")
+            .put("from", JSONArray(listOf(line.from % w, line.from / w)))
+            .put("to", JSONArray(listOf(line.to % w, line.to / w)))
+            .put("rgb", JSONArray(listOf(line.color ushr 16 and 255, line.color ushr 8 and 255, line.color and 255)))
+        val brief = "Draw a line to (" + line.to % w + "," + line.to / w + ")."
+        return Teaching(pair, brief, fields, command)
+    }
+
+    /** Only the owner may assert that a root is an independent, single-work,
+     * single-subject original. Content hashes are not face/identity inference.
+     * Every crop, label and target inherits that same original's groups and
+     * exact lineage. Multi-work/related material must use the signed import. */
+    data class Recipe(
+        val reference: String, val original: String, val crop: Crop, val line: Line?,
+        val reserved: List<String>, val start: Long, val maximum: Long, val light: NexusVisualLight? = null
+    ) {
+        val profile = if (light != null) Profile.RADIOMETRIC else Profile.IMAGE
+        val purpose = if (light != null) NexusVisualLight.PURPOSE + " " + PURPOSE else PURPOSE
+        val expires = Math.addExact(start, PERMIT_MS)
+        init {
+            require((line != null) != (light != null))
+            digest(original)
+            require(reference.isNotBlank() && reference.length <= 8192 && start > 0 && expires <= 253402300799999L)
+            require(reserved.isNotEmpty() && reserved == reserved.distinct().sorted())
+            if (original in reserved) throw Problem("The learning image is also reserved. Choose an unrelated original.")
+            reserved.forEach(::digest)
+            NexusCreatorSpans.range(maximum)
+        }
+
+        fun wire(): JSONObject = JSONObject().put("schema", SCHEMA).put("profile", profile.code)
+            .put("reference", reference).put("original", original).put("crop", crop.wire())
+            .apply { if (light != null) put("light", light.wire()) else put("line", checkNotNull(line).wire()) }
+            .put("reserved", JSONArray(reserved)).put("start", start).put("maximum", maximum)
+
+        fun teaching(pixels: IntArray): Teaching = light?.study(crop, pixels) ?: drawing(crop, pixels, checkNotNull(line))
+
+        fun inspect(pixels: IntArray, owner: ByteArray): NexusVisualRights.Open {
+            val lesson = teaching(pixels)
+            val body = wire().put("reference", p.digest(reference)).put("owner", sha(owner))
+                .put("declaration", DECLARATION).put("purpose", purpose).put("expires", expires)
+            val receipt = p.digest(body)
+            val before = png(crop, lesson.pair.before)
+            val after = png(crop, lesson.pair.after)
+            val direct = bytes(lesson.direct)
+            val inverse = lesson.inverse?.let { bytes(it) }
+            val fit = lesson.bracket?.let { png(crop, it) }
+            require((inverse != null) == (fit != null) && (fit != null) == (profile == Profile.RADIOMETRIC))
+            val teachers = JSONObject().put(profile.direct, sha(direct))
+            val views = JSONArray()
+            if (inverse != null && fit != null) {
+                teachers.put("radiometric-inverse", sha(inverse))
+                views.put(sha(after)).put(sha(fit))
+            }
+            val note = bytes(JSONObject().put("schema", "asterion.initial-visual-supervision/1")
+                .put("profile", profile.code).put("source", sha(before)).put("target", sha(after))
+                .put("teaching", teachers).put("fit", views)
+                .put("brief", lesson.brief).put("construction", lesson.construction).put("coverage", lesson.pair.coverage))
+            val selected = linkedMapOf("source" to before, "target" to after, "annotation" to note, profile.direct to direct)
+            if (inverse != null && fit != null) {
+                selected["radiometric-inverse"] = inverse
+                selected["fit-1"] = fit
+            }
+            val inputs = selected.map { (role, data) -> NexusVisualRights.Source(role, "owned:$receipt:$role", data) }
+
+            fun record(id: String, root: String, parents: List<String>): JSONObject {
+                fun group(name: String) = p.digest("nexus.owner-declared-single-original/1:$name:$root")
+                return JSONObject().put("sha256", id).put("source", group("source")).put("identity", group("identity"))
+                    .put("work", group("work")).put("lineage", JSONArray(parents.distinct().filter { it != id }))
+                    .put("rightsReceipt", receipt)
+            }
+            val selection = JSONArray()
+            for ((role, data) in selected) {
+                val parents = when (role) {
+                    "source" -> listOf(original)
+                    "target" -> listOf(original, sha(before))
+                    "radiometric-inverse" -> listOf(original, sha(before), sha(after), sha(checkNotNull(fit)))
+                    else -> listOf(original, sha(before), sha(after))
+                }
+                selection.put(record(sha(data), original, parents).put("role", role))
+            }
+            val held = JSONArray(reserved.map { record(it, it, emptyList()) })
+            val roster = bytes(JSONObject().put("schema", "nexus.visual-rights/1").put("profile", profile.code)
+                .put("ownerSpkiHex", p.hex(owner)).put("notBeforeUtcMs", start).put("expiresAtUtcMs", expires)
+                .put("boundaries", DECLARATION + " " + purpose).put("selection", selection).put("heldOut", held))
+            if (roster.size > NexusVisualRights.LIMIT)
+                throw Problem("This group of reserved images is too large. Choose a smaller group.")
+            return NexusVisualRights.open(profile, inputs, roster, sha(owner), maximum)
+        }
+
+        companion object {
+            fun read(row: JSONObject): Recipe {
+                val reserve = row.getJSONArray("reserved")
+                return Recipe(row.getString("reference"), row.getString("original"), Crop.read(row.getJSONObject("crop")),
+                    row.optJSONObject("line")?.let { Line.read(it) }, List(reserve.length()) { reserve.getString(it) },
+                    row.getLong("start"), row.getLong("maximum"), row.optJSONObject("light")?.let { NexusVisualLight.read(it) })
+                    .also { require(p.same(it.wire(), row)) }
+            }
+        }
+    }
+}

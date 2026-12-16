@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.Uri
 import com.asterion.nexus.NexusCorpusProtocol
 import com.asterion.nexus.NexusGalleryItem
+import com.asterion.nexus.NexusSavedOriginal
+import com.asterion.videoflow.SavedVideoEvidence
 import com.asterion.videoflow.VideoDb
+import com.asterion.videoflow.VideoHistory
 import java.io.InterruptedIOException
 import java.util.Locale
 
@@ -19,11 +22,40 @@ internal object GalleryArchive {
         "heif" to "image/heif","bmp" to "image/bmp")
     private val videos=setOf("mp4","m4v","webm","mov","mkv","avi","ts")
     private fun predicate(types:Set<String>)=types.joinToString(" OR ","(",")"){"lower(filename) LIKE '%.$it'"}
-    private const val RECEIPTS="source=? AND gallery_id=? AND state='complete' AND content_uri IS NOT NULL"
     private const val LIMIT=72
     data class After(val index:Long,val id:String)
-    data class Page(val images:List<NexusGalleryItem>,val next:After?,val unavailable:Int)
-    data class Videos(val local:Map<String,String>,val unavailable:Int)
+    data class Page(val rows:List<Saved>,val next:After?,val unavailable:Int)
+    data class Videos(val rows:List<Saved>,val next:After?,val unavailable:Int)
+
+    /** A title, digest or derived thumbnail is not an acquisition identity.
+     * The owner row AND the selected storage proof must survive a tap,
+     * same-account renewal and the final handoff to the viewer. */
+    class Saved(val key:String,val title:String,val observed:NexusSavedOriginal.Evidence,
+                private val reopen:(Context)->NexusSavedOriginal.Evidence){
+        val localChooser get()=observed.state==NexusSavedOriginal.State.ON_DEVICE&&
+            observed.local?.uri?.scheme=="content"
+        // The pager gets an identity and geometry only. Not even a valid
+        // local preview URI is permission to skip the selected-file check.
+        fun image()=NexusGalleryItem(key,Uri.EMPTY,checkNotNull(imageType(title)),title,key)
+        fun current(context:Context):NexusSavedOriginal.Evidence{
+            val fresh=reopen(context)
+            if(fresh!=observed)throw NexusSavedOriginal.Changed()
+            return fresh
+        }
+    }
+
+    private fun saved(reader:GallerySavedOriginal.Reader,source:SourceId,row:GallerySavedOriginal.Receipt):Saved{
+        val proof=reader.inspect(row)
+        val revision=row.sha?.takeIf{it.isNotBlank()}?:"local:"+row.at+":"+row.bytes
+        val publication=proof.publication
+        val subject=listOf(revision,row.name,row.mime,row.bytes,proof.local?.uri,
+            proof.binding?.browser,proof.binding?.upload,publication?.scope,publication?.ledgerId,
+            publication?.obligationKey,publication?.folderId,publication?.destination,
+            publication?.fsId,publication?.path,publication?.md5,publication?.sha256)
+            .joinToString(""){value->value?.toString()?.let{it.length.toString()+":"+it}?:"-:"}
+        val key=key(source,row.galleryId,row.mediaId,row.uri,subject)
+        return Saved(key,row.name,proof){app->GallerySavedOriginal.current(app,row)}
+    }
 
     fun key(source:SourceId,gallery:String,media:String,location:String,revision:String):String {
         // Decode-independent identity. Never reopen a different revision on rotation.
@@ -33,68 +65,67 @@ internal object GalleryArchive {
     fun imageType(name:String):String?=formats[name.substringAfterLast('.', "").lowercase(Locale.ROOT)]
     private fun checkpoint(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException()}
 
-    fun page(context:Context,source:SourceId,id:String,after:After?):Page=GalleryDb(context).use{db->
+    fun page(context:Context,source:SourceId,id:String,after:After?):Page=
+        pageOf(context,source,id,after,formats.keys)
+
+    private fun pageOf(context:Context,source:SourceId,id:String,after:After?,types:Set<String>):Page=GalleryDb(context).use{db->
         val args=mutableListOf(source.wireName,id)
         val tail=if(after==null)"" else {
             args+=after.index.toString();args+=after.index.toString();args+=after.id
             " AND (media_index>? OR (media_index=? AND media_id>?))"
         }
-        val images=mutableListOf<NexusGalleryItem>()
+        val rows=mutableListOf<Saved>()
         var unavailable=0
         var next:After?=null
-        val sql="SELECT media_index,media_id,content_uri,filename,sha256,updated_at,bytes FROM media WHERE "+
-            RECEIPTS+" AND "+predicate(formats.keys)+tail+" ORDER BY media_index,media_id LIMIT "+(LIMIT+1)
-        db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+        val sql="SELECT "+GallerySavedOriginal.FIELDS+",media_index FROM media WHERE source=? AND gallery_id=? AND "+
+            GallerySavedOriginal.STORED+" AND "+predicate(types)+tail+" ORDER BY media_index,media_id LIMIT "+(LIMIT+1)
+        GallerySavedOriginal.Reader(context).use{reader->db.readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
             var seen=0
             var last:After?=null
             while(c.moveToNext()){
                 checkpoint()
                 if(seen++==LIMIT){next=last;break}
-                val cursor=After(c.getLong(0),c.getString(1))
-                last=cursor
-                val raw=c.getString(2)
-                val uri=Uri.parse(raw)
-                val title=c.getString(3)
-                val mime=imageType(title)
-                if(uri.scheme!="content"||uri.authority.isNullOrBlank()||mime==null){
+                val row=GallerySavedOriginal.run{c.receipt()}
+                last=After(c.getLong(9),row.mediaId)
+                // Preserve held/disconnected receipts as actionable records,
+                // never transient URLs or raw file-system paths.
+                if(Uri.parse(row.uri).scheme!="content"||row.name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in types){
                     unavailable++;continue
                 }
-                val revision=c.getString(4)?.takeIf{it.isNotBlank()}?:"local:"+c.getLong(5)+":"+c.getLong(6)
-                val key=key(source,id,cursor.id,raw,revision)
-                images+=NexusGalleryItem(key,uri,mime,title,key)
+                rows+=saved(reader,source,row)
             }
-        }
-        Page(images,next,unavailable)
+        }}
+        Page(rows,next,unavailable)
     }
 
     /** CosplayTele can have an independently confirmed fallback in VideoFlow.
-     * Only readable, completed originals belong here. Never issue another fetch. */
-    fun relatedVideos(context:Context,source:SourceId,id:String):Videos {
+     * Listing the page must not probe descriptors or wake a cloud reader. */
+    fun relatedVideos(context:Context,source:SourceId,id:String,after:After?):Videos {
         require(source==SourceId.COSPLAYTELE)
-        val originals=linkedMapOf<String,String>()
-        var unavailable=0
-        val albumUrl=GalleryDb(context).use { db->
-            val sql="SELECT content_uri,filename FROM media WHERE "+RECEIPTS+" AND "+
-                predicate(videos)+" ORDER BY media_index,media_id"
-            db.readableDatabase.rawQuery(sql,arrayOf(source.wireName,id)).use { c->
-                while(c.moveToNext()){
-                    checkpoint()
-                    val raw=c.getString(0)
-                    val uri=Uri.parse(raw)
-                    val readable=uri.scheme=="content"&&try{
-                        context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize>0L}==true
-                    }catch(_:Exception){false}
-                    if(readable)originals[raw]=c.getString(1) else unavailable++
-                }
-            }
-            db.galleryCanonicalUrl(source,id)
-        }
+        val page=pageOf(context,source,id,after,videos)
+        val originals=page.rows.toMutableList()
+        var unavailable=page.unavailable
+        val albumUrl=if(after==null)GalleryDb(context).use{it.galleryCanonicalUrl(source,id)}else null
         checkpoint()
         if(!albumUrl.isNullOrBlank()){
-            val fallback=try{VideoDb(context).use{it.verifiedLocalVideoUriForUrl(albumUrl)}}
-            catch(_:Exception){unavailable++;null}
-            if(fallback!=null)originals.putIfAbsent(fallback,"Saved article video")
+            try{
+                VideoDb(context).use{db->
+                    val shown=VideoHistory.completedArticle(db,albumUrl)?:return@use
+                    val proof=SavedVideoEvidence.selection(context,db,shown.id,shown.url,shown.lease,shown.savedUri)
+                    val articleKey="article:"+key(source,id,shown.id.toString(),shown.savedUri.orEmpty(),shown.lease.toString())
+                    originals+=Saved(articleKey,"Saved article video",proof){app->
+                        if(GalleryDb(app).use{it.galleryCanonicalUrl(source,id)}!=albumUrl)throw NexusSavedOriginal.Changed()
+                        VideoDb(app).use{current->
+                            val exact=VideoHistory.completedArticle(current,albumUrl)
+                            if(exact==null||!VideoHistory.same(shown,exact))throw NexusSavedOriginal.Changed()
+                            SavedVideoEvidence.selection(app,current,exact.id,exact.url,exact.lease,exact.savedUri)
+                        }
+                    }
+                }
+            }catch(cancel:java.util.concurrent.CancellationException){throw cancel}
+            catch(cancel:InterruptedIOException){throw cancel}
+            catch(_:Exception){unavailable++}
         }
-        return Videos(originals,unavailable)
+        return Videos(originals,page.next,unavailable)
     }
 }

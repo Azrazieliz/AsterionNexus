@@ -22,7 +22,8 @@ internal object KurohaMediaPreview {
         val attribution: String,
         val referer: String,
         val video: Boolean = false,
-        val duration: String? = null
+        val duration: String? = null,
+        val savedGallery:Boolean=false
     )
 
     internal fun usable(tiles: List<Tile>): List<Tile> {
@@ -33,6 +34,7 @@ internal object KurohaMediaPreview {
         val selected=LinkedHashMap<String,Tile>()
         for(tile in tiles){
             if(!((tile.thumbnail.startsWith("content://") ||
+                (tile.savedGallery&&tile.url.startsWith("gallery:")&&!tile.video)||
                 SearchRanking.validUrl(tile.thumbnail) ||
                 (tile.video && SourceIndexParser.safe(tile.url))) &&
                 tile.title.isNotBlank() && tile.url.isNotBlank()))continue
@@ -77,7 +79,7 @@ internal object KurohaMediaPreview {
                     setImageResource(if(tile.video)R.drawable.ic_source_video
                         else R.drawable.ic_source_kyora)
                     contentDescription = tile.title + " · " + tile.attribution +
-                        " · download original"
+                        (if(tile.savedGallery)" · open saved gallery" else " · download original")
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { onClick(tile) }

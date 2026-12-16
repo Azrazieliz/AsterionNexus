@@ -8,23 +8,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
 
-/** UI retains only the chosen local references and their review, not pixels,
- * signed permits or held-out material. Reopen, reauthorize and rehash every
- * original before and after each native checkpoint. */
+/** External documents and personal owner-authored lessons re-enter the
+ * same curriculum. Reopen, reauthorize and rehash every teaching original
+ * before and after each native checkpoint. No held-out paths or pixels. */
 internal class NexusVisualForeground private constructor(
-    private val review: Review, private val permit: Uri, private val proof: String,
-    private val active: CancellationSignal
+    private val review: Review, private val permit: Uri?, private val proof: String,
+    private val active: CancellationSignal, private val personal: NexusVisualLessonPermit.Approved? = null
 ) : NexusForegroundIntake {
+    init { require((permit == null) == (personal != null)) }
     override val profile = review.mode.code
     override val job = review.pin.job
     override val binding = review.pin.binding
     override val maximumStorageBytes = review.pin.maximumStorageBytes
     val approvalScope get()=review.pin.scope
-    override fun continuation():JSONObject=JSONObject().put("schema","nexus.visual-continuation/1")
+    override fun continuation():JSONObject=personal?.locator() ?: JSONObject().put("schema","nexus.visual-continuation/1")
         .put("profile",profile).put("job",job).put("binding",binding).put("scope",review.pin.scope)
         .put("maximum",maximumStorageBytes).put("roster",review.roster).put("boundaries",review.boundaries)
         .put("notBefore",review.notBefore).put("expires",review.expires).put("trusted",review.trusted)
-        .put("references",JSONArray(review.documents.map{it.toString()})).put("permit",permit.toString()).put("proof",proof)
+        .put("references",JSONArray(review.documents.map{it.toString()})).put("permit",checkNotNull(permit).toString()).put("proof",proof)
 
     class Review internal constructor(
         val mode: Profile, val documents: List<Uri>, val trusted: String,
@@ -74,6 +75,8 @@ internal class NexusVisualForeground private constructor(
         /** Never reacquire a URI grant in a worker. All sources and the open
          * construction license must still pass the exact foreground checks. */
         internal fun restore(c:Context,row:JSONObject,signal:CancellationSignal):NexusVisualForeground{
+            if (row.getString("schema") == NexusVisualLessonPermit.LOCATOR)
+                return personal(c, NexusVisualLessonVault.load(c, row), signal)
             val profile=Profile.entries.single{it.code==row.getString("profile")}
             val chosen=row.getJSONArray("references")
             require(chosen.length() in 2..9)
@@ -96,6 +99,20 @@ internal class NexusVisualForeground private constructor(
             }
         }
 
+        /** Phone-authored and externally supplied lessons share the very
+         * same native curriculum, approval scope and revision journal. */
+        internal fun personal(c: Context, permit: NexusVisualLessonPermit.Approved,
+                              signal: CancellationSignal): NexusVisualForeground {
+            signal.throwIfCanceled()
+            check(NexusCreatorTraining.fullAvailable(permit.profile))
+            val saved = NexusVisualLessonVault.load(c, permit.locator())
+            val verified = saved.reopen(c, signal).first
+            val selection = verified.selection
+            val review = Review(selection.profile, listOf(saved.uri), saved.trusted, verified.roster, verified.pin,
+                selection.boundaries, selection.notBefore, selection.expires)
+            return NexusVisualForeground(review, null, saved.proofSha, signal, saved)
+        }
+
         fun authorize(c: Context, review: Review, permit: Uri, signal: CancellationSignal): NexusVisualForeground {
             signal.throwIfCanceled()
             check(NexusCreatorTraining.fullAvailable(review.mode.code))
@@ -110,9 +127,15 @@ internal class NexusVisualForeground private constructor(
         require(signal === active)
         signal.throwIfCanceled()
         check(NexusCreatorTraining.fullAvailable(profile))
+        personal?.let { saved ->
+            val reopened = NexusVisualLessonVault.load(c, saved.locator()).reopen(c, signal)
+            require(reopened.first.pin == review.pin && reopened.first.roster == review.roster &&
+                NexusVisualRights.hash(reopened.second) == proof)
+            return reopened
+        }
         val input = open(c, review.mode, review.documents, review.trusted, signal,maximumStorageBytes)
         require(input.roster == review.roster && input.pin == review.pin)
-        val signature = read(c, permit, 128, signal)
+        val signature = read(c, checkNotNull(permit), 128, signal)
         require(NexusVisualRights.hash(signature) == proof)
         return input to signature
     }

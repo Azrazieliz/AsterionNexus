@@ -183,6 +183,7 @@ internal fun NexusLibraryHome(
     onRoute: (String) -> Unit,
     homeHandoff:NexusHomeHandoff,
     onRead: (Uri, String, String, Int) -> Unit,
+    onLocalCopy: (NexusRegistry.Item, NexusCopyChoice) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
     onLibraryRefresh:()->Unit,
     onCustomize:()->Unit,
@@ -370,7 +371,7 @@ internal fun NexusLibraryHome(
         NexusHomeStart(modifier,options,onRoute,onAddLink,continuing,checking,opening,issue,
             retry={resumeFailure="";readingRetry++;watchingRetry++},
             recent=recent,showRecent=includeRecent,resume=::resume,
-            openRecent={item->onRead(NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName,-1)})
+            openRecent=onLocalCopy)
         return
     }
     var locationRevision by remember{mutableIntStateOf(0)}

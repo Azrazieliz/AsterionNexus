@@ -110,6 +110,7 @@ internal fun NexusGalleryDialog(
     items:List<NexusGalleryItem>, initialKey:String, hasMore:Boolean, loading:Boolean,
     failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit,
     pageProgress:Any?=null,indexOffset:Int=0,onCurrent:(String)->Unit={},
+    checkReceipt:(@Composable (NexusGalleryItem,(Uri)->Unit)->Unit)?=null,
     preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
     var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
@@ -148,9 +149,17 @@ internal fun NexusGalleryDialog(
             },dismissButton={if(loading||failed||hasMore)TextButton(onClick=onClose){Text("Cancel")}})
         return
     }
+    // A donor slot contains no authority. Only the settled selection can
+    // supply a checked URI, and it is never saved or shared across swipes.
+    val target=items[at]
+    val checked=remember(target.key,target.uri){mutableStateOf<Uri?>(null)}
+    val current=if(checkReceipt==null)target else checked.value?.let{target.copy(uri=it)}
+    fun admitted(slot:NexusGalleryItem)=if(checkReceipt==null)slot else current?.takeIf{it.key==slot.key}
+    fun witness(item:NexusGalleryItem)=if(checkReceipt==null)galleryWitness(item.uri.toString())
+        else NexusOriginalStore.sourceKey(item.uri.toString())
     fun inspect(item:NexusGalleryItem,section:NexusViewerPane){
-        if(scrolling)return
-        selectedKey=item.key;metadataKey=item.key;metadataUri=galleryWitness(item.uri.toString())
+        if(scrolling||admitted(item)?.uri!=item.uri)return
+        selectedKey=item.key;metadataKey=item.key;metadataUri=witness(item)
         pane=section;chrome=false;showLayouts=false
     }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -160,10 +169,10 @@ internal fun NexusGalleryDialog(
         while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
         owner as? Activity
     }
-    val current=items.getOrNull(at)
     val latestItems by rememberUpdatedState(items)
-    LaunchedEffect(items,metadataKey,metadataUri){
-        if(metadataKey!=null&&items.none{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}){
+    val inspected=metadataKey?.let{wanted->items.firstOrNull{it.key==wanted}}?.let(::admitted)?.takeIf{witness(it)==metadataUri}
+    LaunchedEffect(metadataKey,metadataUri,inspected,current,target.key){
+        if(metadataKey!=null&&inspected==null&&(current!=null||metadataKey!=target.key)){
             metadataKey=null;metadataUri=null
         }
     }
@@ -179,7 +188,7 @@ internal fun NexusGalleryDialog(
         }
         // A viewport callback or refresh cannot redirect an open action pane
         // to a different file. Require both the inspected key and scoped URI.
-        val metadataItem=items.firstOrNull{it.key==metadataKey&&galleryWitness(it.uri.toString())==metadataUri}
+        val metadataItem=inspected
         val horizontal=mode=="Pages"||horizontalContinuous
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
             val wide=maxWidth>=600.dp&&maxWidth>maxHeight
@@ -219,9 +228,10 @@ internal fun NexusGalleryDialog(
                 }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=NexusReaderPagePolicy.galleryPagingAllowed(zoomed!=null,metadataKey!=null),key={items[it].key}){index->
-                    val item=items[index]
+                    val original=admitted(items[index])
+                    val item=original?:items[index]
                     val thumbnail=if(located)preview(item)else null
-                    if(located&&index==pager.settledPage)key(item.key){
+                    if(located&&index==pager.settledPage&&original!=null)key(item.key){
                         NexusImageSurface(item,Modifier.fillMaxSize().activeTarget(item),preview=thumbnail,
                             feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
@@ -242,6 +252,8 @@ internal fun NexusGalleryDialog(
                             onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    }else if(original==null&&item.key==target.key){
+                        Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop))
                     }else{
                         NexusPendingImage(item,Modifier.fillMaxSize())
                     }
@@ -281,7 +293,8 @@ internal fun NexusGalleryDialog(
                 }
                 val horizontal=horizontalContinuous
                 val itemContent:@Composable (Int)->Unit={index->
-                    val item=items[index]
+                    val original=admitted(items[index])
+                    val item=original?:items[index]
                     val thumbnail=preview(item)
                     // A late thumbnail cannot resize a page under the
                     // owner's finger. Use its already-known revision geometry
@@ -293,14 +306,15 @@ internal fun NexusGalleryDialog(
                     }
                     val dimensions=(if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
                         else Modifier.fillMaxWidth().aspectRatio(ratio)).activeTarget(item)
-                    if(loadedKey==item.key||zoomed==item.key){
+                    if(original!=null&&(loadedKey==item.key||zoomed==item.key)){
                         NexusImageSurface(item,dimensions,preview=thumbnail,feedbackVisible=feedbackVisible,
                             onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=if(activity==null)null else ({inspect(item,NexusViewerPane.Rating)}))
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome})},contentScale=ContentScale.Fit)
-                    }else NexusPendingImage(item,dimensions)
+                    }else if(original==null&&item.key==target.key)Box(dimensions.background(NexusVisual.imageBackdrop))
+                    else NexusPendingImage(item,dimensions)
                 }
                 if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null&&metadataKey==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
@@ -308,6 +322,11 @@ internal fun NexusGalleryDialog(
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }
             }
+            }
+            if(checkReceipt!=null&&current==null&&!scrolling)key(target.key,target.uri){
+                Box(Modifier.align(Alignment.Center).widthIn(max=480.dp).padding(18.dp)){
+                    checkReceipt(target){uri->checked.value=uri}
+                }
             }
             if(chrome&&!scrolling&&current!=null&&metadataItem==null){
                 Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){

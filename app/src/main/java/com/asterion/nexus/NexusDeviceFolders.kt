@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,7 +73,7 @@ internal data class DeviceChild(val id:String,val name:String,val mime:String,va
 }
 internal data class DevicePage(val rows:List<DeviceChild>,val more:Boolean)
 private data class DeviceActionIssue(val message:String,val action:String="",val next:(()->Unit)?=null)
-private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE}
+private enum class DeviceSelectionRead{ADD_LOADED,DETAILS,ORGANIZE,ASSEMBLE}
 
 internal fun devicePageSize(tree:Uri)=if(tree.authority==FgTeraboxDocumentsProvider.AUTHORITY)
     NexusDevicePaging.CLOUD_PAGE else NexusDeviceSpan.PAGE
@@ -185,7 +187,7 @@ internal fun NexusDeviceFolders(
     searchVisible:Boolean,onClearQuery:()->Unit,previewEnabled:Boolean=false,
     requestedFolder:List<String> = emptyList(),
     onFolderRequestConsumed:()->Unit={},
-    indexedContent:@Composable ()->Unit
+    indexedContent:@Composable (connect:()->Unit,rootStrip:@Composable ()->Unit)->Unit
 ){
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusSourceRegistry(activity)}
@@ -237,12 +239,12 @@ internal fun NexusDeviceFolders(
     val treeText=trail?.tree.orEmpty()
     val history=trail?.ids.orEmpty()
     val names=trail?.names.orEmpty()
-    fun showPath(value:NexusDeviceTrail?){handoff.cancel();pathRecord=value?.record().orEmpty()}
+    var menu by remember{mutableStateOf(false)}
+    fun showPath(value:NexusDeviceTrail?){handoff.cancel();menu=false;pathRecord=value?.record().orEmpty()}
     var error by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
     val folderStates=rememberSaveableStateHolder()
     var savedFolders by rememberSaveable{mutableStateOf(arrayListOf<String>())}
-    var menu by remember{mutableStateOf(false)}
     var previewTree by remember{mutableStateOf<Uri?>(null)}
     val tasks=rememberCoroutineScope()
     var observationBusy by remember{mutableStateOf(false)}
@@ -259,8 +261,6 @@ internal fun NexusDeviceFolders(
             finally{observationBusy=false}
         }
     }
-    val chromeVisible=LocalNexusChromeVisible.current
-    LaunchedEffect(chromeVisible){if(!chromeVisible)menu=false}
     val tree=roots.firstOrNull{it.toString()==treeText&&!loadingRoots&&grants[it]==trail?.connection}
     fun rootName(uri:Uri)=runCatching{DocumentsContract.getTreeDocumentId(uri).substringAfterLast('/').substringAfterLast(':')}
         .getOrNull()?.ifBlank{"Device folder"}?:"Device folder"
@@ -271,6 +271,15 @@ internal fun NexusDeviceFolders(
         if(searchVisible||query.isNotBlank())onClearQuery()
         showPath(NexusDeviceTrail(uri.toString(),epoch,listOf(id),listOf(rootName(uri))))
         error=""
+    }
+    // Home's direct shortcut should not strand the owner inside an old
+    // subfolder. Keep each folder's own selection and scroll state intact.
+    val openingRoot=requestedFolder==NexusDeviceTrail.rootRequest
+    LaunchedEffect(openingRoot,devicePath.restoring){
+        if(openingRoot&&!devicePath.restoring){
+            showPath(null);error="";observationMessage=""
+            onFolderRequestConsumed()
+        }
     }
     val jump=remember(requestedFolder){CancellationSignal()}
     DisposableEffect(jump){onDispose{jump.cancel()}}
@@ -376,21 +385,19 @@ internal fun NexusDeviceFolders(
             }.show()
     }
     val requestChrome=LocalNexusRequestChrome.current
-    val atRoots=tree==null||history.isEmpty()
-    @Composable fun BoxScope.DevicePath(){
+    @Composable fun RowScope.DevicePath(){
         if(openingFolder||loadingRoots||devicePath.restoring)return
-        if(chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
-            Box{
-                NexusFloatingAction("Folder","Device folders and path"){menu=true}
+        Box(Modifier.weight(1f)){
+                TextButton(onClick={menu=true},modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),
+                    contentPadding=PaddingValues(horizontal=4.dp,vertical=4.dp)){
+                    Text(if(history.size==1&&tree!=null)rootLabels.getValue(tree).title else NexusDeviceRootLabel.literal(names.lastOrNull().orEmpty()),
+                        Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    NexusActionMark("Chevron",NexusVisual.silver,18,"Device folders and actions")
+                }
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                     DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;connect()})
                     if(tree!=null&&history.isNotEmpty()){
                         DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
-                        names.forEachIndexed{index,name->
-                            DropdownMenuItem(text={Text(if(index==0)rootLabels.getValue(tree).full else NexusDeviceRootLabel.literal(name))},onClick={
-                                menu=false;showPath(trail?.through(index+1))
-                            })
-                        }
                         DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
                         if(tree in writable){
                             DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
@@ -398,6 +405,11 @@ internal fun NexusDeviceFolders(
                             menu=false
                             requestOrganizationAccess(tree)
                         })
+                        names.forEachIndexed{index,name->
+                            DropdownMenuItem(text={Text(if(index==0)rootLabels.getValue(tree).full else NexusDeviceRootLabel.literal(name))},onClick={
+                                menu=false;showPath(trail?.through(index+1))
+                            })
+                        }
                         DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                         DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
                         DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
@@ -424,7 +436,6 @@ internal fun NexusDeviceFolders(
                     }
                     roots.forEach{uri->DropdownMenuItem(text={Text(rootLabels.getValue(uri).full)},onClick={menu=false;select(uri)})}
                 }
-            }
         }
     }
     previewTree?.let{chosen->NexusDevicePreviewDialog(chosen){previewTree=null}}
@@ -434,7 +445,7 @@ internal fun NexusDeviceFolders(
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
         if(error.isNotBlank())Text(error,color=NexusVisual.error,fontSize=12.sp,modifier=Modifier.padding(10.dp))
         if(rootsUnavailable&&!loadingRoots)TextButton(onClick=::reload){Text("Could not read connected folders · Retry")}
-        if(openingFolder||loadingRoots||devicePath.restoring){
+        if(openingFolder||openingRoot||loadingRoots||devicePath.restoring){
             LinearProgressIndicator(Modifier.fillMaxWidth())
             if(openingFolder)TextButton(onClick=::cancelJump){Text("Cancel opening folder")}
         }else if(tree==null&&treeText.isNotEmpty()){
@@ -452,26 +463,34 @@ internal fun NexusDeviceFolders(
                 }
             }
         }else if(tree==null||history.isEmpty()){
-            if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(start=10.dp,end=72.dp,top=4.dp,bottom=4.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                items(roots,key={it.toString()}){uri->
-                    val label=rootLabels.getValue(uri)
-                    Surface(shape=RoundedCornerShape(10.dp),color=NexusVisual.panel,
-                        modifier=Modifier.widthIn(min=110.dp,max=190.dp).combinedClickable(
-                            onClick={select(uri)},onLongClick={select(uri);menu=true})){
-                        Column(Modifier.padding(12.dp)){
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                NexusActionMark("Folder",NexusVisual.silver,20)
-                                Text(if(uri in writable)"Organize" else "Browse",fontSize=11.sp,color=NexusVisual.muted)
+            // Permission refresh temporarily removes this branch. Preserve
+            // the gallery's private selection and scroll anchor across it.
+            folderStates.SaveableStateProvider("device:registered"){
+                val rootStrip:@Composable ()->Unit={
+                    if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        items(roots,key={it.toString()}){uri->
+                            val label=rootLabels.getValue(uri)
+                            val access=if(uri in writable)"Organize" else "Browse"
+                            Surface(shape=RoundedCornerShape(10.dp),color=NexusVisual.panel,
+                                modifier=Modifier.widthIn(min=120.dp,max=225.dp).heightIn(min=48.dp)
+                                    .semantics{contentDescription=label.full+" · "+access}
+                                    .combinedClickable(onClick={select(uri)},onLongClick={select(uri);menu=error.isEmpty()})){
+                                Row(Modifier.padding(horizontal=10.dp,vertical=5.dp),
+                                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                    NexusActionMark("Folder",NexusVisual.silver,20)
+                                    Column(Modifier.weight(1f,fill=false)){
+                                        Text(label.title,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        Text(label.detail,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)
+                                        Text("$access · ${label.key}",fontSize=10.sp,color=NexusVisual.muted)
+                                    }
+                                }
                             }
-                            Text(label.title,fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            Text(label.detail,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)
-                            Text(label.key,fontSize=10.sp,color=NexusVisual.muted)
                         }
                     }
                 }
+                Box(Modifier.weight(1f).fillMaxWidth()){indexedContent(::connect,rootStrip)}
             }
-            Box(Modifier.weight(1f).fillMaxWidth()){indexedContent()}
         }else{
             val id=history.last()
             val folderKey=org.json.JSONArray(listOf(treeText,id)).toString()
@@ -511,7 +530,11 @@ internal fun NexusDeviceFolders(
                     selectionQuery=query;selectionFilter=viewFilter;selected=emptyList();gallerySelection=null
                 }
             }
-            BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
+            // Select is also a visible single-tap entry. Before a first
+            // choice, no default item is picked and no operation is possible.
+            var picking by rememberSaveable(folderStateKey,query,viewFilter){mutableStateOf(false)}
+            val selecting=picking||selected.isNotEmpty()||selectionState.restoring
+            BackHandler(enabled=picking||selected.isNotEmpty()){picking=false;selected=emptyList()}
             val physicalPath=remember(names){names.joinToString("/",prefix="/")}
             val folderGrant=grants.getValue(tree)
             val spool=remember(tree,id,refresh,folderStateKey){
@@ -587,7 +610,14 @@ internal fun NexusDeviceFolders(
                 if(ready&&!selectionState.restoring&&span!=null&&span.before==0&&!span.hasMore)
                     recoverChoice(selected,NexusFolderSelectionPolicy.retain(selected,loadedVersions.keys,true))
             }
-            fun toggle(row:DeviceChild){handoff.cancel();requestChrome();val k=version(row);selected=if(k in selected)selected-k else selected+k}
+            fun toggle(row:DeviceChild){
+                if(selectionState.restoring)return
+                handoff.cancel()
+                requestChrome()
+                picking=false
+                val k=version(row)
+                selected=if(k in selected)selected-k else selected+k
+            }
             gallerySelection?.let{chosen->
                 DeviceGallery(spool,spec,chosen,::retained,{refresh++},{gallerySelection=null})
             }
@@ -603,7 +633,8 @@ internal fun NexusDeviceFolders(
             fun open(row:DeviceChild,position:Long=-1L){
                 handoff.cancel()
                 issue=null
-                if(selected.isNotEmpty()){toggle(row);return}
+                if(selectionState.restoring)return
+                if(picking||selected.isNotEmpty()){toggle(row);return}
                 if(row.folder){
                     if(row.id in history){issue=DeviceActionIssue("This folder links to an earlier parent.");return}
                     if(searchVisible||query.isNotBlank())onClearQuery()
@@ -635,6 +666,12 @@ internal fun NexusDeviceFolders(
             fun selectedAction(details:Boolean){
                 if(!opening)reading=if(details)DeviceSelectionRead.DETAILS else DeviceSelectionRead.ORGANIZE
             }
+            var episodes by remember(spool,spec,selected){mutableStateOf<List<DeviceChild>?>(null)}
+            episodes?.let{chosen->
+                NexusDeviceEpisodeDialog(activity,tree,folderGrant,physicalPath,chosen,
+                    current={stillHere()&&episodes===chosen&&selected==chosen.map{it.version}},
+                    close={episodes=null})
+            }
             LaunchedEffect(spool,spec,selected,requested,reading){
                 val action=reading?:return@LaunchedEffect
                 val expected=selected
@@ -651,6 +688,10 @@ internal fun NexusDeviceFolders(
                             // A partial selection is never authorization for a
                             // smaller operation. Offer an explicit review step.
                             recoverChoice(expected,chosen.map{it.version})
+                        }else if(action==DeviceSelectionRead.ASSEMBLE){
+                            if(chosen.map{it.version}!=expected || !chosen.all(NexusDeviceEpisodes::eligible)){
+                                issue=DeviceActionIssue("Choose 2–100 different videos with a known size and modification time.")
+                            }else episodes=chosen
                         }else if(action==DeviceSelectionRead.DETAILS){
                             val item=chosen.single()
                             if(!item.folder)details(item)
@@ -711,7 +752,51 @@ internal fun NexusDeviceFolders(
                     }
                 }
             }
-            if(selected.isNotEmpty()){
+            if(selectionState.restoring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            else if(!selecting)Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                // Keep the folder controls in layout, never on top of the
+                // first tile or its menu. They do not follow viewer timeout.
+                NexusFloatingAction("Back","Parent folder"){
+                    if(searchVisible||query.isNotBlank())onClearQuery()
+                    up()
+                }
+                DevicePath()
+                if(shown.isNotEmpty())TextButton(onClick={
+                    handoff.cancel();requestChrome();menu=false;viewMenu=false;picking=true
+                },modifier=Modifier.heightIn(min=48.dp)){Text("Select")}
+                Box{
+                    NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
+                    DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
+                        if(span!=null&&span.through>0)Text(
+                            "${span.before+1}–${span.through} of ${span.matching}"+if(span.complete)"" else "+",
+                            Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=12.sp,color=NexusVisual.muted)
+                        if(canReturn)DropdownMenuItem(text={Text("Earlier files")},onClick={viewMenu=false;earlier()})
+                        if(automatic!=NexusFolderPolicy.PhysicalLayout.COMPACT||listOnly)DropdownMenuItem(
+                            text={Text(if(listOnly)"Use media layout" else "Use compact list")},onClick={
+                                viewMenu=false;listOnly=!listOnly
+                                viewPrefs.edit().putBoolean("list:$folderKey",listOnly).apply()
+                            })
+                        DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
+                            onClick={viewMenu=false;filterDialog=true})
+                        if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
+                            viewMenu=false;filterName="";filterMinimum="";filterMaximum=""
+                        })
+                        HorizontalDivider()
+                        Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
+                        NexusFolderViewPolicy.orders.forEach{order->
+                            DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                onClick={viewOrder=order;viewMenu=false})
+                        }
+                    }
+                }
+            }else if(picking){
+                NexusSelectionBar(selectionState.menuKey,"Tap a file or folder",
+                    Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,
+                    options=if(shown.isEmpty())emptyList() else listOf(
+                        NexusSelectionAction("Select all in view"){picking=false;selected=shown.map(::version).distinct()}
+                    ),onClear={picking=false})
+            }else{
                 val visible=remember(loadedVersions,selectionLookup){loadedVersions.keys.count{it in selectionLookup}}
                 val file=selected.size==1&&loadedVersions[selected.first()]?.folder!=true
                 NexusSelectionBar(selectionState.menuKey,
@@ -721,6 +806,10 @@ internal fun NexusDeviceFolders(
                         selectedAction(file)
                     },options=buildList{
                         if(file)add(NexusSelectionAction("Organize selected file",!opening){selectedAction(false)})
+                        if(selected.size in 2..100 && NexusDeviceEpisodes.local(tree) &&
+                            selected.none{version->loadedVersions[version]?.let{it.folder||!it.resolved.startsWith("video/")}==true}){
+                            add(NexusSelectionAction("Assemble videos",!opening){reading=DeviceSelectionRead.ASSEMBLE})
+                        }
                         if(tree !in writable)add(NexusSelectionAction("Enable organization access",!opening){requestOrganizationAccess(tree)})
                         add(NexusSelectionAction("Select all in view",shown.isNotEmpty()&&!opening){
                             selected=(selected+shown.map(::version)).distinct()
@@ -741,11 +830,11 @@ internal fun NexusDeviceFolders(
             when{
                 layout==NexusFolderPolicy.PhysicalLayout.VIDEOS->{
                     NexusTwoColumnVideoGrid(shown,Modifier.fillMaxSize(),::version,
-                        footer=footer,autoplayEnabled=gallerySelection==null&&previewEnabled&&selected.isEmpty(),
+                        footer=footer,autoplayEnabled=gallerySelection==null&&previewEnabled&&!selecting,
                         anchorScope=anchorContext,entriesComplete=complete,restoreCanPage=canPage,onMissingAnchor={requestPage()},deviceEdges=if(ready)({first:Int,end:Int->
                             if(first<=3&&canReturn)earlier() else if(end>=shown.lastIndex-4)requestPage()
                         })else null){row,active->
-                        if(row.folder)DeviceTile(row,row.version in selectionLookup,
+                        if(row.folder)DeviceTile(row,row.version in selectionLookup,selecting,
                             Modifier.fillMaxWidth().aspectRatio(16f/9f),{},{toggle(row)},{open(row)})
                         else{
                             val state=devicePreview(row)
@@ -786,7 +875,7 @@ internal fun NexusDeviceFolders(
                                     NexusObservedAudio.device(row.uri,row.size,row.modified)
                                 }else null,
                                 selected=row.version in selectionLookup,onOpen={open(row)},onSelect={toggle(row)},
-                                onDetails=if(row.folder)null else ({details(row)}))
+                                onDetails=if(selecting||row.folder)null else ({details(row)}))
                         }
                         item{footer()}
                     }
@@ -800,46 +889,16 @@ internal fun NexusDeviceFolders(
                             if(first<=3&&canReturn)earlier() else if(end>=shown.lastIndex-4)requestPage()
                         })else null,
                     animationCandidate={!it.folder&&NexusAnimatedTile.isGif(it.resolved,it.name)},
-                    allowAnimation=gallerySelection==null&&selected.isEmpty(),footer=footer){row,cellSize,onRatio->
-                        DeviceTile(row,row.version in selectionLookup,cellSize,onRatio,{toggle(row)},{open(row)})
+                    allowAnimation=gallerySelection==null&&!selecting,footer=footer){row,cellSize,onRatio->
+                        DeviceTile(row,row.version in selectionLookup,selecting,cellSize,onRatio,{toggle(row)},{open(row)})
                     }
             }
             }
-            if(selected.isEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp)){
-                Box{
-                    NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
-                    DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
-                        if(span!=null&&span.through>0)Text(
-                            "${span.before+1}–${span.through} of ${span.matching}"+if(span.complete)"" else "+",
-                            Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=12.sp,color=NexusVisual.muted)
-                        if(canReturn)DropdownMenuItem(text={Text("Earlier files")},onClick={viewMenu=false;earlier()})
-                        if(automatic!=NexusFolderPolicy.PhysicalLayout.COMPACT||listOnly)DropdownMenuItem(
-                            text={Text(if(listOnly)"Use media layout" else "Use compact list")},onClick={
-                                viewMenu=false;listOnly=!listOnly
-                                viewPrefs.edit().putBoolean("list:$folderKey",listOnly).apply()
-                            })
-                        DropdownMenuItem(text={Text(if(metadataFilter.active)"Edit active filter" else "Filter folder")},
-                            onClick={viewMenu=false;filterDialog=true})
-                        if(metadataFilter.active)DropdownMenuItem(text={Text("Clear filter")},onClick={
-                            viewMenu=false;filterName="";filterMinimum="";filterMaximum=""
-                        })
-                        HorizontalDivider()
-                        Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
-                        NexusFolderViewPolicy.orders.forEach{order->
-                            DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                onClick={viewOrder=order;viewMenu=false})
-                        }
-                    }
-                }
-            }
-
-            if(selected.isEmpty())DevicePath()
 
             }
             }
         }
     }
-    if(atRoots)DevicePath()
     }
 }
 
@@ -904,18 +963,20 @@ private fun devicePreview(row:DeviceChild):HomePreview{
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRatio:(Float)->Unit,onLong:()->Unit,onOpen:()->Unit){
+private fun DeviceTile(row:DeviceChild,selected:Boolean,selecting:Boolean,cellSize:Modifier,onRatio:(Float)->Unit,onLong:()->Unit,onOpen:()->Unit){
     val animate=LocalNexusAnimatedTile.current&&!row.folder&&NexusAnimatedTile.isGif(row.resolved,row.name)
     val canPreview=row.folder||NexusDevicePreviews.kind(row.name,row.resolved)!=null
     val state=if(!animate&&canPreview)devicePreview(row)else null
     val preview=state?.image
     if(!row.folder&&preview!=null)SideEffect{onRatio(preview.width.toFloat()/preview.height.coerceAtLeast(1))}
     Box(cellSize.background(NexusVisual.imageBackdrop)
-        .combinedClickable(onClick=onOpen,onLongClick=onLong),contentAlignment=Alignment.Center){
+        .combinedClickable(onClick=onOpen,onLongClick=onLong,
+            onClickLabel=if(selecting){if(selected)"Deselect" else "Select"}else "Open",
+            onLongClickLabel=if(selected)"Deselect" else "Select"),contentAlignment=Alignment.Center){
         if(animate)NexusAnimatedTile.Render(row.uri,row.name,Modifier.fillMaxSize(),onRatio,
             NexusObservedDeviceImage(row.size,row.modified))
         else if(preview!=null)Image(preview.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-        else if(!row.folder&&state!=null&&!selected)NexusPreviewRecovery(row.name,state)
+        else if(!row.folder&&state!=null&&!selecting)NexusPreviewRecovery(row.name,state)
         else if(!row.folder)Column(Modifier.padding(6.dp),horizontalAlignment=Alignment.CenterHorizontally){
             Text(row.name,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
         }

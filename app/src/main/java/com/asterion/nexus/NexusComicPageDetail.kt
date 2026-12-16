@@ -36,6 +36,23 @@ internal class NexusComicPageDetail private constructor(
         val available=NexusDecodeBudget.region()
         val sample=sample(crop.width(),crop.height(),visible.horizontal,visible.viewportCross,
             visible.overviewCross,minOf(available.perDecodePixels,available.residentPixels))?:return null
+        return decode(crop,sample,w,h)
+    }
+
+    /** Pages can be panned on both axes at once. Decode only that rectangle
+     * through the same revision-checked lease as the continuous reader. */
+    fun read(visible:NexusPageWindow):Tile?{
+        interrupted()
+        verify.current()
+        val w=decoder.width
+        val h=decoder.height
+        val available=NexusDecodeBudget.region()
+        val region=visible.region(w,h,minOf(available.perDecodePixels,available.residentPixels))?:return null
+        return decode(Rect(region.left,region.top,region.right,region.bottom),region.sample,w,h)
+    }
+
+    private fun decode(crop:Rect,sample:Int,w:Int,h:Int):Tile{
+        interrupted()
         val options=BitmapFactory.Options().apply{
             inSampleSize=sample
             inPreferredConfig=Bitmap.Config.ARGB_8888

@@ -3,13 +3,11 @@ package com.asterion.nexus
 import android.app.Activity
 import android.content.Intent
 import android.content.Context
-import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.util.LruCache
 import android.os.Handler
 import android.os.Looper
@@ -170,10 +168,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(routeHistory.size>40)routeHistory.removeAt(0)
     }
     private val homeHandoff=NexusHomeHandoff()
-    private data class RegisteredOpen(val ticket:Any,val item:NexusRegistry.Item,val position:Long,val failed:Boolean=false)
+    private data class RegisteredOpen(val ticket:Any,val item:NexusRegistry.Item,val position:Long,
+                                      val choice:NexusCopyChoice?,val failed:Boolean=false)
     private var registeredOpen by mutableStateOf<RegisteredOpen?>(null)
     private fun restore(target:NexusNavigationFrame){
         pickedDocument.cancel()
+        localFile.supersede()
         homeHandoff.cancel()
         retryFocus=null
         val view=if(target.section=="Library:DeviceFolders")target.registered else NexusRegisteredView()
@@ -228,6 +228,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private fun changeRegisteredView(value:NexusRegisteredView){
         if(activeSection!="Library:DeviceFolders"||value==registeredView)return
         recordFrame();restore(frame().copy(registered=value))
+    }
+    private fun clearPhoneFilters(){
+        val current=frame()
+        val target=current.clearPhoneFilters()
+        if(target!=current){recordFrame();restore(target)}
     }
     private fun returnToPrevious():Boolean{
         val previous=if(routeHistory.isEmpty())null else routeHistory.removeAt(routeHistory.lastIndex)
@@ -334,10 +339,20 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
 
-    private val openDocument=registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ){uri:Uri?->
-        if(uri!=null)importDocument(uri)
+    private val localFile by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusLocalFile::class.java]}
+    private val openDocument=registerForActivityResult(object:ActivityResultContracts.OpenDocument(){
+        override fun createIntent(context:Context,input:Array<String>):Intent=
+            super.createIntent(context,input).putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+    }){uri:Uri?->localFile.chosen(this,uri)}
+
+    private fun chooseLocalFile(){
+        if(activeSection!="Library:DeviceFolders"||!libraryWorkerActive()||!localFile.pick())return
+        homeHandoff.cancel()
+        try{openDocument.launch(arrayOf("*/*"))}
+        catch(_:Exception){
+            localFile.chosen(this,null)
+            filePickerUnavailable()
+        }
     }
 
     // Opening an existing document is distinct from importing it into the library.
@@ -353,6 +368,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        localFile.attach(savedInstanceState?.getBoolean("nexus_local_copy")==true)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty()
                 .takeUnless{it.isBlank()||it==NEXUS_HOME_SHELVES}?:"Home"
@@ -451,7 +467,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onQuery={ value-> onQueryChanged(value) },
                     category=category,
                     onCategory=::changeCategory,
-                    registeredView=registeredView,onRegisteredView=::changeRegisteredView,
+                    registeredView=registeredView,onRegisteredView=::changeRegisteredView,onShowAll=::clearPhoneFilters,
                     cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
                     onStorage=::changeStorage,searchSession=showSearch,onShowSearch={homeHandoff.cancel();showSearch=it},
                     loading=loading,
@@ -459,11 +475,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     indexComplete=indexComplete,indexFailure=indexFailure,
                     status=error,
                     onMore={loadPage(reset=false)},
-                    onImport={
-                        try{openDocument.launch(arrayOf("*/*"))}
-                        catch(_:android.content.ActivityNotFoundException){filePickerUnavailable()}
-                        catch(_:SecurityException){filePickerUnavailable()}
-                    },
+                    onImport=::chooseLocalFile,
                     onOpenFile={
                         homeHandoff.cancel()
                         try{openExistingDocument.launch(arrayOf("*/*"))}
@@ -472,10 +484,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     },
                     onAcquire={homeHandoff.cancel();directDialog=true},
                     onOpen={item->openRegistered(item)},
+                    onLocalCopy={item,choice->openRegistered(item,choice=choice)},
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
                     onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,onLocalHomeReady={coldLaunch=false},
-                    onOpenAt=::openRegistered,
+                    onOpenAt={item,position->openRegistered(item,position)},
                     onLibraryRefresh={loadPage(reset=true,preserveWindow=true)},
                     homeHandoff=homeHandoff,
                     onWorkspaceOpen={uri,mime,title,chapter->
@@ -492,6 +505,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 )
                 }
                 NexusPickedDocumentProgress(owner,pickedDocument)
+                if(activeSection=="Library:DeviceFolders"&&!directDialog)
+                    NexusLocalFileReview(owner,localFile,::chooseLocalFile,
+                        {loadPage(reset=true,preserveWindow=true)},{item,choice->openRegistered(item,choice=choice)})
                 registeredOpen?.takeIf{homeHandoff.accepts(it.ticket)}?.let{attempt->
                     var show by remember(attempt.ticket){mutableStateOf(false)}
                     LaunchedEffect(attempt.ticket){
@@ -509,7 +525,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         }},
                         confirmButton={
                             if(attempt.failed)TextButton(onClick={
-                                if(homeHandoff.accepts(attempt.ticket))openRegistered(attempt.item,attempt.position)
+                                if(homeHandoff.accepts(attempt.ticket))openRegistered(attempt.item,attempt.position,attempt.choice)
                             }){Text("Retry")}
                         },
                         dismissButton={TextButton(onClick=::dismissOpen){Text(if(attempt.failed)"Close" else "Cancel")}}
@@ -559,6 +575,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     override fun onNewIntent(intent:Intent){
         super.onNewIntent(intent)
         pickedDocument.cancel()
+        localFile.supersede()
         homeHandoff.cancel()
         coldLaunch=false
         if(intent.action==Intent.ACTION_SEND){
@@ -608,6 +625,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
+        // Never put a document grant, private URI or copy approval in saved state.
+        outState.putBoolean("nexus_local_copy",localFile.state.value!=null)
         outState.putBoolean("nexus_direct_dialog",directDialog)
         outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
         outState.putString("nexus_website_focus",websiteFocus)
@@ -653,17 +672,22 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     /** Keep the loaded, filtered order. A fresh folder read could splice a new
      * result into the owner's queue. The provider rechecks each exact location
      * again on actual open; this list is navigation, not an access grant. */
-    private fun openRegistered(item:NexusRegistry.Item,position:Long=-1L){
+    private fun openRegistered(item:NexusRegistry.Item,position:Long=-1L,choice:NexusCopyChoice?=null){
         val origin=frame()
-        val shown=records.toList()
+        // Home and the private copy receipt are single-location choices, not
+        // a tap on the filtered shelf. Never fall through to a cloud alias.
+        val shown=if(choice!=null)listOf(item) else records.toList()
         homeHandoff.prepare(lifecycleScope){ticket->
-            val attempt=RegisteredOpen(ticket,item,position)
+            val attempt=RegisteredOpen(ticket,item,position,choice)
             registeredOpen=attempt
             try{
                 val app=applicationContext
+                val localUri=choice?.let{NexusLibraryProvider.uriForLocalReceipt(app,item)}
                 val result=runInterruptible(Dispatchers.IO){
-                    val current=NexusRegistry(app).findLocation(item.locationId,item.sha256)
+                    val current=if(localUri!=null)NexusLibraryProvider.selectedOriginal(app,localUri)
+                        else NexusRegistry(app).findLocation(item.locationId,item.sha256)
                     check(current!=null&&NexusRegistry.sameDeviceChoice(item,current))
+                    if(choice==NexusCopyChoice.ACTIONS)return@runInterruptible null
                     val resolved=NexusFileOpen.resolveMime(item.mime,item.displayName)
                     val family=resolved.substringBefore('/')
                     if(family!="video"&&family!="audio")return@runInterruptible null
@@ -674,7 +698,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         val mime=NexusFileOpen.resolveMime(entry.mime,entry.displayName)
                         if(!mime.startsWith(family+"/"))continue
                         if(entry.locationId==item.locationId&&entry.sha256==item.sha256)index=playlist.size
-                        playlist.add(NexusFileOpen.PlaybackItem(NexusLibraryProvider.uriForItem(app,entry),
+                        playlist.add(NexusFileOpen.PlaybackItem(localUri?:NexusLibraryProvider.uriForItem(app,entry),
                             mime,entry.displayName,entry.sha256))
                     }
                     check(index>=0)
@@ -682,7 +706,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 if(!homeHandoff.accepts(ticket)||origin!=frame()||
                     !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))return@prepare
-                if(result==null)NexusFileOpen.open(this@NexusPremiumHomeActivity,
+                if(result==null&&localUri!=null){
+                    val owner=this@NexusPremiumHomeActivity
+                    if(choice==NexusCopyChoice.ACTIONS||!NexusFileOpen.openNative(owner,localUri,item.mime,item.displayName,position))
+                        NexusFileDetails.show(owner,localUri,item.mime,item.displayName)
+                }else if(result==null)NexusFileOpen.open(this@NexusPremiumHomeActivity,
                     NexusLibraryProvider.uriForItem(app,item),item.mime,item.displayName)
                 else check(awaitPlaybackDispatch{finished->
                     NexusFileOpen.openPlaybackQueue(this@NexusPremiumHomeActivity,result.first,result.second,position,null,
@@ -739,6 +767,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     if(version!=generation.get())return@execute
                     val page=registry.searchDevicePage(needle,cursor,batch,chosenCategory,view.order,
                         view.filter.name,view.filter.minimum,view.filter.maximum)
+                    // Computing the displayed-version witness belongs on the
+                    // index worker, not in every frame of a scrolling gallery.
+                    page.forEach{it.registeredSelectionKey()}
                     found.addAll(page)
                     cursor+=page.size
                     more=page.size==batch
@@ -769,51 +800,6 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
     }
 
-    private fun importDocument(uri:Uri){
-        if(!libraryWorkerActive())return
-        error="Importing selected file"
-        fun importNotice(status:String)=runOnUiThread{if(libraryWorkerActive())error=status}
-        val stopped="Import stopped. Check Library before selecting the file again."
-        worker.execute{
-            try{
-                var name=uri.lastPathSegment?:"Selected original"
-                var length=-1L
-                val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE)
-                contentResolver.query(uri,columns,null,null,null)?.use{cursor->
-                    if(cursor.moveToFirst()){
-                        val n=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val s=cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if(n>=0&&!cursor.isNull(n))name=cursor.getString(n)
-                        if(s>=0&&!cursor.isNull(s))length=cursor.getLong(s)
-                    }
-                }
-                val type=contentResolver.getType(uri)
-                val result=contentResolver.openInputStream(uri)?.buffered()?.use{stream->
-                    val asterion = NexusAsterionPackage.supports(name, type) || NexusAsterionPackage.wire(stream) != null
-                    NexusRegistry(applicationContext).ingest(stream,name,
-                        if(asterion)NexusAsterionPackage.MIME else type,
-                        if(asterion)"asterion-package" else "document","device",
-                        uri.toString(),length,null)
-                }?:throw java.io.IOException("Selected file cannot be opened")
-                runOnUiThread{
-                    if(!libraryWorkerActive())return@runOnUiThread
-                    error="Indexed "+result.displayName
-                    loadPage(reset=true)
-                }
-            }catch(_:InterruptedException){
-                Thread.currentThread().interrupt()
-                importNotice(stopped)
-            }catch(_:kotlinx.coroutines.CancellationException){
-                importNotice(stopped)
-            }catch(_:android.os.OperationCanceledException){
-                importNotice(stopped)
-            }catch(_:Exception){
-                importNotice(if(Thread.currentThread().isInterrupted)stopped else
-                    "Could not import this file. Check access and available storage, then select it again.")
-            }
-        }
-    }
-
     override fun onDestroy(){
         queryTask?.let(queryHandler::removeCallbacks)
         queryTask=null
@@ -833,12 +819,13 @@ private val MutedColor=NexusVisual.muted
 @Composable
 private fun NexusHome(
     records:List<NexusRegistry.Item>,section:String,query:String,onQuery:(String)->Unit,
-    registeredView:NexusRegisteredView,onRegisteredView:(NexusRegisteredView)->Unit,
+    registeredView:NexusRegisteredView,onRegisteredView:(NexusRegisteredView)->Unit,onShowAll:()->Unit,
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,indexComplete:Boolean,indexFailure:Boolean,status:String,
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
     searchSession:Boolean,onShowSearch:(Boolean)->Unit,
     onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
+    onLocalCopy:(NexusRegistry.Item,NexusCopyChoice)->Unit,
     previewEnabled:Boolean,onLocalHomeReady:()->Unit,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
     homeHandoff:NexusHomeHandoff,
@@ -994,6 +981,12 @@ private fun NexusHome(
         if(query.isNotEmpty())onQuery("")
         requestChrome()
     }
+    fun openPhoneRoot(){
+        homeHandoff.cancel()
+        focus.clearFocus()
+        requestedDeviceFolder=NexusDeviceTrail.rootRequest
+        if(section=="Library:DeviceFolders")onShowAll()else onRoute("Library:DeviceFolders")
+    }
     val currentReveal=rememberUpdatedState<()->Unit>{
         if(showSearch){
             focus.clearFocus()
@@ -1146,10 +1139,12 @@ private fun NexusHome(
                             // No query is copied from private Library search.
                             if(!compact)DropdownMenuItem(text={Text("Add website or video link")},onClick={done(onAcquire)})
                             if(section==NEXUS_HOME_SHELVES)DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                            if(section=="Library:DeviceFolders"&&registeredVisible)
+                            if(section=="Library:DeviceFolders"&&registeredVisible){
+                                DropdownMenuItem(text={Text("Add local file")},onClick={done(onImport)})
                                 DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
+                            }
                             if(NexusNavigationFrame.libraryChoice(section)==null)DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
-                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device files and folders")},onClick={done{onRoute("Library:DeviceFolders")}})
+                            if(!compact&&section!="Library:DeviceFolders")DropdownMenuItem(text={Text("On this phone")},onClick={done(::openPhoneRoot)})
                             if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search saved sources")},onClick={done{onRoute("Library:RetainedSearch")}})
                             if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("File Creator")},onClick={done{
                                 activity.startActivity(Intent(activity,NexusKnowledgeCreationActivity::class.java))
@@ -1329,6 +1324,7 @@ private fun NexusHome(
                         when(route){
                             "Home"->if(!onReturn())select("Library","Home") else Unit
                             "Folders"->select("Library","Folders")
+                            "Library:DeviceFolders"->openPhoneRoot()
                             "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
@@ -1337,7 +1333,7 @@ private fun NexusHome(
                             AcquisitionModule.Models.route->openSpecialist(route)
                             else->onRoute(route)
                         }
-                    },homeHandoff=homeHandoff,onRead=onWorkspaceOpen,onOpenFolder={target->
+                    },homeHandoff=homeHandoff,onRead=onWorkspaceOpen,onLocalCopy=onLocalCopy,onOpenFolder={target->
                         requestedFolderState=listOf(target.scope,target.path)
                         libraryContext="Folders"
                         // A recent folder retains its actual connected account.
@@ -1363,7 +1359,7 @@ private fun NexusHome(
             if(deviceRequest.restoring)LinearProgressIndicator(Modifier.fillMaxWidth())
             else NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
                 handoff=homeHandoff,searchVisible=searchSession,onClearQuery=::closeFolderSearch,previewEnabled=previewEnabled,
-                requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
+                requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){connectFolder,rootStrip->
             DisposableEffect(Unit){
                 registeredVisible=true
                 onDispose{registeredVisible=false}
@@ -1379,30 +1375,36 @@ private fun NexusHome(
                 var columns by rememberSaveable(densityKey){
                     mutableIntStateOf(densityPrefs.getInt(densityKey,defaultColumns).coerceIn(2,5))
                 }
-                // The old location-only selection is deliberately not restored
-                // as it cannot authorize a different version at that location.
+                // A legacy ID + SHA cannot stand in for the name, type, owner
+                // and byte length the user actually saw when selecting.
                 val currentScope=remember(query,category,registeredView.filter){
                     org.json.JSONArray(listOf(query,category,NexusRegisteredView(filter=registeredView.filter).encode())).toString()
                 }
                 val anchorScope=remember(currentScope,registeredView.order){
-                    NexusCorpusProtocol.digest(org.json.JSONArray(listOf(currentScope,registeredView.order)).toString())
+                    NexusCorpusProtocol.digest(org.json.JSONArray(listOf("registered:2",currentScope,registeredView.order)).toString())
                 }
-                val selectionState=rememberFolderSelection("registered:"+currentScope)
+                val selectionState=rememberFolderSelection("registered:2:"+currentScope)
                 var selected by selectionState
                 val selectionLookup=remember(selected){selected.toHashSet()}
-                androidx.activity.compose.BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
+                var picking by rememberSaveable(currentScope){mutableStateOf(false)}
+                val selecting=picking||selected.isNotEmpty()||selectionState.restoring
+                androidx.activity.compose.BackHandler(enabled=picking||selected.isNotEmpty()){
+                    picking=false;selected=emptyList()
+                }
                 var lastVisible by remember{mutableIntStateOf(-1)}
                 val visibleRecords=records // SQL already applies the exact category policy.
                 val loadedVersions=remember(visibleRecords){NexusFolderSelectionPolicy.index(emptyList(),visibleRecords,::registeredVersion)}
                 val choose:(NexusRegistry.Item)->Unit={item->
-                    homeHandoff.cancel()
-                    revealFolderActions()
-                    val version=registeredVersion(item)
-                    selected=if(version in selected)selected-version else selected+version
+                    if(!selectionState.restoring){
+                        homeHandoff.cancel()
+                        revealFolderActions()
+                        picking=false
+                        val version=registeredVersion(item)
+                        selected=if(version in selected)selected-version else selected+version
+                    }
                 }
                 val details:(NexusRegistry.Item)->Unit={item->
-                    homeHandoff.cancel()
-                    NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
+                    onLocalCopy(item,NexusCopyChoice.ACTIONS)
                 }
                 val visible=visibleRecords
                 var gallerySelection by rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
@@ -1428,73 +1430,61 @@ private fun NexusHome(
                     if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&!indexFailure&&(!(category=="Videos"&&localVideoFeed)&&!(category=="Books"&&localBookDeck)))onMore()
                 }
                 Column(Modifier.fillMaxSize()){
-                    if(showSearch||chromeVisible&&(registeredView.active||category!="All")){
-                        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                            val label=buildList{
-                                if(category!="All")add(if(category=="Asterion")"Asterion files" else category)
-                                if(registeredView.filter.active)add("Filtered")
-                                if(registeredView.order!="Relevance")add(registeredView.order)
-                            }.joinToString(" · ")
-                            Text(label.ifBlank{"Registered originals"},Modifier.weight(1f),
-                                style=MaterialTheme.typography.labelMedium,color=SilverColor)
-                            Box{
-                                var options by remember{mutableStateOf(false)}
-                                TextButton(onClick={options=true}){Text("Filter and sort")}
-                                DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                                    RegisteredFilterOptions{options=false}
+                    if(selectionState.restoring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                    else if(!selecting){
+                        val narrowed=category!="All"||registeredView.filter.active||query.isNotBlank()
+                        val filter=buildList{
+                            if(query.isNotBlank())add("Search results")
+                            if(category!="All")add(if(category=="Asterion")"Asterion files" else category)
+                            if(registeredView.filter.active)add("Filtered")
+                            if(registeredView.order!="Relevance")add(registeredView.order)
+                        }.joinToString(" · ")
+                        NexusPhoneFileActions(onImport,connectFolder,visible.isNotEmpty(),{
+                            homeHandoff.cancel()
+                            revealFolderActions()
+                            picking=true
+                        },showSearch,filter,if(narrowed)onShowAll else null){close->RegisteredFilterOptions(close)}
+                        if(!showSearch&&query.isBlank())rootStrip()
+                    }else if(picking){
+                        NexusSelectionBar(selectionState.menuKey,"Tap a file",
+                            Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),null,
+                            options=if(loadedVersions.isEmpty())emptyList() else listOf(
+                                NexusSelectionAction("Select all loaded files"){
+                                    picking=false;selected=loadedVersions.keys.toList()
                                 }
-                            }
-                        }
+                            ),onClear={picking=false})
                     }
                     if(indexFailure)Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
                         Text(status,Modifier.weight(1f),fontSize=12.sp,color=MutedColor)
                         TextButton(onClick=onLibraryRefresh){Text("Retry")}
                     }
                     if(selected.isNotEmpty()){
-                        val chosen=remember(selected,loadedVersions){selected.mapNotNull{loadedVersions[it]}}
-                        val exact=chosen.size==selected.size
-                        val addToCollection=NexusSelectionAction("Add to collection",exact&&!loading&&!indexFailure){
-                            val expected=selected
-                            homeHandoff.cancel()
-                            NexusCollectionActions.addRegistered(activity,chosen){if(selected==expected)selected=emptyList()}
-                        }
-                        val primary=when{
-                            chosen.size==1&&exact->NexusSelectionAction("File actions"){details(chosen.single())}
-                            !exact&&indexFailure->NexusSelectionAction("Retry",!loading,onLibraryRefresh)
-                            !exact&&hasMore->NexusSelectionAction("Load selection",!loading,onMore)
-                            else->addToCollection
-                        }
-                        NexusSelectionBar(selectionState.menuKey,when{
-                            exact->"${selected.size} selected"
-                            indexComplete->"${selected.size-chosen.size} changed or missing"
-                            else->"${chosen.size} of ${selected.size} loaded"
-                        },Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),primary,
-                            options=buildList{
-                                if(exact&&chosen.size==1)add(addToCollection)
-                                if(!exact&&chosen.isNotEmpty()&&indexComplete)add(NexusSelectionAction("Keep ${chosen.size} available"){
-                                    selected=chosen.map(::registeredVersion)
-                                })
-                                add(NexusSelectionAction("Select all loaded files",loadedVersions.isNotEmpty()){
-                                    selected=(selected+loadedVersions.keys).distinct()
-                                })
-                                if(exact&&chosen.size>1&&chosen.all{it.mime.startsWith("video/")})
-                                    add(NexusSelectionAction("Assemble episodes"){NexusVideoCloudEdit.openRegisteredAssembly(activity,chosen)})
-                            },onClear={selected=emptyList()})
+                        NexusRegisteredSelectionBar(selectionState,loadedVersions,indexComplete,indexFailure,
+                            loading,onLibraryRefresh,homeHandoff,details)
                     }
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
-                    NexusVideoFeed(visible,previewEnabled&&selected.isEmpty(),selectionLookup,choose,
-                        {item,position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
+                if(visible.isEmpty()&&category=="All"&&!registeredView.filter.active&&query.isBlank()&&
+                    selected.isEmpty()&&indexComplete&&!indexFailure&&!loading){
+                    Column(Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(16.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally){
+                        Text("No files added yet",style=MaterialTheme.typography.titleMedium)
+                        Text("Add a private copy or browse a folder without copying it.",
+                            Modifier.padding(top=6.dp),color=MutedColor,
+                            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }else if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
+                    NexusVideoFeed(visible,previewEnabled&&!selecting,selectionLookup,choose,
+                        {item,position->if(selecting)choose(item)else onOpenAt(item,position)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusCoverDeck(visible,::registeredVersion,{it.displayName},{false},
                         {registeredVersion(it) in selectionLookup},choose,
-                        {item->if(selected.isNotEmpty())choose(item)else openEntry(item)},
+                        {item->if(selecting)choose(item)else openEntry(item)},
                         hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete){registeredPreview(it)}
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
-                        keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
-                        autoplayEnabled=previewEnabled&&selected.isEmpty(),
+                        keyOf=::registeredVersion,onVisible={lastVisible=it},
+                        autoplayEnabled=previewEnabled&&!selecting,
                         anchorScope=anchorScope,entriesComplete=indexComplete,restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
                         footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)
@@ -1506,9 +1496,9 @@ private fun NexusHome(
                         val state=registeredPreview(item)
                         val phase=NexusVideoHandoff.phase(state.image!=null,!state.loading,state.failed)
                         NexusVideoTile(item.displayName,state.image,registeredVersion(item) in selectionLookup,
-                            {if(selected.isNotEmpty())choose(item)else openEntry(item)},{choose(item)},
+                            {if(selecting)choose(item)else openEntry(item)},{choose(item)},
                             uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
-                            onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
+                            onOpenAt={position->if(selecting)choose(item)else onOpenAt(item,position)},
                             poster=NexusPosterControls(phase,state.retry),durationKey=NexusContentThumbnail.durationKey(item))
                     }
                 }else Box(Modifier.fillMaxSize()){
@@ -1521,14 +1511,14 @@ private fun NexusHome(
                         }
                         LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
                             contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
-                            listItems(visible,key={it.locationId.toString()+":"+it.sha256}){item->
+                            listItems(visible,key=::registeredVersion){item->
                                 NexusCompactFileRow(item.displayName,item.mime,item.length,0L,
                                     png=if(NexusCardMarker.possible(item.mime,item.displayName))NexusLibraryProvider.uriForItem(activity,item) else null,
                                     audioKey=if(item.mime.startsWith("audio/"))
                                         NexusObservedAudio.registered(item.locationId,item.sha256) else null,
                                     selected=registeredVersion(item) in selectionLookup,
-                                    onOpen={if(selected.isNotEmpty())choose(item)else openEntry(item)},
-                                    onSelect={choose(item)},onDetails={details(item)})
+                                    onOpen={if(selecting)choose(item)else openEntry(item)},
+                                    onSelect={choose(item)},onDetails=if(selecting)null else ({details(item)}))
                             }
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)item{Text("No matching registered originals",fontSize=13.sp,
                                 color=MutedColor,modifier=Modifier.padding(12.dp))}
@@ -1541,17 +1531,17 @@ private fun NexusHome(
                         columns=value.coerceIn(2,5)
                         densityPrefs.edit().putInt(densityKey,columns).apply()
                     },Modifier.fillMaxSize(),
-                        keyOf={it.locationId.toString()+":"+it.sha256},
+                        keyOf=::registeredVersion,
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},anchorScope=anchorScope,entriesComplete=indexComplete,
                         restoreCanPage=hasMore&&!loading&&!indexFailure,onMissingAnchor=onMore,
-                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=gallerySelection==null&&selected.isEmpty(),footer={
+                        animationCandidate={NexusAnimatedTile.isGif(it.mime,it.displayName)},allowAnimation=gallerySelection==null&&!selecting,footer={
                             if(visible.isEmpty()&&indexComplete&&!indexFailure&&!loading)Text("No matching registered originals",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
                             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading&&!indexFailure)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
                         }){item,cellSize,onRatio->
-                            NexusContentCard(item,selected=registeredVersion(item) in selectionLookup,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
-                                if(selected.isNotEmpty())choose(item) else openEntry(item)
+                            NexusContentCard(item,selected=registeredVersion(item) in selectionLookup,selecting=selecting,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
+                                if(selecting)choose(item) else openEntry(item)
                             }
                     }
 
@@ -1658,7 +1648,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
     }
 }
 
-private fun registeredVersion(item:NexusRegistry.Item)=item.locationId.toString()+":"+item.sha256
+private fun registeredVersion(item:NexusRegistry.Item)=item.registeredSelectionKey()
 
 private fun categoryMatch(mime:String,category:String):Boolean{
     val m=mime.lowercase()
@@ -1720,7 +1710,7 @@ internal fun NexusPreviewRecovery(name:String,state:HomePreview){
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusContentCard(
-    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,
+    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,selecting:Boolean=false,
     cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
@@ -1737,7 +1727,10 @@ private fun NexusContentCard(
     thumbnail?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
     Card(
         modifier=(cellSize?:Modifier.fillMaxWidth()).combinedClickable(onClick=onClick,onLongClick=onLongClick)
-            .semantics{contentDescription="Open "+item.displayName},
+            .semantics{
+                contentDescription=(if(selected)"Deselect " else if(selecting)"Select " else "Open ")+item.displayName
+                if(selecting)stateDescription=if(selected)"Selected" else "Not selected"
+            },
         shape=RoundedCornerShape(2.dp),
         colors=CardDefaults.cardColors(containerColor=PaneColor)
     ){
@@ -1755,7 +1748,7 @@ private fun NexusContentCard(
                         contentDescription="Original thumbnail: "+item.displayName,
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
-                }else if(visual&&!selected&&state!=null){
+                }else if(visual&&!selecting&&!selected&&state!=null){
                     NexusPreviewRecovery(item.displayName,state)
                 }else{
                     Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,

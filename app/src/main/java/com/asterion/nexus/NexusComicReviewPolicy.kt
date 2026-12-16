@@ -23,6 +23,17 @@ internal object NexusComicReviewPolicy{
     data class Entry(val key:String,val source:String,val english:String,val reason:String,
                      val bounds:Bounds?,val editable:Boolean,val replaced:Boolean,
                      val fontPx:Int?=null,val changedPixels:Long?=null,val dialogueKey:String?=null)
+    /** Navigation only. A flag, abstention or uncertain region is never
+     * turned into an approval by moving through the remaining entries. */
+    fun undecided(entries:List<Entry>,after:Int,decision:(String)->String?):Int?{
+        require(after in -1 until entries.size)
+        val remaining=if(after<0)entries.size else entries.size-1
+        for(step in 1..remaining){
+            val index=(after+step)%entries.size
+            if(decision(entries[index].key)==null)return index
+        }
+        return null
+    }
     private fun bounds(value:JSONArray?,width:Int,height:Int):Bounds?{
         if(value==null||value.length()!=4)return null
         val b=Bounds(value.getInt(0),value.getInt(1),value.getInt(2),value.getInt(3))

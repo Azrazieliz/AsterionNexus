@@ -5,9 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.openlocal.office.core.SeekableZip
 import java.io.IOException
 import java.io.InputStream
-import java.security.MessageDigest
 import java.text.Normalizer
-import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -63,25 +61,7 @@ internal object NexusEpubSourceSlices {
      * chapter translation to the bytes of its admitted complete original. */
     fun stream(entry:ZipEntry,exactName:String,length:Long,crc:Long,input:InputStream,
                stop:()->Boolean,write:(ByteArray,Int)->Unit):String {
-        check(length>=0 && entry.name==exactName && entry.size==length && entry.crc==crc && !entry.isDirectory) {
-            "The selected EPUB member changed."
-        }
-        val sha=MessageDigest.getInstance("SHA-256")
-        val checksum=CRC32()
-        val block=ByteArray(65536)
-        var read=0L
-        while(true){
-            active(stop)
-            val n=input.read(block)
-            if(n<0)break
-            check(n>0 && n<=length-read){"EPUB entry exceeded its inspected extent."}
-            checksum.update(block,0,n)
-            sha.update(block,0,n)
-            write(block,n)
-            read+=n
-        }
-        check(read==length && checksum.value==crc){"EPUB member is incomplete or changed."}
-        return sha.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return NexusTranslationCheckpoint.member(entry,exactName,length,crc,input,stop,write)
     }
 
     fun markup(entry:ZipEntry,exactName:String,length:Long,crc:Long,expected:String?,

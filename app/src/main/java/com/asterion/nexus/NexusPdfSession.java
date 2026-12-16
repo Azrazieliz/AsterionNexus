@@ -40,13 +40,14 @@ final class NexusPdfSession implements AutoCloseable {
     private PDDocument protectedDocument;
     private PDFRenderer protectedRenderer;
     final int count;
+    static boolean supportsPages(int count){return count>0&&count<=100000;}
     private NexusPdfSession(PdfRenderer renderer)throws IOException{
         this.renderer=renderer;count=renderer.getPageCount();
-        if(count<=0||count>100000)throw new IOException("PDF page count is outside the reader's supported range");
+        if(!supportsPages(count))throw new IOException("PDF page count is outside the reader's supported range");
     }
     private NexusPdfSession(PDDocument document)throws IOException{
         protectedDocument=document;protectedRenderer=new PDFRenderer(document);count=document.getNumberOfPages();
-        if(count<=0||count>100000)throw new IOException("PDF page count is outside the reader's supported range");
+        if(!supportsPages(count))throw new IOException("PDF page count is outside the reader's supported range");
     }
     static NexusPdfSession open(Context context,Uri uri)throws IOException{
         return open(context,uri,null);

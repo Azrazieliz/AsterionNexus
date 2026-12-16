@@ -141,6 +141,8 @@ data class NexusUnifiedEntry(
     val modified:Long=0,
     val objectId:String="",
     val listingPage:Int=-1,
+    val publisherBook:com.azrael.pixivdumpsync.PublisherBookOffer?=null,
+    val reviewCurrentPost:Boolean=false,
     val sourceRegistration:String?=null
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false,modifier:Modifier=Modifier){
@@ -307,6 +309,7 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
             TextButton(onClick={NexusTranslationBrowser.show(activity)}){Text("All jobs")}
         }
+        TextButton(onClick={NexusTranslationBrowser.show(activity,index=true)}){Text("Private book index · coverage and gaps")}
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
         else if(translations.isEmpty())Text("No active books here. Open a book’s file actions to check its language and private index.",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->
@@ -1151,8 +1154,20 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
     var details by remember(entry.web){mutableStateOf(false)}
+    fun choose(){
+        if(!entry.reviewCurrentPost){action();return}
+        // Review the stable post only. Do not announce a successful
+        // transfer, guess which expiring link to use, or enqueue a job.
+        val post=entry.web
+        if(activity is NexusPremiumHomeActivity&&post!=null&&post.toByteArray(Charsets.UTF_8).size<4096&&
+            AsterionSearchHub.stablePublicLink(post)&&!com.azrael.pixivdumpsync.ProviderRetirement.isRetired(post)){
+            activity.reviewLink(post)
+        }else android.widget.Toast.makeText(activity,"Open the publisher and choose a current file in Add link.",
+            android.widget.Toast.LENGTH_LONG).show()
+    }
     Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).combinedClickable(
-        onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
+        onClick=::choose,onClickLabel=if(entry.reviewCurrentPost)"Review current files" else "Acquire original",
+        onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         val visual=video||!entry.preview.isNullOrBlank()
         val hidden=visual&&entry.creatorCardHidden()
@@ -1185,7 +1200,15 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
                     }
                 }
         }
-        if((external||recommendation)&&video){
+        if(entry.reviewCurrentPost){
+            Column(Modifier.padding(8.dp)){
+                if(!hidden&&entry.preview?.let(AsterionSearchHub::stablePublicLink)==true)
+                    preview(Modifier.fillMaxWidth())
+                Text(safeTitle,color=C_TEXT,fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text("Review current files",color=C_SILVER,fontSize=12.sp)
+                if(hidden)Text("Previews hidden",color=C_MUTED,fontSize=11.sp)
+            }
+        }else if((external||recommendation)&&video){
             // A successfully loaded poster can still be blurred by the publisher.
             // Keep the text beside it; never unmask, re-fetch or infer the pixels.
             val identity=remember(entry.title,entry.source,entry.web){
@@ -1225,19 +1248,24 @@ private fun NexusSearchTileBody(entry:NexusUnifiedEntry,onDismissRecommendation:
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(title,color=C_TEXT,fontWeight=FontWeight.Medium)
                 labels.forEach{Text(it,color=C_MUTED)}
-            }},confirmButton={TextButton(onClick={details=false;action()}){Text("Acquire")}},
+            }},confirmButton={TextButton(onClick={details=false;choose()}){
+                Text(if(entry.reviewCurrentPost)"Review current files" else "Acquire")
+            }},
             dismissButton={TextButton(onClick={details=false}){Text("Close")}})
     }
 }
 
 internal fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
-    if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
+    if(reviewCurrentPost)SourceIndexParser.TEMPORARY_ORIGINAL else if(queued)"Already submitted to native engine" else kind,
+    providerName?:source,web=url,
     preview=preview,area=area,kind=kind,origin=if(AdaptiveProviderActions.isItem(kind))source else referer?:source,queued=queued,
-    filename=filename,creators=creators,sourceRegistration=source)
+    filename=filename,creators=creators,publisherBook=publisherBook,reviewCurrentPost=reviewCurrentPost,
+    sourceRegistration=source)
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
 internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
+    check(!item.reviewCurrentPost){SourceIndexParser.TEMPORARY_ORIGINAL}
     val url=requireNotNull(item.web){"No original source selected"}
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
     NexusDownloadRecovery.power(activity)
@@ -1245,6 +1273,17 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,requestedArea)
         ?:requestedArea
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
+    item.publisherBook?.let{offer->
+        if(item.queued)return "Already submitted. Check Downloads for publication status."
+        check(area==requestedArea&&source==item.origin&&item.filename==offer.name){
+            "Publisher selection changed. Refresh the catalogue and choose the file again."
+        }
+        val queued=withContext(Dispatchers.IO){
+            SourceIndex.submitPublisherBook(activity.applicationContext,IndexedItem(url,item.title,item.preview,source,
+                area,item.kind,offer.discoveredAt,false,filename=offer.name,publisherBook=offer))
+        }
+        return if(queued)"Edition queued for TeraBox · file verification pending" else "This edition is already tracked"
+    }
     if (AdaptiveProviderActions.isItem(item.kind))
         return AdaptiveProviderActions.acquire(activity, source, url, item.title)
     if (AdultGalleryActions.isAlbum(source, url))

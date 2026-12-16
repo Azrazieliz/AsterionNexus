@@ -2,6 +2,34 @@ package com.asterion.nexus
 import org.junit.Assert.*
 import org.junit.Test
 class NexusComicReviewPolicyTest{
+    @Test fun noDescriptorReuseForCoarseRecentOrMultiplyLinkedFiles(){
+        val stamp=NexusPrivateFileStamp(1,2,100,33152,1,7,82,8,212)
+        assertTrue(stamp.reusable(12))
+        assertFalse(stamp.reusable(9))
+        assertFalse(stamp.copy(links=2).reusable(12))
+        assertFalse(stamp.copy(modifiedNs=0).reusable(12))
+        assertFalse(stamp.copy(changedNs=0).reusable(12))
+        val local=NexusComicReviewFiles.Key(3,"a".repeat(64),100,"local","device","application/x-cbz")
+        assertNotEquals(local,local.copy(id=4))
+        assertNotEquals(local,local.copy(kind="cloud-verified"))
+        assertNotEquals(local,local.copy(account="other"))
+    }
+    @Test fun navigationFollowsUndecidedRegionsInReviewedOrderWithoutApprovingFlags(){
+        val rows=listOf("a","b","c","d").map{NexusComicReviewPolicy.Entry(it,"","","",null,false,false)}
+        val decisions=mutableMapOf("a" to "needs_revision","c" to "abstain")
+        fun next(after:Int)=NexusComicReviewPolicy.undecided(rows,after){decisions[it]}
+        assertEquals(1,next(-1))
+        assertEquals(3,next(1))
+        assertEquals(1,next(3))
+        decisions["b"]="reviewed"
+        assertNull(next(3))
+        assertEquals(3,next(-1))
+        decisions["d"]="reviewed"
+        assertNull(next(-1))
+        assertEquals("needs_revision",decisions["a"])
+        assertEquals("abstain",decisions["c"])
+        assertNull(NexusComicReviewPolicy.undecided(emptyList(),-1){null})
+    }
     @Test fun correctionsBindExactPageGeometryAndSource(){
         val key=NexusComicReviewPolicy.regionKey("こんにちは","[[10,20,30,40]]")
         val other=NexusComicReviewPolicy.regionKey("こんにちは","[[11,20,30,40]]")

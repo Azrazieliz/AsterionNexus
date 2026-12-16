@@ -11,9 +11,34 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Exercises the actual private queue store, not a second serialization implementation. */
 internal object NexusPlaybackQueueSimulation {
+    private fun savedTimeline(context:android.content.Context,first:NexusRegistry.Item,alternate:NexusRegistry.Item,second:NexusRegistry.Item){
+        val registry=NexusRegistry(context)
+        val store=NexusTimelineHistory.preferences(context)
+        val selected=NexusTimelineHistory.Selection(true,
+            listOf(alternate,second).map{NexusTimelineHistory.Original.capture(registry,it)})
+        val session=NexusTimelineHistory.Session(store,selected.key)
+        val stale=NexusTimelineHistory.Session(store,selected.key)
+        // Remaining clips cannot supply the removed first input, its location
+        // or its place in the original order.
+        fun draft(title:String)=org.json.JSONObject().put("title",title).put("clips",
+            org.json.JSONArray().put(org.json.JSONObject().put("sha",second.sha256).put("start","1").put("end","300")))
+        check(session.replace(selected,draft("Edit 01"),true)==NexusTimelineHistory.Write.SAVED)
+        val item=NexusTimelineHistory.page(store.all,"０１ edit","",false).rows.single()
+        check(item.originals==2 && item.clips==1 && item.cloud==0 && item.automatic)
+        check(NexusTimelineDrafts.saved(context,listOf(first.sha256,second.sha256))==listOf(true))
+        check(stale.replace(selected,draft("Old editor"),true)==NexusTimelineHistory.Write.CONFLICT)
+        val reopened=NexusTimelineHistory.reopen(context,item.key,item.revision)
+        check(reopened.selection==selected)
+        check(runCatching{selected.originals.first().copy(location=first.locationId).live(registry)}.isFailure)
+        check(reopened.session.replace(selected,draft("Edit 02"),true)==NexusTimelineHistory.Write.SAVED)
+        check(runCatching{NexusTimelineHistory.reopen(context,item.key,item.revision)}.isFailure)
+        check(session.replace(selected,draft("Must not overwrite"),false)==NexusTimelineHistory.Write.CONFLICT)
+        check(NexusTimelineHistory.page(store.all,"","",false).rows.single().title=="Edit 02")
+    }
     /** Called with an isolated registry, private queue cache and preferences. */
     fun collection(context:android.content.Context,first:NexusRegistry.Item,alternate:NexusRegistry.Item,second:NexusRegistry.Item){
         val registry=NexusRegistry(context)
+        savedTimeline(context,first,alternate,second)
         val scope="82c81c8b-0000-4000-8000-000000000001"
         val legacy=FgTeraboxDocumentsProvider.uriForAccount(scope,"/Books/Title.docx",4096L)
         val observed=NexusPlaybackHistory.Binding("cloud","$scope:414:4096:1700000000000")

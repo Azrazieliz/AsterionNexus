@@ -35,13 +35,28 @@ public final class FgFilenameSearch {
         return new ArrayList<>(unique);
     }
     public static int rank(String name,String value){
-        String source=needle(name), query=needle(value);
-        if(query.isEmpty()||source.equals(query))return 0;
-        if(source.startsWith(query))return 1;
-        if(source.contains(query))return 2;
-        List<String> words=tokens(value);
-        if(words.size()>1&&words.stream().allMatch(source::contains))return 3;
-        return -1;
+        return new Prepared(value).rank(name);
+    }
+    /** Reuse one normalized query across the viewport and later playback
+     * pages. In particular, do not tokenize and normalize it in a comparator. */
+    public static final class Prepared {
+        private final String query;
+        private final List<String> tokens;
+        public Prepared(String value){
+            query=needle(value);
+            tokens=words(query);
+        }
+        public int rank(String name){
+            return query.isEmpty()?0:rankFolded(needle(name));
+        }
+        public int rankFolded(String source){
+            if(query.isEmpty()||source.equals(query))return 0;
+            if(source.startsWith(query))return 1;
+            if(source.contains(query))return 2;
+            if(tokens.size()<2)return -1;
+            for(String word:tokens)if(!source.contains(word))return -1;
+            return 3;
+        }
     }
 
     /** One bind order and ranking policy for all three filename indexes. The
@@ -50,6 +65,7 @@ public final class FgFilenameSearch {
         REGISTERED("nexus_fold_name(l.display_name)"),
         DOCUMENT("nexus_fold_name(name)"),
         CLOUD("nexus_fold_name(o.name)"),
+        DEVICE_FOLDER("folded"),
         LEGACY_DOCUMENT("lookup"),
         LEGACY_CLOUD("o.needle"),
         LEGACY_DIRECTORY("needle");

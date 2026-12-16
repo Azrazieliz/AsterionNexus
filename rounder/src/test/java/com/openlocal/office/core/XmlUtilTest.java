@@ -16,6 +16,13 @@ public final class XmlUtilTest {
             XmlUtil.parse(XmlUtil.bytes(document)).getDocumentElement(),"text"));
     }
 
+    @Test public void includeMarkupRemainsInert() throws Exception {
+        String xml="<part xmlns:xi='http://www.w3.org/2001/XInclude'>"+
+            "<xi:include href='urn:fixture:never-resolve'><xi:fallback>not admitted</xi:fallback></xi:include></part>";
+        var document=XmlUtil.parse(xml.getBytes(StandardCharsets.UTF_8));
+        assertEquals(1,document.getElementsByTagNameNS("http://www.w3.org/2001/XInclude","include").getLength());
+    }
+
     @Test public void externalAndInternalDeclarationsAreRejectedBeforeParsing() {
         for(String xml:new String[]{
             "<!DOCTYPE part SYSTEM \"urn:fixture:never-resolve\"><part/>",

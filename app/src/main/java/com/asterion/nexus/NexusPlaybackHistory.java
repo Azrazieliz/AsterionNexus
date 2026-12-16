@@ -13,7 +13,7 @@ import org.json.JSONObject;
  * Unbound legacy URI-only offsets are retained but are not replayed. */
 public final class NexusPlaybackHistory {
     public record Binding(String kind,String identity) {}
-    record Opened(Binding binding,long position,Uri playbackUri) {}
+    record Opened(Binding binding,long position,Uri playbackUri,String deviceTracks) {}
     private NexusPlaybackHistory(){}
     static String retainedSha(Context context,Uri uri){
         if(!(context.getPackageName()+".library").equals(uri.getAuthority())||
@@ -106,10 +106,24 @@ public final class NexusPlaybackHistory {
         return bound;
     }
 
+    static String deviceTracks(String selected,Binding binding,NexusDeviceRevision.Grant before,
+                               NexusDeviceRevision.Grant after){
+        if(before==null||!before.equals(after)||before.since()<=0L||
+            before.digest()==null||!before.digest().matches("[a-f0-9]{64}")||
+            binding==null||!"device".equals(binding.kind())||
+            selected==null||!selected.matches("device-revision:[a-f0-9]{64}")||
+            !selected.equals(binding.identity()))return null;
+        return NexusOriginalStore.sourceKey("device-track-choice/1:"+before.digest()+":"+before.since()+":"+selected);
+    }
+
     static Opened resolve(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
         Uri uri=item.uri();String selected=item.identity();
         Uri playbackUri=uri;
         Binding binding;
+        // Bracket the existing live provider observation and resume lookup
+        // with the same persisted read grant. No metadata work on the UI.
+        NexusDeviceRevision.Grant grant=selected!=null&&selected.startsWith("device-revision:")?
+            NexusDeviceRevision.trackGrant(context,uri):null;
         if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
             var file=FgTeraboxDocumentsProvider.scopedFile(uri);
             var version=FgTeraboxDocumentsProvider.revisionForUri(uri);
@@ -140,7 +154,8 @@ public final class NexusPlaybackHistory {
                     position=registry.cloudPlaybackPosition(uri,selected);
             }catch(RuntimeException unavailable){position=0L;}
         }
-        return new Opened(binding,Math.max(0L,position),playbackUri);
+        String tracks=grant==null?null:deviceTracks(selected,binding,grant,NexusDeviceRevision.trackGrant(context,uri));
+        return new Opened(binding,Math.max(0L,position),playbackUri,tracks);
     }
     static void save(Context context,NexusFileOpen.PlaybackItem item,Binding binding,long offset,long duration){
         if(binding==null)return;

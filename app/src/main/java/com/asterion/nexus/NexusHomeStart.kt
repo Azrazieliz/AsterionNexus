@@ -37,7 +37,7 @@ internal fun NexusHomeStart(
     recent: Result<NexusRegistry.Item?>?,
     showRecent: Boolean,
     resume: (NexusRegistry.Continuation, Boolean) -> Unit,
-    openRecent: (NexusRegistry.Item) -> Unit,
+    openRecent: (NexusRegistry.Item, NexusCopyChoice) -> Unit,
 ) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -113,7 +113,10 @@ internal fun NexusHomeStart(
                     latest.mime.contains("epub") || latest.mime.contains("comic") -> "book"
                     else -> "file"
                 }
-                HomeStartFileRow(latest.displayName, kind, null, enabled = !opening, action = "Open original") { openRecent(latest) }
+                HomeStartFileRow(latest.displayName, kind, null, enabled = !opening, action = "Open original",
+                    fileActions = { openRecent(latest, NexusCopyChoice.ACTIONS) }) {
+                    openRecent(latest, NexusCopyChoice.OPEN)
+                }
             }
             if (latest == null && recent?.isFailure == true) {
                 TextButton(onClick = { route("Library:DeviceFolders") }) { Text("Recent file unavailable · Browse device") }
@@ -141,7 +144,7 @@ private fun HomeStartAction(label: String, icon: String, modifier: Modifier = Mo
 
 @Composable
 private fun HomeStartFileRow(name: String, kind: String, detail: String?, enabled: Boolean,
-                             action: String, onClick: () -> Unit) {
+                             action: String, fileActions: (() -> Unit)? = null, onClick: () -> Unit) {
     Surface(Modifier.fillMaxWidth(), color = NexusVisual.panel, shape = MaterialTheme.shapes.medium) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = action, onClick = onClick)
@@ -153,6 +156,9 @@ private fun HomeStartFileRow(name: String, kind: String, detail: String?, enable
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 if (detail != null) Text(detail, color = NexusVisual.muted,
                     style = MaterialTheme.typography.bodySmall)
+            }
+            if (fileActions != null) IconButton(onClick = fileActions, enabled = enabled) {
+                NexusActionMark("More", NexusVisual.silver, 20, "File actions for $name")
             }
         }
     }

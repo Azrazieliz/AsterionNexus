@@ -3,7 +3,7 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import com.asterion.nexus.NexusCloudPublication
-import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusSavedOriginal
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusRegistry
 import java.io.FileInputStream
@@ -41,7 +41,7 @@ internal data class DirectPublicationHandoff(
         return item
     }
 
-    private fun verifyRetained(app:Context,request:DirectRetryVault.Request):NexusRegistry.Item{
+    internal fun verifyRetained(app:Context,request:DirectRetryVault.Request):NexusRegistry.Item{
         val item=original(app,request)
         val registry=NexusRegistry(app)
         if(registry.localPresent(item)){
@@ -49,13 +49,17 @@ internal data class DirectPublicationHandoff(
             return item
         }
         val route=checkNotNull(registry.galleryRouteForLocation(item.locationId))
-        val uri=NexusLibraryProvider.uriFor(app,sha).toString()
-        val proof=NduCloudQueue(app).use{it.receiptForPublication(uri,route.accountScope,
-            route.category,item.displayName,route.destination)}
-        check(NexusCloudPublication.publicationProven(proof,sha,length))
-        val accepted=checkNotNull(proof)
-        val remote=checkNotNull(registry.remote(route.accountScope,accepted.fsId))
-        check(remote.sha256==sha&&remote.length==length&&remote.md5.equals(accepted.remoteMd5,true))
+        // The upload ledger is keyed by the upload scope, whereas the
+        // readback and the surviving file are keyed by its *browser* slot.
+        // They need not be equal, even on a phone with only one account.
+        // A fast upload can evict private staging before Android cleanup.
+        // Require the same object proof used by Open; never search by SHA.
+        val retained=NexusSavedOriginal.registered(app,registry,item,sha,length,
+            NexusSavedOriginal.Reservation(route.accountScope,route.category,route.destination),
+            preferLocal=false)
+        check(retained.state==NexusSavedOriginal.State.CLOUD_RECEIPT){
+            "The exact published copy is not available for temporary-file cleanup"
+        }
         return item
     }
 

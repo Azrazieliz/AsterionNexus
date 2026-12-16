@@ -9,6 +9,7 @@ import java.util.zip.ZipOutputStream
 /** Checks selection of a late review receipt without loading every page object. */
 object NexusComicArchiveReportFixture {
     fun verify(context:Context){
+        descriptorCustody(context)
         release(context)
         val zip=File.createTempFile("comic-proof-", ".zip",context.cacheDir)
         val hash="1".repeat(64)
@@ -37,6 +38,25 @@ object NexusComicArchiveReportFixture {
             write(true)
             ZipFile(zip).use{file->check(runCatching{NexusComicArchiveReport.read(file,{false})}.isFailure)}
         }finally{zip.delete()}
+    }
+
+    private fun descriptorCustody(context:Context){
+        val first=File.createTempFile("review-bound-",".bin",context.cacheDir)
+        val replacement=File.createTempFile("review-new-",".bin",context.cacheDir)
+        try{
+            first.writeBytes(byteArrayOf(1,2,3))
+            replacement.writeBytes(byteArrayOf(1,2,3))
+            val input=first.inputStream()
+            val before=NexusPrivateFileStamp(android.system.Os.fstat(input.fd))
+            input.use{
+                check(before.current(input,first))
+                check(!before.current(input,replacement))
+                check(!before.copy(changedNs=before.changedNs+1L).current(input,first))
+                android.system.Os.rename(replacement.path,first.path)
+                check(!before.current(input,first))
+            }
+            check(!before.current(input,first))
+        }finally{first.delete();replacement.delete()}
     }
 
     /** Exercise the real projector without a provider, global Registry,

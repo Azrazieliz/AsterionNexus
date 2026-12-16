@@ -1580,8 +1580,9 @@ object UnifiedDownloadsUi {
         // completions; still read each queue exactly once.
         val pinned=(activity as? com.asterion.nexus.NexusPremiumHomeActivity)?.focusedDirectDownload
         val direct=sources.read("Direct original"){
-            com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity,pinned)
-                .map{directEntry(activity,it)}
+            val records=com.asterion.videoflow.NexusDirectAcquisitionWorker.history(activity,pinned)
+            val sets=DirectTransferIndex(activity).use{it.selections(records)}
+            records.map{directEntry(activity,it,sets[it.root])}
         }.orEmpty()
         val other=collect(activity,sources).map(::project)
         return sources.finish((direct+saving+openPlatform+other).distinctBy{it.key}.let(::boundedNexusRows))
@@ -1590,6 +1591,7 @@ object UnifiedDownloadsUi {
     /** The board and the deep archive resolve identical controls. Even
      * after rotation a command is bound to one UUID, never a row number. */
     internal fun directEntry(activity:Activity,job:DirectTransferIndex.Record,
+                             selection:DirectTransferIndex.Selection?=null,
                              changed:()->Unit={}):NexusQueueEntry{
         val worker=com.asterion.videoflow.NexusDirectAcquisitionWorker
         val app=activity.applicationContext
@@ -1603,7 +1605,11 @@ object UnifiedDownloadsUi {
             "ACTIVE"->if(job.receiving)"Receiving the selected original" else "Preparing or verifying the selected original"
             else->"Waiting to download the selected original"
         }
+        val exact=phase=="DONE"&&(selection!=null||job.uri?.let{
+            Uri.parse(it).let{uri->uri.isHierarchical&&uri.getQueryParameter("location")!=null}
+        }==true)
         val label=when{
+            exact->if(selection!=null)"Open originals · "+selection.count else "Open"
             phase=="PAUSED"->"Resume"
             job.retry->"Retry selected original"
             phase in setOf("ACTIVE","QUEUED")&&job.canPause->"Pause"
@@ -1654,9 +1660,15 @@ object UnifiedDownloadsUi {
         }
         return NexusQueueEntry("nexus-direct:"+job.id,"Direct original",subject,
             if(last==null)detail else "$detail · Last seen: $last",phase,job.percent,job.received,job.expected,
-            label,if(label!=null)({submitAction(false)}) else null,{submitAction(true)},
+            label,if(label==null)null else ({
+                if(!exact)submitAction(false)
+                else if(selection!=null)com.asterion.nexus.showDirectMembers(activity,job)
+                else com.asterion.nexus.NexusSavedOriginalAccess.show(activity,job.name,job.mime?:"video/*"){
+                    com.asterion.nexus.NexusDirectOriginal.evidence(app,job)
+                }
+            }),{submitAction(true)},
             job.uri,job.mime?:"video/*",phase=="ACTIVE"&&job.receiving,
-            routeBlocked=phase=="HELD"&&job.blocked,destination=destination,recordedAt=job.stamp)
+            routeBlocked=phase=="HELD"&&job.blocked,destination=destination,recordedAt=job.stamp,exactReceipt=exact)
     }
 
     private fun project(row:Row):NexusQueueEntry=

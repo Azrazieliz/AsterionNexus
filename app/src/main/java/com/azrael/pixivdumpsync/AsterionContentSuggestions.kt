@@ -26,13 +26,15 @@ object AsterionContentSuggestions {
     data class Pick(val title:String,val url:String,val preview:String?,val area:String,
         val kind:String,val source:String,val reason:String,val relevance:Int,
         val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList(),
-        val requestArea:String=area,val registration:String=origin)
+        val requestArea:String=area,val registration:String=origin,
+        val publisherBook:PublisherBookOffer?=null,val reviewCurrentPost:Boolean=false)
 
     // A presentation group is not the permission scope. Adaptive resolvers
     // need the precise registration, not the page which supplied the image.
     private fun IndexedItem.pick(reason:String,score:Int)=Pick(
         title,url,preview,suggestionArea(area),kind,providerName?:source,reason,score,
-        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area,source)
+        if(AdaptiveProviderActions.isItem(kind))source else referer?:source,filename,creators,area,source,
+        publisherBook,reviewCurrentPost)
     private val noise=setOf("the","and","for","with","from","video","videos",
         "games","game","artist","model","comics","book","books","adult","all","pixiv")
     internal fun suggestionArea(sourceArea:String):String=when(sourceArea){

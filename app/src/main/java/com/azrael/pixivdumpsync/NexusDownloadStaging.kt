@@ -76,77 +76,86 @@ internal object NexusDownloadStaging {
         check(!request.uploadScope.isNullOrBlank()){"Select the upload account for this original"}
         if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
             throw IOException("Verified temporary download unavailable")
+        return manager.openDownloadedFile(request.id).use { descriptor ->
+            commitDescriptor(context,request,descriptor,length)
+        }
+    }
+
+    /** Consume the descriptor borrowed from Android. Bounds, book validation,
+     * the reviewed route and registration are identical on retry. Do not
+     * depend on an OS file path or release the OS copy at this stage. */
+    internal fun commitDescriptor(context:Context,request:DirectRetryVault.Request,
+                                  descriptor:android.os.ParcelFileDescriptor,length:Long):DirectPublicationHandoff {
+        require(request.staged&&!request.uploadScope.isNullOrBlank()&&length>0L)
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         NexusBookOutputPolicy.requireInputName(request.folder,request.name)
         var mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
             ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
         // The downloaded file is already a private staging object. Verify
         // the pinned descriptor directly; never copy it to a second catalog.
-        manager.openDownloadedFile(request.id).use { descriptor ->
-            val file=java.io.File("/proc/self/fd/"+descriptor.fd)
-            if(descriptor.statSize!=length||file.length()!=length)
-                throw IOException("Temporary download extent changed")
-            val category=CloudOriginalRouting.category(request.folder)
-            val source=request.origin()
-            val route=DirectPublicationHandoff.reserve(context,request)
-            if(NexusBookOutputPolicy.pdfInput(category,mime)){
-                val output=NexusPdfBookConversion.convert(context,file,request.name.substringBeforeLast('.'),
-                    checkNotNull(NexusBookOutputPolicy.required(category))){
-                        Thread.currentThread().isInterrupted||!AppPower.enabled(context)
-                    }
-                try{
-                    val registry=com.asterion.nexus.NexusRegistry(context)
-                    val prior=registry.findSourceIdentity("downloader/"+category,route.accountScope,source)
-                    val item=if(prior!=null&&registry.hasDerivedPdfReceipt(prior.sha256,output.sourceSha,output.sourceBytes,output.format)){
-                        checkNotNull(NexusCloudPublication.retainedGalleryOriginal(context,category,source,route)){
-                            "Previously converted edition is no longer available"}
-                    }else output.file.inputStream().use{input->
-                        NexusCloudPublication.stage(context,input,output.name,output.mime,category,source,
-                            output.file.length(),output.sha,requestedUploadScope=request.uploadScope,
-                            stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)},
-                            publicationGate={item,submit->
-                                registry.recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,output.format)
-                                submit()
-                            })
-                    }
-                    val handoff=DirectPublicationHandoff.prepare(context,request,item,output.sourceSha,output.sourceBytes)
-                    output.accepted()
-                    return handoff
-                }finally{output.close()}
-            }
-            val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
-            if(bookMime!=null)mime=bookMime
-            val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)
-            when{
-                bookMime!=null->Unit
-                format!=null->format.verifyFile(file)
-                extension in setOf("zip","rar","7z")->com.azrael.galleryflow.AdaptiveArchiveIntegrity.verify(file)
-                mime.startsWith("image/")->{
-                    val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                    android.graphics.BitmapFactory.decodeFile(file.path,bounds)
-                    if(bounds.outWidth<=0||bounds.outHeight<=0)throw IOException("Downloaded image is not decodable")
-                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)){decoder,_,_->
-                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                        decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
-                        decoder.setOnPartialImageListener{false}
-                    }.recycle()
+        val file=java.io.File("/proc/self/fd/"+descriptor.fd)
+        if(descriptor.statSize!=length||file.length()!=length)
+            throw IOException("Temporary download extent changed")
+        val category=CloudOriginalRouting.category(request.folder)
+        val source=request.origin()
+        val route=DirectPublicationHandoff.reserve(context,request)
+        if(NexusBookOutputPolicy.pdfInput(category,mime)){
+            val output=NexusPdfBookConversion.convert(context,file,request.name.substringBeforeLast('.'),
+                checkNotNull(NexusBookOutputPolicy.required(category))){
+                    Thread.currentThread().isInterrupted||!AppPower.enabled(context)
                 }
-                mime.startsWith("video/")->{
-                    val media=android.media.MediaMetadataRetriever()
-                    try{
-                        media.setDataSource(descriptor.fileDescriptor)
-                        if((media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)<=0||
-                            (media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0)<=0)
-                            throw IOException("Downloaded video has no playable video track")
-                    }finally{media.release()}
+            try{
+                val registry=com.asterion.nexus.NexusRegistry(context)
+                val prior=registry.findSourceIdentity("downloader/"+category,route.accountScope,source)
+                val item=if(prior!=null&&registry.hasDerivedPdfReceipt(prior.sha256,output.sourceSha,output.sourceBytes,output.format)){
+                    checkNotNull(NexusCloudPublication.retainedGalleryOriginal(context,category,source,route)){
+                        "Previously converted edition is no longer available"}
+                }else output.file.inputStream().use{input->
+                    NexusCloudPublication.stage(context,input,output.name,output.mime,category,source,
+                        output.file.length(),output.sha,requestedUploadScope=request.uploadScope,
+                        stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)},
+                        publicationGate={item,submit->
+                            registry.recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,output.format)
+                            submit()
+                        })
                 }
-            }
-            val item=java.io.FileInputStream(file).use { input ->
-                NexusCloudPublication.stage(context,input,request.name,mime,category,
-                    source,length,requestedUploadScope=route.accountScope,
-                    stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)})
-            }
-            return DirectPublicationHandoff.prepare(context,request,item,item.sha256,length)
+                val handoff=DirectPublicationHandoff.prepare(context,request,item,output.sourceSha,output.sourceBytes)
+                output.accepted()
+                return handoff
+            }finally{output.close()}
         }
+        val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
+        if(bookMime!=null)mime=bookMime
+        val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)
+        when{
+            bookMime!=null->Unit
+            format!=null->format.verifyFile(file)
+            extension in setOf("zip","rar","7z")->com.azrael.galleryflow.AdaptiveArchiveIntegrity.verify(file)
+            mime.startsWith("image/")->{
+                val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                android.graphics.BitmapFactory.decodeFile(file.path,bounds)
+                if(bounds.outWidth<=0||bounds.outHeight<=0)throw IOException("Downloaded image is not decodable")
+                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)){decoder,_,_->
+                    decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
+                    decoder.setOnPartialImageListener{false}
+                }.recycle()
+            }
+            mime.startsWith("video/")->{
+                val media=android.media.MediaMetadataRetriever()
+                try{
+                    media.setDataSource(descriptor.fileDescriptor)
+                    if((media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)<=0||
+                        (media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0)<=0)
+                        throw IOException("Downloaded video has no playable video track")
+                }finally{media.release()}
+            }
+        }
+        val item=java.io.FileInputStream(file).use { input ->
+            NexusCloudPublication.stage(context,input,request.name,mime,category,
+                source,length,requestedUploadScope=route.accountScope,
+                stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)})
+        }
+        return DirectPublicationHandoff.prepare(context,request,item,item.sha256,length)
     }
 }

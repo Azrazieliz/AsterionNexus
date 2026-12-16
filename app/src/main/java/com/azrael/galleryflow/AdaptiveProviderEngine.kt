@@ -41,7 +41,8 @@ internal data class AdaptiveCatalog(
     // dispatch hint. It is not evidence about that card's original.
     val verifiedRoutes:Set<String> = if(entries.size==1&&samples==1)setOf(entries.single().url) else emptySet(),
     // null next with a blocked continuation means retry *this* page.
-    val continuationBlocked:Boolean=false
+    val continuationBlocked:Boolean=false,
+    val explicitEnd:Boolean=false
 )
 internal data class AdaptiveAlbum(
     val title: String,
@@ -146,7 +147,7 @@ internal class AdaptiveProviderEngine(
                     routes:Map<String,AdaptiveRecipe> = cards.associate{it.url to recipe}):AdaptiveCatalog {
             val continuation=next(page,catalog=true)
             return AdaptiveCatalog(title(page),recipe,cards,continuation.address,samples.size,
-                routes,samples,continuation.blocked)
+                routes,samples,continuation.blocked,continuation.explicitEnd)
         }
         val detailPages = mutableMapOf<String, Document?>()
         val renderedDetails = mutableMapOf<String, Document?>()
@@ -316,6 +317,7 @@ internal class AdaptiveProviderEngine(
 
     private fun completeAlbum(first: Document, recipe: AdaptiveRecipe): AdaptiveAlbum? {
         val pages = linkedSetOf<String>()
+        val memberships=hashSetOf<String>()
         val originals = linkedMapOf<String, AdaptiveOriginal>()
         var page = first
         var fileArea = recipe.fileArea
@@ -337,6 +339,11 @@ internal class AdaptiveProviderEngine(
                 }
                 accepted[identity]=verified
             }
+            // An advancing URL is not evidence of another page. Some
+            // publishers return the first screen for every stale cursor.
+            // Try that exact continuation rendered, never claim its end.
+            val membership=GalleryListing.membership(candidates.asSequence().map{it.url})
+            if(!memberships.add(membership)&&!next(document,catalog=false).explicitEnd)return null
             return accepted to area
         }
         while (true) {
@@ -768,7 +775,7 @@ internal class AdaptiveProviderEngine(
         return AdaptiveCandidate(url, page, kind)
     }
 
-    internal data class Continuation(val address:String?=null,val blocked:Boolean=false)
+    internal data class Continuation(val address:String?=null,val blocked:Boolean=false,val explicitEnd:Boolean=false)
 
     private fun next(page:Document,catalog:Boolean):Continuation=
         continuation(page,catalog,sameProvider)
@@ -815,6 +822,7 @@ internal class AdaptiveProviderEngine(
             val advertised=linkedSetOf<String>()
             var unsupported=false
             var hasMore=false
+            var explicitEnd=false
             // A plain link (including a nested text span) or JS-only load
             // button is common on adaptive sites. Do not equate the absence
             // of rel=next or a .pagination wrapper with complete coverage.
@@ -837,11 +845,18 @@ internal class AdaptiveProviderEngine(
                         control.closest(".pagination-next,.wp-pag__next")!=null||
                         control.hasClass("nextpostslink")&&control.closest(".wp-pagenavi")!=null)||
                     ((control.normalName()=="a"||control.normalName()=="button") && control.text().trim().lowercase() in NEXT_LABELS)
-                if(!more&&!explicit)continue
-                if(control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
-                    control.hasClass("disabled")||control.closest("[hidden],[aria-disabled=true],.disabled")!=null)continue
-                if(control.closest("aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
-                if(!rel&&(marker=="false"||marker=="0")&&!control.hasAttr("href")&&!control.hasAttr("data-next-url"))continue
+                val stopped=marker=="false"||marker=="0"
+                if(!more&&!explicit&&!stopped)continue
+                if(control.closest("[hidden],aside,.related,.recommendations,.ads,.advertisement,[data-ad],.carousel,.slider")!=null)continue
+                val disabled=control.hasAttr("disabled")||control.attr("aria-disabled").equals("true",true)||
+                    control.hasClass("disabled")||control.closest("[aria-disabled=true],.disabled")!=null
+                if((stopped&&!more&&!control.hasAttr("href")&&!control.hasAttr("data-next-url")&&
+                    !control.hasAttr("data-next-page")||explicit&&disabled)&&
+                    (rel||control.closest(".pagination,.pager,.wp-pagenavi,nav[aria-label*=pagination],[data-pagination]")!=null))
+                    explicitEnd=true
+                if(!more&&!explicit||disabled)continue
+                if(!rel&&stopped&&!more&&!control.hasAttr("href")&&!control.hasAttr("data-next-url")&&
+                    !control.hasAttr("data-next-page"))continue
                 if(more)hasMore=true
                 if(!explicit)continue
                 // Load-more controls often expose a URL in data-next-page
@@ -904,7 +919,7 @@ internal class AdaptiveProviderEngine(
             }
             if(accepted.size>1)throw AdapterException("Publisher exposes conflicting continuation cursors")
             return if(unsupported || hasMore&&accepted.isEmpty())Continuation(blocked=true)
-                else Continuation(accepted.singleOrNull())
+                else Continuation(accepted.singleOrNull(),explicitEnd=accepted.isEmpty()&&explicitEnd)
         }
 
         private fun pageOrdinal(address:String):Int?{

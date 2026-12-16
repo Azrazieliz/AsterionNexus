@@ -4,6 +4,21 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class NexusReaderPagePolicyTest {
+    @Test public void fittedImageTurnsOnlyOnSingleHorizontalRelease(){
+        assertEquals(1,NexusReaderPagePolicy.pageSwipe(-90,12,64,false));
+        assertEquals(-1,NexusReaderPagePolicy.pageSwipe(90,12,64,false));
+        assertEquals(0,NexusReaderPagePolicy.pageSwipe(-200,0,64,true));
+        assertEquals(0,NexusReaderPagePolicy.pageSwipe(-12,140,64,false));
+        assertEquals(0,NexusReaderPagePolicy.pageSwipe(80,76,64,false));
+        assertEquals(0,NexusReaderPagePolicy.pageSwipe(63,0,64,false));
+        assertEquals(0,NexusReaderPagePolicy.pageSwipe(128,0,Float.NaN,false));
+    }
+    @Test public void tappingLongStripsCanReachTheCrossAxisInEitherOrientation(){
+        assertEquals(2f,NexusReaderPagePolicy.readingZoom(1080,1800,1080,2340),0f);
+        assertEquals(8f,NexusReaderPagePolicy.readingZoom(135,2340,1080,2340),0f);
+        assertEquals(8f,NexusReaderPagePolicy.readingZoom(2340,135,2340,1080),0f);
+        assertEquals(2f,NexusReaderPagePolicy.readingZoom(0,0,1080,2340),0f);
+    }
     @Test public void oversizedLastPageRemainsInProgressUntilItsTrailingEdgeIsVisible(){
         assertFalse(NexusReaderPagePolicy.finalEdgeVisible(0,2000,0,500));
         assertFalse(NexusReaderPagePolicy.finalEdgeVisible(-1499,2000,0,500));

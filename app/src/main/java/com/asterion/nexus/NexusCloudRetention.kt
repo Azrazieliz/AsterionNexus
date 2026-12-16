@@ -305,6 +305,14 @@ object NexusCloudRetention{
         return result
     }
 
+    /** Resolve metadata on the join review's worker. VideoView can then
+     * open only this revision through the existing read-only range proxy. */
+    internal fun exactPreviewUri(context:Context,item:NexusRegistry.Item):Uri{
+        if(item.sourceKind!="cloud-verified")throw SourceUnavailable()
+        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
+        return ReadBinding(context,remote).uri()
+    }
+
     @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
         return ReadBinding(context,remote).open(context)

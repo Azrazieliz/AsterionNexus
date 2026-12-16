@@ -170,7 +170,8 @@ internal object VideoCatalogScan {
                     val repeated=response.next?.let{index.visitedListing(address,it)}==true
                     val blocked=response.continuationBlocked||repeated
                     val step=if(history)
-                        SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,response.next.takeUnless{blocked})
+                        SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,response.next.takeUnless{blocked},
+                            explicitEnd=response.explicitEnd&&!blocked)
                         else null
                     if(!index.commitListingPage(source,records,step,manual,blocked=history&&blocked){
                         active()&&db.watchCurrent(watch)

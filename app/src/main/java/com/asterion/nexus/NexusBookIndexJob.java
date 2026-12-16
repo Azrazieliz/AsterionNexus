@@ -31,8 +31,8 @@ public final class NexusBookIndexJob extends JobService {
             boolean more=false,failed=false;
             try{
                 INDEX_WRITER.lockInterruptibly();
-                NexusBookIndex index=new NexusBookIndex(this);
                 long until=android.os.SystemClock.elapsedRealtime()+180000L;
+                NexusBookIndex index=new NexusBookIndex(this,until);
                 do{
                     if(run.stop.get()||Thread.currentThread().isInterrupted())break;
                     more=index.indexNext(run.stop);

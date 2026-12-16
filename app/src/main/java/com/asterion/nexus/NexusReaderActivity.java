@@ -15,10 +15,10 @@ import android.webkit.*;
 import android.widget.*;
 import com.openlocal.office.core.BookArchive;
 import com.openlocal.office.core.RichDocxPreview;
+import com.openlocal.office.core.SeekableDocxPreview;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
-import java.util.ArrayList;
 import java.util.concurrent.*;
 import java.security.*;
 
@@ -68,7 +68,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private double restoredTextFraction=-1;
     private boolean boundaryGesture,boundaryStart,boundaryEnd;
     private float boundaryX,boundaryY;
-    private TextView heading,position,readerMenu,seekPage;
+    private TextView heading,position,readerMenu,seekPage,detailRetry;
     private LinearLayout readingSeekRow;
     private SeekBar readingSeek;
     private boolean seekDragging,seekCancelled;
@@ -90,6 +90,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private volatile Uri source;
     private String sourceKey;
     private byte[] document;
+    private volatile int wordBlocks,wordFocus=-1;
+    private static final int WORD_PAGE=RichDocxPreview.BLOCKS_PER_PAGE;
+    private final java.util.concurrent.atomic.AtomicReference<SeekableDocxPreview> wordFlow=
+        new java.util.concurrent.atomic.AtomicReference<>();
     private String plainText;
     private boolean indexedPlain;
     private TextOpening textOpening;
@@ -314,6 +318,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(readerClosed||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))
                     return denied();
                 try{
+                    SeekableDocxPreview opened=wordFlow.get();
+                    if(opened!=null&&mode==3){
+                        verifyDeviceRevision();verifyPageScope();
+                        WebResourceResponse image=opened.response(uri.getEncodedPath());
+                        verifyDeviceRevision();verifyPageScope();
+                        return image==null||wordFlow.get()!=opened?denied():image;
+                    }
                     BookArchive currentBook=book;
                     if(currentBook==null)return denied();
                     verifyDeviceRevision();
@@ -358,6 +369,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(readerClosed||w!=web)return true;
                 Uri uri=request.getUrl();
                 if(!request.isForMainFrame()||!"https".equals(uri.getScheme())||!ASSET_HOST.equals(uri.getHost()))return true;
+                if(mode==3&&wordFocus>=0&&wordFocus/WORD_PAGE==current&&current==requestedPage&&
+                    "word-review".equals(uri.getFragment())&&uri.buildUpon().fragment(null).build().toString().equals(expectedHtmlUrl))
+                    return false;
                 BookArchive opened=book;
                 if(mode!=0||opened==null||uri.getEncodedPath()==null)return true;
                 int index=opened.chapterIndexForAsset(uri.getEncodedPath());
@@ -424,6 +438,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         image=new NexusReaderImageView(this,delta->{pageBy(delta);return kotlin.Unit.INSTANCE;});
         image.setBackgroundColor(0xff15181d);
         image.setOnClickListener(v->toggleReaderChrome());
+        detailRetry=button("Sharper detail unavailable · Retry",image::retryPageDetail);
+        detailRetry.setVisibility(View.GONE);
+        root.addView(detailRetry,new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL));
         view.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         view.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         image.setVisibility(View.GONE);
@@ -445,11 +462,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void previewRendererStopped(WebView stopped){
         if(stopped!=web)return;
         readerClosed=true;ready=false;renderFailed=true;renderGeneration++;web=null;
+        if(image!=null)image.clearPageDetail();
+        if(contentsDialog!=null){contentsDialog.dismiss();contentsDialog=null;}
+        if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(initializationTask!=null)initializationTask.cancel(true);
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         disposePreview(stopped);
+        closeWord();
         if(isFinishing()||isDestroyed())return;
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
@@ -634,41 +655,31 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         dialog.show();
     }
 
+    private android.app.AlertDialog contentsDialog;
+    private android.app.AlertDialog findDialog;
+    private void findInBook(){
+        if(!ready||readerClosed||canonicalSha==null||count<1||findDialog!=null&&findDialog.isShowing())return;
+        final Uri opened=source;
+        final int total=count;
+        if(prefetchTask!=null)prefetchTask.cancel(true);
+        findDialog=new NexusReaderFind(this,opened,canonicalSha,total,prefetch,(chapter,anchor)->{
+            if(readerClosed||!ready||isDestroyed()||!opened.equals(source)||total!=count||
+                chapter<0||chapter>=count||anchor.crossesSection()&&(mode!=4||chapter+1>=count))return;
+            indexedChapter=chapter;indexedMatch=anchor;
+            restoreChapter=-1;restoreFraction=-1;wordFocus=-1;
+            matchFocusPending=!rasterMode()&&!anchor.matched().isBlank();
+            display(chapter);
+            if(rasterMode()||!matchFocusPending)showIndexedMatch();
+        }).show();
+    }
     private void showContents(){
         if(!ready||count<=0){showReaderMenu();return;}
-        if(mode==0&&book!=null){
-            final EditText search=new EditText(this);
-            search.setSingleLine(true);search.setHint("Find chapter");
-            final ListView list=new ListView(this);
-            final LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
-            body.addView(search,new LinearLayout.LayoutParams(-1,-2));
-            body.addView(list,new LinearLayout.LayoutParams(-1,dp(320)));
-            ArrayList<Integer> indices=new ArrayList<>();
-            ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,new ArrayList<>());
-            list.setAdapter(adapter);
-            Runnable update=()->{
-                String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-                indices.clear();adapter.clear();
-                for(int i=0;i<count;i++){
-                    String label=(i+1)+" · "+book.chapterTitle(i);
-                    if(query.isEmpty()||label.toLowerCase(java.util.Locale.ROOT).contains(query)){
-                        indices.add(i);adapter.add(label);
-                    }
-                }
-            };
-            search.addTextChangedListener(new android.text.TextWatcher(){
-                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-                public void onTextChanged(CharSequence s,int start,int before,int count){update.run();}
-                public void afterTextChanged(android.text.Editable e){}
-            });
-            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Contents")
-                .setView(body).setNegativeButton("Close",null).create();
-            list.setOnItemClickListener((parent,v,at,id)->{
-                if(at<indices.size()){int target=indices.get(at);dialog.dismiss();display(target);}
-            });
-            update.run();dialog.show();
-            if(current>=0)list.setSelection(current);
-        }else showJump();
+        if(mode!=0||book==null){showJump();return;}
+        if(contentsDialog!=null&&contentsDialog.isShowing())return;
+        BookArchive opened=book;
+        contentsDialog=NexusReaderContents.show(this,opened,current,prefetch,target->{
+            if(!readerClosed&&book==opened)seekTo(target);
+        });
     }
     private void syncReadingSeek(){
         if(readingSeekRow==null)return;
@@ -718,6 +729,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         if(ready){
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
+            if(canonicalSha!=null&&source.getQueryParameter("location")!=null&&NexusBookIndex.supported(getIntent().getType()))
+                menu.getMenu().add("Find in this book").setOnMenuItemClickListener(item->{findInBook();return true;});
             if(supportsContinuous()){
                 final int continuousLayout=NexusReaderPagePolicy.restoreLayout(1,landscape());
                 menu.getMenu().add("Pages"+(layoutMode==0?" (current)":""))
@@ -748,7 +761,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 (mode==4&&"text/plain".equals(getIntent().getType()))))
                 menu.getMenu().add("Review translation").setOnMenuItemClickListener(item->{
                     NexusProseReviewDialog review=new NexusProseReviewDialog(this,source);
-                    if(mode==4){
+                    if(mode==3)review.showWord(current,wordBlocks);
+                    else if(mode==4){
                         try{review.showText(current,count,indexedPlain?null:NexusBookIndex.plainBounds(plainText,current));}
                         catch(IOException changed){android.widget.Toast.makeText(this,"Reopen this text page to review its wording.",android.widget.Toast.LENGTH_SHORT).show();}
                     }else{
@@ -768,7 +782,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(mode==1)
             menu.getMenu().add("Edit PDF copy").setOnMenuItemClickListener(item->{
                 NexusPdfEditor.show(this,source,heading.getText().toString());return true;});
-        if(NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
+        if(mode==3&&wordFlow.get()!=null)
+            menu.getMenu().add("Large Word document · Read only").setEnabled(false);
+        else if((mode!=3||ready&&document!=null)&&
+                NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
             menu.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{
                 NexusOfficeEditor.show(this,source,getIntent().getType(),heading.getText().toString(),work,
                     this::readOfficeOriginal);return true;});
@@ -829,6 +846,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     /** Resolve a linked prose address against the *opened* original.
      * A repeated spine entry is ambiguous; do not choose one at random. */
     private int reviewTarget()throws IOException{
+        if(mode==3){
+            int block=getIntent().getIntExtra("review_word_block",-1);
+            int extent=getIntent().getIntExtra("review_word_extent",-1);
+            if(extent!=wordBlocks||block<0||block>=extent)return -1;
+            wordFocus=block;
+            return block/WORD_PAGE;
+        }
         if(mode==1){
             int page=getIntent().getIntExtra("review_pdf_page",-1);
             return page>=0&&page<count?page:-1;
@@ -960,8 +984,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     count=(plainText.length()+NexusBookIndex.PLAIN_PAGE-1)/NexusBookIndex.PLAIN_PAGE;
                 }
             } else if(mode==3){
-                document=readBounded(source,24*1024*1024);
-                count=(RichDocxPreview.blockCount(document)+35)/36;
+                if(!openWord())return;
             } else {
                 BookArchive opened=new BookArchive(this,source,mode==0);
                 if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
@@ -996,6 +1019,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
             boolean reviewed=!restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
                 getIntent().hasExtra("review_text_start");
+            if(mode==3&&restoredSession&&canonicalSha!=null&&canonicalSha.equals(selected)&&
+                    canonicalSha.equals(restoredRevision)&&getIntent().hasExtra("review_word_block"))
+                reviewTarget(); // Retain the marker; never replace the restored page.
             if(reviewed)requested=reviewTarget();
             final boolean unavailableReview=reviewed&&requested<0;
             if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
@@ -1071,6 +1097,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         }catch(Exception|OutOfMemoryError e){
+            closeWord();
             NexusPdfSession failedPdf=pdfSession.getAndSet(null);
             if(failedPdf!=null)try{failedPdf.close();}catch(Exception ignored){}
             BookArchive failedBook=book;book=null;
@@ -1217,7 +1244,51 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         }
     }
+    private void closeWord(){
+        SeekableDocxPreview opened=wordFlow.getAndSet(null);
+        if(opened!=null)try{opened.close();}catch(IOException ignored){}
+    }
+    /** Keep the complete, independently rechecked package for the existing
+     * editor. A Word flow is display only, never an editable substitute. */
+    private boolean openWord()throws Exception{
+        final int editLimit=24*1024*1024;
+        document=null;wordBlocks=0;wordFocus=-1;
+        long length=-1L;
+        NexusRegistry.Item selected=null;
+        if(canonicalSha!=null){
+            selected=NexusLibraryProvider.selectedOriginal(this,source);
+            if(selected==null||!canonicalSha.equals(selected.sha256))
+                throw new IOException("Selected Word edition is unavailable");
+            length=selected.length;
+        }else if(deviceRevision!=null)length=deviceRevision.size();
+        else if(cloudRevision!=null)length=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
+        if(length<=editLimit){
+            byte[] original=readBounded(source,editLimit);
+            if(length>0&&original.length!=length)throw new IOException("Word document length changed");
+            verifyDeviceRevision();
+            wordBlocks=RichDocxPreview.blockCount(original);
+            count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
+            document=original;
+            return true;
+        }
+        SeekableDocxPreview opened=SeekableDocxPreview.open(getContentResolver().openFileDescriptor(source,"r"),
+            length,true,new java.util.concurrent.atomic.AtomicBoolean());
+        wordFlow.set(opened);
+        if(readerClosed||Thread.currentThread().isInterrupted()){closeWord();return false;}
+        verifyDeviceRevision();verifyPageScope();
+        if(selected!=null){
+            var current=NexusLibraryProvider.selectedOriginal(this,source);
+            if(current==null||current.locationId!=selected.locationId||current.length!=selected.length||
+                    !current.sha256.equals(selected.sha256)||!current.accountKey.equals(selected.accountKey))
+                throw new IOException("Selected Word edition changed");
+        }
+        wordBlocks=opened.blockCount();
+        count=(wordBlocks+WORD_PAGE-1)/WORD_PAGE;
+        return true;
+    }
     private byte[] readOfficeOriginal()throws Exception{
+        if(mode==3&&(wordFlow.get()!=null||document==null))
+            throw new IOException("Only complete Word packages can be edited");
         String expected=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
         String mime=getIntent().getType()==null?"application/octet-stream":getIntent().getType();
         var item=new NexusFileOpen.PlaybackItem(source,mime,heading.getText().toString(),expected==null?source.toString():expected);
@@ -1336,7 +1407,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         current=index;requestedPage=index;renderFailed=false;
         opening.setVisibility(View.INVISIBLE);
         if(first)setReaderChrome(false);
-        String label=mode==0&&book!=null?book.chapterTitle(index):
+        String label=mode==0&&book!=null?NexusReaderContents.visible(book.chapterTitle(index)):
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
         syncReadingSeek();
@@ -1548,6 +1619,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void openContinuous(int offset,int anchor){openContinuous(offset,anchor,-1);}
     private void openContinuous(int offset,int anchor,double relative){
         closeContinuous();
+        image.clearPageDetail();
         image.setVisibility(View.GONE);
         web.stopLoading();web.setVisibility(View.GONE);
         final boolean horizontal=layoutMode==2;
@@ -1602,6 +1674,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             return;
         }
         final int generation=++renderGeneration;
+        // Keep the overview visible, but do not finish an old page's
+        // high-resolution request while the next selection is opening.
+        image.clearPageDetail();
         if(restoreChapter==requested&&restoreFraction>=0)restoreGeneration=generation;
         else{restoreChapter=-1;restoreFraction=-1;restoreGeneration=-1;}
         final int index=requested;
@@ -1658,11 +1733,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     showHtml(plainReadingHtml(page,boundary,continuation,horizontalProse),
                         "https://fg-assets.invalid/",index,generation);
                 } else if(mode==3){
-                    JSONArray chunks=new JSONArray(RichDocxPreview.window(document,index*36,36));
+                    SeekableDocxPreview opened=wordFlow.get();
+                    JSONArray chunks=new JSONArray(opened==null?
+                        RichDocxPreview.window(document,index*WORD_PAGE,WORD_PAGE):opened.window(index*WORD_PAGE,WORD_PAGE));
+                    if(opened!=null){verifyDeviceRevision();verifyPageScope();}
+                    if(chunks.length()!=Math.min(WORD_PAGE,wordBlocks-index*WORD_PAGE))
+                        throw new IOException("Incomplete Word reading page");
                     StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>body{background:#f4f2ed;color:#151721;font:17px/1.6 sans-serif;padding:18px}img{max-width:100%}table{max-width:100%;overflow:auto}</style>");
+                    int focus=wordFocus;
+                    if(focus>=0&&focus/WORD_PAGE==index)
+                        html.append("<a href='#word-review'>Go to review block ").append(focus+1).append("</a>");
                     for(int i=0;i<chunks.length();i++){
-                        JSONArray block=chunks.optJSONArray(i);
-                        if(block!=null)html.append(block.optString(1));
+                        JSONArray block=chunks.getJSONArray(i);
+                        int ordinal=block.getInt(0);
+                        if(ordinal!=index*WORD_PAGE+i)throw new IOException("Word block order changed");
+                        if(ordinal==focus)html.append("<section id='word-review' style='background:#f6e7bd;border-left:4px solid #85520f;padding:0.2em 0.65em'>");
+                        html.append(block.getString(1));
+                        if(ordinal==focus)html.append("</section>");
                     }
                     html.append("</html>");
                     showHtml(html.toString(),"https://fg-assets.invalid/",index,generation);
@@ -1685,7 +1772,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             renderError(index,generation,"Source disconnected");return;
         }
         web.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);
-        image.showPage(bitmap,index);markDisplayed(index);
+        image.showPage(bitmap,index,mode==2||mode==6?this::openComicDetail:null,detailRetry);
+        markDisplayed(index);
         // Preload the immediate next and previous pages only after the
         // selected one is visible. Backward navigation reuses real pixels.
         // Foreground page changes cancel this low-priority worker.
@@ -1766,11 +1854,14 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onResume();
         if(readerClosed)return;
         progressPaused=false;
+        if(image!=null)image.setReadingActive(true);
         if(textOpening!=null)textOpening.refresh(false);
         scheduleReadingPosition();
     }
     @Override protected void onPause(){
         progressPaused=true;
+        if(image!=null)image.setReadingActive(false);
+        if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         if(!readerClosed){
@@ -1781,6 +1872,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onDestroy(){
         readerClosed=true;
+        if(image!=null)image.clearPageDetail();
+        if(contentsDialog!=null){contentsDialog.dismiss();contentsDialog=null;}
+        if(findDialog!=null){findDialog.dismiss();findDialog=null;}
         if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;
@@ -1795,6 +1889,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(web!=null){ReaderWebView previous=web;web=null;disposePreview(previous);}
         NexusPdfSession pdf=pdfSession.getAndSet(null);
         if(pdf!=null)try{pdf.close();}catch(Exception ignored){}
+        closeWord();
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
         super.onDestroy();

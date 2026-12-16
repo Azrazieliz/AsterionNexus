@@ -26,31 +26,68 @@ internal object NexusEpisodeJoinReview {
     data class Interval(val sha:String,val from:Long,val until:Long?,val start:Long,val end:Long,
                         val track:Int,val firstFrame:Long?,val lastFrame:Long?)
     data class Review(val output:NexusRegistry.Item,val clips:List<Interval>,
-                      val originals:Map<String,NexusRegistry.Item?>,val encoded:Boolean) {
+                      val originals:Map<String,NexusRegistry.Item?>,val encoded:Boolean,
+                      val pins:Map<String,Pair<Long,String>> = emptyMap()) {
         val muted get()=clips.none{it.track>=0}
     }
 
-    fun intervals(row:JSONObject,encoded:Boolean):List<Interval> {
+    /** A historical SHA alone can identify a sole local copy. It cannot
+     * select between multiple locations or grant a remote account read. */
+    internal fun original(app:Context,registry:NexusRegistry,sha:String,pin:Pair<Long,String>?):NexusRegistry.Item? {
+        if(pin!=null)return NexusSavedEpisodes.present(app,registry,sha,pin)
+        val location=registry.retainedResultIndex().use{helper->
+            helper.readableDatabase.rawQuery("SELECT min(id) FROM locations WHERE sha256=? GROUP BY sha256 HAVING count(*)=1",
+                arrayOf(sha)).use{c->if(c.moveToFirst())c.getLong(0) else null}
+        }?:return null
+        return registry.findLocation(location,sha)?.takeIf{it.sourceKind!="cloud-verified" &&
+            it.mime.startsWith("video/") && registry.localPresent(it)}
+    }
+
+    /** A worker or remux must still prove episode order. Only the history
+     * of an exact, issued edit list can play cuts out of source order,
+     * repeat a source or select different tracks for different cuts. */
+    fun intervals(row:JSONObject,encoded:Boolean):List<Interval> =
+        parseIntervals(row,encoded,savedEdit=false)
+
+    internal fun savedEdit(row:JSONObject,id:String,origin:String):List<Interval>{
+        require(row.getString("validation")=="track, duration and representative decode" &&
+            NexusSavedEpisodes.editId(row)==id && NexusOriginalStore.sourceKey("video-edl-v2:"+id)==origin)
+        return parseIntervals(row,encoded=true,savedEdit=true)
+    }
+
+    private fun parseIntervals(row:JSONObject,encoded:Boolean,savedEdit:Boolean):List<Interval>{
         val spans=ArrayList<Interval>()
         val duration:Long
         if(encoded) {
-            require(row.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
             val clips=row.getJSONArray("clips")
-            val observed=row.getJSONArray("reopened_intervals")
-            require(clips.length() in 2..300 && observed.length()==clips.length())
+            val observed=if(savedEdit && clips.length()==1){
+                // NexusVideoExport validates a single output, but there is
+                // no join to decode. Never invent frame observations.
+                require(!row.has("join_validation") && !row.has("reopened_intervals"))
+                null
+            }else{
+                require(row.optString("join_validation")==NexusEpisodeJoinReadback.METHOD)
+                row.getJSONArray("reopened_intervals").also{
+                    require(clips.length() in 2..300 && it.length()==clips.length())
+                }
+            }
             duration=Math.multiplyExact(row.getLong("duration_ms"),1000L)
+            require(duration in 1L..Int.MAX_VALUE*1000L)
             for(i in 0 until clips.length()){
                 val clip=clips.getJSONObject(i)
-                val frame=observed.getJSONObject(i)
+                val frame=observed?.getJSONObject(i)
                 val from=Math.multiplyExact(clip.getLong("start_ms"),1000L)
                 val until=Math.multiplyExact(clip.getLong("end_ms"),1000L)
-                val start=frame.getLong("output_from_us")
-                val end=frame.getLong("output_until_us")
-                val first=frame.getLong("first_frame_us")
-                val last=frame.getLong("last_frame_us")
-                require(until-from==end-start && first>=start && first<=last && last<end)
+                val start=frame?.getLong("output_from_us")?:0L
+                val end=frame?.getLong("output_until_us")?:duration
+                val first=frame?.getLong("first_frame_us")
+                val last=frame?.getLong("last_frame_us")
+                require(from>=0 && until>from && start>=0 && end>start && until-from==end-start)
+                if(frame!=null)require(first!=null && last!=null && first>=start && first<=last && last<end)
                 val track=clip.getInt("audio_track")
-                require(track>=-1 && (track<0)==row.getBoolean("mute"))
+                // A manual timeline can retain sound on one episode and
+                // explicitly silence another. Global mute never permits audio.
+                require(track>=-1 && (!row.getBoolean("mute") || track<0))
                 spans.add(Interval(clip.getString("sha256"),from,until,start,end,track,first,last))
             }
         } else {
@@ -80,11 +117,13 @@ internal object NexusEpisodeJoinReview {
         for(span in spans) {
             require(NexusAssemblyRequest.HEX.matches(span.sha) && span.from>=0 && span.track>=-1 &&
                 (span.until==null || span.until>span.from) && span.start==previous && span.end>span.start)
-            val last=prior
-            if(last!=null && last.sha==span.sha){
-                require(last.until!=null && last.until<=span.from && last.track==span.track)
-            }else require(visited.add(span.sha)){"A source reappears outside its ordered episode."}
-            prior=span
+            if(!savedEdit){
+                val last=prior
+                if(last!=null && last.sha==span.sha){
+                    require(last.until!=null && last.until<=span.from && last.track==span.track)
+                }else require(visited.add(span.sha)){"A source reappears outside its ordered episode."}
+                prior=span
+            }
             previous=span.end
         }
         require(previous==duration)
@@ -142,12 +181,18 @@ internal object NexusEpisodeJoinReview {
         val proof=NexusMediaOutputProof.read(row)
         require(item.locationId==issued.locationId && item.sha256==output && proof.sha256()==output &&
             proof.bytes()==item.length && item.length==issued.length)
-        val originals=ids.mapIndexed{index,sha->
-            val location=locations.getOrNull(index)
-            val selected=if(location==null)registry.find(sha) else registry.findLocation(location,sha)
-            sha to selected
-        }.toMap()
-        return Review(item,spans,originals,encoded)
+        val pins=linkedMapOf<String,Pair<Long,String>>()
+        if(locations.isNotEmpty()){
+            val all=row.getJSONArray("source_locations")
+            for(i in ids.indices){
+                val source=all.getJSONObject(i)
+                val pin=source.getLong("location") to NexusCorpusProtocol.canonical(source)
+                require(pins.put(source.getString("sha256"),pin)==null)
+            }
+            require(pins.keys==ids.toSet())
+        }
+        val originals=ids.associateWith{sha->original(app,registry,sha,pins[sha])}
+        return Review(item,spans,originals,encoded,pins)
     }
 }
 
@@ -160,8 +205,6 @@ private fun joinTime(micros:Long):String {
         locations:List<Long>,binding:String?) {
     val activity=LocalContext.current as Activity
     val app=activity.applicationContext
-    var open by rememberSaveable(id,issued.locationId,binding){mutableStateOf(false)}
-    var position by rememberSaveable(id,issued.locationId,binding){mutableIntStateOf(1)}
     var result by remember(id,issued,order,locations,binding){mutableStateOf<NexusEpisodeJoinReview.Review?>(null)}
     var unavailable by remember(id,issued,order,locations,binding){mutableStateOf(false)}
     LaunchedEffect(id,issued,order,locations,binding) {
@@ -175,17 +218,43 @@ private fun joinTime(micros:Long):String {
             style=MaterialTheme.typography.bodySmall)
         return
     }
-    val audio=if(review.muted)"No audio in this MP4" else "One main audio track"
+    NexusEpisodeJoinActions(review)
+}
+
+@Composable internal fun NexusEpisodeJoinActions(review:NexusEpisodeJoinReview.Review,
+        recheck:(NexusRegistry.Item)->Unit={}) {
+    var open by rememberSaveable(review.output.locationId,review.output.sha256){mutableStateOf(false)}
+    var position by rememberSaveable(review.output.locationId,review.output.sha256){mutableIntStateOf(1)}
+    val audio=when{
+        review.muted->"No audio in this MP4"
+        review.clips.any{it.track<0}->"One main audio track with silent sections"
+        else->"One main audio track"
+    }
     Text(audio+". Alternate tracks and subtitles stay with the originals.",style=MaterialTheme.typography.bodyMedium)
     val last=review.clips.lastIndex
+    if(last==0){
+        val cut=review.clips.single()
+        val source=review.originals[cut.sha]
+        var preview by remember(review){mutableStateOf<NexusJoinClip?>(null)}
+        preview?.let{clip->NexusReviewJoinClip(review,clip,recheck){preview=null}}
+        Text(source?.displayName?:"Original unavailable",style=MaterialTheme.typography.titleMedium)
+        Text("Original selection · "+joinTime(cut.from)+" to "+joinTime(requireNotNull(cut.until)))
+        Text("Compare the start and end without changing Continue or your play queue.",
+            style=MaterialTheme.typography.bodySmall)
+        TextButton(onClick={preview=NexusJoinClip.single(review,rendered=true)}){
+            Text("Preview saved MP4")
+        }
+        TextButton(enabled=source!=null,onClick={preview=NexusJoinClip.single(review,rendered=false)}){
+            Text("Preview original selection")
+        }
+        return
+    }
     TextButton(onClick={open=true}){Text("Review joins · "+last)}
     if(!open)return
     val index=position.coerceIn(1,last)
     val before=review.clips[index-1];val after=review.clips[index]
-    fun play(item:NexusRegistry.Item,at:Long) {
-        NexusFileOpen.openAt(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName,
-            at.coerceAtLeast(0L)/1000L)
-    }
+    var preview by remember(review,index){mutableStateOf<NexusJoinClip?>(null)}
+    preview?.let{clip->NexusReviewJoinClip(review,clip,recheck){preview=null}}
     AlertDialog(onDismissRequest={open=false},title={Text("Join "+index+" of "+last)},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Text(if(review.encoded)"Output interval edges decoded. Compare the edit with both originals."
@@ -193,18 +262,19 @@ private fun joinTime(micros:Long):String {
             Text("MP4 · "+joinTime(after.start),style=MaterialTheme.typography.titleMedium)
             if(review.encoded)Text("Frame timestamps: "+joinTime(requireNotNull(before.lastFrame))+
                 " → "+joinTime(requireNotNull(after.firstFrame)),style=MaterialTheme.typography.bodySmall)
-            Button(onClick={play(review.output,maxOf(before.start,after.start-2_000_000L))}){
-                Text("Play across this join")
+            Text("Preview up to four seconds on each side without changing Continue or your play queue.",
+                style=MaterialTheme.typography.bodySmall)
+            Button(onClick={preview=NexusJoinClip.output(review,before,after)}){
+                Text("Preview across this join")
             }
             val left=review.originals[before.sha]
             val right=review.originals[after.sha]
             Text("Before · "+(left?.displayName?:"Original unavailable"))
-            TextButton(enabled=left!=null,onClick={
-                val end=before.until?:Math.addExact(before.from,before.end-before.start)
-                play(requireNotNull(left),maxOf(before.from,end-2_000_000L))
-            }) { Text("Check outgoing original") }
+            TextButton(enabled=left!=null,onClick={preview=NexusJoinClip.outgoing(requireNotNull(left),before)}){
+                Text("Check outgoing original")
+            }
             Text("After · "+(right?.displayName?:"Original unavailable"))
-            TextButton(enabled=right!=null,onClick={play(requireNotNull(right),after.from)}){
+            TextButton(enabled=right!=null,onClick={preview=NexusJoinClip.incoming(requireNotNull(right),after)}){
                 Text("Check incoming original · "+joinTime(after.from))
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,

@@ -34,6 +34,21 @@ class NexusNavigationFrameTest {
             NexusNavigationFrame.explicitRoute(review,"Library",review.copy(section="Search",account="other")))
     }
 
+    @Test fun explicitPhoneShortcutClearsForeignFiltersButBackAndDestinationSwitchResume(){
+        val cloud=NexusNavigationFrame("Library","Videos","remote term",true,"selected",true)
+        val phone=cloud.copy(section="Library:DeviceFolders",category="Books",query="private term",
+            registered=NexusRegisteredView("Largest first",NexusFolderMetadataFilter("leaf",2L,12L)))
+        val all=phone.copy(category="All",query="",search=false,registered=NexusRegisteredView("Largest first"))
+        assertEquals(all,NexusNavigationFrame.explicitRoute(cloud,phone.section,phone))
+        assertEquals(all,phone.clearPhoneFilters())
+        assertEquals(cloud,cloud.clearPhoneFilters())
+        assertEquals(cloud.copy(section=phone.section,category="All",query="",search=false),
+            NexusNavigationFrame.explicitRoute(cloud,phone.section,null))
+        assertEquals(phone,NexusNavigationFrame.resumeDestination(cloud,phone))
+        assertEquals(phone,all.returnTarget(phone){fail("Still in Library")})
+        assertNull(NexusDeviceTrail.read(NexusDeviceTrail.rootRequest))
+    }
+
     @Test fun foldersNeverAdoptLegacyOrForeignScopeOrInventAnActiveChoice(){
         val now=NexusNavigationFrame("Library:DeviceFolders","Images","q",true,"chosen",true)
         val requested=now.copy(section="Library",query="",search=false)

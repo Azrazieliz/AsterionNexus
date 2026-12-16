@@ -25,6 +25,32 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
         return observation==null?null:observation.revision(uri);
     }
 
+    private static boolean covers(Uri grant,Uri uri){
+        return grant.equals(uri) || (grant.getAuthority()!=null && grant.getAuthority().equals(uri.getAuthority()) &&
+            DocumentsContract.isTreeUri(grant) && DocumentsContract.isTreeUri(uri) &&
+            DocumentsContract.getTreeDocumentId(grant).equals(DocumentsContract.getTreeDocumentId(uri)));
+    }
+
+    /** A grant epoch for playback preferences, never an access capability.
+     * Reconnecting the same folder is a new selection. Unknown time or
+     * overlapping grants leave track choices local to this session. */
+    record Grant(String digest,long since){}
+    static Grant trackGrant(Context context,Uri uri){
+        if(uri==null||!"content".equals(uri.getScheme())||
+            FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
+            (context.getPackageName()+".library").equals(uri.getAuthority()))return null;
+        try{
+            Grant selected=null;
+            for(UriPermission permission:context.getContentResolver().getPersistedUriPermissions()){
+                Uri grant=permission.getUri();
+                if(!permission.isReadPermission()||!covers(grant,uri))continue;
+                if(selected!=null||permission.getPersistedTime()<=0)return null;
+                selected=new Grant(NexusOriginalStore.sourceKey(grant.toString()),permission.getPersistedTime());
+            }
+            return selected;
+        }catch(RuntimeException unavailable){return null;}
+    }
+
     private static Long field(Cursor cursor,String name,long minimum){
         try{
             int column=cursor.getColumnIndex(name);
@@ -43,13 +69,7 @@ public record NexusDeviceRevision(String identity,long size,long modified) {
             boolean retained=false;
             for(UriPermission permission:context.getContentResolver().getPersistedUriPermissions()){
                 if(!permission.isReadPermission())continue;
-                Uri grant=permission.getUri();
-                if(grant.equals(uri)){retained=true;break;}
-                if(grant.getAuthority()!=null&&grant.getAuthority().equals(uri.getAuthority())&&
-                    DocumentsContract.isTreeUri(grant)&&DocumentsContract.isTreeUri(uri)&&
-                    DocumentsContract.getTreeDocumentId(grant).equals(DocumentsContract.getTreeDocumentId(uri))){
-                    retained=true;break;
-                }
+                if(covers(permission.getUri(),uri)){retained=true;break;}
             }
             if(!retained)return null;
             try(Cursor c=context.getContentResolver().query(uri,

@@ -22,6 +22,14 @@ internal data class NexusNavigationFrame(
         return target
     }
 
+    /** One Back entry for Show all, not one per cleared filter. A sort
+     * changes order, not membership, so leave the chosen order in place. */
+    fun clearPhoneFilters():NexusNavigationFrame{
+        if(section!="Library:DeviceFolders")return this
+        return copy(category="All",query="",search=false,focus=null,
+            registered=NexusRegisteredView(order=registered.order))
+    }
+
     enum class FolderBack { CLOSE_SEARCH, UP, DEFER }
 
     companion object{
@@ -92,6 +100,9 @@ internal data class NexusNavigationFrame(
                 return scope.copy(section="Library",query="",search=false,focus=null)
             }
             val target=saved?.takeIf{it.section==route}?:previous.copy(section=route)
+            // TeraBox's previous media category can otherwise make a
+            // new local file disappear from the explicit phone shortcut.
+            if(route=="Library:DeviceFolders")return target.clearPhoneFilters()
             // An explicit choice opens that screen, not an earlier folder
             // search. Destination switching and Back restore complete frames.
             return target.copy(query="",search=false,focus=null)

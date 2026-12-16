@@ -51,6 +51,20 @@ final class NexusReaderPagePolicy {
         float fraction=x/width;
         return fraction<0.25f?-1:fraction>0.75f?1:0;
     }
+    /** One deliberate horizontal release per fitted page. Multi-touch,
+     * metadata and pan gestures cannot become turns when a finger lifts. */
+    static int pageSwipe(float dx,float dy,float threshold,boolean transform){
+        if(transform||!Float.isFinite(threshold))return 0;
+        return boundaryDelta(true,dx,dy,threshold,true,true);
+    }
+    /** On a tall strip, twice the fitted width can still be a thumbnail.
+     * Reach the short screen axis, with the usual 2x for ordinary pages. */
+    static float readingZoom(float fittedWidth,float fittedHeight,int width,int height){
+        if(!Float.isFinite(fittedWidth)||!Float.isFinite(fittedHeight)||
+            fittedWidth<=0||fittedHeight<=0||width<=0||height<=0)return 2f;
+        float fill=Math.max(width/fittedWidth,height/fittedHeight);
+        return Float.isFinite(2f*fill)?Math.max(2f,fill):2f;
+    }
     // OWNER-READER: Pages remain pages; continuous mode follows the
     // current viewport (portrait vertical, landscape horizontal).
     static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?(landscape?2:1):0;}

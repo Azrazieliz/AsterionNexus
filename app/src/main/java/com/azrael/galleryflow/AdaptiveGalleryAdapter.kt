@@ -24,7 +24,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val verifiedRoutes:Set<String> = emptySet(),
         val repairPrevious:AdaptiveRecipeHistory.Snapshot?=null,
         val repairChanged:Boolean=false,
-        val continuationBlocked:Boolean=false
+        val continuationBlocked:Boolean=false,
+        val explicitEnd:Boolean=false
     )
 
     fun catalog(
@@ -86,18 +87,22 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val entity = SourceEntity(source, id, result.title, canonical, "site")
         return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
             result.samples,result.recipe.fileArea,result.routes,result.verifiedRoutes,
-            snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision,result.continuationBlocked)
+            snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision,result.continuationBlocked,
+            result.explicitEnd&&!result.continuationBlocked)
     }
 
     override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
         val visited = linkedSetOf<String>()
         val emitted = linkedSetOf<String>()
+        val memberships=hashSetOf<String>()
         var page: String? = entity.canonicalUrl
         while (page != null) {
             if (!SyncControl.checkpoint()) throw SyncCancelledException()
             if (!visited.add(page) || visited.size > MAX_PAGES)
                 throw AdapterException("Catalog pagination could not be completed")
             val catalog = catalogInternal(entity.canonicalUrl, page, SyncControl::checkpoint, {})
+            if(!memberships.add(GalleryListing.membership(catalog.entries.asSequence().map{it.url}))&&!catalog.explicitEnd)
+                throw AdapterException("Provider pagination repeated an earlier page")
             for (entry in catalog.entries) {
                 if (emitted.add(entry.url))
                     yield(GalleryRef(source, KyoraSelectedGalleryIdentity.galleryId(source, entry.url),

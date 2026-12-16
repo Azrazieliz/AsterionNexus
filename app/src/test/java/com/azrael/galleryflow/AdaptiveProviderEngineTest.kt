@@ -529,6 +529,38 @@ class AdaptiveProviderEngineTest {
             album.originals.map { it.candidate.url })
     }
 
+    @Test fun freshCursorWithAnOldPayloadIsNotTheEndOfAnAlbum(){
+        evidence.layout("grid","shots","/originals")
+        val recipe=engine.catalog(root,emptyList()).recipe
+        val continuation="$first?page=2"
+        fun section(vararg names:String)="<main><section id='shots'>"+
+            names.joinToString(""){"<img data-full='/originals/$it.jpg'>"}+"</section></main>"
+        evidence.pages[first]=section("one","two")+"<a rel='next' href='?page=2'>Next</a>"
+        evidence.pages[continuation]=section("two","one")
+        assertThrows(AdapterException::class.java){engine.album(root,first,listOf(recipe),allowRepair=false)}
+        evidence.renderedPages[continuation]=section("two","three")
+        val complete=engine.album(root,first,listOf(recipe),allowRepair=false)
+        assertEquals(listOf("one.jpg","two.jpg","three.jpg"),
+            complete.originals.map{it.candidate.url.substringAfterLast('/')})
+        evidence.renderedPages.clear()
+        evidence.pages[continuation]=section("one","two")+"<nav class='pagination'><button disabled>Next</button></nav>"
+        assertEquals(2,engine.album(root,first,listOf(recipe),allowRepair=false).originals.size)
+    }
+
+    @Test fun exactPageMembershipIgnoresOnlyOrderingAndRepeatedCards(){
+        val left="$first?part=a&part=b"
+        val right="$first?part=b&part=a"
+        val seen=GalleryListing.membership(sequenceOf(left,second))
+        assertEquals(seen,GalleryListing.membership(sequenceOf(second,left,second)))
+        assertNotEquals(seen,GalleryListing.membership(sequenceOf(second,right)))
+        assertNotEquals(seen,GalleryListing.membership(sequenceOf(second,left,first)))
+        fun end(html:String)=AdaptiveProviderEngine.continuation(
+            Jsoup.parse(html,root),true,{true}).explicitEnd
+        assertTrue(end("<div class='pager' data-has-more='false'></div>"))
+        assertFalse(end("<aside><button disabled rel='next'>Next</button></aside>"))
+        assertFalse(end("<a rel='next' href='?page=2'>Next</a><button disabled rel='next'>Next</button>"))
+    }
+
     @Test fun renderedContinuationReplacesStaleStaticOriginalWithoutPartialCommit(){
         evidence.layout("grid","shots","/originals")
         val recipe=engine.catalog(root,emptyList()).recipe

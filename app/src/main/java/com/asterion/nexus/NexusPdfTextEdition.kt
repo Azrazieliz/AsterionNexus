@@ -39,21 +39,44 @@ internal object NexusPdfTextEdition {
             }
             if(body.isNotBlank())return NexusPdfReflow.Capture(body.toString(),"pdf_text")
         }
+        return NexusPdfReflow.scanned(scan(context,page,language,stop),index)
+    }
+
+    /** The private index shares the same actual scan, not the translation
+     * or reflow. An unconfirmed language stays null on its OCR receipt. */
+    @JvmStatic fun scan(context:Context,page:PdfRenderer.Page,language:String?,stop:()->Boolean):NexusBookOcr.Result{
+        active(stop)
         val scale=minOf(2000.0/page.width.coerceAtLeast(1),2400.0/page.height.coerceAtLeast(1))
         val width=(page.width*scale).roundToInt().coerceAtLeast(1)
         val height=(page.height*scale).roundToInt().coerceAtLeast(1)
         val file=File.createTempFile("pdf-ocr-",".png",context.cacheDir)
         try {
-            require(NexusPhoneBudget.spendable(context.cacheDir)>=width.toLong()*height*5+65536L){"Not enough room for the scanned page."}
+            val limit=width.toLong()*height*5+65536L
+            if(NexusPhoneBudget.spendable(context.cacheDir)<limit)throw NexusBookOcr.StorageUnavailable()
             val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
             try{
                 bitmap.eraseColor(Color.WHITE)
                 page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 active(stop)
-                file.outputStream().buffered().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                file.outputStream().use{raw->
+                    val guarded=object:OutputStream(){
+                        var left=limit
+                        override fun write(value:Int)=write(byteArrayOf(value.toByte()),0,1)
+                        override fun write(data:ByteArray,offset:Int,count:Int){
+                            active(stop)
+                            if(count>left||count>NexusPhoneBudget.spendable(context.cacheDir))
+                                throw NexusBookOcr.StorageUnavailable()
+                            raw.write(data,offset,count)
+                            left-=count
+                        }
+                    }
+                    guarded.buffered(65536).use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+                }
             }finally{bitmap.recycle()}
             active(stop)
-            return NexusPdfReflow.scanned(NexusBookOcr.stagedPage(context,file,language),index)
+            val result=NexusBookOcr.stagedPage(context,file,language)
+            active(stop)
+            return result
         }finally{file.delete()}
     }
 
@@ -161,11 +184,8 @@ internal object NexusPdfTextEdition {
                     review.readWording("PDF page",i){nextWord->NexusPdfReflow.readback(html,proof,nextWord,stop)}
                 }
             }
-            if(item.sourceKind=="cloud-verified"||!NexusRegistry(context).localPresent(item)){
-                check(context.contentResolver.openInputStream(uri)?.use{NexusTranslationCheckpoint.sha(it,stop)}==item.sha256){
-                    "The PDF source changed during translation."
-                }
-            }
+            // The queue now performs one exact final source readback on
+            // both this draft and a resumed pre-registration handoff.
             return out
         }
     }

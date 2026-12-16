@@ -26,7 +26,8 @@ import kotlinx.coroutines.*
 
 internal fun AsterionContentSuggestions.Pick.suggestionEntry()=NexusUnifiedEntry(
     title,reason,source,web=url,preview=preview,area=requestArea,kind=kind,origin=origin,
-    filename=filename,creators=creators)
+    filename=filename,creators=creators,publisherBook=publisherBook,reviewCurrentPost=reviewCurrentPost,
+    sourceRegistration=registration)
 
 /** Home and Suggestions share just the latest explicit choice. A rotation
  * must not interrupt a local write, lose its Undo or submit it twice. No
