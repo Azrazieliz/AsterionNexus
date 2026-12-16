@@ -6,6 +6,21 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class NexusBookIndexCoverageTest {
+    @Test public void oversizedReaderWaitsForVerifiedPagesOrOffersBoundRecovery(){
+        var running=NexusBookIndex.openingState(false,true,true,true,15,614400,null);
+        assertTrue(running.pending());
+        assertFalse(running.ready());
+        assertFalse(running.retry());
+        assertEquals(614400L,running.bytes());
+        assertEquals(0L,NexusBookIndex.openingState(false,true,true,true,0,614400,null).bytes());
+        var lostWake=NexusBookIndex.openingState(false,true,false,true,15,614400,null);
+        assertTrue(lostWake.retry());
+        assertFalse(lostWake.pending());
+        assertFalse(NexusBookIndex.openingState(false,false,false,false,15,614400,"error").retry());
+        var verified=NexusBookIndex.openingState(true,false,false,true,25,1024000,null);
+        assertTrue(verified.ready());
+        assertFalse(verified.retry());
+    }
     @Test public void languageSelectionDoesNotCertifyEarlierOcrOrTranslateIt() {
         assertEquals("",NexusBookIndex.ocrStatus(null,4));
         assertEquals("",NexusBookIndex.ocrStatus("zh",0));

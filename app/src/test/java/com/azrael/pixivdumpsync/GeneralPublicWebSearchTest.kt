@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun publicRestartRowsKeepResolverInputsButNotTemporarySelectionOrPosterSecrets(){
+        val selected="https://public.example/item?id=9&id=3"
+        val page="https://public.example/books/"
+        val temporary="https://public.example/image?s%69g=temporary"
+        val row=AsterionSearchHub.Found("Sample",selected,"Books",temporary,"selected.epub",
+            "poster "+temporary,"epub",page,sources=listOf("Books",temporary))
+        val saved=checkNotNull(AsterionSearchHub.retainedResult(row,4))
+        assertEquals(selected,saved.url)
+        assertEquals(page,saved.referer)
+        assertEquals(row.filename,saved.filename)
+        assertEquals("",saved.thumbnail)
+        assertEquals("",saved.detail)
+        assertEquals(listOf("Books"),saved.sources)
+        assertNull(AsterionSearchHub.retainedResult(row.copy(url=temporary),4))
+        assertNull(AsterionSearchHub.retainedResult(row.copy(referer=temporary),4))
+        assertNull(AsterionSearchHub.retainedResult(row.copy(url=page+"?continue=%253Ftoken%253Dtemp"),4))
+        assertNull(AsterionSearchHub.retainedResult(row.copy(url=page+"#selected"),4))
+    }
+
+    @Test fun onlyReusableExactMagnetRoutesCanBecomePublicWatchItems(){
+        val magnet="magnet:?xt=urn:btih:"+"a".repeat(40)+"&dn=Example&tr=udp%3A%2F%2Ftracker.example%3A80%2Fannounce"
+        val row=AsterionSearchHub.Found("Sample",magnet,"Games",kind="torrent")
+        assertEquals(magnet,AsterionSearchHub.retainedResult(row,3)?.url)
+        assertNull(AsterionSearchHub.retainedResult(row,0))
+        for(extra in listOf("&token=private","&tr=https%3A%2F%2Fx.example%2Fpass%2Fannounce",
+            "&tr=udp%3A%2F%2Fx.example%2Fannounce%3Fsig%3Dprivate","&xt=urn:btih:"+"b".repeat(40))){
+            assertNull(AsterionSearchHub.retainedResult(row.copy(url=magnet+extra),3))
+        }
+    }
+
     @Test fun captionsAndEscapedPrivateLocatorsAreNotPublicSearchesOrSavedDrafts(){
         for(query in listOf("Read https://example.com/a","Read https%3a%2f%2fexample.com",
             "caption magnet:?xt=urn:btih:example","example.org/file?x-goog-signature=private",

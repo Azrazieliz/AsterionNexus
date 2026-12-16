@@ -748,17 +748,29 @@ public final class NexusBookIndex {
         DB helper=new DB(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
-            try(Cursor c=db.rawQuery("SELECT source_location FROM books WHERE sha=?",new String[]{sha})){
-                if(!c.moveToFirst())throw new IllegalStateException("Book index unavailable");
-                if(selected>0&&!c.isNull(0)&&selected!=c.getLong(0))
-                    throw new IllegalStateException("This index belongs to a different Library copy. Reopen that copy to retry.");
-            }
-            db.execSQL(
-            "UPDATE books SET state='queued',error=NULL,translation_checked=0,source_location=COALESCE(source_location,?),"+
-            "next_chapter=CASE WHEN state='partial' OR (? IS NOT NULL AND EXISTS("+
-            "SELECT 1 FROM chapters c WHERE c.sha=books.sha AND c.source_method='native_ocr' "+
-            "AND c.ocr_language IS NOT ?)) THEN 0 ELSE next_chapter END WHERE sha=? "+
-            "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{item.locationId,language,language,sha});}
+            db.beginTransactionNonExclusive();
+            try{
+                try(Cursor c=db.rawQuery("SELECT source_location FROM books WHERE sha=?",new String[]{sha})){
+                    if(!c.moveToFirst())throw new IllegalStateException("Book index unavailable");
+                    if(selected>0&&!c.isNull(0)&&selected!=c.getLong(0))
+                        throw new IllegalStateException("This index belongs to a different Library copy. Reopen that copy to retry.");
+                }
+                if("text/plain".equalsIgnoreCase(item.mime)){
+                    // A legacy 'complete' flag alone cannot reopen a text
+                    // book. Rebuild only a genuinely incomplete projection.
+                    if(completedPlainPages(db,sha)==0)
+                        db.execSQL("UPDATE books SET state='partial' WHERE sha=? AND state='complete' "+
+                            "AND (source_location IS NULL OR source_location=?)",new Object[]{sha,item.locationId});
+                }
+                db.execSQL(
+                    "UPDATE books SET state='queued',error=NULL,translation_checked=0,source_location=COALESCE(source_location,?),"+
+                    "next_chapter=CASE WHEN state='partial' OR (? IS NOT NULL AND EXISTS("+
+                    "SELECT 1 FROM chapters c WHERE c.sha=books.sha AND c.source_method='native_ocr' "+
+                    "AND c.ocr_language IS NOT ?)) THEN 0 ELSE next_chapter END WHERE sha=? "+
+                    "AND state IN ('blocked_ocr','waiting_remote','failed','partial','unsupported')",new Object[]{item.locationId,language,language,sha});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }
         finally{helper.close();}
         schedule();
         return status(sha);
@@ -802,27 +814,62 @@ public final class NexusBookIndex {
                 ocrStatus(language,c.getInt(6));
         }finally{helper.close();}
     }
+    record PlainOpening(boolean ready,boolean pending,boolean retry,long bytes,String note){}
+    /** Poll the single book row while its Reader is visible. Do not walk
+     * the FTS projection while pages are still arriving. */
+    PlainOpening plainOpening(NexusRegistry.Item item){
+        DB helper=new DB(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            try(Cursor c=db.rawQuery("SELECT state,next_chapter,plain_bytes,error,source_location FROM books "+
+                "WHERE sha=? AND lower(mime)='text/plain'",new String[]{item.sha256})){
+                if(!c.moveToFirst())return new PlainOpening(false,false,true,0,"The original is saved. Prepare its reading pages.");
+                String state=c.getString(0);
+                boolean pending="running".equals(state)||"queued".equals(state);
+                boolean complete="complete".equals(state)||"partial".equals(state);
+                boolean scheduled=pending&&NexusBookWake.INDEX.scheduled(app);
+                return openingState(complete&&completedPlainPages(db,item.sha256)>0,pending,scheduled,
+                    c.isNull(4)||c.getLong(4)==item.locationId,c.getInt(1),c.getLong(2),c.getString(3));
+            }
+        }finally{helper.close();}
+    }
+    static PlainOpening openingState(boolean verified,boolean pending,boolean scheduled,
+                                     boolean bound,int pages,long bytes,String error){
+        if(verified)return new PlainOpening(true,false,false,bytes,"Ready to read");
+        if(pending&&scheduled)return new PlainOpening(false,true,false,pages>0?bytes:0,
+            (pages==0?"Queued for private indexing":pages+" reading sections prepared")+
+            ".\nThe book will open here when ready. You can also leave and reopen it later.");
+        if(!bound)return new PlainOpening(false,false,false,bytes,
+            "The index belongs to another Library copy. Open that copy to resume indexing.");
+        String note=pending?"Android has not confirmed the background job. Check battery and storage restrictions.":
+            error==null||error.isBlank()?"The reading pages are incomplete.":error;
+        return new PlainOpening(false,false,true,bytes,note);
+    }
     /** Exact private index pages may back a plain-text reader only after
      * the complete local original and contiguous text projection exist.
      * Never substitute OCR, a draft translation, or a remote-only locator. */
     int completedPlainPages(String sha){
         if(sha==null||!sha.matches("[a-f0-9]{64}"))return 0;
         DB helper=new DB(app);
-        String query="SELECT b.chapter_count FROM books b WHERE b.sha=? AND b.mime='text/plain' "+
+        try{return completedPlainPages(helper.getReadableDatabase(),sha);}
+        finally{helper.close();}
+    }
+    private static int completedPlainPages(SQLiteDatabase db,String sha){
+        String query="SELECT b.chapter_count FROM books b WHERE b.sha=? AND lower(b.mime)='text/plain' "+
             "AND b.state IN ('complete','partial') AND b.chapter_count>0 AND b.next_chapter=b.chapter_count "+
             "AND b.chapter_count=(SELECT count(*) FROM chapters c JOIN book_text ON book_text.docid=c.rowid "+
             "WHERE c.sha=b.sha AND c.chapter>=0 AND c.chapter<b.chapter_count AND c.source_method='native_text' "+
             "AND c.coverage IN ('native_text','empty') AND c.characters BETWEEN 0 AND 32769)";
-        try(Cursor row=helper.getReadableDatabase().rawQuery(query,new String[]{sha})){
+        try(Cursor row=db.rawQuery(query,new String[]{sha})){
             return row.moveToFirst()?row.getInt(0):0;
-        }finally{helper.close();}
+        }
     }
     String completedPlainPage(String sha,int count,int page)throws IOException{
         if(count<=0||page<0||page>=count)throw new IOException("Text page outside the completed index");
         DB helper=new DB(app);
         try(Cursor row=helper.getReadableDatabase().rawQuery(
             "SELECT book_text.body,c.characters FROM books b JOIN chapters c ON c.sha=b.sha "+
-                "JOIN book_text ON book_text.docid=c.rowid WHERE b.sha=? AND b.mime='text/plain' "+
+                "JOIN book_text ON book_text.docid=c.rowid WHERE b.sha=? AND lower(b.mime)='text/plain' "+
                 "AND b.state IN ('complete','partial') AND b.chapter_count=? AND b.next_chapter=b.chapter_count "+
                 "AND c.chapter=? AND c.source_method='native_text' AND c.coverage IN ('native_text','empty') "+
                 "AND c.characters BETWEEN 0 AND 32769",
@@ -842,7 +889,7 @@ public final class NexusBookIndex {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT count(*),sum(x.characters),max(CASE WHEN x.chapter=? THEN x.characters ELSE NULL END) "+
             "FROM chapters x JOIN books b ON b.sha=x.sha JOIN book_text ON book_text.docid=x.rowid "+
-            "WHERE b.sha=? AND b.mime='text/plain' AND b.state IN ('complete','partial') "+
+            "WHERE b.sha=? AND lower(b.mime)='text/plain' AND b.state IN ('complete','partial') "+
             "AND b.chapter_count=? AND b.next_chapter=b.chapter_count AND x.chapter>=0 AND x.chapter<=? "+
             "AND x.characters BETWEEN 0 AND 32769 AND x.source_method='native_text' AND x.coverage IN ('native_text','empty')",
             new String[]{Integer.toString(page),sha,Integer.toString(count),Integer.toString(page)})){

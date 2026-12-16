@@ -49,8 +49,8 @@ object AsterionSearchHub {
     // Sharing text from a browser often adds a caption before the URL.
     // A non-address prefix is not permission to send that link to every
     // index, store it as a search draft or keep an unattended watch.
-    internal fun publicDraft(text:String):Boolean{
-        if(text.length>180)return false
+    internal fun publicDraft(text:String)=text.length<=180&&publicText(text)
+    private fun publicText(text:String):Boolean{
         var inspected=text
         repeat(3){
             if(privateLocator.containsMatchIn(inspected)||inspected.any{it.isISOControl()})return false
@@ -78,10 +78,13 @@ object AsterionSearchHub {
                              val routePages:List<SearchRoutePage> = emptyList(),val totalHits:Int?=null,
                              val watch:SourceIndexDb.DiscoverySeed?=null)
     private fun preferences(a:Activity)=a.getSharedPreferences("asterion_unified_search",0)
+    private fun previousQuery(a:Activity,mode:Int)=preferences(a).getString("query_"+mode,"").orEmpty()
+        .trim().takeIf(::watchable).orEmpty()
     private fun stored(a:Activity,mode:Int):List<Found> = runCatching{
         val prefs=preferences(a)
         val array=JSONArray(prefs.getString("results_"+mode,"[]"))
-        val persistedTerm=prefs.getString("query_"+mode,"").orEmpty().trim()
+        val persistedTerm=previousQuery(a,mode)
+        if(persistedTerm.isBlank())return@runCatching emptyList<Found>()
         (0 until minOf(1200,array.length())).mapNotNull{i->
             val x=array.optJSONObject(i)?:return@mapNotNull null
             val url=x.optString("url")
@@ -92,15 +95,29 @@ object AsterionSearchHub {
             if(mode<=2 && persistedTerm.isNotBlank() &&
                 !SearchExactness.mediaMatches(persistedTerm,x.optString("title")))
                 return@mapNotNull null
-            val hit=restoreResult(x)
+            val hit=retainedResult(restoreResult(x),mode)?:return@mapNotNull null
             if(mode<=2&&!videoCandidate(hit))return@mapNotNull null
             hit
         }
     }.getOrDefault(emptyList())
-    private fun save(a:Activity,mode:Int,term:String,results:List<Found>){
+    private data class LegacyPage(val reply:Reply,val rows:List<Found>,val added:Int,val cache:String)
+    /** Fold and sanitize on the provider worker. Only the current request
+     * may publish this cache and its matching page number on return. */
+    private fun legacyPage(mode:Int,reply:Reply,previous:List<Found> = emptyList()):LegacyPage{
+        if(Thread.currentThread().isInterrupted)throw InterruptedException()
+        val keys=previous.mapTo(hashSetOf()){SearchRanking.discoveryKey(it.url)}
+        val fresh=if(previous.isEmpty())reply.results else reply.results.filter{keys.add(SearchRanking.discoveryKey(it.url))}
+        val results=previous+fresh
         val data=JSONArray()
-        for(hit in results.take(1200))data.put(storeResult(hit))
-        preferences(a).edit().putString("results_"+mode,data.toString())
+        for(hit in results.takeLast(1200)){
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            retainedResult(hit,mode)?.let{data.put(storeResult(it))}
+        }
+        return LegacyPage(reply,results,fresh.size,data.toString())
+    }
+    private fun save(a:Activity,mode:Int,term:String,page:Int,result:LegacyPage){
+        require(watchable(term))
+        preferences(a).edit().putString("results_"+mode,result.cache).putInt("index_page_"+mode,page)
             .putString("query_"+mode,term).apply()
     }
     /** Saved discovery must preserve the same original resolver inputs after a restart. */
@@ -271,7 +288,9 @@ object AsterionSearchHub {
         }.thenByDescending{SearchRanking.relevance(term,it.title,it.detail)})
         if(indexPage==0&&saveManualHistory)SearchResultsDb(ctx).use{db->
             db.save("SEARCH:"+mode+":"+term,items.filter(SearchRanking::videoDiscoveryCandidate)
-                .filter{SearchExactness.mediaMatches(term,it.title)})
+                .filter{SearchExactness.mediaMatches(term,it.title)&&stablePublicLink(it.url)&&
+                    publicText(it.title)&&publicLabel(it.source)}
+                .map{it.copy(thumbnail=it.thumbnail?.takeIf(::stablePublicLink))})
         }
         return Reply(ordered,errors,checked+peerCompleted,
             routePages.any{it.paged&&it.count>0},routePages)
@@ -290,19 +309,51 @@ object AsterionSearchHub {
     }
 
     private fun stablePublicLink(url:String)=SourceIndexParser.safe(url)&&
-        com.azrael.galleryflow.GalleryListing.retainable(url)
+        com.azrael.galleryflow.GalleryListing.retainable(url)&&publicText(url.substringAfter('?',""))
+
+    private fun publicLabel(value:String)=publicText(value)||stablePublicLink(value)
+
+    // Keep an exact public magnet or leave it in the transient result only.
+    // Never strip a private tracker token and silently substitute a new route.
+    private fun publicMagnet(url:String):Boolean{
+        if(!url.startsWith("magnet:?xt=urn:btih:",true)||CloudTorrentPolicy.infoHash(url)==null)return false
+        return url.substringAfter('?').split('&').all{pair->
+            val value=runCatching{java.net.URLDecoder.decode(pair.substringAfter('=',""),"UTF-8")}
+                .getOrNull()?:return@all false
+            when(pair.substringBefore('=').lowercase(java.util.Locale.ROOT)){
+                "xt"->value.count{it==':'}==2 // exactly one BTIH, verified above
+                "dn"->publicText(value)
+                "xl"->value.toLongOrNull()?.let{it>0L}==true
+                "tr"->{
+                    val tracker=runCatching{java.net.URI(value)}.getOrNull()?:return@all false
+                    tracker.scheme in setOf("https","http","udp")&&!tracker.host.isNullOrBlank()&&
+                        tracker.userInfo==null&&tracker.rawQuery==null&&tracker.rawFragment==null&&
+                        tracker.rawPath.orEmpty() in setOf("","/","/announce","/announce/","/announce.php")
+                }
+                else->false
+            }
+        }
+    }
+
+    internal fun retainedResult(hit:Found,mode:Int):Found?{
+        val url=hit.url
+        if(!stablePublicLink(url)&&!(mode==3&&publicMagnet(url)))return null
+        if(hit.title.isBlank()||!publicText(hit.title)||!publicText(hit.filename)||!publicLabel(hit.source)||
+            ProviderRetirement.isRetired(url)||ProviderRetirement.isRetired(hit.referer)||
+            hit.referer.isNotEmpty()&&!stablePublicLink(hit.referer))return null
+        return hit.copy(thumbnail=hit.thumbnail.takeIf(::stablePublicLink).orEmpty(),
+            detail=hit.detail.takeIf(::publicText).orEmpty(),creators=hit.creators.filter(::publicText),
+            sources=hit.sources.filter(::publicLabel))
+    }
 
     /** A temporary original can be selected in the live result, but cannot be
      * kept in the durable public catalogue or become a different selection on reopen. */
     internal fun savedMatch(hit:Found,term:String,mode:Int,now:Long):IndexedItem?{
-        val url=hit.url.trim()
-        val supported=stablePublicLink(url)||(mode==3&&url.startsWith("magnet:?xt=urn:btih:",true))
-        if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url)||
-            ProviderRetirement.isRetired(hit.referer)||hit.referer.isNotEmpty()&&!stablePublicLink(hit.referer))return null
-        val referer=hit.referer.takeIf{it.isNotEmpty()}
-        return IndexedItem(url,hit.title.take(220),hit.thumbnail.takeIf(::stablePublicLink),
-            referer?:url,modeArea(mode),hit.kind.ifBlank{"video"},now,false,
-            hit.filename.takeIf{it.isNotBlank()},referer,hit.source,term,hit.creators)
+        val kept=retainedResult(hit,mode)?:return null
+        val referer=kept.referer.takeIf{it.isNotEmpty()}
+        return IndexedItem(kept.url,kept.title.take(220),kept.thumbnail.takeIf{it.isNotEmpty()},
+            referer?:kept.url,modeArea(mode),kept.kind.ifBlank{"video"},now,false,
+            kept.filename.takeIf{it.isNotBlank()},referer,kept.source,term,kept.creators)
     }
 
     private fun saveDiscovery(context:Context,term:String,mode:Int,answer:Reply):Int{
@@ -416,11 +467,13 @@ object AsterionSearchHub {
         val box=ui.card(a)
         val field=CreatorNames.input(a,
             "Title, artist, creator URL, or site URL","ALL")
-        field.setText(prefs.getString("query_"+selected,""))
+        field.isSaveEnabled=false
+        field.setText(previousQuery(a,selected))
         box.addView(field,ui.lp(a,0))
         val status=ui.text(a,"",12f,ui.secondary)
         val results=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val siteFilters=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
+        val liveFilter=mutableMapOf<Int,String>()
         val searchVersion=java.util.concurrent.atomic.AtomicLong()
         var searchWorker:Thread?=null
         fun invalidateSearch():Long {
@@ -444,13 +497,15 @@ object AsterionSearchHub {
             results.removeAllViews()
             siteFilters.removeAllViews()
             val available=listOf("ALL")+found.map{it.source}.distinct().sorted()
-            val requested=prefs.getString("site_filter_"+selected,"ALL").orEmpty()
+            val requested=liveFilter[selected]?:prefs.getString("site_filter_"+selected,"ALL").orEmpty()
+                .takeIf(::publicLabel).orEmpty()
             val chosen=if(requested in available)requested else "ALL"
             if(available.size>2){
                 for(name in available){
                     val chip=ui.chip(a,if(name=="ALL")"All sites" else name.take(22),
                         chosen==name){
-                        prefs.edit().putString("site_filter_"+selected,name).apply()
+                        liveFilter[selected]=name
+                        if(publicLabel(name))prefs.edit().putString("site_filter_"+selected,name).apply()
                         draw(found)
                     }
                     siteFilters.addView(chip,LinearLayout.LayoutParams(-2,-2).apply{
@@ -621,16 +676,14 @@ object AsterionSearchHub {
                     draw(found)
                 },ui.lp(a,9))
             }
-            if(selected<=2 && prefs.getString("query_"+selected,"")
-                    .orEmpty().isNotBlank()){
+            if(selected<=2 && previousQuery(a,selected).isNotBlank()){
                 // A display-only SHOW MORE button reuses the SAME 50 index
                 // hits. This runs an actual second internet search with Bing
                 // and DuckDuckGo page offsets, and appends unique publisher
                 // pages without requiring any configured provider.
                 results.addView(ui.action(a,"SEARCH NEXT WEB PAGE",false){
                     val requestedMode=selected
-                    val requestedTerm=prefs.getString(
-                        "query_"+requestedMode,"").orEmpty().trim()
+                    val requestedTerm=previousQuery(a,requestedMode)
                     if(requestedTerm.isBlank())return@action
                     val nextPage=prefs.getInt(
                         "index_page_"+requestedMode,0).coerceAtLeast(0)+1
@@ -640,32 +693,23 @@ object AsterionSearchHub {
                     cancelSearch.visibility=android.view.View.VISIBLE
                     searchWorker=thread(name="asterion-web-search-next-page"){
                         val answer=runCatching{
-                            search(a,requestedTerm,requestedMode,nextPage)
+                            legacyPage(requestedMode,search(a,requestedTerm,requestedMode,nextPage),found)
                         }
                         a.runOnUiThread{
                             if(a.isFinishing || a.isDestroyed ||
                                 searchVersion.get()!=version)return@runOnUiThread
                             cancelSearch.visibility=android.view.View.GONE
-                            answer.onSuccess{reply->
+                            answer.onSuccess{batch->
+                                val reply=batch.reply
                                 if(reply.searched==0 && reply.errors.isNotEmpty() && reply.results.isEmpty()){
                                     status.text="Search routes unavailable · same page can be retried"
                                     return@onSuccess
                                 }
-                                val previous=stored(a,requestedMode)
-                                val oldKeys=previous.map{
-                                    SearchRanking.discoveryKey(it.url)
-                                }.toHashSet()
-                                val fresh=reply.results.filter{
-                                    oldKeys.add(SearchRanking.discoveryKey(it.url))
-                                }
-                                val combined=(previous+fresh).take(1200)
-                                save(a,requestedMode,requestedTerm,combined)
-                                prefs.edit().putInt("index_page_"+requestedMode,
-                                    nextPage).apply()
-                                if(selected==requestedMode)draw(combined)
-                                status.text=fresh.size.toString()+
+                                save(a,requestedMode,requestedTerm,nextPage,batch)
+                                if(selected==requestedMode)draw(batch.rows)
+                                status.text=batch.added.toString()+
                                     " new results from web page "+(nextPage+1)+
-                                    " · "+combined.size+" retained"+
+                                    " · "+batch.rows.size+" in this search"+
                                     if(reply.errors.isEmpty())"" else
                                         " · "+reply.errors.size+
                                         " index routes unavailable"
@@ -689,7 +733,7 @@ object AsterionSearchHub {
                 invalidateSearch()
                 cancelSearch.visibility=android.view.View.GONE
                 selected=index;prefs.edit().putInt("mode",index).apply()
-                field.setText(prefs.getString("query_"+index,""))
+                field.setText(previousQuery(a,index))
                 draw(stored(a,index))
                 status.text=""
             }
@@ -710,23 +754,25 @@ object AsterionSearchHub {
                 " · previous results remain visible"
             cancelSearch.visibility=android.view.View.VISIBLE
             searchWorker=thread(name="asterion-federated-search"){
-                val found=runCatching{search(a,term,selectedAtStart).also{answer->
+                val found=runCatching{
+                    val answer=search(a,term,selectedAtStart)
+                    if(searchVersion.get()!=version||Thread.currentThread().isInterrupted)throw InterruptedException()
                     runCatching{
                         saveDiscovery(a.applicationContext,term,selectedAtStart,answer)
                     }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed")}
-                }}
+                    legacyPage(selectedAtStart,answer)
+                }
                 a.runOnUiThread{
                     if(a.isFinishing||a.isDestroyed ||
                         searchVersion.get()!=version)return@runOnUiThread
                     cancelSearch.visibility=android.view.View.GONE
-                    found.onSuccess{reply->
+                    found.onSuccess{batch->
+                        val reply=batch.reply
                         if(reply.searched==0 && reply.errors.isNotEmpty() && reply.results.isEmpty()){
                             status.text="Search routes unavailable · previous results retained"
                             return@onSuccess
                         }
-                        save(a,selectedAtStart,term,reply.results)
-                        prefs.edit().putInt(
-                            "index_page_"+selectedAtStart,0).apply()
+                        save(a,selectedAtStart,term,0,batch)
                         if(selected!=selectedAtStart)return@onSuccess
                         draw(reply.results)
                         status.text=reply.results.size.toString()+" matching web results · "+

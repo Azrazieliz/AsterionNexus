@@ -51,6 +51,29 @@ internal object NexusReaderBooks {
                 }.show()
             return
         }
+        addDevice(a,uri,title,mime,device,gate,worker,notice,false)
+    }
+
+    /** A large unregistered TXT needs a retained original, not just
+     * a live metadata observation. Entry is always an explicit action.
+     * Reuse the normal verified pin/import and content-keyed book index. */
+    @JvmStatic fun prepareText(a:Activity,uri:Uri,title:String,device:NexusDeviceRevision?,
+                               cloud:String?,gate:NexusReaderRevisionGate,worker:ExecutorService){
+        if(!active(a))return
+        if(cloud!=null){
+            val selected=runCatching{
+                NexusPlaybackHistory.boundCloudUri(uri,NexusPlaybackHistory.Binding("cloud",cloud))
+            }.getOrNull()
+            if(selected==null){unavailable(a,"Reopen this book from its current TeraBox folder.");return}
+            NexusCloudActions.pin(a,selected,title,"text/plain")
+            return
+        }
+        addDevice(a,uri,title,"text/plain",device,gate,worker,
+            "The private index prepares reading pages and can draft English from Japanese or Korean. "+editionNotice(false),true)
+    }
+
+    private fun addDevice(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision?,
+                          gate:NexusReaderRevisionGate,worker:ExecutorService,notice:String,reading:Boolean){
         if(device==null || gate.replaced()){
             unavailable(a,"Reopen the original from a connected folder or import a copy into Library first.")
             return
@@ -60,7 +83,7 @@ internal object NexusReaderBooks {
                 "\n\nKeep a verified copy on this phone without changing the file in its folder. "+notice)
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Add and index"){_,_->
-                if(active(a))retain(a,uri,title,mime,device,gate,worker)
+                if(active(a))retain(a,uri,title,mime,device,gate,worker,reading)
             }.show()
     }
 
@@ -73,7 +96,7 @@ internal object NexusReaderBooks {
     private class InvalidBook:Exception()
 
     private fun retain(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision,
-                       gate:NexusReaderRevisionGate,worker:ExecutorService){
+                       gate:NexusReaderRevisionGate,worker:ExecutorService,reading:Boolean){
         val app=a.applicationContext
         val state=AtomicInteger(READING)
         val progress=AlertDialog.Builder(a).setTitle("Adding to Library")
@@ -153,7 +176,13 @@ internal object NexusReaderBooks {
                 if(!active(a)||state.get()==STOPPED)return@runOnUiThread
                 progress.dismiss()
                 result.onSuccess{item->
-                    if(NexusBookIndex.supported(item.mime))
+                    if(reading){
+                        val opened=runCatching{
+                            item.mime.equals("text/plain",true)&&NexusFileOpen.openNative(a,
+                                NexusLibraryProvider.uriForItem(a,item),item.mime,item.displayName,-1L)
+                        }.getOrDefault(false)
+                        if(opened)a.finish() else unavailable(a,"The verified copy was saved. Open it from Library.")
+                    }else if(NexusBookIndex.supported(item.mime))
                         NexusTranslationPanel(a,NexusLibraryProvider.uriForItem(a,item)).show()
                     else unavailable(a,"The saved Library copy has no supported book reader.")
                 }.onFailure{

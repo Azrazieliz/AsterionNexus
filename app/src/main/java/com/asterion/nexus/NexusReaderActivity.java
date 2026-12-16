@@ -92,6 +92,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private byte[] document;
     private String plainText;
     private boolean indexedPlain;
+    private TextOpening textOpening;
     private NexusSpreadsheet spreadsheet;
     private JSONArray archiveEntries;
      private int layoutMode=0;
@@ -530,6 +531,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private void startInitialization(){startInitialization(null);}
     private void startInitialization(String password){
         if(initializing||ready||readerClosed)return;
+        if(textOpening!=null){textOpening.close();textOpening=null;}
         initializing=true;renderFailed=false;mode=originalMode;
         position.setText("Opening original");opening.setVisibility(View.VISIBLE);setReaderChrome(true);
         work.submit(()->initialize(password));
@@ -860,18 +862,24 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 count=spreadsheet.count();
             } else if(mode==4){
                 indexedPlain=false;
-                if(canonicalSha!=null&&"text/plain".equals(getIntent().getType())){
+                final int memoryLimit=24*1024*1024;
+                boolean plain="text/plain".equalsIgnoreCase(getIntent().getType());
+                if(canonicalSha!=null&&plain){
                     var registry=new NexusRegistry(this);
                     var item=NexusLibraryProvider.selectedOriginal(this,source);
-                    if(registry.localPresent(item)){
+                    boolean local=registry.localPresent(item);
+                    if(local){
                         int available=new NexusBookIndex(this).completedPlainPages(canonicalSha);
                         if(available>0){count=available;indexedPlain=true;plainText=null;}
-                        else if(item.length>24L*1024*1024)
-                            throw new IOException("Large text original: finish its private Book index in File information, then reopen.");
                     }
+                    if(!indexedPlain&&item.length>memoryLimit)throw new PrepareText(item.length,item,local);
+                }else if(plain&&(deviceRevision!=null||cloudRevision!=null)){
+                    long bytes=deviceRevision!=null?deviceRevision.size():
+                        com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(source).size;
+                    if(bytes>memoryLimit)throw new PrepareText(bytes,null,false);
                 }
                 if(!indexedPlain){
-                    byte[] raw=readBounded(source,24*1024*1024);
+                    byte[] raw=readBounded(source,memoryLimit);
                     plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
                     count=(plainText.length()+NexusBookIndex.PLAIN_PAGE-1)/NexusBookIndex.PLAIN_PAGE;
                 }
@@ -995,6 +1003,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             runOnUiThread(()->{
                 if(!readerClosed&&!isDestroyed()){
                     initializing=false;renderFailed=true;opening.setVisibility(View.INVISIBLE);
+                    if(e instanceof PrepareText request&&!deviceGate.replaced()){
+                        position.setText("Preparing a large text");setReaderChrome(true);
+                        textOpening=new TextOpening(request);textOpening.show();
+                        return;
+                    }
                     boolean passwordRequired=e instanceof NexusPdfSession.PasswordRequired;
                     position.setText(deviceGate.replaced()?"Original changed · Reopen the document":
                         passwordRequired?"Protected PDF · Reader menu to retry":
@@ -1002,6 +1015,127 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         "Original unavailable · Reader menu to retry");
                     setReaderChrome(true);
                     if(passwordRequired)requestPdfPassword(password!=null);
+                }
+            });
+        }
+    }
+    private static final class PrepareText extends IOException {
+        final long bytes;
+        final NexusRegistry.Item item;
+        final boolean local;
+        PrepareText(long bytes,NexusRegistry.Item item,boolean local){
+            this.bytes=bytes;this.item=item;this.local=local;
+        }
+    }
+
+    /** Stay on the selected title. Poll only its local cursor while
+     * visible. No read, import, provider connection or index retry is
+     * authorized by a status refresh. */
+    private final class TextOpening {
+        private final PrepareText request;
+        private final ScrollView panel=new ScrollView(NexusReaderActivity.this);
+        private final LinearLayout body=new LinearLayout(NexusReaderActivity.this);
+        private final TextView message=text("",16),meter=text("",14);
+        private final Runnable tick=()->refresh(false);
+        private final TextView action=button("",this::act);
+        private boolean checking,retry;
+        private TextOpening(PrepareText request){this.request=request;}
+        private boolean active(){return textOpening==this&&!readerClosed&&!isFinishing()&&!isDestroyed();}
+        private void show(){
+            web.setVisibility(View.GONE);
+            panel.setFillViewport(true);
+            body.setOrientation(LinearLayout.VERTICAL);body.setGravity(Gravity.CENTER_VERTICAL);
+            body.setPadding(dp(24),dp(92),dp(24),dp(32));
+            body.addView(text("Read in sections",23));
+            meter.setTextColor(ACCENT);
+            meter.setPadding(0,dp(8),0,dp(14));
+            meter.setText(size(request.bytes));
+            body.addView(meter);
+            message.setPadding(0,0,0,dp(18));
+            body.addView(message);
+            body.addView(action,new LinearLayout.LayoutParams(-1,-2));
+            panel.addView(body);view.addView(panel,new LinearLayout.LayoutParams(-1,0,1));
+            if(request.local){
+                message.setText("Checking saved pages…");action.setVisibility(View.GONE);
+                refresh(false);
+            }else if(request.item!=null){
+                message.setText("This book needs a verified copy on this phone. Restore the original or pin it from TeraBox, then retry.");
+                action.setText("File information");
+                var again=button("Retry original",NexusReaderActivity.this::startInitialization);
+                var params=new LinearLayout.LayoutParams(-1,-2);params.topMargin=dp(12);body.addView(again,params);
+            }else{
+                boolean cloud=cloudRevision!=null;
+                message.setText(cloud?
+                    "Pin this TeraBox file on your phone, then choose Open. Nexus prepares pages privately. Japanese or Korean text can produce an English draft on this phone.":
+                    "Add a verified copy of this document to Library. Nexus can prepare reading pages without changing the original.");
+                action.setText(cloud?"Pin offline":"Add and prepare text");
+            }
+        }
+        private String size(long bytes){return android.text.format.Formatter.formatFileSize(NexusReaderActivity.this,bytes);}
+        private void pause(){progressHandler.removeCallbacks(tick);}
+        private void close(){pause();view.removeView(panel);}
+        private void act(){
+            if(!active()||checking)return;
+            if(request.item==null){
+                NexusReaderBooks.prepareText(NexusReaderActivity.this,source,heading.getText().toString(),
+                    deviceRevision,cloudRevision,deviceGate,work);
+            }else if(!request.local||!retry){
+                NexusFileDetails.show(NexusReaderActivity.this,source,request.item.mime,request.item.displayName);
+            }else if(NexusLibraryProvider.retainedPin(NexusReaderActivity.this,source)){
+                // This is a separate, owner-chosen opening. Never send
+                // an offline pin into a network-capable processing job.
+                new android.app.AlertDialog.Builder(NexusReaderActivity.this).setTitle("Use the registered original?")
+                    .setMessage("This pin is for offline reading. Preparing new pages from the registered original can use TeraBox.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Open original",(d,w)->{
+                        if(!active())return;
+                        if(NexusFileOpen.openNative(NexusReaderActivity.this,
+                            NexusLibraryProvider.uriForItem(NexusReaderActivity.this,request.item),
+                            request.item.mime,request.item.displayName,-1L))finish();
+                    }).show();
+            }else{
+                new android.app.AlertDialog.Builder(NexusReaderActivity.this).setTitle("Prepare reading pages?")
+                    .setMessage("Nexus indexes the registered original privately and can use its verified TeraBox copy. "+
+                        "Japanese and Korean text can produce an English draft on this phone.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Prepare pages",(d,w)->refresh(true)).show();
+            }
+        }
+        private void refresh(boolean start){
+            if(!active()||progressPaused||checking||!request.local)return;
+            pause();checking=true;action.setEnabled(false);
+            work.execute(()->{
+                try{
+                    var exact=NexusLibraryProvider.selectedOriginal(NexusReaderActivity.this,source);
+                    if(exact.locationId!=request.item.locationId||!exact.sha256.equals(request.item.sha256)||
+                        !new NexusRegistry(NexusReaderActivity.this).localPresent(exact))throw new IOException();
+                    var index=new NexusBookIndex(NexusReaderActivity.this);
+                    if(start){
+                        if(NexusLibraryProvider.retainedPin(NexusReaderActivity.this,source))throw new IOException();
+                        index.retry(exact.sha256,exact.locationId);
+                    }
+                    var state=index.plainOpening(exact);
+                    runOnUiThread(()->{
+                        checking=false;
+                        if(!active()||progressPaused)return;
+                        if(state.ready()){startInitialization();return;}
+                        retry=state.retry();
+                        message.setText(state.note());
+                        long bytes=state.bytes();
+                        meter.setText(state.pending()&&bytes>0&&bytes<=request.bytes?
+                            size(bytes)+" / "+size(request.bytes):size(request.bytes));
+                        action.setVisibility(state.pending()?View.GONE:View.VISIBLE);
+                        action.setText(!retry?"File information":NexusLibraryProvider.retainedPin(NexusReaderActivity.this,source)?
+                            "Use registered original":"Prepare pages");
+                        action.setEnabled(true);
+                        if(state.pending())progressHandler.postDelayed(tick,2500L);
+                    });
+                }catch(Exception unavailable){
+                    runOnUiThread(()->{
+                        checking=false;
+                        if(!active())return;
+                        retry=false;
+                        message.setText("The selected copy or its index is unavailable. Check this original in Library.");
+                        action.setText("File information");action.setVisibility(View.VISIBLE);action.setEnabled(true);
+                    });
                 }
             });
         }
@@ -1524,10 +1658,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onResume(){
         super.onResume();progressPaused=false;
+        if(textOpening!=null)textOpening.refresh(false);
         scheduleReadingPosition();
     }
     @Override protected void onPause(){
         progressPaused=true;
+        if(textOpening!=null)textOpening.pause();
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         captureReadingViewport();
         persistReadingPosition();
@@ -1535,6 +1671,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onDestroy(){
         readerClosed=true;
+        if(textOpening!=null){textOpening.close();textOpening=null;}
         if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;
         if(renderTask!=null)renderTask.cancel(true);
