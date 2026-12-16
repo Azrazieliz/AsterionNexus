@@ -2,6 +2,7 @@ package com.asterion.nexus;
 
 import android.content.Context;
 import android.media.MediaExtractor;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.media.MediaCodec;
@@ -125,13 +126,19 @@ public final class NexusEpisodeAssembly {
         final MessageDigest[] hashes;
         final long[] counts={0,0};
         final NexusEpisodePacketClock clock;
+        final NexusEpisodePacketReserve reserve;
+        long payload;
         private final byte[] sizeBytes=new byte[4];
         Evidence()throws Exception{this(null);}
-        Evidence(Evidence expected)throws Exception{
+        Evidence(Evidence expected)throws Exception{this(expected,null);}
+        Evidence(Evidence expected,NexusEpisodePacketReserve reserve)throws Exception{
+            this.reserve=reserve;
             clock=expected==null?new NexusEpisodePacketClock():new NexusEpisodePacketClock(expected.clock);
             hashes=new MessageDigest[]{MessageDigest.getInstance("SHA-256"),MessageDigest.getInstance("SHA-256")};
         }
         void add(int k,ByteBuffer sample,int size,long pts,boolean sync,boolean first)throws IOException{
+            if(reserve!=null)reserve.packet(size,pts,counts[k]);
+            payload=Math.addExact(payload,size);
             clock.observe(k,counts[k],pts,sync,first);
             sizeBytes[0]=(byte)(size>>>24);sizeBytes[1]=(byte)(size>>>16);
             sizeBytes[2]=(byte)(size>>>8);sizeBytes[3]=(byte)size;
@@ -167,7 +174,7 @@ public final class NexusEpisodeAssembly {
         while(extractor.getSampleTrackIndex()>=0){
             checkpoint();
             int index=extractor.getSampleTrackIndex(),k=index==l.tracks[0]?0:1;
-            long time=extractor.getSampleTime()-start;
+            long time=Math.subtractExact(extractor.getSampleTime(),start);
             if(progress!=null && time>=reportAt){
                 progress.accept(time);
                 reportAt=time+2_000_000L;
@@ -415,6 +422,42 @@ public final class NexusEpisodeAssembly {
     }
     private static boolean unchanged(List<NexusRepeatedEdges.Cut> ranges,long duration){
         return ranges.size()==1&&ranges.get(0).start==0&&ranges.get(0).end==duration;
+    }
+    private static long estimatePackets(Layout layout,long duration)throws IOException{
+        double fps=0;
+        try{
+            Number rate=layout.formats[0].getNumber(MediaFormat.KEY_FRAME_RATE);
+            if(rate!=null)fps=rate.doubleValue();
+        }catch(RuntimeException ignored){/* no reliable frame-rate hint */}
+        MediaFormat audio=layout.formats[1];
+        int samples=audio!=null&&audio.containsKey(MediaFormat.KEY_SAMPLE_RATE)?
+            audio.getInteger(MediaFormat.KEY_SAMPLE_RATE):0;
+        return NexusEpisodePacketReserve.forecast(duration,fps,samples,audio!=null);
+    }
+
+    /** MP4 movie headers can wrap independently of the extractor's track
+     * clocks. Check both, plus representative actual AVC decodes, before a
+     * fresh verified receipt. This does not certify editorial quality. */
+    private static void playbackCheck(File file,long durationUs)throws IOException{
+        NexusEpisodePacketReserve.clock(durationUs);
+        MediaMetadataRetriever viewer=new MediaMetadataRetriever();
+        try{
+            checkpoint();
+            viewer.setDataSource(file.getAbsolutePath());
+            String header=viewer.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if(header!=null){
+                long ms=Long.parseLong(header);
+                require(ms>0&&ms<=Integer.MAX_VALUE&&Math.abs(ms-durationUs/1000L)<=1000L,
+                    "The assembled movie header does not match the verified packet clock");
+            }
+            for(long time:new long[]{0L,durationUs/2L,Math.max(0L,durationUs-250000L)}){
+                checkpoint();
+                android.graphics.Bitmap frame=viewer.getScaledFrameAtTime(time,
+                    MediaMetadataRetriever.OPTION_CLOSEST,320,180);
+                require(frame!=null,"The assembled picture could not be decoded");
+                frame.recycle();
+            }
+        }finally{viewer.release();}
     }
     /** Automatic transcode planning reuses the already admitted source files.
      * All proposed intervals must pass the selected main A/V boundary checks.
@@ -686,13 +729,21 @@ public final class NexusEpisodeAssembly {
             // Reject the entire automatic cut plan if any boundary does not
             // preserve source A/V synchronization. Full assembly remains available.
             boolean cutsVerified=true;
+            long[] keptBytes=new long[ids.size()],keptPackets=new long[ids.size()],keptDuration=new long[ids.size()];
             for(int i=0;i<inputs.size();i++){
                 checkpoint();
                 long duration=episodeEdges.get(i).duration;
                 List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
                 if(unchanged(ranges,duration))continue;
                 progress.report("boundaries",i+1,ids.size(),0);
-                try{transferTimeline(inputs.get(i),expected,null,null,0,new Evidence(),ranges,duration,null,null);}
+                try{
+                    // This pass already walks each retained interval. Count
+                    // its samples rather than budgeting removed material.
+                    Evidence kept=new Evidence();
+                    keptDuration[i]=transferTimeline(inputs.get(i),expected,null,null,0,kept,ranges,duration,null,null);
+                    keptBytes[i]=kept.payload;
+                    keptPackets[i]=Math.addExact(kept.counts[0],kept.counts[1]);
+                }
                 catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;break;}
             }
             if(!cutsVerified){
@@ -719,8 +770,25 @@ public final class NexusEpisodeAssembly {
                     .put("cut_evidence",unchanged(ranges,duration)?"no_proven_repeated_edge":"exact_audio_video_packet_match_with_retained_witness");
             }
             journal(manifest,project);
-            require(NexusPhoneBudget.INSTANCE.spendable(projects)>=Math.addExact(bytes,1048576L),
-                "Insufficient free space above the reserve for packet assembly");
+            long planned=0L,packets=0L;
+            for(int i=0;i<ids.size();i++){
+                long duration=episodeEdges.get(i).duration;
+                if(cutsVerified&&keptPackets[i]>0L){
+                    bytes=Math.addExact(Math.subtractExact(bytes,sources.getJSONObject(i).getLong("bytes")),keptBytes[i]);
+                    packets=Math.addExact(packets,keptPackets[i]);
+                    planned=Math.addExact(planned,keptDuration[i]);
+                }else{
+                    packets=Math.addExact(packets,estimatePackets(sourceLayouts.get(i),duration));
+                    planned=Math.addExact(planned,duration);
+                }
+                NexusEpisodePacketReserve.clock(planned);
+            }
+            long receipt=Math.max(1L<<20,4L*project.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8).length+
+                2048L*ids.size());
+            NexusEpisodePacketReserve budget=new NexusEpisodePacketReserve(
+                ()->NexusPhoneBudget.INSTANCE.spendable(projects),preparedFile::length,
+                android.os.SystemClock::elapsedRealtime,receipt);
+            budget.preflight(bytes,packets);
             recheckSources(app,registry,ids,locations,pins);
             output=preparedFile;
             muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -729,7 +797,7 @@ public final class NexusEpisodeAssembly {
             if(expected.formats[0].containsKey(MediaFormat.KEY_ROTATION))
                 muxer.setOrientationHint(expected.formats[0].getInteger(MediaFormat.KEY_ROTATION));
             muxer.start();started=true;
-            Evidence evidence=new Evidence();long offset=0;
+            Evidence evidence=new Evidence(null,budget);long offset=0;
             registry.job(identity,"RECEIVING",0,null);
             project.put("state","ASSEMBLING");journal(manifest,project);
             for(int i=0;i<inputs.size();i++){
@@ -756,6 +824,8 @@ public final class NexusEpisodeAssembly {
                     throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);
                 }
             }
+            checkpoint();
+            budget.finish(offset);
             muxer.stop();started=false;muxer.release();muxer=null;
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
             progress.report("verifying",ids.size(),ids.size(),0);
@@ -767,6 +837,7 @@ public final class NexusEpisodeAssembly {
                     time->progress.report("verifying",ids.size(),ids.size(),time));
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
             }finally{check.release();}
+            playbackCheck(output,offset);
             // The input bytes were independently admitted and are checked
             // again after the packet transfer before recording a recoverable
             // complete output. Recovery does not repeat the expensive remux.
