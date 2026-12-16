@@ -131,6 +131,14 @@ class NexusVisualLessonTest {
         check(reserve = emptySet())
     }
 
+    @Test fun pausedLessonsWithTheSameTimestampHaveDistinctStablePositions() {
+        val a = NexusVisualLessonVault.Cursor(10, "aaa")
+        val b = NexusVisualLessonVault.Cursor(10, "bbb")
+        val c = NexusVisualLessonVault.Cursor(11, "aaa")
+        assertTrue(a < b && b < c && c > a)
+        assertEquals(0, a.copy().compareTo(a))
+    }
+
     @Test fun digitalPanelCoordinatesAndPhotometryMatchTheActualSixRoleRequest() {
         for (bright in listOf(true, false)) {
             val light = NexusVisualLight(0, 20, 24 * 5 + 1, 24 * 9 + 17, bright)

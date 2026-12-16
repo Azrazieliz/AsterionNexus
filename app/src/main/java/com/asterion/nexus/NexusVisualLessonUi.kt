@@ -1,12 +1,17 @@
 package com.asterion.nexus
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.net.Uri
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.clickable
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -39,6 +45,27 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.DateFormat
 import java.util.Date
+
+private tailrec fun visualActivity(c: Context): Activity? = when (c) {
+    is Activity -> c
+    is ContextWrapper -> if (c.baseContext === c) null else visualActivity(c.baseContext)
+    else -> null
+}
+
+/** Start at a real storage folder rather than Recents, where even a
+ * phone-local file can be returned as a short-lived media-provider URI.
+ * The hint is not authority; every selected URI is still checked. */
+private fun Intent.localPictures(): Intent = putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+    .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Pictures"))
+
+private class VisualPicture : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>) = super.createIntent(context, input).localPictures()
+}
+
+private class VisualReserves : ActivityResultContracts.OpenMultipleDocuments() {
+    override fun createIntent(context: Context, input: Array<String>) = super.createIntent(context, input).localPictures()
+}
 
 internal enum class VisualLessonStep(val heading: String) {
     PICK("Choose your picture"), DETAIL("Choose a detail"), EDIT("Draw a line"),
@@ -99,37 +126,58 @@ internal class NexusPersonalVisualDraft : ViewModel() {
 
 @Composable
 internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri) -> Unit, acquired: () -> Unit) {
-    val host = LocalContext.current as Activity
+    val host = visualActivity(LocalContext.current)
+    if (host == null) {
+        Text("Open Learning inside Nexus to approve a visual lesson.")
+        return
+    }
     val app = host.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val draft = remember(host, mode) {
-        if (host is NexusExecutableLearningActivity)
+        if (host is androidx.activity.ComponentActivity) {
+            // Both entry points own their draft, including the role of a
+            // picker that was still open when the screen rotated.
             ViewModelProvider(host)["personal-visual-lesson:" + mode.code, NexusPersonalVisualDraft::class.java]
-        else NexusPersonalVisualDraft()
+        } else NexusPersonalVisualDraft()
     }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
     var awaitingSystem by remember { mutableStateOf(false) }
     var acknowledged by remember { mutableStateOf(false) }
-    var next by remember { mutableStateOf<Approved?>(null) }
-    var repair by draft::repair
+    var next by remember(mode) { mutableStateOf<NexusVisualLessonVault.Page?>(null) }
+    var before by remember(mode) { mutableStateOf<NexusVisualLessonVault.Cursor?>(null) }
+    var blocked by remember(mode) { mutableStateOf<String?>(null) }
     val digital = mode == NexusVisualIntake.Profile.RADIOMETRIC
     var reload by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(true) }
     val idle = active == null && draft.choosing == null && !checking
     val current = draft.page
 
-    LaunchedEffect(mode, reload) {
+    LaunchedEffect(mode, reload, before, current == null, NexusPhoneBudget.version(mode.code)) {
+        if (current != null) {
+            checking = false
+            return@LaunchedEffect
+        }
         checking = true
         val signal = CancellationSignal()
         try {
-            next = withContext(Dispatchers.IO) { NexusVisualLessonVault.latest(app, mode.code, signal) }
+            val anchor = before
+            val (reason, page) = withContext(Dispatchers.IO) {
+                NexusVisualLessonPermit.blocked(app, mode.code) to
+                    NexusVisualLessonVault.page(app, mode.code, signal, anchor)
+            }
+            blocked = reason
+            next = page
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { draft.status = "The saved lesson couldn’t be checked. Reopen learning to check again." }
+        catch (_: Exception) {
+            next = null
+            blocked = "Saved lessons couldn’t be checked. Wait for any active work, then try again."
+        }
         finally { signal.cancel(); checking = false }
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && draft.page == null && blocked != null) reload++
             if (event == Lifecycle.Event.ON_STOP) {
                 acknowledged = false
                 if (!awaitingSystem) active?.cancel()
@@ -138,6 +186,8 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            if (active != null && draft.page != VisualLessonStep.SAVED)
+                draft.status = "Interrupted. Review the lesson before continuing."
             active?.cancel()
         }
     }
@@ -154,12 +204,18 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             } catch (e: CancellationException) { throw e }
             catch (_: LinkageError) { draft.status = "The matching visual runtime could not load on this phone." }
             catch (e: Exception) {
+                val reason = NexusResidentBudget.journalRefusal(e)
                 draft.status = when {
                     signal.isCanceled -> "Stopped. A signed checkpoint, if reached, stays on this phone."
                     e is Problem -> checkNotNull(e.message)
                     e is NexusLessonCustody.Busy -> checkNotNull(e.message)
                     e is NexusCreatorSpans.StorageUnavailable -> checkNotNull(e.message)
                     e is NexusPhoneBudget.NotReady -> e.reason.explanation
+                    reason == NexusResidentBudget.Refusal.MEMORY -> "Not enough working memory. Close other apps and retry this lesson."
+                    reason == NexusResidentBudget.Refusal.HEAT -> "Let the phone cool, then resume the same lesson."
+                    reason == NexusResidentBudget.Refusal.POWER -> "Charge the phone, then resume the same lesson."
+                    reason == NexusResidentBudget.Refusal.BUSY -> "Another task is using the phone. Resume when it finishes."
+                    reason == NexusResidentBudget.Refusal.UNAVAILABLE -> "The matching visual runtime is unavailable."
                     e is SecurityException -> "Access is unavailable. Choose the same original in device storage to restore it."
                     e is java.security.GeneralSecurityException -> "Phone approval is unavailable. Check your secure screen lock."
                     draft.saved != null -> "The signed lesson couldn’t advance. Check the original and any pending result before resuming."
@@ -191,11 +247,12 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
     fun reopen(saved: Approved, selected: Uri? = null) {
         if (saved.profile != mode.code) return
         draft.page = VisualLessonStep.PICK
+        draft.repair = saved
         work("Checking the exact saved lesson…") { signal ->
-            val image = saved.uri
-            val recipe = saved.recipe
-            val restored = withContext(Dispatchers.IO) {
+            val (signed, restored) = withContext(Dispatchers.IO) {
                 val pinned = NexusVisualLessonVault.load(app, saved.locator())
+                val image = pinned.uri
+                val recipe = pinned.recipe
                 if (selected != null) {
                     if (selected != image || !NexusCreatorWriting.local(app, image))
                         throw Problem("Choose the original at its saved location, not another copy.")
@@ -203,37 +260,36 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                     signal.throwIfCanceled()
                     NexusRetainedRead.retain(app, image)
                 }
-                if (!NexusRetainedRead.has(app, image)) null else {
-                    pinned.reopen(app, signal)
-                    NexusVisualLessonSource.detail(app, image, recipe.original, recipe.crop, signal, retained = true)
-                }
+                var pixels: IntArray? = null
+                if (NexusRetainedRead.has(app, image)) pinned.reopen(app, signal) { pixels = it }
+                pinned to pixels
             }
             signal.throwIfCanceled()
             if (restored == null) {
-                repair = saved
+                draft.repair = signed
                 draft.status = "Access expired. Reselect the exact learning picture to restore access. You won’t need the reserved files."
             } else {
-                protect(image)
-                draft.saved = saved
-                draft.lesson = recipe
+                protect(signed.uri)
+                draft.saved = signed
+                draft.lesson = signed.recipe
                 draft.pixels = restored
                 draft.page = VisualLessonStep.REVIEW
                 draft.status = ""
-                repair = null
+                draft.repair = null
             }
         }
     }
 
-    val picture = rememberLauncherForActivityResult(NexusGenesisDocument()) { uri ->
+    val picture = rememberLauncherForActivityResult(remember { VisualPicture() }) { uri ->
         val role = draft.choosing
         draft.choosing = null
         if (role != null && active == null && draft.page == VisualLessonStep.PICK) {
             if (uri != null && role == "new") locate(uri)
-            else if (uri != null && role == "repair") repair?.let { reopen(it, uri) }
-            else if (repair == null) draft.clear()
+            else if (uri != null && role == "repair") draft.repair?.let { reopen(it, uri) }
+            else if (draft.repair == null) draft.clear()
         }
     }
-    val reserve = rememberLauncherForActivityResult(NexusCreatorDocuments()) { files ->
+    val reserve = rememberLauncherForActivityResult(remember { VisualReserves() }) { files ->
         val expected = draft.choosing == "reserve"
         draft.choosing = null
         val image = draft.source
@@ -272,6 +328,9 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         if (!idle || !foreground() || (prior == null && !acknowledged) || lesson.profile != mode) return
         acknowledged = false
         work(if (prior == null) "Checking your lesson before phone approval…" else "Rechecking your saved lesson…") { signal ->
+            if (prior != null) withContext(Dispatchers.IO) {
+                NexusVisualLessonPermit.blocked(app, mode.code)?.let { throw Problem(it) }
+            }
             val approval = prior ?: NexusVisualLessonPermit.approve(host, lesson, shown, signal) {
                 if (!foreground() || active !== signal || draft.lesson !== lesson)
                     throw Problem("Return to the lesson and approve it again.")
@@ -288,7 +347,6 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 withContext(Dispatchers.IO) { NexusVisualLessonPermit.retain(app, approval, signal) }
                 signal.throwIfCanceled()
                 draft.saved = approval
-                next = approval
                 protect(approval.uri)
             }
             draft.status = "Reopening your approved edit…"
@@ -323,7 +381,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         if (draft.choosing != null) return
         val done = draft.page == VisualLessonStep.SAVED
         acknowledged = false
-        repair = null
+        before = null
         draft.clear()
         reload++
         if (done) acquired()
@@ -334,12 +392,31 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         "Choose two colors from your picture and design a light panel. Nexus renders two exposures for a synthetic practice lesson. This doesn’t calibrate your camera."
         else "Pick your own PNG or JPEG, draw on a small detail and reserve an unrelated PNG for later checks.",
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-    if (current == null && draft.status.isNotEmpty()) Text(draft.status)
-    next?.let { saved ->
-        Button(enabled = idle, onClick = { reopen(saved) }) { Text("Review paused lesson") }
-    }
-    Button(enabled = idle, onClick = { choose("new") }) {
-        Text(if (digital) "Choose a palette picture" else "Choose a picture")
+    if (current == null) {
+        if (draft.status.isNotEmpty()) Text(draft.status)
+        val reason = blocked
+        if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else if (reason != null) {
+            Text(reason, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { reload++ }) { Text("Check again") }
+        } else {
+            next?.let { page ->
+                val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                    .format(Date(page.saved.recipe.start))
+                Button(enabled = idle, onClick = { reopen(page.saved) }) { Text("Review paused lesson · $date") }
+            }
+            if (next == null && before != null) Text("No older approvals are still current.")
+            if (before != null || next?.older == true) Row {
+                if (before != null) TextButton(enabled = idle, onClick = { before = null }) { Text("Newest") }
+                next?.takeIf { it.older }?.let { page ->
+                    TextButton(enabled = idle, onClick = { before = page.cursor }) { Text("Older lesson") }
+                }
+            }
+            Button(enabled = idle, onClick = { choose("new") }) {
+                Text(if (digital) "Choose a palette picture" else "Choose a picture")
+            }
+            Text("Choose under Internal storage or SD card, not Recents.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 
     if (current == null || draft.choosing != null) return
@@ -361,7 +438,8 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
                 if (active != null) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else Column(Modifier.weight(1f).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (current) {
-                        VisualLessonStep.PICK -> if (repair != null) {
+                        VisualLessonStep.PICK -> if (draft.repair != null) {
+                            Text(localVisualFileLabel(checkNotNull(draft.repair).uri))
                             TextButton(enabled = idle, onClick = { choose("repair") }) { Text("Restore access to the same picture") }
                         } else Button(enabled = idle, onClick = { choose("new") }) { Text("Choose a picture") }
                         VisualLessonStep.DETAIL -> {
@@ -483,9 +561,9 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
             .format(Date(lesson.expires)) + ".", style = MaterialTheme.typography.bodyMedium)
     Text(lesson.purpose, style = MaterialTheme.typography.bodySmall)
     if (saved == null) {
-        Row(Modifier.fillMaxWidth().clickable(enabled = idle) { accept(!acknowledged) },
+        Row(Modifier.fillMaxWidth().toggleable(acknowledged, enabled = idle, role = Role.Checkbox, onValueChange = accept),
             verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = acknowledged, onCheckedChange = accept, enabled = idle)
+            Checkbox(checked = acknowledged, onCheckedChange = null, enabled = idle)
             Text(NexusVisualLesson.DECLARATION, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
         Button(enabled = idle && acknowledged, onClick = start) { Text("Approve and learn") }

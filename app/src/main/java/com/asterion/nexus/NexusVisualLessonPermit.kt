@@ -120,7 +120,8 @@ internal object NexusVisualLessonPermit {
 
         /** Rebuild from the currently readable selected original, not from
          * a retained thumbnail or caller-supplied teaching documents. */
-        fun reopen(c: Context, signal: CancellationSignal): Pair<NexusVisualRights.Open, ByteArray> {
+        fun reopen(c: Context, signal: CancellationSignal,
+                   showVerified: ((IntArray) -> Unit)? = null): Pair<NexusVisualRights.Open, ByteArray> {
             signal.throwIfCanceled()
             if (System.currentTimeMillis() !in recipe.start until recipe.expires)
                 throw Problem("The phone approval has expired. Review a new lesson to continue learning.")
@@ -133,6 +134,7 @@ internal object NexusVisualLessonPermit {
                 opened.pin.maximumStorageBytes == recipe.maximum)
             NexusVisualIntake.requireCurrent(opened.selection, owner, opened.pin, signature, System.currentTimeMillis())
             signal.throwIfCanceled()
+            showVerified?.invoke(pixels)
             return opened to signature
         }
 
@@ -146,6 +148,18 @@ internal object NexusVisualLessonPermit {
         }
     }
 
+    /** This is only a preflight. The existing native learning lease and
+     * identity transition remain authoritative if state changes later. */
+    fun blocked(c: Context, profile: String): String? {
+        val state = NexusIntegratedExecutables.firstUse(c, profile)
+        return when {
+            state.trial -> "Review the retained trial in Results before starting another lesson."
+            state.learning == "running" -> "A lesson is running. Wait until it finishes or pauses."
+            state.pending -> "Finish preparing the saved result before starting another lesson."
+            else -> null
+        }
+    }
+
     /** Called only by the explicit owner confirmation button. The caller
      * must still be foregrounded on return before opening a native job. */
     suspend fun approve(host: Activity, proposed: Recipe, displayed: IntArray, signal: CancellationSignal,
@@ -156,6 +170,7 @@ internal object NexusVisualLessonPermit {
         val reviewed = displayed.copyOf()
         val checked = withContext(Dispatchers.IO) {
             signal.throwIfCanceled()
+            blocked(c, recipe.profile.code)?.let { throw Problem(it) }
             if (c.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true)
                 throw Problem("Set up a phone screen lock to approve a personal lesson. Fingerprints aren’t required.")
             require(NexusCreatorTraining.fullAvailable(recipe.profile.code))
@@ -176,6 +191,7 @@ internal object NexusVisualLessonPermit {
         signal.throwIfCanceled()
         return withContext(Dispatchers.IO) {
             val opened = checked.inspected
+            blocked(c, recipe.profile.code)?.let { throw Problem(it) }
             NexusVisualIntake.requireCurrent(opened.selection, key(false), opened.pin, signature, System.currentTimeMillis())
             signal.throwIfCanceled()
             Approved(recipe, opened.pin.job, opened.pin.binding, NexusVisualRights.hash(opened.owner), opened.roster,

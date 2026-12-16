@@ -12,6 +12,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Signed local pointers for the existing immutable training journal. Not
@@ -21,6 +22,7 @@ import java.nio.file.LinkOption
 internal object NexusVisualLessonVault {
     private const val SCHEMA = "nexus.owned-visual-exclusions/1"
     private val p = NexusCorpusProtocol
+    private val busy = AtomicBoolean(false)
     private fun root(c: Context) = File(c.noBackupFilesDir.canonicalFile, "owned-visual-lessons-v1").also {
         require(it.canonicalFile == it && (it.isDirectory || it.mkdirs() || it.isDirectory))
     }
@@ -35,11 +37,14 @@ internal object NexusVisualLessonVault {
         val dir = root(c)
         val lock = File(dir, "evidence.lock")
         require(lock.canonicalFile == lock)
-        return RandomAccessFile(lock, "rw").use { handle ->
-            val lease = try { handle.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
-            if (lease == null) throw Problem("Another lesson is updating its permissions. Try again when it finishes.")
-            lease.use { use(dir) }
-        }
+        if (!busy.compareAndSet(false, true)) throw NexusLessonCustody.Busy()
+        try {
+            return RandomAccessFile(lock, "rw").use { handle ->
+                val lease = try { handle.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
+                if (lease == null) throw NexusLessonCustody.Busy()
+                lease.use { use(dir) }
+            }
+        } finally { busy.set(false) }
     }
 
     private fun read(dir: File, job: String): JSONObject {
@@ -170,23 +175,43 @@ internal object NexusVisualLessonVault {
         saved
     }
 
-    /** Show the latest unfinished lesson only. Never open its image in the
-     * background. A completed charging run can retire its pointer here too. */
-    fun latest(c: Context, profile: String, signal: CancellationSignal): Approved? {
+    data class Cursor(val start: Long, val job: String) : Comparable<Cursor> {
+        override fun compareTo(other: Cursor) = compareValuesBy(this, other, Cursor::start, Cursor::job)
+    }
+    class Page(val saved: Approved, val older: Boolean) {
+        val cursor = Cursor(saved.recipe.start, saved.job)
+    }
+
+    /** Return one pending lesson at a time, never an unbounded roster.
+     * The exact job breaks timestamp ties and prevents one paused job from
+     * hiding another. Browsing never opens original images or trains. */
+    fun page(c: Context, profile: String, signal: CancellationSignal, before: Cursor?): Page? {
         val now = System.currentTimeMillis()
         val completed = NexusIntegratedExecutables.acquisition(c, profile)
         return locked(c) { dir ->
-            var last: Approved? = null
+            var last: Page? = null
             each(dir, signal) { row ->
                 if (row.getString("profile") == profile && row.has("active")) {
                     val saved = Approved.read(row.getJSONObject("active"))
+                    require(saved.profile == profile && saved.binding == row.getString("binding") &&
+                        saved.job == row.getString("job"))
                     if (saved.recipe.expires <= now || (completed != null && completed.optString("job") == saved.job &&
                             completed.optString("approvalBinding") == saved.binding && completed.optBoolean("complete"))) {
+                        signal.throwIfCanceled()
                         row.remove("active")
                         write(dir, row)
-                    } else if (saved.recipe.start > (last?.recipe?.start ?: 0L)) last = saved
+                    } else {
+                        val cursor = Cursor(saved.recipe.start, saved.job)
+                        val prior = last
+                        if (before == null || cursor < before) {
+                            if (prior == null) last = Page(saved, false)
+                            else if (cursor > prior.cursor) last = Page(saved, true)
+                            else if (cursor < prior.cursor && !prior.older) last = Page(prior.saved, true)
+                        }
+                    }
                 }
             }
+            signal.throwIfCanceled()
             last
         }
     }

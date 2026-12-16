@@ -488,25 +488,23 @@ object UnifiedDownloadsUi {
                 listOf("error"),listOf("paused"),listOf("done"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("working"))100 else 60)}
                 .distinctBy{it.id}
-            NduCloudQueue(a).use{receipts->
             for(item in tracked){
                 val publishing=item.state=="publication_pending"
-                val evidence=if(item.state=="done")ChapterPublication.evidence(a,db,receipts,item) else null
+                val receipt=if(item.state=="done")runCatching{
+                    ChapterPublication.evidence(a.applicationContext,db,item)
+                }.getOrDefault(NexusSavedOriginal.unavailable) else null
                 val state=when{
-                    evidence==ChapterPublication.Evidence.UNAVAILABLE->State.HELD
-                    evidence==ChapterPublication.Evidence.MISSING||item.state=="error"->State.FAILED
-                    evidence!=null->State.DONE
+                    receipt!=null->State.DONE
+                    item.state=="error"->State.FAILED
                     item.state=="paused"->State.PAUSED
                     item.state=="working"->State.ACTIVE
                     else->State.QUEUED
                 }
-                val saved=item.savedUri.takeIf{state==State.DONE}
-                val title=fileName(a,saved,item.title+".cbz")
+                val title=receipt?.publication?.name?:item.title+".cbz"
                 val mime="application/vnd.comicbook+zip"
                 val key="comic:"+item.id+":"+item.edition.orEmpty()
                 rows+=Row("Comic ZIP",title,"Comic · "+when(state){
-                        State.DONE->if(evidence==ChapterPublication.Evidence.RECEIPT)
-                            "Verified TeraBox receipt · open to check access" else "Local archive · cloud receipt unavailable"
+                        State.DONE->checkNotNull(receipt).detail
                         State.FAILED->item.error?:"Archive reference missing · retry this title"
                         State.PAUSED->item.error?:"Paused · cached pages retained"
                         State.ACTIVE->"Downloading ordered chapter images"
@@ -514,13 +512,19 @@ object UnifiedDownloadsUi {
                         State.QUEUED->if(publishing)"Archive verified · awaiting TeraBox confirmation" else "Waiting for chapter downloader"
                     },state,if(item.state=="working"||publishing)item.progress else null,item.updated,{
                     when(state){
-                        State.DONE->saved?.let{open(a,it,mime,title)}
+                        State.DONE->{
+                            val app=a.applicationContext
+                            NexusSavedOriginalAccess.show(a,title,mime){
+                                ChapterQueue(app).use{ChapterPublication.evidence(app,it,item)}
+                            }
+                        }
                         State.FAILED,State.PAUSED->ChapterArchives.resume(a,item.id,item)
                         State.ACTIVE,State.QUEUED->ChapterArchives.pause(a,item.id,item)
                         State.HELD->{}
                     }
-                },saved,mime=mime,
+                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,
                     actionText=when(state){
+                        State.DONE->if(receipt?.openable==true)"Open" else "Check access"
                         State.ACTIVE->"PAUSE"
                         State.QUEUED->"HOLD"
                         State.PAUSED->"RESUME"
@@ -534,7 +538,6 @@ object UnifiedDownloadsUi {
                         Unit
                     }),hasPrimaryAction=state!=State.HELD,key=key,
                     transferStage=if(publishing)"comic_publication_pending" else null)
-            }
             }
         }}
         source("Novels"){NovelEpubQueue(a).use{db->

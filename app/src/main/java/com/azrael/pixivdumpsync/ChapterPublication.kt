@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusComicIntake
+import com.asterion.nexus.NexusLegacyBookOriginal
+import com.asterion.nexus.NexusSavedOriginal
 import com.asterion.nexus.NexusLibraryProvider
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusPublicationFolders
@@ -197,39 +199,30 @@ internal object ChapterPublication {
         return true
     }
 
-    enum class Evidence { LOCAL, RECEIPT, UNAVAILABLE, MISSING }
-    /** Off-main history projection. Do not open a remote descriptor, download
-     * or hash a whole archive just because the progress board refreshed. */
-    fun evidence(app:Context,db:ChapterQueue,queue:NduCloudQueue,task:ChapterTask):Evidence{
-        val saved=task.savedUri?:return Evidence.MISSING
-        return try{
-            val sha=Uri.parse(saved).lastPathSegment?:return Evidence.UNAVAILABLE
-            if(!digest.matches(sha)||NexusLibraryProvider.uriFor(app,sha).toString()!=saved)return Evidence.UNAVAILABLE
-            val registry=NexusRegistry(app)
-            val owner=read(db.readableDatabase,task.id)?.takeIf{it.location>0}
-            val item=if(owner!=null){
-                if(owner.uri!=saved||owner.sha!=sha||owner.signature!=task.fingerprint||owner.folder<=0||
-                    owner.source!=NexusOriginalStore.sourceKey(task.url)||owner.path.isBlank())return Evidence.UNAVAILABLE
-                registry.findSourceIdentity(KIND,owner.scope,owner.key)?.takeIf{
-                    it.locationId==owner.location&&it.length==owner.bytes&&it.displayName==owner.name
-                }
-            }else registry.findSourceIdentity("nexus-comic","owner",task.url)
-            if(item==null||item.sha256!=sha||item.length<=0)return Evidence.UNAVAILABLE
-            if(owner!=null&&owner.verified>0L){
-                val proof=queue.receiptForPublication(saved,owner.scope,CATEGORY,item.displayName,owner.path,owner.folder)
-                if(proof!=null&&NexusCloudPublication.publicationProven(proof,sha,item.length)){
-                    val location=NduSettings.browserForReceipt(app,owner.scope)?.let{registry.remote(it,proof.fsId)}
-                    if(location!=null&&location.sha256==sha&&location.length==item.length&&
-                        location.md5.equals(proof.remoteMd5,true))return Evidence.RECEIPT
-                }
-            }
-            if(registry.localPresent(item)&&registry.original(item).length()==item.length)return Evidence.LOCAL
-            if(owner==null){
-                val evicted=registry.evictedLocation(item)
-                if(evicted!=null&&evicted.sha256==sha&&evicted.length==item.length)return Evidence.RECEIPT
-            }
-            Evidence.UNAVAILABLE
-        }catch(_:Exception){Evidence.UNAVAILABLE}
+    /** A check is tied to the selected completed archive, not another
+     * edition of that title, or another publication of the same bytes. */
+    fun evidence(app:Context,db:ChapterQueue,task:ChapterTask):NexusSavedOriginal.Evidence{
+        val saved=task.savedUri?:return NexusSavedOriginal.unavailable
+        if(task.state!="done"||!db.readableDatabase.rawQuery("""SELECT 1 FROM tasks
+            WHERE id=? AND url=? AND state='done' AND saved_uri=? AND lease=? AND updated=?
+            AND COALESCE(edition,'')=? AND COALESCE(fingerprint,'')=?""",
+            arrayOf(task.id.toString(),task.url,saved,task.lease.toString(),task.updated.toString(),
+                task.edition.orEmpty(),task.fingerprint.orEmpty())).use{it.moveToFirst()})
+            throw NexusSavedOriginal.Changed()
+        if(task.edition==null)return NexusLegacyBookOriginal.evidence(app,task.url,saved,true)
+        val owner=read(db.readableDatabase,task.id)?:return NexusSavedOriginal.unavailable
+        if(owner.key!=task.edition||owner.location<=0||owner.verified<=0||
+            owner.uri!=saved||!digest.matches(owner.sha)||owner.signature!=task.fingerprint||
+            owner.folder<=0||owner.path.isBlank()||owner.scope.isBlank()||
+            owner.source!=NexusOriginalStore.sourceKey(task.url)||
+            NexusLibraryProvider.uriFor(app,owner.sha).toString()!=saved)
+            return NexusSavedOriginal.unavailable
+        val registry=NexusRegistry(app)
+        val item=registry.findSourceIdentity(KIND,owner.scope,owner.key)?.takeIf{
+            it.locationId==owner.location&&it.length==owner.bytes&&it.displayName==owner.name
+        }
+        return NexusSavedOriginal.registered(app,registry,item,owner.sha,owner.bytes,
+            NexusSavedOriginal.Reservation(owner.scope,CATEGORY,owner.path,owner.folder))
     }
 
     /** Anonymous matching by hash, size, filename or provider is not enough.
@@ -283,6 +276,11 @@ internal object ChapterPublication {
         if(!NexusCloudPublication.publicationProven(proof,e.sha,item.length))return
         val accepted=checkNotNull(proof)
         check(accepted.verifiedAt>0&&accepted.fsId>0)
+        val observed=NexusSavedOriginal.registered(app,registry,item,e.sha,e.bytes,
+            NexusSavedOriginal.Reservation(e.scope,CATEGORY,e.path,e.folder),preferLocal=false)
+        val row=observed.publication?:return
+        if(observed.state!=NexusSavedOriginal.State.CLOUD_RECEIPT||
+            row.fsId!=accepted.fsId||row.path!=accepted.path||row.verifiedAt!=accepted.verifiedAt)return
         sql.beginTransactionNonExclusive()
         try{
             val now=System.currentTimeMillis()

@@ -10,6 +10,8 @@ import android.os.ParcelFileDescriptor
 import com.asterion.videoflow.DirectTransferIndex
 import com.azrael.galleryflow.DownloadResult
 import com.azrael.pixivdumpsync.DirectRetryVault
+import com.azrael.pixivdumpsync.ChapterQueue
+import com.azrael.pixivdumpsync.ChapterPublication
 import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduRemoteReceipt
@@ -129,7 +131,66 @@ internal object NexusDirectBookReceiptFixture {
         check(!NexusDirectOriginal.evidence(context,row).openable)
         check(temporary.readBytes().contentEquals(payload))
         val png=ZipInputStream(payload.inputStream()).use{zip->check(zip.nextEntry.name=="001.png");zip.readBytes()}
+        comicEdition(context,png,upload,browser,provider)
         repeatedBytes(context,png,provider)
+    }
+
+    private fun comicEdition(context:Context,png:ByteArray,upload:String,browser:String,provider:NexusLibraryProvider){
+        val registry=NexusRegistry(context)
+        val url="https://toonily.com/serie/isolated-neutral-title/"
+        val destination="/Selected shelf"
+        ChapterQueue(context).use{db->
+            check(db.enqueue(url,"Selected title"))
+            val task=checkNotNull(db.claimNext())
+            // Stand in for the authorized provider folder observation, not
+            // the queue, manifest, file adoption or publication readback.
+            db.writableDatabase.execSQL("""UPDATE comic_editions
+                SET upload_scope=?,destination=?,folder_id=720 WHERE request=?""",
+                arrayOf(upload,destination,checkNotNull(task.edition)))
+            val request=ChapterPublication.target(db,task)
+            val file=NexusComicIntake.candidate(context,request)
+            ZipOutputStream(file.outputStream()).use{zip->
+                zip.putNextEntry(ZipEntry("chapter-01/001.png"))
+                zip.write(png)
+                zip.closeEntry()
+            }
+            val payload=file.readBytes()
+            val extent=file.length()
+            val manifest=file.inputStream().use{NduBoundUpload.scan(it,extent,128,{false})}
+            val name="Neutral-"+manifest.sha256.take(12)+".cbz"
+            val sealed=ChapterPublication.seal(db,task,request,file,manifest.sha256,
+                NexusOriginalStore.sourceKey("fixture chapter"),name)
+            val item=checkNotNull(ChapterPublication.retained(context,db,task,sealed,null){false})
+            check(ChapterPublication.commit(context,db,task,item))
+            check(db.list().single().state=="publication_pending")
+            val now=System.currentTimeMillis()
+            val proof=NduRemoteReceipt("$destination/$name",extent,7710L,manifest.md5,now,
+                readbackSha256=manifest.sha256,readbackAt=now)
+            NduCloudQueue(context).use{queue->
+                val job=queue.nextBatchScoped(upload,8,true).single{it.name==name}
+                check(job.destinationFolderId==720L&&job.destination==destination&&job.category=="comics")
+                payload.inputStream().use{NduBoundUpload.verifyStream(it,manifest){false}}
+                check(queue.completed(job,proof))
+            }
+            ChapterPublication.repair(context,db)
+            check(db.list().single().state=="publication_pending")
+            registry.bindReadbackRemote(item,browser,proof.fsId,proof.path,extent,manifest.md5,now)
+            ChapterPublication.repair(context,db)
+            val row=db.list().single()
+            check(row.state=="done")
+            val opened=checkNotNull(ChapterPublication.evidence(context,db,row).local)
+            check(opened.uri==NexusLibraryProvider.uriForLocalReceipt(context,item))
+            ZipInputStream(ParcelFileDescriptor.AutoCloseInputStream(provider.openFile(opened.uri,"r"))).use{zip->
+                check(zip.nextEntry.name=="chapter-01/001.png"&&zip.readBytes().contentEquals(png))
+                check(zip.nextEntry==null)
+            }
+            registry.evictAfterReadback(item,checkNotNull(registry.remote(browser,proof.fsId)),now,true)
+            val evidence=ChapterPublication.evidence(context,db,row)
+            check(evidence.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&evidence.publication?.folderId==720L)
+            check(runCatching{ChapterPublication.evidence(context,db,row.copy(lease=row.lease+1))}.isFailure)
+            registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Other/$name",extent,manifest.md5)
+            check(!ChapterPublication.evidence(context,db,row).openable&&db.list().single().state=="done")
+        }
     }
 
     /** Equal bytes in different selected slots are not interchangeable.
