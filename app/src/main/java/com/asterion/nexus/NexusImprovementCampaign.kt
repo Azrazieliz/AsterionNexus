@@ -277,7 +277,11 @@ internal object NexusImprovementCampaign {
 
     /** No display cache, claim or withdrawal: a busy or active campaign
      * must not turn a foreground-only personal lesson into a campaign. */
-    internal fun personalCreatorAvailable(c:Context)=transaction(c,"E09"){_,row->current(row)==null}
+    internal fun personalCreatorAvailable(c:Context)=try {
+        transaction(c,"E09"){_,row->current(row)==null}
+    } catch (_:Busy) {
+        throw NexusCreatorLessonSet.Problem("Creator is saving another operation. Check again when it finishes.")
+    }
 
     internal fun admitPersonalCreator(c:Context,record:NexusCreatorPersonalVault.Record,
                                       request:JSONObject,signal:CancellationSignal) {

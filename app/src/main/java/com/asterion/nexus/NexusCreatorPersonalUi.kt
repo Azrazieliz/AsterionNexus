@@ -1,0 +1,517 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.CancellationSignal
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.asterion.nexus.NexusCreatorLessonSet.Problem
+import com.asterion.nexus.NexusCreatorPersonalLesson.Basis
+import com.asterion.nexus.NexusCreatorPersonalLesson.Point
+import com.asterion.nexus.NexusCreatorPersonalLesson.Recipe
+import com.asterion.nexus.NexusCreatorPersonalSource.Details
+import com.asterion.nexus.NexusCreatorPersonalSource.Overview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.DateFormat
+import java.util.Date
+import kotlin.math.abs
+
+/** Draft only. Configuration changes do not change frame order or targets.
+ * Approval, native actions and picker grants are never restored from here. */
+internal class NexusCreatorPersonalDraft:ViewModel() {
+    enum class Page { PICK, MARK, DESCRIBE, REVIEW }
+    enum class Slot { FRAMES, SOUND, RESERVE }
+    var page by mutableStateOf(Page.PICK)
+    var picker by mutableStateOf<Slot?>(null)
+    var frames by mutableStateOf<List<Uri>>(emptyList())
+    var sound by mutableStateOf<Uri?>(null)
+    var reserved by mutableStateOf<String?>(null)
+    var overview by mutableStateOf<Overview?>(null)
+    var index by mutableIntStateOf(0)
+    var positions by mutableStateOf(List<Point?>(4){null})
+    var basis by mutableStateOf<Basis?>(null)
+    var fps by mutableStateOf("")
+    var ms by mutableStateOf("0")
+    var marker by mutableStateOf("")
+    var request by mutableStateOf("")
+    var picture by mutableStateOf("")
+    var audio by mutableStateOf("")
+    var movement by mutableStateOf("")
+    var allowance by mutableStateOf("")
+    var recipe by mutableStateOf<Recipe?>(null)
+    var details by mutableStateOf<Details?>(null)
+    var message by mutableStateOf("")
+
+    fun resetMarks() {
+        index=0
+        positions=List(4){null}
+        overview=null
+        details=null
+        recipe=null
+    }
+    fun clear() {
+        resetMarks()
+        frames=emptyList();sound=null;reserved=null;picker=null
+        fps="";ms="0";marker="";request="";picture="";audio="";movement=""
+        basis=null;allowance="";message="";page=Page.PICK
+    }
+
+    fun recipe(origin:String):Recipe {
+        val source=checkNotNull(overview)
+        val rate=fps.toIntOrNull()?.takeIf { it in 1..240 }
+            ?:throw Problem("Enter the original frame rate from 1 to 240.")
+        val at=ms.toLongOrNull()?.takeIf { it in 0..source.recording.lastMs }
+            ?:throw Problem("Choose a sound start from 0 to ${source.recording.lastMs} ms.")
+        val maximum=NexusCreatorSpans.fromMiB(allowance) ?:throw Problem("Choose a storage limit of at least 4 MiB.")
+        val comparison=basis ?:throw Problem("Choose how to measure this motion.")
+        return Recipe(source.documents.map { NexusCorpusProtocol.digest(it.toString()) },source.roots,source.held,
+            source.frames.first().width,source.frames.first().height,positions.map{requireNotNull(it)},
+            rate,at,source.recording.rate,comparison,marker.trim(),request.trim(),picture.trim(),
+            audio.trim(),movement.trim(),System.currentTimeMillis(),maximum,origin)
+    }
+}
+
+@Composable
+internal fun NexusCreatorPersonalUi(
+    host:NexusExecutableLearningActivity,protect:(Uri)->Unit,close:()->Unit,
+    signed:(NexusCreatorForeground.Review)->Unit
+) {
+    val d=remember(host){ ViewModelProvider(host)[NexusCreatorPersonalDraft::class.java] }
+    val app=host.applicationContext
+    val scope=rememberCoroutineScope()
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val sources=NexusCreatorPersonalSource
+    val permit=NexusCreatorPersonalPermit
+    var active by remember { mutableStateOf<CancellationSignal?>(null) }
+    var prompting by remember { mutableStateOf(false) }
+    var recent by remember { mutableStateOf<NexusCreatorPersonalVault.Record?>(null) }
+    var checked by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
+    var accepted by remember(d.recipe) { mutableStateOf(false) }
+    var generation by remember { mutableIntStateOf(0) }
+    val idle=active==null && d.picker==null
+    val ready=checked && idle
+    fun foreground()=lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !host.isFinishing && !host.isDestroyed
+    fun problem(e:Throwable):String=when(e){
+        is Problem, is NexusCreatorSpans.StorageUnavailable ->e.message ?: "These originals could not be opened."
+        is NexusVisualLesson.Problem ->"A selected original conflicts with earlier visual learning or review. Choose separate work."
+        is NexusLessonCustody.Busy ->"Another private lesson is being saved. Check again shortly."
+        is SecurityException ->"Restore read access to the exact local originals."
+        is LinkageError ->"The native Creator runtime is unavailable."
+        else->"Could not verify this selection. Check the local originals and retry."
+    }
+
+    LaunchedEffect(generation) {
+        val signal=CancellationSignal()
+        checked=false
+        unavailable=false
+        try {
+            val info=withContext(Dispatchers.IO) {
+                val origin=permit.origin(app)
+                val pending=if(NexusCreatorResume.available(app)==null)
+                    NexusCreatorPersonalVault.latest(app,origin,signal) else null
+                val room=NexusPhoneBudget.spendable(app.noBackupFilesDir) shr 20
+                if(room<4L)throw NexusCreatorSpans.StorageUnavailable()
+                // A visible suggestion, not a cap. The signed grant is the
+                // exact reviewed amount, subject to a fresh storage check.
+                pending to (room/4).coerceIn(4L,256L)
+            }
+            recent=info.first
+            if(d.allowance.isEmpty())d.allowance=info.second.toString()
+            d.frames.forEach(protect);d.sound?.let(protect)
+            checked=true
+        }catch(cancel:CancellationException){throw cancel}
+        catch(e:Exception){unavailable=true;d.message=problem(e)}
+        catch(e:LinkageError){unavailable=true;d.message=problem(e)}
+        finally{signal.cancel()}
+    }
+    DisposableEffect(lifecycle) {
+        val observer=LifecycleEventObserver { _, event->
+            if(event==Lifecycle.Event.ON_STOP){
+                accepted=false
+                if(!prompting)active?.cancel()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); active?.cancel() }
+    }
+    fun work(label:String,action:suspend (CancellationSignal)->Unit) {
+        if(active!=null)return
+        val signal=CancellationSignal()
+        active=signal
+        d.message=label
+        scope.launch {
+            try { action(signal) }
+            catch(cancel:CancellationException){ throw cancel }
+            catch(e:Exception) { d.message=if(signal.isCanceled)"Stopped. No learning was started." else problem(e) }
+            catch(e:LinkageError) { d.message=problem(e) }
+            finally {
+                signal.cancel()
+                prompting=false
+                if(active===signal)active=null
+            }
+        }
+    }
+    fun leave() { d.clear();close() }
+    fun back(){
+        if(active!=null) { active?.cancel();return }
+        if(d.picker!=null)return
+        if(!checked){leave();return}
+        d.message=""
+        when(d.page) {
+            NexusCreatorPersonalDraft.Page.PICK->leave()
+            NexusCreatorPersonalDraft.Page.MARK->{
+                if(d.index>0)d.index-- else { d.resetMarks();d.page=NexusCreatorPersonalDraft.Page.PICK }
+            }
+            NexusCreatorPersonalDraft.Page.DESCRIBE->d.page=NexusCreatorPersonalDraft.Page.MARK
+            NexusCreatorPersonalDraft.Page.REVIEW->{
+                d.details=null;d.recipe=null;accepted=false;d.page=NexusCreatorPersonalDraft.Page.DESCRIBE
+            }
+        }
+    }
+    BackHandler { back() }
+
+    val frames=rememberLauncherForActivityResult(NexusCreatorDocuments()) { picked->
+        val expected=d.picker==NexusCreatorPersonalDraft.Slot.FRAMES
+        d.picker=null
+        if(expected && picked.isNotEmpty() && active==null && d.page==NexusCreatorPersonalDraft.Page.PICK){
+            if(picked.size!=4 || picked.distinct()!=picked || d.sound?.let { it in picked }==true)
+                d.message="Choose four different consecutive frames."
+            else{
+                d.resetMarks()
+                d.frames=picked.toList()
+                picked.forEach(protect)
+                d.message=""
+            }
+        }
+    }
+    val single=rememberLauncherForActivityResult(NexusGenesisDocument()) { uri->
+        val expected=d.picker
+        d.picker=null
+        if(uri!=null && expected!=null && active==null && d.page==NexusCreatorPersonalDraft.Page.PICK){
+            if(uri in d.frames || expected==NexusCreatorPersonalDraft.Slot.RESERVE && uri==d.sound)
+                d.message="Choose a different original."
+            else if(expected==NexusCreatorPersonalDraft.Slot.SOUND){
+                d.sound=uri;d.ms="0";protect(uri);d.message=""
+            } else if(expected==NexusCreatorPersonalDraft.Slot.RESERVE){
+                work("Checking the reserved original…") { signal->
+                    val hash=withContext(Dispatchers.IO){sources.reserve(app,uri,signal)}
+                    signal.throwIfCanceled()
+                    d.reserved=hash;d.message=""
+                }
+            }
+        }
+    }
+    fun choose(slot:NexusCreatorPersonalDraft.Slot) {
+        if(!ready || !foreground())return
+        d.picker=slot
+        d.message=""
+        try {
+            when(slot){
+                NexusCreatorPersonalDraft.Slot.FRAMES->frames.launch(arrayOf("image/png","image/jpeg"))
+                NexusCreatorPersonalDraft.Slot.SOUND->single.launch(arrayOf("audio/*","application/octet-stream"))
+                NexusCreatorPersonalDraft.Slot.RESERVE->single.launch(arrayOf("*/*"))
+            }
+        }catch(_:Exception){ d.picker=null;d.message="The local document picker is unavailable." }
+    }
+    fun finish(approved:NexusCreatorForeground.Review) {
+        if(!foreground()) {
+            d.clear()
+            d.message="Your approval was saved. Review it again before learning."
+            generation++
+            return
+        }
+        approved.documents.forEach(protect)
+        d.clear()
+        signed(approved)
+    }
+    fun reopen(row:NexusCreatorPersonalVault.Record) {
+        if(!ready || !foreground())return
+        work("Rechecking your saved approval…") { signal->
+            val approved=withContext(Dispatchers.IO) {
+                val source=NexusCreatorResume.Source(row.owner,row.sheet,row.binding,row.recipe.addresses)
+                val documents=NexusCreatorResume.documents(app,source,signal)
+                permit.restore(app,row.job,source,documents,signal)
+            }
+            signal.throwIfCanceled()
+            finish(approved)
+        }
+    }
+    fun inspect() {
+        val recording=d.sound ?:return
+        val held=d.reserved ?:return
+        val docs=d.frames+recording
+        if(docs.size!=5 || !ready || !foreground())return
+        work("Checking your frames and recording…") { signal->
+            val source=withContext(Dispatchers.IO){sources.preview(app,docs,held,signal)}
+            signal.throwIfCanceled()
+            d.resetMarks()
+            d.overview=source
+            d.page=NexusCreatorPersonalDraft.Page.MARK
+            d.message=""
+        }
+    }
+    fun review() {
+        val source=d.overview ?:return
+        if(!ready || !foreground())return
+        work("Checking the marked pixels and audio…") { signal->
+            val origin=withContext(Dispatchers.IO){permit.origin(app)}
+            val recipe=d.recipe(origin)
+            val measured=withContext(Dispatchers.IO) {
+                val data=sources.observe(app,source.documents,recipe,false,signal)
+                val room=NexusPhoneBudget.spendable(app.noBackupFilesDir)
+                if(recipe.maximum>room)throw NexusCreatorSpans.StorageUnavailable()
+                data
+            }
+            signal.throwIfCanceled()
+            d.recipe=recipe;d.details=measured;accepted=false
+            d.page=NexusCreatorPersonalDraft.Page.REVIEW
+            d.message=""
+        }
+    }
+    fun confirm() {
+        val source=d.overview ?:return
+        val recipe=d.recipe ?:return
+        val details=d.details ?:return
+        if(!ready || !accepted || !foreground())return
+        work("Rechecking your lesson before approval…") { signal->
+            val approved=permit.approve(host,recipe,source.documents,details,signal) {
+                if(!foreground() || !accepted || d.recipe!==recipe || d.details!==details)throw Problem("Return to the review and confirm your lesson.")
+                prompting=true
+            }
+            signal.throwIfCanceled()
+            finish(approved)
+        }
+    }
+    TextButton(onClick={back()},enabled=idle) {
+        Text(if(d.page==NexusCreatorPersonalDraft.Page.PICK)"‹  Creator lessons" else "‹  Back")
+    }
+    if(d.message.isNotBlank())Text(d.message)
+    if(!checked) {
+        if(unavailable)OutlinedButton(onClick={d.message="";generation++}){Text("Check again")}
+        else LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    if(active!=null){
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        OutlinedButton(onClick={active?.cancel()}){Text("Cancel")}
+        return
+    }
+    when(d.page){
+        NexusCreatorPersonalDraft.Page.PICK->{
+            recent?.let { row->
+                OutlinedButton(onClick={reopen(row)},enabled=ready,modifier=Modifier.fillMaxWidth()){
+                    Text("Review saved approval · "+row.recipe.marker)
+                }
+            }
+            Text("Teach a moving detail",style=MaterialTheme.typography.titleLarge)
+            Text("Pick four consecutive PNG or JPEG frames at the same size. The first frame also teaches the still image.")
+            OutlinedButton(enabled=ready,onClick={choose(NexusCreatorPersonalDraft.Slot.FRAMES)},modifier=Modifier.fillMaxWidth()){
+                Text(if(d.frames.size==4)"Four frames selected · Change" else "Choose four frames")
+            }
+            Text("Add a stereo 16-bit PCM WAV. You’ll choose a short excerpt.")
+            OutlinedButton(enabled=ready,onClick={choose(NexusCreatorPersonalDraft.Slot.SOUND)},modifier=Modifier.fillMaxWidth()){
+                Text(if(d.sound!=null)"Recording selected · Change" else "Choose sound")
+            }
+            Text("Set aside one unrelated work. Only its fingerprint is kept. It won’t teach Creator or count as independent proof.")
+            OutlinedButton(enabled=ready,onClick={choose(NexusCreatorPersonalDraft.Slot.RESERVE)},modifier=Modifier.fillMaxWidth()){
+                Text(if(d.reserved!=null)"Reserve selected · Change" else "Choose a separate original")
+            }
+            Button(enabled=ready&&d.frames.size==4&&d.sound!=null&&d.reserved!=null,onClick={inspect()},modifier=Modifier.fillMaxWidth()){
+                Text("Check order and mark frames")
+            }
+        }
+        NexusCreatorPersonalDraft.Page.MARK->CreatorMarkers(d,ready)
+        NexusCreatorPersonalDraft.Page.DESCRIBE->CreatorNotes(d,ready,::review)
+        NexusCreatorPersonalDraft.Page.REVIEW->CreatorPersonalReview(d,ready,accepted,{accepted=it},::confirm)
+    }
+}
+
+@Composable
+private fun CreatorMarkers(d:NexusCreatorPersonalDraft,idle:Boolean) {
+    val source=checkNotNull(d.overview)
+    val index=d.index
+    val frame=source.frames[index]
+    val point=d.positions[index]
+    Text("Frame ${index+1} of 4",style=MaterialTheme.typography.titleLarge)
+    Text("Check the order. Tap the same moving detail in each image.")
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        source.frames.forEachIndexed { i,item->
+            val selected=i==index
+            Surface(onClick={d.index=i},enabled=idle,modifier=Modifier.weight(1f),
+                color=if(selected)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                shape=MaterialTheme.shapes.small) {
+                Column(Modifier.padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                    Image(item.preview.asImageBitmap(),"Frame ${i+1}",Modifier.fillMaxWidth().height(50.dp))
+                    Text((i+1).toString()+if(d.positions[i]!=null)" ✓" else "",style=MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+    fun move(to:Int) {
+        if(to !in source.frames.indices || !idle || index!=d.index)return
+        fun <T> List<T>.moved()=toMutableList().apply { add(to,removeAt(index)) }.toList()
+        d.frames=d.frames.moved()
+        d.overview=Overview(source.documents.moved(),source.roots.moved(),source.held,source.frames.moved(),source.recording)
+        d.positions=d.positions.moved()
+        d.index=to
+        d.message=""
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        TextButton(enabled=idle&&index>0,onClick={move(index-1)}){Text("Move earlier")}
+        TextButton(enabled=idle&&index<3,onClick={move(index+1)}){Text("Move later")}
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+        val ratio=frame.width.toFloat()/frame.height
+        val width=minOf(maxWidth,320.dp*ratio)
+        val height=width/ratio
+        Box(Modifier.size(width,height).pointerInput(frame,index,idle){
+            if(idle)detectTapGestures { position->
+                if(size.width>0 && size.height>0 && index==d.index) {
+                    val x=(position.x.toDouble()*frame.width/size.width).toInt().coerceIn(0,frame.width-1)
+                    val y=(position.y.toDouble()*frame.height/size.height).toInt().coerceIn(0,frame.height-1)
+                    d.positions=d.positions.toMutableList().apply { set(index,Point(x,y)) }
+                    d.message=""
+                }
+            }
+        }) {
+            Image(frame.preview.asImageBitmap(),"Mark frame ${index+1}",Modifier.fillMaxSize(),contentScale=ContentScale.FillBounds)
+            if(point!=null)Canvas(Modifier.fillMaxSize()){
+                val center=Offset((point.x+0.5f)*size.width/frame.width,(point.y+0.5f)*size.height/frame.height)
+                drawCircle(Color.Black,10.dp.toPx(),center,style=Stroke(4.dp.toPx()))
+                drawCircle(Color.White,10.dp.toPx(),center,style=Stroke(2.dp.toPx()))
+                drawCircle(Color.White,2.dp.toPx(),center)
+            }
+        }
+    }
+    Text("Only the marked 8 × 8 area in each frame teaches this small lesson.",
+        style=MaterialTheme.typography.bodySmall)
+    Button(onClick={
+        val missing=d.positions.indexOfFirst { it==null }
+        when {
+            missing>=0 ->d.index=missing
+            d.positions.distinct().size<2 ->d.message="Mark a point that moves between frames."
+            else->{d.message="";d.page=NexusCreatorPersonalDraft.Page.DESCRIBE}
+        }
+    },enabled=idle&&point!=null,modifier=Modifier.fillMaxWidth()){
+        Text(if(d.positions.all { it!=null })"Describe the movement" else "Mark next frame")
+    }
+}
+
+@Composable
+private fun CreatorNotes(d:NexusCreatorPersonalDraft,idle:Boolean,review:()->Unit) {
+    val source=checkNotNull(d.overview)
+    Text("What should Creator learn?",style=MaterialTheme.typography.titleLarge)
+    @Composable fun field(label:String,value:String,update:(String)->Unit) {
+        OutlinedTextField(value=value,onValueChange={ if(it.length<=192){ update(it);d.message="" } },
+            label={Text(label)},singleLine=true,enabled=idle,modifier=Modifier.fillMaxWidth())
+    }
+    field("Moving detail · short name",d.marker){d.marker=it}
+    field("Your request",d.request){d.request=it}
+    field("What’s in the first frame?",d.picture){d.picture=it}
+    field("How does it move?",d.movement){d.movement=it}
+    field("Original frames per second",d.fps){if(it.length<=3 && it.all(Char::isDigit))d.fps=it}
+    Text("Measure the marked point",style=MaterialTheme.typography.titleMedium)
+    for(basis in Basis.values()) {
+        FilterChip(selected=d.basis==basis,enabled=idle,onClick={d.basis=basis;d.message=""},label={Text(basis.description)})
+    }
+    Text("Sound",style=MaterialTheme.typography.titleMedium)
+    Text("Pick the start of a 32 ms detail (0–${source.recording.lastMs} ms). The two channels are measured at 8 kHz.",
+        style=MaterialTheme.typography.bodySmall)
+    field("Start in milliseconds",d.ms){if(it.length<=12 && it.all(Char::isDigit))d.ms=it}
+    field("What can you hear there?",d.audio){d.audio=it}
+    var options by remember { mutableStateOf(false) }
+    TextButton(enabled=idle,onClick={options=!options}){Text(if(options)"Hide storage" else "Private storage · ${d.allowance} MiB")}
+    if(options)field("Maximum storage in MiB",d.allowance){ if(it.length<=12 && it.all(Char::isDigit))d.allowance=it }
+    Button(enabled=idle,onClick=review,modifier=Modifier.fillMaxWidth()){Text("Review my lesson")}
+}
+
+@Composable
+private fun CreatorPersonalReview(d:NexusCreatorPersonalDraft,idle:Boolean,accepted:Boolean,
+                                  change:(Boolean)->Unit,confirm:()->Unit) {
+    val recipe=checkNotNull(d.recipe)
+    val source=checkNotNull(d.overview)
+    val exact=checkNotNull(d.details)
+    Text(recipe.marker,style=MaterialTheme.typography.titleLarge)
+    Text(recipe.instruction,style=MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        source.frames.forEachIndexed { i,item->
+            val mark=recipe.points[i]
+            val aspect=item.width.toFloat()/item.height
+            Box(Modifier.weight(1f).height(76.dp)) {
+                Image(item.preview.asImageBitmap(),"Frame ${i+1}",Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                Canvas(Modifier.fillMaxSize()) {
+                    val w=minOf(size.width,size.height*aspect)
+                    val h=w/aspect
+                    val at=Offset((size.width-w)/2+(mark.x+0.5f)*w/item.width,(size.height-h)/2+(mark.y+0.5f)*h/item.height)
+                    drawCircle(Color.Black,5.dp.toPx(),at,style=Stroke(3.dp.toPx()))
+                    drawCircle(Color.White,5.dp.toPx(),at,style=Stroke(1.dp.toPx()))
+                }
+            }
+        }
+    }
+    Text(recipe.image)
+    Text(recipe.motion)
+    Text("${recipe.fps} fps · "+recipe.basis.description,style=MaterialTheme.typography.bodySmall)
+    val trace=MaterialTheme.colorScheme.primary
+    val samples=remember(exact){ByteBuffer.wrap(exact.samples).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()}
+    Canvas(Modifier.fillMaxWidth().height(52.dp)) {
+        for(channel in 0..1)for(i in 0 until 256){
+            val x=(i+0.5f)*size.width/256
+            val middle=size.height*(if(channel==0)0.25f else 0.75f)
+            val peak=maxOf(0.5f,abs(samples.get(channel*256+i))*size.height*0.24f)
+            drawLine(trace,Offset(x,middle-peak),Offset(x,middle+peak),maxOf(1f,size.width/288))
+        }
+    }
+    Text(recipe.sound+" · ${recipe.audioMs}–${recipe.audioMs+32} ms")
+    var inspect by remember(recipe){mutableStateOf(false)}
+    TextButton(onClick={inspect=!inspect},enabled=idle){ Text(if(inspect)"Hide marked areas" else "Inspect exact marked areas") }
+    if(inspect){
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            for(pixels in exact.frames)Canvas(Modifier.weight(1f).aspectRatio(1f)){
+                val step=size.width/8f
+                pixels.forEachIndexed { i,color->
+                    drawRect(Color(color),Offset(i%8*step,i/8*step),androidx.compose.ui.geometry.Size(step,step))
+                }
+            }
+        }
+        Text("Only these pixels, the recorded points, the stereo detail and your words teach the eight stages. The timing rule subtracts the positions you selected. It does not measure physical motion.",
+            style=MaterialTheme.typography.bodySmall)
+    }
+    Text("Private on this phone · up to "+NexusCreatorSpans.label(recipe.maximum)+
+        ". Save read access to these five originals and allow 16 foreground steps. You can resume until "+
+        DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(recipe.end))+".",
+        style=MaterialTheme.typography.bodySmall)
+    Text("The separate reserve stays out of learning. This is not an evaluation or an approved result.",
+        style=MaterialTheme.typography.bodySmall)
+    Row(verticalAlignment=Alignment.CenterVertically) {
+        Checkbox(checked=accepted,onCheckedChange=change,enabled=idle)
+        Text(NexusCreatorPersonalLesson.DECLARATION,style=MaterialTheme.typography.bodyMedium)
+    }
+    Button(onClick=confirm,enabled=idle && accepted,modifier=Modifier.fillMaxWidth()){Text("Confirm with phone lock")}
+    Text("Learning starts only after your next tap.",style=MaterialTheme.typography.bodySmall)
+}

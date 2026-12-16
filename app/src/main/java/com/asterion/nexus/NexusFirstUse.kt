@@ -69,7 +69,7 @@ internal object NexusFirstUse {
         "E06" -> Guide("Speech and singing WAVs with a signed performer sheet.", "Produce a voice performance")
         "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
         "E08" -> Guide("A PNG, JPEG or WebP and its measured observation sheet.", "Inspect an image")
-        "E09" -> Guide("Eight signed lessons plus raw image, audio and video observations.", "Create Knowledge")
+        "E09" -> Guide("Four consecutive frames, a stereo WAV and a separate original to set aside, or an approved Creator lesson set.", "Create Knowledge")
         else -> error("Unknown integrated intelligence")
     }
 

@@ -77,6 +77,25 @@ internal object NexusCreatorPersonalVault {
 
     fun load(c:Context,job:String):Record=locked(c){open(it,job)}
 
+    /** A pointer only. It cannot grant access or start learning. A
+     * stopped job is offered by the signed journal, not by this list. */
+    fun latest(c:Context,origin:String,signal:CancellationSignal):Record?=locked(c) { dir->
+        var latest:Record?=null
+        val now=System.currentTimeMillis()
+        Files.newDirectoryStream(dir.toPath()).use { paths->
+            for(path in paths) {
+                signal.throwIfCanceled()
+                val name=path.fileName.toString()
+                if(!name.endsWith(".json") && !name.endsWith(".json.bak"))continue
+                val record=open(dir,name.removeSuffix(".bak").removeSuffix(".json"))
+                val recipe=record.recipe
+                if(recipe.origin==origin && now in recipe.start until recipe.end &&
+                    recipe.start>(latest?.recipe?.start ?: 0L))latest=record
+            }
+        }
+        latest
+    }
+
     private fun conflict():Nothing=throw Problem("A teaching original overlaps a protected comparison. Keep learning and review material separate.")
     private fun checkPrior(c:Context,train:Set<String>,held:Set<String>,signal:CancellationSignal) {
         require(train.none { it in held })
