@@ -272,7 +272,7 @@ class FollowingActivity : Activity() {
                         status.text = "Latest Following works • ${items.size} shown"
                     }
                 }.onFailure { error ->
-                    status.text = "Could not load Following: ${error.message ?: error.javaClass.simpleName}"
+                    status.text = "Could not load Following · "+PixivAccountPolicy.issue(error).guidance
                     Toast.makeText(
                         this,
                         status.text,

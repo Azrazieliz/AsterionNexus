@@ -1,17 +1,18 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
+import com.asterion.videoflow.NetworkRoute
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 import java.nio.charset.StandardCharsets
 
 class PixivApi @JvmOverloads constructor(private val context: Context,expectedAccount:String?=null) {
     companion object {
         const val USER_AGENT = "Kuroha/0.5.2 (Android; personal-use client)"
-        private const val BASE = "https://www.pixiv.net"
+        internal const val BASE = "https://www.pixiv.net"
+        private val ORIGIN=URI(BASE)
     }
 
     data class UserProfile(
@@ -55,6 +56,7 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         ?:throw IOException("Pixiv session is not connected.")
     private val sessionAccount=SessionStore.accountFromCookie(sessionCookie)
     private val requestCookies:PixivCookieHandler
+    private val metadata=lazy{NetworkRoute.bindMetadata(context,ORIGIN)}
 
     init {
         require(expectedAccount==null||sessionAccount==expectedAccount){"Pixiv account changed before opening the request session"}
@@ -377,23 +379,18 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
 
     private fun fetchCsrfToken(): String {
         val html = requestText("$BASE/", "GET", null, null)
-        return PixivCsrf.extract(html)
-            ?: throw IOException("Could not read Pixiv CSRF token. Reconnect Pixiv and try again.")
+        return PixivCsrf.extract(html)?:throw PixivAccountRequestException(PixivAccountIssue.ACCOUNT)
     }
 
     private fun getJson(url: String): JSONObject {
         val root = JSONObject(requestText(url, "GET", null, null))
-        if (root.optBoolean("error", false)) {
-            throw IOException(root.optString("message", "Pixiv returned an error"))
-        }
+        if (root.optBoolean("error", false))throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
         return root
     }
 
     private fun postJson(url: String, body: String, csrf: String): JSONObject {
         val root = JSONObject(requestText(url, "POST", body, csrf))
-        if (root.optBoolean("error", false)) {
-            throw IOException(root.optString("message", "Pixiv returned an error"))
-        }
+        if (root.optBoolean("error", false))throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
         return root
     }
 
@@ -404,49 +401,73 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         csrf: String?
     ): String {
         requireCurrentSession()
-        return requestCookies.withSession(sessionCookie){
-            requestTextForSession(urlString,method,body,csrf).also{requireCurrentSession()}
+        return requestCookies.withExplicitSession(sessionCookie){
+            val route=metadata.value
+            requestTextForSession(route,URI(urlString),method,body,csrf).also{requireCurrentRequest()}
         }
     }
+    internal fun requireCurrentRequest(){
+        requireCurrentSession()
+        if(metadata.isInitialized())metadata.value.checkCurrent()
+        if(SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+    }
+
     private fun requireCurrentSession(){
         if(SessionStore.verifiedCookie(context)!=sessionCookie)
-            throw IOException("Pixiv account changed; retry with the connected account")
+            throw PixivAccountRequestException(PixivAccountIssue.ACCOUNT)
     }
-    private fun requestTextForSession(urlString:String,method:String,body:String?,csrf:String?):String{
-        val conn = URL(urlString).openConnection() as HttpURLConnection
-        NetworkRequestRegistry.register(conn)
-        try {
-            conn.requestMethod = method
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 12_000
-            conn.readTimeout = 30_000
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty("Accept", "application/json,text/html;q=0.9,*/*;q=0.8")
-            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.8")
-            conn.setRequestProperty("Referer", "$BASE/")
-            if (!csrf.isNullOrBlank()) conn.setRequestProperty("X-CSRF-TOKEN", csrf)
 
-            if (body != null) {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+    private fun requestTextForSession(route:NetworkRoute.MetadataBinding,selected:URI,
+                                      method:String,body:String?,csrf:String?):String{
+        var address=selected
+        val visited=hashSetOf<URI>()
+        repeat(3){
+            requireCurrentRequest()
+            if(!visited.add(address))throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
+            val conn=route.open(address)
+            NetworkRequestRegistry.register(conn)
+            try{
+                conn.requestMethod=method
+                conn.instanceFollowRedirects=false
+                conn.connectTimeout=12_000
+                conn.readTimeout=30_000
+                conn.setRequestProperty("User-Agent",USER_AGENT)
+                conn.setRequestProperty("Accept","application/json,text/html;q=0.9,*/*;q=0.8")
+                conn.setRequestProperty("Accept-Language","en-US,en;q=0.8")
+                conn.setRequestProperty("Referer","$BASE/")
+                conn.setRequestProperty("Cookie",sessionCookie)
+                if(!csrf.isNullOrBlank())conn.setRequestProperty("X-CSRF-TOKEN",csrf)
+                if(body!=null){
+                    conn.doOutput=true
+                    conn.setRequestProperty("Content-Type","application/json; charset=utf-8")
+                    conn.outputStream.use{it.write(body.toByteArray(StandardCharsets.UTF_8))}
+                }
+                val code=conn.responseCode
+                requireCurrentRequest()
+                if(code in 300..399){
+                    val location=conn.getHeaderField("Location")
+                    val next=runCatching{address.resolve(requireNotNull(location))}.getOrNull()
+                    if(next?.let(PixivAccountPolicy::loginRedirect)==true)
+                        throw PixivAccountRequestException(PixivAccountIssue.ACCOUNT)
+                    // Only the root HTML page used for CSRF may localize.
+                    // An API redirect must not change the account, offset
+                    // or requested endpoint, and a POST is never replayed.
+                    if(method!="GET"||!PixivAccountPolicy.landing(selected,next))
+                        throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
+                    address=checkNotNull(next)
+                }else{
+                    if(code !in 200..299)throw HttpStatusException(code,"HTTP $code from Pixiv")
+                    return conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use{it.readText()}
+                }
+            }catch(problem:Exception){
+                if(SyncControl.isStopping()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                throw problem
+            }finally{
+                NetworkRequestRegistry.unregister(conn)
+                runCatching{conn.disconnect()}
             }
-
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val responseText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-
-            if (code !in 200..299) {
-                throw HttpStatusException(code, "HTTP $code from Pixiv: " + responseText.take(240))
-            }
-            return responseText
-        } catch (t: Throwable) {
-            if (SyncControl.isStopping()) throw SyncCancelledException()
-            throw t
-        } finally {
-            NetworkRequestRegistry.unregister(conn)
-            runCatching { conn.disconnect() }
         }
+        throw PixivAccountRequestException(PixivAccountIssue.RESPONSE)
     }
 
 }

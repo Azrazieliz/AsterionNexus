@@ -34,34 +34,53 @@ internal object PixivFollowImport{
     }
 
     fun run(api:PixivApi,db:AppDb,guard:()->Unit,progress:(AppDb.FollowRun)->Unit):AppDb.FollowRun{
-        guard()
-        val owner=api.currentUserId()
-        repeat(2){attempt->
-            guard()
-            var run=db.beginFollowImport(owner)
+        var checkpoint:AppDb.FollowRun?=null
+        fun observe(run:AppDb.FollowRun){
+            checkpoint=run
             progress(run)
-            if(run.lastOffset>=0){
-                val boundary=api.followingPage(owner,run.visibility,run.lastOffset)
-                guard()
-                if(digest(boundary)!=run.lastDigest||run.total>=0&&boundary.total>=0&&run.total!=boundary.total){
-                    db.markFollowingChanged(run)
-                    run=run.copy(state="changed")
-                    progress(run)
+        }
+        fun active(){
+            guard()
+            api.requireCurrentRequest()
+        }
+        try{
+            active()
+            val owner=api.currentUserId()
+            repeat(2){attempt->
+                active()
+                var run=db.beginFollowImport(owner)
+                observe(run)
+                if(run.lastOffset>=0){
+                    val boundary=api.followingPage(owner,run.visibility,run.lastOffset)
+                    active()
+                    if(digest(boundary)!=run.lastDigest||run.total>=0&&boundary.total>=0&&run.total!=boundary.total){
+                        run=db.markFollowingChanged(run,::active)
+                        observe(run)
+                    }
+                }
+                while(run.state=="active"){
+                    active()
+                    val page=api.followingPage(owner,run.visibility,run.offset)
+                    run=db.commitFollowingObservation(run,page,::active)
+                    observe(run)
+                    if(run.state=="active")Thread.sleep(120L)
+                }
+                if(run.state!="changed"||attempt==1)return run
+                // Only observed membership drift may start another pass.
+                active()
+                Thread.sleep(250L)
+            }
+            throw PixivFollowingChanged("Following changed during verification")
+        }catch(failure:Exception){
+            if(failure is InterruptedException)Thread.currentThread().interrupt()
+            if(!PixivAccountPolicy.cancelled(failure)&&!Thread.currentThread().isInterrupted){
+                checkpoint?.takeIf{it.state=="active"}?.let{retained->
+                    // The route may now be unavailable, but only the same
+                    // account with the same run may record its issue.
+                    runCatching{db.recordFollowingProblem(retained,PixivAccountPolicy.issue(failure),guard)}
                 }
             }
-            while(run.state=="active"){
-                guard()
-                val page=api.followingPage(owner,run.visibility,run.offset)
-                run=db.commitFollowingObservation(run,page,guard)
-                progress(run)
-                if(run.state=="active")Thread.sleep(120L)
-            }
-            if(run.state!="changed"||attempt==1)return run
-            // Restart once, only for observed drift. Network errors and a
-            // requested stop keep the active receipt at the committed offset.
-            guard()
-            Thread.sleep(250L)
+            throw failure
         }
-        throw PixivFollowingChanged("Following changed during verification")
     }
 }

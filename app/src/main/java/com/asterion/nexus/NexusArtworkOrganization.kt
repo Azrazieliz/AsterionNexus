@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import com.azrael.pixivdumpsync.AppPower
 import android.net.Uri
 import com.ailm.android.runtime.StandaloneRuntime
 import com.openlocal.office.core.FgTeraboxClient
@@ -37,25 +38,38 @@ object NexusArtworkOrganization{
         checkPath(source);checkPath(destination)
         require(source!=destination&&!inside(destination,source)){"Destination cannot be inside the ingress folder"}
     }
-    fun configure(c:Context,account:String,source:String,destination:String,enabled:Boolean){
+    internal fun configure(c:Context,account:String,previous:Settings,
+                           from:NexusOrganizationFolders.Folder?,to:NexusOrganizationFolders.Folder?,
+                           power:AppPower.Ticket){
+        require((from==null)==(to==null))
         val p=prefs(c)
         val ticket=java.util.UUID.randomUUID().toString()
         synchronized(configuration){
+            if(from!=null){
+                check(AppPower.current(c,power)){"Resume Nexus and review these folders again."}
+                check(previous==settings(c,account)){"Artwork settings changed. Open them again."}
+            }
             check(p.edit().putBoolean("$account:enabled",false).putString("$account:ticket",ticket).commit())
         }
-        if(!enabled)return
-        check(com.azrael.pixivdumpsync.AppPower.enabled(c)){"Resume Nexus before enabling artwork organization"}
+        if(from==null||to==null)return
+        val source=from.path
+        val destination=to.path
+        fun current()=check(AppPower.current(c,power)){"Resume Nexus and review these folders again."}
+        current()
         validateRoots(source,destination)
         val cloud=FgTeraboxClient.forScope(c,account)
         val sourceId=cloud.directoryIdentity(account,source)
+        current()
         val destinationId=cloud.directoryIdentity(account,destination)
-        check(sourceId>0&&destinationId>0&&sourceId!=destinationId){"Select distinct, verified folders"}
-        cloud.listPage(source,1);cloud.listPage(destination,1)
+        check(from.matches(account,source,sourceId)&&to.matches(account,destination,destinationId)&&sourceId!=destinationId){
+            "Artwork folders changed. Choose them again."
+        }
+        current();cloud.listPage(source,1);current();cloud.listPage(destination,1);current()
         check(cloud.directoryIdentity(account,source)==sourceId&&cloud.directoryIdentity(account,destination)==destinationId){
             "Artwork folders changed while enabling"
         }
         synchronized(configuration){
-            check(p.getString("$account:ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.enabled(c)){
+            check(p.getString("$account:ticket",null)==ticket&&AppPower.current(c,power)){
                 "Artwork routing was paused or superseded"
             }
             check(p.edit().putString("$account:source",source).putString("$account:destination",destination)

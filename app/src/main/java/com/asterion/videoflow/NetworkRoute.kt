@@ -1,10 +1,14 @@
 package com.asterion.videoflow
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.asterion.nexus.NexusDownloadBlocked
 import com.asterion.nexus.NexusDownloadRequirement
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.NoRouteToHostException
 import java.net.Proxy
 import java.net.URI
 import java.net.URL
@@ -48,25 +52,41 @@ internal object NetworkRoute {
     fun configured(context:Context?,url:String):Route? {
         if(context==null)return null
         val site=siteKey(url)
-        if(site.isBlank())return null
-        // Foreground, video-primary, video-secondary and GalleryFlow run in
-        // separate Android processes. SharedPreferences is process-cached:
-        // relying on it can silently leave a newly chosen exit route DIRECT.
-        // Each configuration is also stored in one atomically replaced file.
-        routeFile(context,site).takeIf{it.isFile}?.let{file->
-            return try{
-                require(file.length() in 1L..16_384L){"Invalid route metadata extent"}
-                val obj=org.json.JSONObject(file.readText())
-                validatedRoute(obj.getString("mode"),obj.optString("host",""),obj.optInt("port",0))
-            }catch(failure:Exception){
-                // Corrupt settings are not permission to choose another
-                // route, including an unrelated Android VPN.
-                throw IllegalStateException("Stored network route is invalid; repair the site route",failure)
+        return if(site.isBlank())null else configuredSnapshot(context,site).route
+    }
+    private data class RouteSnapshot(val route:Route,val generation:String?)
+    private fun configuredSnapshot(context:Context,site:String):RouteSnapshot{
+        // Atomic route files, not process-cached preferences, are the
+        // authority once a route has been saved by the owner.
+        val file=routeFile(context,site)
+        try{
+            java.nio.file.Files.newInputStream(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS).use{input->
+                val bytes=ByteArray(16_385)
+                var count=0
+                while(count<bytes.size){
+                    val amount=input.read(bytes,count,bytes.size-count)
+                    if(amount<0)break
+                    check(amount!=0)
+                    count+=amount
+                }
+                check(count in 1 until bytes.size)
+                val obj=org.json.JSONObject(String(bytes,0,count,Charsets.UTF_8))
+                val generation=obj.optString("generation","").ifBlank{null}
+                check(!obj.has("generation")||generation!=null&&java.util.UUID.fromString(generation).toString()==generation)
+                return RouteSnapshot(validatedRoute(obj.getString("mode"),obj.optString("host",""),obj.optInt("port",0)),
+                    generation)
             }
+        }catch(failure:java.nio.file.NoSuchFileException){
+            if(file.parentFile?.isDirectory!=true)
+                throw IllegalStateException("Stored network route is invalid; repair the site route",failure)
+        }catch(failure:Exception){
+            // An unreadable or damaged current route cannot return to direct
+            // browsing, or borrow a different application's VPN/proxy.
+            throw IllegalStateException("Stored network route is invalid; repair the site route",failure)
         }
         val pref=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-        return validatedRoute(pref.getString(site+":mode","direct")?:"direct",
-            pref.getString(site+":host","").orEmpty(),pref.getInt(site+":port",0))
+        return RouteSnapshot(validatedRoute(pref.getString(site+":mode","direct")?:"direct",
+            pref.getString(site+":host","").orEmpty(),pref.getInt(site+":port",0)),null)
     }
     fun save(context:Context,url:String,mode:String,host:String,port:Int) {
         val site=siteKey(url)
@@ -82,6 +102,7 @@ internal object NetworkRoute {
             temporary.outputStream().use{output->
                 output.write(org.json.JSONObject().apply{
                     put("mode",route.mode);put("host",route.host);put("port",route.port)
+                    put("generation",java.util.UUID.randomUUID().toString())
                 }.toString().toByteArray(Charsets.UTF_8))
                 output.fd.sync()
             }
@@ -295,17 +316,65 @@ internal object NetworkRoute {
     fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection =
         bindAcquisition(context,publisher,selected).open(selected)
 
+    /** Authenticated metadata is not file acquisition. The existing
+     * browsing mode uses the admitted Android network (including its OS
+     * proxy and VPN); an explicit app VPN or proxy is never optional.
+     * Keep a single route, network and exact HTTPS origin for this attempt. */
+    class MetadataBinding internal constructor(private val context:Context,private val origin:URI,
+            private val configured:Route,private val generation:String?,private val network:Network){
+        fun checkCurrent(){
+            val current=metadataConfiguration(context,origin)
+            val manager=networkManager(context)
+            val capabilities=manager.getNetworkCapabilities(network)
+            if(current.route!=configured||current.generation!=generation||
+                manager.activeNetwork!=network||capabilities==null)
+                throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE_CHANGED)
+            if(configured.mode=="vpn"&&!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                throw NexusDownloadBlocked(NexusDownloadRequirement.VPN)
+        }
+        fun open(target:URI):HttpURLConnection{
+            require(exactMetadataOrigin(origin,target)){"Account request is outside the authorized HTTPS origin"}
+            checkCurrent()
+            return when(configured.mode){
+                "direct"->network.openConnection(target.toURL()) as HttpURLConnection
+                "vpn"->network.openConnection(target.toURL(),Proxy.NO_PROXY) as HttpURLConnection
+                else->network.openConnection(target.toURL(),proxyFor(configured)) as HttpURLConnection
+            }
+        }
+    }
+    internal fun exactMetadataOrigin(origin:URI,target:URI):Boolean =
+        target.scheme.equals("https",true)&&target.host!=null&&target.host.equals(origin.host,true)&&
+            target.rawUserInfo==null&&target.rawFragment==null&&(target.port==-1||target.port==443)
+
+    private fun networkManager(context:Context):ConnectivityManager =
+        context.getSystemService(ConnectivityManager::class.java)
+            ?:throw NoRouteToHostException("Android network unavailable")
+
+    private fun metadataConfiguration(context:Context,origin:URI):RouteSnapshot=try{
+        configuredSnapshot(context,siteKey(origin.toString()))
+    }catch(failure:Exception){throw NexusDownloadBlocked(NexusDownloadRequirement.ROUTE,failure)}
+
+    fun bindMetadata(context:Context,origin:URI):MetadataBinding{
+        require(exactMetadataOrigin(origin,origin))
+        val app=context.applicationContext
+        val chosen=metadataConfiguration(app,origin)
+        val network=networkManager(app).activeNetwork?:throw NoRouteToHostException("Android network unavailable")
+        return MetadataBinding(app,origin,chosen.route,chosen.generation,network).also{it.checkCurrent()}
+    }
+
+    private fun proxyFor(route:Route):Proxy{
+        require(route.mode=="http"||route.mode=="socks5")
+        return Proxy(if(route.mode=="http")Proxy.Type.HTTP else Proxy.Type.SOCKS,
+            InetSocketAddress.createUnresolved(route.host,route.port))
+    }
+
     private fun openOnAcquisitionRoute(context:Context,route:Route,target:URL,
                                       network:android.net.Network?=null):HttpURLConnection{
         require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
         check(route.mode in setOf("vpn","http","socks5")){"Ordinary connection is not an acquisition route"}
         return if(route.mode=="vpn")
             (network?:activeVpnNetwork(context)).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
-        else{
-            val proxy=Proxy(if(route.mode=="http")Proxy.Type.HTTP else Proxy.Type.SOCKS,
-                InetSocketAddress.createUnresolved(route.host,route.port))
-            target.openConnection(proxy) as HttpURLConnection
-        }
+        else target.openConnection(proxyFor(route)) as HttpURLConnection
     }
 
     /** Validate the source's configured route before execution. Native

@@ -59,14 +59,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         if (result != null) completed()
                     }
                 } else Surface(Modifier.fillMaxSize()) {
-                    val compact=profile!="E09"
                     var advanced by rememberSaveable(profile){mutableStateOf(false)}
                     val scroll = rememberScrollState()
                     LaunchedEffect(completion) { if (completion > 0) scroll.scrollTo(0) }
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(scroll)
                         .padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
-                        Text((if(compact)"Learn " else "Train ")+NexusInitialBaselines.profiles.getValue(profile),
+                        Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
                         val next: @Composable () -> Unit = {
                             NexusFirstUsePanel(profile, project, idle = true, inLearning = true, completed = completion) { usable ->
@@ -77,8 +76,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                                     .putExtra("title", NexusInitialBaselines.profiles.getValue(profile)))
                             }
                         }
-                        if(!compact || completion>0)next()
-                        if(!compact)NexusEditionBudgetUi(profile)
+                        if(completion>0)next()
                         when (profile) {
                             "E01", "E02" -> NexusVisualIntakeUi(profile, protect, ::completed)
                             "E03", "E04" -> NexusSpatialIntakeUi(profile, protect, ::completed)
@@ -88,14 +86,13 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             "E08" -> NexusRecognitionIntakeUi(protect, ::completed)
                             "E09" -> NexusCreatorIntakeUi(protect, ::completed)
                         }
-                        if(compact && completion==0)next()
+                        if(completion==0)next()
                         HorizontalDivider()
-                        if(compact)OutlinedButton(onClick={advanced=!advanced}){
-                            Text(if(advanced)"Hide advanced controls" else "Preparation limits, refinement and recovery")
+                        OutlinedButton(onClick={advanced=!advanced}){
+                            Text(if(advanced)"Hide advanced options" else "Advanced options")
                         }
-                        else Text("Refinement and recovery",style=MaterialTheme.typography.titleMedium)
-                        if(!compact || advanced){
-                            if(compact)NexusEditionBudgetUi(profile)
+                        if(advanced){
+                            NexusEditionBudgetUi(profile)
                             if(profile!="E07"&&NexusIntegratedExecutables.scopedCapability(profile)!=null)
                                 NexusScopedOperationsUi(profile)
                             NexusComponentFocus(profile)

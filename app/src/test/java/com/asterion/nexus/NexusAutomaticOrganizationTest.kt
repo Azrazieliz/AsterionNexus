@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusAutomaticOrganizationTest {
+    @Test fun selectedFolderNeverFollowsAReplacementOrAnotherAccount(){
+        val folder=NexusOrganizationFolders.Folder("a","/Inbox",37L)
+        assertTrue(folder.matches("a","/Inbox",37L))
+        assertFalse(folder.matches("b","/Inbox",37L))
+        assertFalse(folder.matches("a","/inbox",37L))
+        assertFalse(folder.matches("a","/Inbox",38L))
+        assertFalse(folder.copy(id=0L).matches("a","/Inbox",0L))
+        assertFalse(folder.copy(path="/").matches("a","/",37L))
+        assertFalse(folder.copy(account="").matches("","/Inbox",37L))
+    }
     @Test fun standaloneFormatsAreConservative(){
         for(name in listOf("Book.epub","Comic.cbz","Music.FLAC","Film.mp4","Scan.pdf"))
             assertTrue(name,NexusAutomaticOrganization.standalone(name))

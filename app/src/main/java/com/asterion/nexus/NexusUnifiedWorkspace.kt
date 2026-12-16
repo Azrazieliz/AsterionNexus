@@ -236,7 +236,8 @@ fun NexusWorkspace(
 @Composable
 private fun NexusProcessingActivity(onRoute:(String)->Unit){
     val activity=LocalContext.current as Activity
-    data class CloudCycle(val label:String,val status:String,val enabled:Int,val scope:String)
+    data class CloudCycle(val label:String,val status:String,val enabled:Int,val scope:String,
+                          val artwork:Boolean,val powered:Boolean)
     var cloud by remember{mutableStateOf<List<CloudCycle>>(emptyList())}
     var translations by remember{mutableStateOf<List<NexusTranslationQueue.ActivityEntry>>(emptyList())}
     var cloudError by remember{mutableStateOf(false)}
@@ -249,13 +250,15 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 val c=runCatching{FgTeraboxClient.accounts(activity).map{account->
                     val sources=NexusAutomaticOrganization.sources(activity,account.scope)
                     CloudCycle(account.label,NexusAutomaticOrganization.lastStatus(activity,account.scope),
-                        sources.count{it.enabled},account.scope)
+                        sources.count{it.enabled},account.scope,
+                        NexusArtworkOrganization.settings(activity,account.scope).enabled,
+                        com.azrael.pixivdumpsync.AppPower.enabled(activity))
                 }}
                 val t=runCatching{NexusTranslationQueue(activity).activityPage(if(expanded)24 else 5)}
                 c to t
             }
             cloudError=result.first.isFailure;translationError=result.second.isFailure
-            result.first.onSuccess{cloud=it};translations=result.second.getOrDefault(emptyList())
+            cloud=result.first.getOrDefault(emptyList());translations=result.second.getOrDefault(emptyList())
             ready=true
             delay(6000L)
         }
@@ -268,16 +271,27 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
                 TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
             else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Cloud settings")}
         }
-        if(cloudError)Text("Cloud organisation status unavailable",fontSize=12.sp,color=C_MUTED)
+        if(cloudError)Text("Could not confirm the current TeraBox settings. Open Cloud settings to retry.",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
         cloud.forEach{cycle->
             Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
-                Text(cycle.label,color=C_TEXT,fontWeight=FontWeight.Medium)
-                Text(if(cycle.enabled==0)"Choose the ingress folders to organise" else cycle.status,
-                    fontSize=12.sp,color=C_MUTED)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(cycle.label,color=C_TEXT,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                    if(cycle.powered&&cycle.enabled>0)
+                        TextButton(onClick={NexusOrganizationActions.runNow(activity,cycle.scope,cycle.label)}){Text("Run files")}
+                }
+                val files=when(cycle.enabled){
+                    0->"File moves off"
+                    1->"1 file source enabled"
+                    else->"${cycle.enabled} file sources enabled"
+                }
+                Text(files+(if(cycle.artwork)" · Artwork moves enabled" else " · Artwork moves off"),fontSize=12.sp,color=C_MUTED)
+                if(!cycle.powered)Text("Nexus paused · Folder choices retained",fontSize=12.sp,color=C_MUTED)
+                else if(cycle.enabled>0)Text(cycle.status,fontSize=12.sp,color=C_MUTED)
+                else if(!cycle.artwork)Text("Choose where incoming files arrive to get started.",fontSize=12.sp,color=C_MUTED)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    if(cycle.enabled>0)TextButton(onClick={NexusOrganizationActions.runNow(activity,cycle.scope,cycle.label)}){Text("Run now")}
-                    TextButton(onClick={NexusOrganizationActions.configureAccount(activity,cycle.scope,cycle.label)}){Text(if(cycle.enabled==0)"Configure sources" else "Manage sources")}
+                    TextButton(onClick={NexusOrganizationActions.configureAccount(activity,cycle.scope,cycle.label)}){Text("File sources")}
+                    TextButton(onClick={NexusOrganizationActions.artwork(activity,cycle.scope,cycle.label)}){Text("Artwork folders")}
                 }
             }
         }

@@ -22,7 +22,8 @@ internal object PixivUnifiedFeatures {
     private val ui=NocturneDesign
     private val importing=AtomicBoolean(false)
     private val stopImport=AtomicBoolean(false)
-    private data class ImportNotice(val owner:String,val message:String,val resumable:Boolean=false)
+    private data class ImportNotice(val owner:String,val message:String,val resumable:Boolean=false,
+                                    val problem:PixivAccountIssue?=null)
     @Volatile private var importStatus:ImportNotice?=null
     private val feedLoading=AtomicBoolean(false)
     // Only UI status lives here. The existing account-keyed preview cache
@@ -212,6 +213,11 @@ internal object PixivUnifiedFeatures {
         }
         p.addView(button,ui.lp(a,5))
         p.addView(state,ui.lp(a,3))
+        val route=ui.action(a,"Check Pixiv network route",false){
+            if(!importing.get()&&SessionStore.verifiedAccount(a)==owner&&p.isAttachedToWindow&&
+                !a.isFinishing&&!a.isDestroyed)com.asterion.nexus.NexusNetworkRouteDialog.show(a,PixivApi.BASE)
+        }.apply{visibility=View.GONE}
+        p.addView(route,ui.lp(a,4))
         AsterionAccountPanels.readWhileAttached(state,{
             AppDb(a.applicationContext,owner).use{it.latestFollowImport(owner)}
         }){result->
@@ -223,14 +229,17 @@ internal object PixivUnifiedFeatures {
                         "unconfirmed"->"Count unavailable · "
                         else->""
                     }
-                    ImportNotice(owner,prefix+PixivFollowImport.progress(run),run.state=="active")
+                    val guidance=run.problem?.let{"Import incomplete · "+it.guidance+" · "}?:prefix
+                    ImportNotice(owner,guidance+PixivFollowImport.progress(run),run.state=="active",run.problem)
                 }
             }
         }
         val tick=object:Runnable{
             override fun run(){
                 if(!state.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
-                if(SessionStore.verifiedAccount(a)!=owner){state.visibility=View.GONE;button.isEnabled=false;return}
+                if(SessionStore.verifiedAccount(a)!=owner){
+                    state.visibility=View.GONE;route.visibility=View.GONE;button.isEnabled=false;return
+                }
                 val live=importStatus?.takeIf{it.owner==owner}
                 val active=importing.get()
                 val report=live?:recovered
@@ -243,6 +252,7 @@ internal object PixivUnifiedFeatures {
                 }
                 state.text=report?.message.orEmpty()
                 state.visibility=if(report==null)View.GONE else View.VISIBLE
+                route.visibility=if(!active&&report?.problem?.needsRoute==true)View.VISIBLE else View.GONE
                 state.postDelayed(this,450L)
             }
         }
@@ -289,12 +299,15 @@ internal object PixivUnifiedFeatures {
                     var latest:AppDb.FollowRun?=null
                     var rechecking=false
                     val result=runCatching{
-                        val cookie=checkNotNull(SessionStore.verifiedCookie(app)){"Pixiv account disconnected"}
+                        val cookie=SessionStore.verifiedCookie(app)
+                            ?:throw PixivAccountRequestException(PixivAccountIssue.ACCOUNT)
                         val api=PixivApi(app,owner)
                         AppDb(app,owner).use{db->
                             PixivFollowImport.run(api,db,{
-                                check(SessionStore.verifiedCookie(app)==cookie){"Pixiv account changed"}
-                                if(stopImport.get())throw java.io.InterruptedIOException("Follow import stopped")
+                                if(SessionStore.verifiedCookie(app)!=cookie)
+                                    throw PixivAccountRequestException(PixivAccountIssue.ACCOUNT)
+                                if(stopImport.get()||Thread.currentThread().isInterrupted)
+                                    throw java.io.InterruptedIOException("Follow import stopped")
                             }){run->
                                 if(latest!=null&&latest?.id!=run.id)rechecking=true
                                 latest=run
@@ -304,14 +317,17 @@ internal object PixivUnifiedFeatures {
                         }
                     }
                     val receipt=latest?.let{PixivFollowImport.progress(it)}
+                    val failure=result.exceptionOrNull()
+                    val stopped=stopImport.get()||failure?.let(PixivAccountPolicy::cancelled)==true
+                    val problem=failure?.takeUnless{stopped}?.let(PixivAccountPolicy::issue)
                     val message=when{
                         result.getOrNull()?.state=="complete"->"Import complete"
                         result.getOrNull()?.state=="changed"->"List still changing · observations retained; retry when stable"
                         result.isSuccess->"Observed list retained · count unavailable"
-                        stopImport.get()->"Import stopped"
-                        else->"Import incomplete · "+(result.exceptionOrNull()?.message?:"request failed")
+                        stopped->"Import stopped"
+                        else->"Import incomplete · "+(problem?:PixivAccountIssue.RESPONSE).guidance
                     }+(receipt?.let{" · "+it}?:"")
-                    importStatus=ImportNotice(owner,message,latest?.state=="active")
+                    importStatus=ImportNotice(owner,message,latest?.state=="active",problem)
                     importing.set(false)
                     a.runOnUiThread{
                         AsterionAccountPanels.pixivChanged()

@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.content.Context
+import com.azrael.pixivdumpsync.AppPower
 import com.openlocal.office.core.FgRounderSources
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
@@ -15,7 +16,8 @@ object NexusAutomaticOrganization {
     private val sourceIds=FgRounderSources.IDS.toList()
     private val sourceKinds=setOf("book","comic","pdf","audio","midi","video","document")
     private val independentContainers=setOf("epub","cbz","cbr","cb7","pdf")
-    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false)
+    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false,
+                      val sourceId:Long=0L,val ticket:String="")
     data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String,val moreWork:Boolean=false)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_automatic_organization_v1",Context.MODE_PRIVATE)
     private fun key(account:String,id:String)=account+":"+id
@@ -30,18 +32,24 @@ object NexusAutomaticOrganization {
         val rows=mutableListOf<Source>()
         scoped(c,account){_,sources->
             val profiles=sources.profiles()
+            val saved=prefs(c).all
             for(i in 0 until profiles.length()){
                 val j=profiles.getJSONObject(i)
                 val id=j.getString("id")
-                if(id in sourceIds)rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false),prefs(c).getBoolean(key(account,id)+":recursive",false)))
+                if(id !in sourceIds)continue
+                val base=key(account,id)
+                val root=j.optString("root")
+                val identity=if(saved[base+":source_path"]==root)(saved[base+":source_id"] as? Long)?:0L else 0L
+                rows.add(Source(id,j.getString("name"),root,saved[base+":enabled"]==true,
+                    saved[base+":recursive"]==true,identity,(saved[base+":ticket"] as? String).orEmpty()))
             }
         }
         return rows
     }
-    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean)=
-        configure(c,account,id,root,enable,false)
     private val configuration=Any()
-    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean,recursive:Boolean){
+    internal fun configure(c:Context,account:String,previous:Source,
+                           choice:NexusOrganizationFolders.Folder?,recursive:Boolean,power:AppPower.Ticket){
+        val id=previous.id
         require(id in sourceIds)
         val base=key(account,id)
         val settings=prefs(c)
@@ -49,19 +57,23 @@ object NexusAutomaticOrganization {
         // Pause immediately even if an earlier enable is waiting on network
         // validation. Re-enabling the same path does not revive that request.
         synchronized(configuration){
+            if(choice!=null){
+                check(AppPower.current(c,power)){"Resume Nexus and review this choice again."}
+                check(settings.getString(base+":ticket","")==previous.ticket){"Source settings changed. Open them again."}
+            }
             check(settings.edit().putBoolean(base+":enabled",false).putString(base+":ticket",ticket).commit())
         }
-        if(!enable){NexusOrganizationJob.schedule(c);return}
-        check(com.azrael.pixivdumpsync.AppPower.enabled(c)){"Resume Nexus before enabling automatic organization"}
+        if(choice==null){NexusOrganizationJob.schedule(c);return}
         synchronized(this){scoped(c,account){client,sources->
-            val folder=root.trim()
-            require(folder.isNotBlank()){"Choose the actual standalone-file ingress folder"}
+            val folder=choice.path
+            check(AppPower.current(c,power)){"Resume Nexus and review this choice again."}
             val identity=client.directoryIdentity(account,folder)
-            check(identity>0){"A dedicated source folder is required"}
+            check(choice.matches(account,folder,identity)){"Source folder changed. Choose it again."}
+            check(AppPower.current(c,power)){"Resume Nexus and review this choice again."}
             client.listPage(folder,1)
             check(client.directoryIdentity(account,folder)==identity){"Source folder changed while enabling"}
             synchronized(configuration){
-                check(settings.getString(base+":ticket",null)==ticket&&com.azrael.pixivdumpsync.AppPower.enabled(c)){
+                check(settings.getString(base+":ticket",null)==ticket&&AppPower.current(c,power)){
                     "Organization request was paused or superseded"
                 }
                 val changed=sources.root(id)!=folder||settings.getBoolean(base+":recursive",false)!=recursive||
@@ -71,6 +83,7 @@ object NexusAutomaticOrganization {
                 val edit=settings.edit().putBoolean(base+":enabled",true)
                     .putBoolean(base+":recursive",recursive).putString(base+":source_path",folder)
                     .putLong(base+":source_id",identity).remove(base+":pass_done")
+                    .remove(account+":status")
                 if(changed)edit.remove(base+":page").remove(base+":cursor")
                 check(edit.commit())
             }

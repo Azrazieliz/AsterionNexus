@@ -31,7 +31,7 @@ data class ArtistProgress(
 }
 
 class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccount:String?=null) :
-    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 9) {
+    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 10) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -123,6 +123,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
                 unique_count=(SELECT COUNT(DISTINCT user_id) FROM pixiv_follow_seen s WHERE s.run_id=pixiv_follow_runs.run_id)""")
         }
         if(oldVersion<9)createArtistIndices(db)
+        if(oldVersion in 6..9)db.execSQL("ALTER TABLE pixiv_follow_runs ADD COLUMN last_problem TEXT")
     }
     private fun createArtistIndices(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_artists_order ON pixiv_account_artists(owner,enabled,COALESCE(label,user_id) COLLATE NOCASE,user_id)")
@@ -190,7 +191,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             last_digest TEXT NOT NULL, public_verified INTEGER NOT NULL,
             added INTEGER NOT NULL, updated INTEGER NOT NULL,
             public_count INTEGER NOT NULL DEFAULT 0,private_count INTEGER NOT NULL DEFAULT 0,
-            unique_count INTEGER NOT NULL DEFAULT 0)""")
+            unique_count INTEGER NOT NULL DEFAULT 0,last_problem TEXT)""")
         db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_follow_runs_owner ON pixiv_follow_runs(owner,updated DESC)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_follow_seen(
             run_id TEXT NOT NULL, visibility TEXT NOT NULL, user_id TEXT NOT NULL,
@@ -201,17 +202,18 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
     internal data class FollowRun(val id:String,val owner:String,val state:String,
         val visibility:String,val offset:Int,val total:Int,val lastOffset:Int,
         val lastDigest:String,val publicVerified:Boolean,val added:Int,val observed:Int,
-        val publicChanged:Boolean=false,val currentSeen:Int=0)
+        val publicChanged:Boolean=false,val currentSeen:Int=0,val problem:PixivAccountIssue?=null)
 
     private fun followRun(db:SQLiteDatabase,id:String):FollowRun=
         db.rawQuery("""SELECT run_id,owner,state,visibility,next_offset,declared_total,
             last_offset,last_digest,public_verified,added,
-            unique_count,CASE visibility WHEN 'show' THEN public_count ELSE private_count END
+            unique_count,CASE visibility WHEN 'show' THEN public_count ELSE private_count END,last_problem
             FROM pixiv_follow_runs r WHERE run_id=?""",arrayOf(id)).use{c->
             check(c.moveToFirst()){"Following import receipt missing"}
             FollowRun(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
                 c.getInt(4),c.getInt(5),c.getInt(6),c.getString(7),
-                c.getInt(8)==1,c.getInt(9),c.getInt(10),c.getInt(8)<0,c.getInt(11))
+                c.getInt(8)==1,c.getInt(9),c.getInt(10),c.getInt(8)<0,c.getInt(11),
+                PixivAccountIssue.entries.firstOrNull{it.name==c.getString(12)})
         }
 
     internal fun beginFollowImport(owner:String):FollowRun{
@@ -241,13 +243,38 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
         return followRun(db,id).also{requireCurrentOwner(owner)}
     }
 
-    internal fun markFollowingChanged(run:FollowRun){
-        requireCurrentOwner(run.owner)
-        val count=writableDatabase.update("pixiv_follow_runs",ContentValues().apply{
-            put("state","changed");put("updated",System.currentTimeMillis())
-        },"run_id=? AND owner=? AND state='active' AND visibility=? AND next_offset=? AND last_digest=?",
-            arrayOf(run.id,run.owner,run.visibility,run.offset.toString(),run.lastDigest))
-        check(count==1){"Following checkpoint advanced during verification"}
+    /** Attach a fixed reason to this precise checkpoint, never an exception,
+     * URL or new offset. A stale/other-account attempt cannot change it. */
+    internal fun recordFollowingProblem(run:FollowRun,issue:PixivAccountIssue,guard:()->Unit):FollowRun?{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            guard()
+            requireCurrentOwner(run.owner)
+            if(run.state!="active"||followRun(db,run.id)!=run)return null
+            check(db.update("pixiv_follow_runs",ContentValues().apply{
+                put("last_problem",issue.name);put("updated",System.currentTimeMillis())
+            },"run_id=? AND owner=? AND state='active'",arrayOf(run.id,run.owner))==1)
+            guard()
+            requireCurrentOwner(run.owner)
+            return followRun(db,run.id).also{db.setTransactionSuccessful()}
+        }finally{db.endTransaction()}
+    }
+
+    internal fun markFollowingChanged(run:FollowRun,guard:()->Unit):FollowRun{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            guard()
+            requireCurrentOwner(run.owner)
+            check(run.state=="active"&&followRun(db,run.id)==run){"Following checkpoint advanced during verification"}
+            check(db.update("pixiv_follow_runs",ContentValues().apply{
+                put("state","changed");putNull("last_problem");put("updated",System.currentTimeMillis())
+            },"run_id=? AND owner=? AND state='active'",arrayOf(run.id,run.owner))==1)
+            guard()
+            requireCurrentOwner(run.owner)
+            return followRun(db,run.id).also{db.setTransactionSuccessful()}
+        }finally{db.endTransaction()}
     }
 
     /** Metadata observations are not authorization for new downloads. Existing
@@ -300,7 +327,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             val unique=Math.addExact(run.currentSeen,newIds)
             val column=if(run.visibility=="show")"public_count" else "private_count"
             check(db.update("pixiv_follow_runs",ContentValues().apply{
-                put(column,unique);put("unique_count",observed)
+                put(column,unique);put("unique_count",observed);putNull("last_problem")
             },"run_id=? AND owner=? AND state='active'",arrayOf(run.id,run.owner))==1)
             val step=PixivFollowImport.step(run.offset,run.total,page.total,page.profiles.size,newIds,unique)
             if(step.terminal){

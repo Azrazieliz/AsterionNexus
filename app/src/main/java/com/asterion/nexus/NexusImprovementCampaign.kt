@@ -919,7 +919,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
         }
         TextButton(onClick={run{campaign.close(c,profile,current.id,it)}}){Text("End campaign and keep results")}
     }else{
-        Text("For seven days, link the next new approved acquisition to this baseline, the selected matrix and optimizer settings and the frozen workload. Keep this page open: the exact curriculum can continue past three minutes, with the same power, heat and storage checks. Stop at any checkpoint.")
+        Text("Optional: let Nexus continue approved improvement work. This permission expires after seven days; that is not a training time or a waiting period for using the tool. You can stop at a saved checkpoint.")
         Text("Approve teaching material and independent review separately. A verified whole-edition certificate triggers the frozen comparison, activation only on authorized gains, then one regression replay with rollback. Scoped review keeps its own route choice.")
         val recovery=offer
         if(recovery!=null)Text("Allow up to "+((recovery.maximum+1048575L)/1048576L)+" MiB for private comparison recovery on this phone. Only observed results are stored, one at a time. This does not reserve memory or storage.")
@@ -950,7 +950,7 @@ internal fun NexusImprovementCampaignUi(profile:String){
             val resumeApproved=unattended&&continueRetained
             val succession=advanceCreator&&retry&&profile=="E09"
             run{campaign.begin(c,profile,retry,options,it,unattended,prepLimit,checkNotNull(trialLimit),resumeApproved,checkNotNull(recovery),succession)}
-        }){Text("Authorize bounded campaign")}
+        }){Text("Approve optional improvement")}
     }
     if(message.isNotEmpty()&&message!=current?.message)Text(message)
 }

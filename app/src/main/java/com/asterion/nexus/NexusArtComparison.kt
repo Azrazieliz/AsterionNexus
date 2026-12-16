@@ -155,11 +155,13 @@ internal fun NexusArtComparisonUi(profile:String){
         reveal=uri!=null
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)draw(uri)}
-    TextButton(onClick={expanded=!expanded}){Text("Learn from original image comparisons")}
+    TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide preference preview" else "Compare small image previews")}
     if(!expanded)return
-    Text("Generate two images with different seeds. Compare their 32 × 32 projections. A personal choice saves both projections, hashes and seeds privately, up to 48 pairs. Use a new brief each time.")
-    OutlinedTextField(brief,{brief=it;trial=null},label={Text("Original brief · 46 UTF-8 bytes maximum")},enabled=active==null)
-    val ready=active==null&&brief.isNotBlank()&&brief.toByteArray().size<=46
+    Text("Optional: compare two small previews to teach Nexus your preferences. These are not finished images. Your choice stays on this phone.")
+    val fits=brief.toByteArray(Charsets.UTF_8).size<=46
+    OutlinedTextField(brief,{brief=it;trial=null},label={Text("Short prompt")},enabled=active==null,
+        isError=!fits,supportingText=if(fits)null else {{Text("Shorten the prompt for this preview.")}})
+    val ready=active==null&&brief.isNotBlank()&&fits
     Button(enabled=ready,onClick={draw(null)}){Text("Generate personal comparison")}
     Text("A separate signed bank from an enrolled evaluator can teach composition, lighting or stylistic coherence for this comparison. Only use material approved for critic training. No choice changes release status.")
     OutlinedButton(enabled=ready,onClick={picker.launch(arrayOf("application/json"))}){Text("Compare with signed reviewer bank")}

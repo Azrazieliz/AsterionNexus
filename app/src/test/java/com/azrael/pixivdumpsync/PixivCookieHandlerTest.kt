@@ -28,6 +28,15 @@ class PixivCookieHandlerTest {
             assertEquals("PHPSESSID=333_fixture",cookies.get(url,linkedMapOf())["Cookie"]!!.single())
         }finally{release.countDown();pool.shutdownNow()}
     }
+    @Test fun explicitMetadataHeaderDoesNotAlsoReadAmbientOrDuplicateCookies(){
+        val cookies=PixivCookieHandler(null)
+        cookies.currentCookie={"PHPSESSID=ambient_fixture"}
+        cookies.withExplicitSession("PHPSESSID=selected_fixture"){
+            assertTrue(cookies.get(url,linkedMapOf()).isEmpty())
+            assertTrue(cookies.get(url,linkedMapOf("Cookie" to mutableListOf("PHPSESSID=selected_fixture"))).isEmpty())
+        }
+        assertEquals("PHPSESSID=ambient_fixture",cookies.get(url,linkedMapOf())["Cookie"]!!.single())
+    }
     @Test fun credentialsNeverFollowAnUntrustedOrCleartextRedirect(){
         val cookies=PixivCookieHandler(null)
         cookies.withSession("PHPSESSID=fixture"){

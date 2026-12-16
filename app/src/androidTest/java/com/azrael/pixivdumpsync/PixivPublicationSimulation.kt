@@ -82,8 +82,19 @@ internal object PixivPublicationSimulation {
                     }
                 }.isFailure)
                 check(pixiv.beginFollowImport("777")==firstPage&&pixiv.artist("111")==null)
-                val secondPage=pixiv.commitFollowingObservation(firstPage,follows(6,"101","102")){}
-                check(secondPage.offset==4&&secondPage.observed==3&&pixiv.artist("102")?.selected==false)
+                var checks=0
+                check(runCatching{pixiv.recordFollowingProblem(firstPage,PixivAccountIssue.DNS){
+                    check(++checks<2){"Account changed before the receipt commit"}
+                }}.isFailure)
+                check(pixiv.latestFollowImport("777")==firstPage)
+                val held=checkNotNull(pixiv.recordFollowingProblem(firstPage,PixivAccountIssue.DNS){})
+                check(held==firstPage.copy(problem=PixivAccountIssue.DNS))
+                AppDb(context,"777").use{reopened->
+                    check(reopened.latestFollowImport("777")==held&&reopened.beginFollowImport("777")==held)
+                    check(reopened.recordFollowingProblem(firstPage,PixivAccountIssue.ACCOUNT){}==null)
+                }
+                val secondPage=pixiv.commitFollowingObservation(held,follows(6,"101","102")){}
+                check(secondPage.problem==null&&secondPage.offset==4&&secondPage.observed==3&&pixiv.artist("102")?.selected==false)
                 check(pixiv.artist("101")?.liveEnabled==false&&pixiv.artist("888")?.selected==true)
                 check(runCatching{pixiv.commitFollowingObservation(firstPage,follows(6,"105")){}}.isFailure)
                 pixiv.removeArtist("101")
