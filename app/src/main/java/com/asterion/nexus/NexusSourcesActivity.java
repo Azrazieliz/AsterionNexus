@@ -58,7 +58,7 @@ public final class NexusSourcesActivity extends Activity {
                     }catch(Exception ignored){}
                 });
             }
-        });
+        },tree->new NexusSourceRegistry(getApplicationContext()).connections().get(tree));
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
         LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
@@ -70,50 +70,101 @@ public final class NexusSourcesActivity extends Activity {
             Intent choose=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             choose.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(choose,PICK);
+            try{startActivityForResult(choose,PICK);}
+            catch(RuntimeException unavailable){status.setText("The Android folder picker is unavailable.");}
         }),space(20));
         status=text("Inspecting access grants",13,false);content.addView(status,space(18));
         list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
-        content.addView(list,space(14));refresh();
+        content.addView(list,space(14));
     }
     @SuppressWarnings("deprecation") @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request!=PICK||result!=RESULT_OK||data==null||data.getData()==null)return;
         Uri uri=data.getData();
-        try{
-            getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            sourceRegistry.add(uri);
-            index.ensure(uri,false);
-            status.setText("Connected read-only source");
-            refresh();
-        }catch(Exception error){status.setText("Cannot connect: "+error.getMessage());}
+        status.setText("Connecting folder…");
+        worker.execute(()->{
+            String message;
+            try{
+                sourceRegistry.connectReadOnly(uri);
+                try{
+                    index.ensure(uri,false);
+                    message="Folder connected";
+                }catch(RuntimeException interrupted){message="Folder connected. Retry metadata indexing below.";}
+            }catch(RuntimeException failure){message="Folder access unavailable. Choose the folder again.";}
+            final String resultText=message;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                status.setText(resultText);refresh();
+            });
+        });
     }
+    private int refreshId;
     private void refresh(){
+        int ticket=++refreshId;
         list.removeAllViews();
-        List<Uri> roots=sourceRegistry.roots();
+        worker.execute(()->{
+            try{
+                Map<Uri,String> roots=sourceRegistry.connections();
+                runOnUiThread(()->{
+                    if(ticket==refreshId&&!isFinishing()&&!isDestroyed())show(roots);
+                });
+            }catch(RuntimeException unavailable){
+                runOnUiThread(()->{
+                    if(ticket==refreshId&&!isFinishing()&&!isDestroyed())
+                        list.addView(button("Cannot read connected folders · Retry",this::refresh),space(12));
+                });
+            }
+        });
+    }
+    private void show(Map<Uri,String> roots){
+        list.removeAllViews();
+        if("Inspecting access grants".contentEquals(status.getText()))
+            status.setText(roots.size()+" folders connected");
         if(roots.isEmpty()){list.addView(text("No document trees connected",14,false),space(9));return;}
-        for(Uri uri:roots){
-            String name=uri.getAuthority()+" · "+uri.getLastPathSegment();
+        for(Map.Entry<Uri,String> entry:roots.entrySet()){
+            Uri uri=entry.getKey();
+            String epoch=entry.getValue();
+            String name;
+            try{name=NexusDeviceRootLabel.Companion.of(uri).getFull();}
+            catch(RuntimeException invalid){continue;}
             LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);
             panel.setPadding(dp(15),dp(16),dp(15),dp(16));panel.setBackground(surface());
-            TextView title=text(name,15,true);title.setMaxLines(2);panel.addView(title);
+            panel.addView(text(name,15,true));
             TextView browse=button("Browse",()->{
                 Intent intent=new Intent(this,NexusSafBrowserActivity.class);
-                intent.putExtra("tree",uri.toString());startActivity(intent);
+                intent.putExtra("tree",uri.toString());intent.putExtra("connection",epoch);startActivity(intent);
             });panel.addView(browse,space(12));
-            TextView update=button("Reindex metadata",()->{
-                index.ensure(uri,true);status.setText("Source metadata reindex requested");
-            });panel.addView(update,space(9));
+            TextView update=button("Reindex metadata",()->sourceAction(uri,epoch,false));
+            panel.addView(update,space(9));
             TextView remove=button("Remove connection",()->{
                 new AlertDialog.Builder(this).setTitle("Remove source access?")
-                    .setMessage("Disconnect this granted folder. No files are deleted.")
+                    .setMessage(name+"\n\nDisconnect this folder and its subfolders. No files are deleted.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Remove",(d,w)->{
-                        sourceRegistry.remove(uri);status.setText("Source access removed");refresh();
-                    }).show();
+                    .setPositiveButton("Remove",(d,w)->sourceAction(uri,epoch,true)).show();
             });panel.addView(remove,space(9));
             list.addView(panel,space(11));
         }
     }
+    private void sourceAction(Uri uri,String epoch,boolean remove){
+        worker.execute(()->{
+            boolean ok;
+            try{
+                if(remove)sourceRegistry.disconnect(uri,epoch);
+                else{
+                    if(!epoch.equals(sourceRegistry.connections().get(uri)))throw new SecurityException();
+                    index.ensure(uri,true);
+                }
+                ok=true;
+            }catch(RuntimeException failure){ok=false;}
+            final boolean succeeded=ok;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                status.setText(!succeeded?"Folder access changed. Check the connected folder.":
+                    remove?"Source access removed":"Source metadata reindex requested");
+                refresh();
+            });
+        });
+    }
+    @Override protected void onResume(){super.onResume();refresh();}
     @Override protected void onDestroy(){worker.shutdownNow();index.close();super.onDestroy();}
 }

@@ -97,13 +97,17 @@ private class LocalSearchPages(private val taskScope:CoroutineScope,private val 
     fun close(){work?.cancel()}
 }
 
-private class DeviceSearchPages(private val context:Context,val root:Uri,
+private class DeviceSearchPages(private val context:Context,val root:Uri,private val epoch:String,
     private val query:String,private val order:String,private val filter:NexusFolderMetadataFilter,
     private val openFile:(Uri,String,String,Int)->Unit,
     private val openFolder:(Uri?,String,String)->Unit):FgSearchIndex.Listener,AutoCloseable {
     private val main=Handler(Looper.getMainLooper())
-    private val index=FgSearchIndex(context,this)
-    private var closed=false
+    @Volatile private var closed=false
+    private fun connected()=!closed&&runCatching{
+        NexusSourceRegistry.sameConnection(epoch,NexusSourceRegistry(context).connections()[root])
+    }.getOrDefault(false)
+    private val index=FgSearchIndex(context,this){tree->if(tree==root&&connected())epoch else null}
+    private val epochKey=NexusOriginalStore.sourceKey(epoch)
     private var token=0
     private var generation=-1
     private var seen=-1L
@@ -114,18 +118,22 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
     var building by mutableStateOf(true);private set
     var problem by mutableStateOf("");private set
     private var refreshPending=false
-    val label=runCatching{DocumentsContract.getTreeDocumentId(root).substringAfterLast('/').substringAfterLast(':')}.getOrDefault("Device folder").ifBlank{"Device folder"}
+    val label=runCatching{NexusDeviceRootLabel.of(root).let{it.title+" · "+it.key}}.getOrDefault("Device folder")
+    fun recheckAccess():Boolean{
+        if(connected())return true
+        token++
+        rows=emptyList();next=null;busy=false;building=false;refreshPending=false
+        problem="Folder connection changed · refresh results"
+        return false
+    }
     fun page(reset:Boolean=false){
-        if(closed||busy)return
+        if(closed||!recheckAccess()||busy)return
         val offset=if(reset)0 else next?:return
-        if(root !in NexusSourceRegistry(context).roots()){
-            rows=emptyList();next=null;problem="Folder access revoked";building=false;return
-        }
         busy=true;problem=""
         index.search(root,query,"all",offset,++token,order,filter.name,filter.minimum,filter.maximum)
     }
     fun refresh(){
-        if(closed||busy)return
+        if(closed||!recheckAccess()||busy)return
         index.ensure(root,true);page(true)
     }
     override fun onResult(json:String){
@@ -134,9 +142,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
             val result=runCatching{JSONObject(json)}.getOrNull()?:return@post
             if(result.optInt("token",-1)!=token||result.optString("root")!=root.toString())return@post
             busy=false
-            if(root !in NexusSourceRegistry(context).roots()){
-                rows=emptyList();next=null;problem="Folder access revoked";building=false;return@post
-            }
+            if(!recheckAccess())return@post
             problem=result.optString("error")
             if(!result.has("hasMore")){
                 if(problem.isBlank())problem="Source query failed"
@@ -161,18 +167,31 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
                     val modified=row.optLong("modified",0)
                     val folder=row.optBoolean("folder")
                     fun verified():Uri{
-                        require(root in NexusSourceRegistry(context).roots()){"Folder access revoked"}
+                        check(connected()){"Folder connection changed"}
                         val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_MIME_TYPE,
-                            DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                            DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                         context.contentResolver.query(uri,fields,null,null,null)?.use{c->
-                            check(c.moveToFirst()&&c.getString(0)==id&&c.getString(1)==mime){"Selected original changed"}
-                            if(!folder&&size>=0)check(!c.isNull(2)&&c.getLong(2)==size){"Selected original size changed"}
-                            if(!folder&&modified>0)check(!c.isNull(3)&&c.getLong(3)==modified){"Selected original version changed"}
+                            val idColumn=c.getColumnIndexOrThrow(fields[0])
+                            val mimeColumn=c.getColumnIndexOrThrow(fields[1])
+                            val nameColumn=c.getColumnIndexOrThrow(fields[4])
+                            check(c.moveToFirst()&&c.getString(idColumn)==id&&c.getString(mimeColumn)==mime&&
+                                c.getString(nameColumn)==name){"Selected original changed"}
+                            if(!folder&&size>=0){
+                                val column=c.getColumnIndexOrThrow(fields[2])
+                                check(!c.isNull(column)&&c.getLong(column)==size){"Selected original size changed"}
+                            }
+                            if(!folder&&modified>0){
+                                val column=c.getColumnIndexOrThrow(fields[3])
+                                check(!c.isNull(column)&&c.getLong(column)==modified){"Selected original version changed"}
+                            }
+                            check(!c.moveToNext()&&!c.extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)&&
+                                c.extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()){"File identity not confirmed"}
                         }?:error("Selected original unavailable")
-                        require(root in NexusSourceRegistry(context).roots()){"Folder access revoked"}
+                        check(connected()){"Folder connection changed"}
                         return uri
                     }
-                    LibraryHit(uri.toString()+":"+modified+":"+size,name,mime,size,modified,label,
+                    LibraryHit(epochKey+":"+uri+":"+modified+":"+size,name,mime,size,modified,label,
                         folder=folder,sortTie="device:"+root+":"+id,location=row.optString("searchPath"),
                         localPreview={
                             val source=verified()
@@ -183,6 +202,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
                             bitmap
                         }){
                         val exact=runInterruptible(Dispatchers.IO){verified()}
+                        check(recheckAccess()){"Folder connection changed"}
                         if(folder)openFolder(root,id,name)else openFile(exact,mime,name,-1)
                     }
                 }
@@ -199,6 +219,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
             if(closed)return@post
             val state=runCatching{JSONObject(json)}.getOrNull()?:return@post
             if(state.optString("root")!=root.toString())return@post
+            if(!recheckAccess())return@post
             val wasBuilding=building
             building=state.optBoolean("building")
             if(state.optString("error").isNotBlank())problem=state.optString("error")
@@ -241,7 +262,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     val open by rememberUpdatedState(onOpen)
     val folder by rememberUpdatedState(onFolder)
     var accounts by remember{mutableStateOf(emptyList<FgTeraboxClient.Account>())}
-    var roots by remember{mutableStateOf(emptyList<Uri>())}
+    var roots by remember{mutableStateOf(emptyMap<Uri,String>())}
     var sourceError by remember{mutableStateOf("")}
     var opening by remember{mutableStateOf(false)}
     var openError by remember{mutableStateOf("")}
@@ -271,13 +292,13 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
     LaunchedEffect(epoch){
         try{
             val sources=runInterruptible(Dispatchers.IO){
-                FgTeraboxClient.accounts(context) to NexusSourceRegistry(context).roots()
-                    .filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+                FgTeraboxClient.accounts(context) to NexusSourceRegistry(context).connections()
+                    .filterKeys{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
             }
             accounts=sources.first;roots=sources.second;sourceError="";sourcesReady=true
         }catch(e:CancellationException){throw e}
         catch(e:Exception){
-            accounts=emptyList();roots=emptyList()
+            accounts=emptyList();roots=emptyMap()
             sourceError="Unable to enumerate connected sources";sourcesReady=true
         }
     }
@@ -321,9 +342,16 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
         }
     }
     DisposableEffect(local,texts){local.page();texts.page();onDispose{local.close();texts.close()}}
-    val devices=remember(roots,query,order,metadata){roots.map{root->DeviceSearchPages(context,root,query,order,metadata,
+    val devices=remember(roots,query,order,metadata){roots.map{(root,epoch)->DeviceSearchPages(context,root,epoch,query,order,metadata,
         {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n)})}}
     DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
+    DisposableEffect(lifecycle,devices){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)devices.forEach{it.recheckAccess()}
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
     var cloudRetry by remember{mutableIntStateOf(0)}
     val selectedAccounts=accounts.filter{selectedScope==null||it.scope==selectedScope}
     val clouds=remember(selectedAccounts.map{it.scope},query,cloudRetry,order,metadata){

@@ -11,6 +11,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Track mapping is explicit; selected compressed packet bytes are checked after staging. */
 internal object NexusTrackMapping {
+    // Conservative space to finish MP4 headers, chunk/sample tables,
+    // timestamps and sync indexes. Also used for the final encoder.
+    const val INDEX_PREFIX=65536L
+    const val PACKET_INDEX_BYTES=128L
     fun resolve(available:List<Int>,requested:Int,mute:Boolean):Int{
         if(mute||requested==-1)return -1
         if(available.isEmpty()){
@@ -85,7 +89,7 @@ internal object NexusTrackMapping {
             require(vf.getString("mime").orEmpty().startsWith("video/")&&af.getString("mime").orEmpty().startsWith("audio/"))
             // The MP4 sample tables are finalized at stop, so price their
             // accumulated entries before each packet, not only its data.
-            var indexBytes=65536L
+            var indexBytes=INDEX_PREFIX
             room(0L,indexBytes)
             val m=MediaMuxer(output.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             mux=m
@@ -101,7 +105,7 @@ internal object NexusTrackMapping {
                 val size=ex.sampleSize;val flags=ex.sampleFlags
                 require(size in 1..(32L*1024*1024)&&ex.sampleTime>=0){"Unsupported selected sample"}
                 require(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME)==0){"Encrypted or partial samples cannot be staged"}
-                indexBytes=Math.addExact(indexBytes,128L)
+                indexBytes=Math.addExact(indexBytes,PACKET_INDEX_BYTES)
                 room(size,indexBytes)
                 data=capacity(data,size)
                 data.clear();check(ex.readSampleData(data,0)==size.toInt()){"Selected sample truncated"}

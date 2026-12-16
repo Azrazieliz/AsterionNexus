@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.*;
@@ -41,20 +42,29 @@ public final class NexusSearchActivity extends Activity {
     private FgTeraboxSearchIndex index;
     private FgSearchIndex authorizedIndex;
     private final Map<String,List<Result>> safMatches=new LinkedHashMap<>();
+    private Map<Uri,String> searchRoots=Collections.emptyMap();
+    private android.os.CancellationSignal opening;
+    private record Source(Uri tree,String epoch,long modified){}
     private static final class Result {
         final String type,title,detail,source,id,mime;
         final long size;
         final NexusRegistry.Item selected;
         final NexusBookIndex.Hit match;
         final String textQuery;
+        final Source sourceChoice;
         Result(String type,String title,String detail,String source,String id,String mime,long size){
             this(type,title,detail,source,id,mime,size,null,null,null);
         }
         Result(String type,String title,String detail,String source,String id,String mime,long size,
                 NexusRegistry.Item selected,NexusBookIndex.Hit match,String textQuery){
+            this(type,title,detail,source,id,mime,size,selected,match,textQuery,null);
+        }
+        Result(String type,String title,String detail,String source,String id,String mime,long size,
+                NexusRegistry.Item selected,NexusBookIndex.Hit match,String textQuery,Source choice){
             this.type=type;this.title=title;this.detail=detail;this.source=source;
             this.id=id;this.mime=mime;this.size=size;
             this.selected=selected;this.match=match;this.textQuery=textQuery;
+            sourceChoice=choice;
         }
     }
     private int dp(int x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
@@ -135,19 +145,33 @@ public final class NexusSearchActivity extends Activity {
                     }catch(Exception ignored){}
                 });
             }
-        });
+        },tree->new NexusSourceRegistry(getApplicationContext()).connections().get(tree));
     }
     private void execute(){
         String query=term.getText().toString().trim();
         if(query.length()<2||query.length()>180){status.setText("Enter 2–180 characters");return;}
         final int requestId=request.incrementAndGet();
         groups.clear();safMatches.clear();results.removeAllViews();
-        List<Uri> authorizedTrees=new NexusSourceRegistry(this).roots();
+        if(opening!=null)opening.cancel();
+        searchRoots=Collections.emptyMap();
         groups.put("Folders",Collections.emptyList());
-        for(Uri selected:authorizedTrees){
-            authorizedIndex.ensure(selected,false);
-            authorizedIndex.search(selected,query,"all",0,requestId);
-        }
+        worker.submit(()->{
+            try{
+                Map<Uri,String> roots=new NexusSourceRegistry(this).connections();
+                runOnUiThread(()->{
+                    if(request.get()==requestId&&!isFinishing()&&!isDestroyed())searchRoots=roots;
+                });
+                for(Uri selected:roots.keySet()){
+                    if(request.get()!=requestId||Thread.currentThread().isInterrupted())return;
+                    try{
+                        authorizedIndex.ensure(selected,false);
+                        authorizedIndex.search(selected,query,"all",0,requestId);
+                    }catch(RuntimeException inactive){/* Other connected roots can still return rows. */}
+                }
+            }catch(RuntimeException unavailable){
+                runOnUiThread(()->accept(requestId,"Folders",Collections.emptyList(),"Check connected folder access"));
+            }
+        });
         status.setText("Searching local and cloud metadata");
         worker.submit(()->{
             try{
@@ -230,6 +254,10 @@ public final class NexusSearchActivity extends Activity {
             if(response.optInt("token",-1)!=request.get())return;
             String root=response.optString("root","");
             if(root.isBlank())return;
+            Uri tree=Uri.parse(root);
+            String epoch=searchRoots.get(tree);
+            if(epoch==null)return;
+            NexusDeviceRootLabel label=NexusDeviceRootLabel.Companion.of(tree);
             JSONArray items=response.optJSONArray("items");
             ArrayList<Result> found=new ArrayList<>();
             if(items!=null)for(int i=0;i<items.length();i++){
@@ -237,11 +265,14 @@ public final class NexusSearchActivity extends Activity {
                 if(object==null)continue;
                 String uri=object.optString("uri","");
                 if(!uri.startsWith("content://"))continue;
+                String doc=object.optString("id","");
+                if(doc.isBlank()||!DocumentsContract.buildDocumentUriUsingTree(tree,doc).toString().equals(uri))continue;
                 String mime=object.optString("mime","application/octet-stream");
                 found.add(new Result(object.optBoolean("folder")?"saf-folder":"saf",
-                    object.optString("name",uri),
-                    object.optString("searchPath",""),Uri.parse(root).getAuthority(),
-                    uri,mime,object.optLong("size",-1)));
+                    object.optString("name","File"),
+                    object.optString("searchPath",""),label.getTitle()+" · "+label.getKey(),
+                    uri,mime,object.optLong("size",-1),null,null,null,
+                    new Source(tree,epoch,object.optLong("modified",0))));
             }
             safMatches.put(root,found);
             ArrayList<Result> all=new ArrayList<>();
@@ -302,7 +333,43 @@ public final class NexusSearchActivity extends Activity {
             }
         }
     }
+    private void openSource(Result r){
+        Source source=r.sourceChoice;
+        if(source==null||!source.epoch().equals(searchRoots.get(source.tree()))){
+            status.setText("Search the connected folder again.");return;
+        }
+        int token=request.get();
+        android.os.CancellationSignal read=opening=new android.os.CancellationSignal();
+        Uri child=Uri.parse(r.id);
+        boolean folder="saf-folder".equals(r.type);
+        status.setText("Checking the selected location…");
+        worker.submit(()->{
+            try{
+                NexusSafBrowserActivity.confirm(this,source.tree(),source.epoch(),child,r.title,r.mime,
+                    folder?-1:r.size,source.modified(),read);
+                runOnUiThread(()->{
+                    if(isFinishing()||isDestroyed()||token!=request.get()||read.isCanceled())return;
+                    try{
+                        if(folder){
+                            Intent intent=new Intent(this,NexusSafBrowserActivity.class);
+                            intent.putExtra("tree",source.tree().toString());
+                            intent.putExtra("connection",source.epoch());
+                            intent.putExtra("folderLabel",r.title);
+                            intent.putExtra("documentId",DocumentsContract.getDocumentId(child));
+                            startActivity(intent);
+                        }else NexusFileOpen.open(this,child,r.mime,r.title);
+                    }catch(RuntimeException unavailable){status.setText("Cannot open this source. Check folder access.");}
+                });
+            }catch(Exception changed){
+                runOnUiThread(()->{
+                    if(!read.isCanceled()&&token==request.get()&&!isFinishing()&&!isDestroyed())
+                        status.setText("The selected source changed or is unavailable. Refresh the folder index.");
+                });
+            }
+        });
+    }
     private void open(Result r){
+        if(opening!=null)opening.cancel();
         try{
             if("book".equals(r.type)){
                 NexusFileOpen.openIndexedMatch(this,r.selected,r.match,r.textQuery);return;
@@ -311,22 +378,7 @@ public final class NexusSearchActivity extends Activity {
                 NexusFileOpen.open(this,Uri.parse(r.id),"image/*",r.title);
                 return;
             }
-            if("saf".equals(r.type)){
-                NexusFileOpen.open(this,Uri.parse(r.id),r.mime,r.title);
-                return;
-            }
-            if("saf-folder".equals(r.type)){
-                Uri child=Uri.parse(r.id);
-                for(Uri tree:new NexusSourceRegistry(this).roots()){
-                    if(tree.getAuthority().equals(child.getAuthority())){
-                        Intent intent=new Intent(this,NexusSafBrowserActivity.class);
-                        intent.putExtra("tree",tree.toString());
-                        intent.putExtra("documentId",android.provider.DocumentsContract.getDocumentId(child));
-                        startActivity(intent);return;
-                    }
-                }
-                status.setText("Folder permission no longer granted");return;
-            }
+            if("saf".equals(r.type)||"saf-folder".equals(r.type)){openSource(r);return;}
             if("folder".equals(r.type)){
                 Intent open=new Intent(this,NexusCloudActivity.class);
                 open.putExtra("folder",r.id);startActivity(open);return;
@@ -374,7 +426,12 @@ public final class NexusSearchActivity extends Activity {
                     }
                 }).show();
     }
+    @Override protected void onPause(){
+        if(opening!=null)opening.cancel();
+        super.onPause();
+    }
     @Override protected void onDestroy(){
+        request.incrementAndGet();
         worker.shutdownNow();index.close();authorizedIndex.close();super.onDestroy();
     }
 }

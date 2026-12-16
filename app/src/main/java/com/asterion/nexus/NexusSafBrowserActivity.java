@@ -10,7 +10,6 @@ import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.view.Gravity;
 import android.widget.*;
-import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import com.openlocal.office.core.FgSearchIndex;
 import java.util.*;
 import java.util.concurrent.*;
@@ -18,9 +17,16 @@ import java.util.concurrent.*;
 /** Paged, read-only DocumentsProvider browser, including existing Rounder accounts. */
 public final class NexusSafBrowserActivity extends Activity {
     private static final int BACK=NexusViewRoles.CANVAS,PANEL=NexusViewRoles.PANEL,
-        WHITE=NexusViewRoles.TEXT,GRAY=NexusViewRoles.MUTED,GOLD=NexusViewRoles.ACCENT, PAGE=96;
+        WHITE=NexusViewRoles.TEXT,GRAY=NexusViewRoles.MUTED,GOLD=NexusViewRoles.ACCENT;
     private final ExecutorService io=Executors.newSingleThreadExecutor();
-    private final ArrayDeque<String> parents=new ArrayDeque<>();
+    private record Location(String id,String name,int page,int scroll){}
+    private record Trail(Uri tree,String epoch,Location current,ArrayDeque<Location> parents,boolean verifyJump){}
+    private final ArrayDeque<Location> parents=new ArrayDeque<>();
+    private android.os.CancellationSignal signal;
+    private String currentName,epoch;
+    private boolean verifyJump,refreshOnReturn;
+    private ScrollView scroller;
+    private int restoreScroll;
     private Uri tree;
     private String documentId;
     private int page=0,request=0;
@@ -50,32 +56,32 @@ public final class NexusSafBrowserActivity extends Activity {
         String selected=getIntent().getStringExtra("tree");
         if(selected==null){finish();return;}
         tree=Uri.parse(selected);
-        if(!new NexusSourceRegistry(this).roots().contains(tree)){finish();return;}
         try{
             documentId=DocumentsContract.getTreeDocumentId(tree);
+            epoch=getIntent().getStringExtra("connection");
+            currentName=NexusDeviceRootLabel.Companion.of(tree).getFull();
             String specified=getIntent().getStringExtra("documentId");
             if(specified!=null&&!specified.equals(documentId)){
-                FgSearchIndex verify=new FgSearchIndex(this,new FgSearchIndex.Listener(){
-                    public void onResult(String s){}
-                    public void onProgress(String s){}
-                });
-                try{
-                    if(!verify.contains(tree,specified)){finish();return;}
-                    documentId=specified;
-                }finally{verify.close();}
+                verifyJump=true;
+                documentId=specified;
+                currentName=getIntent().getStringExtra("folderLabel");
+                if(currentName==null)currentName="Selected folder";
+            }
+            if(getLastNonConfigurationInstance() instanceof Trail retained&&tree.equals(retained.tree())&&
+                    (epoch==null||epoch.equals(retained.epoch()))){
+                epoch=retained.epoch();parents.addAll(retained.parents());verifyJump=retained.verifyJump();
+                Location last=retained.current();
+                documentId=last.id();currentName=last.name();page=last.page();restoreScroll=last.scroll();
             }
         }catch(Exception ex){finish();return;}
-        ScrollView scroller=new ScrollView(this);scroller.setFillViewport(true);
+        scroller=new ScrollView(this);scroller.setFillViewport(true);
         scroller.setBackgroundColor(BACK);
         LinearLayout root=new LinearLayout(this);root.setPadding(dp(20),dp(26),dp(20),dp(34));
         root.setOrientation(LinearLayout.VERTICAL);scroller.addView(root);NexusViewRoles.install(this,scroller);
         root.addView(text("Source browser",23,true),space(12));
-        location=text(documentId,13,false);location.setMaxLines(2);root.addView(location,space(10));
+        location=text(currentName,13,false);root.addView(location,space(10));
         LinearLayout navigation=new LinearLayout(this);navigation.setOrientation(LinearLayout.HORIZONTAL);
-        TextView up=button("Up",()->{
-            if(!parents.isEmpty()){documentId=parents.pop();page=0;refresh();}
-            else finish();
-        });
+        TextView up=button("Up",this::up);
         LinearLayout.LayoutParams l=new LinearLayout.LayoutParams(0,-2,1);l.rightMargin=dp(8);
         navigation.addView(up,l);
         navigation.addView(button("Refresh",this::refresh),
@@ -85,82 +91,131 @@ public final class NexusSafBrowserActivity extends Activity {
         results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);
         root.addView(results,space(12));refresh();
     }
-    private static final class FileEntry {
-        final String documentId,name,mime;final long size;
-        FileEntry(String id,String name,String mime,long size){
-            documentId=id;this.name=name;this.mime=mime;this.size=size;
-        }
+    /** A search may start inside a tree. The result is not a new grant:
+     * check the exact root, its retained epoch and that root's index. */
+    private String requireConnection(String expected){
+        String current=new NexusSourceRegistry(this).connections().get(tree);
+        if(current==null||expected!=null&&!expected.equals(current))
+            throw new SecurityException("The selected source changed");
+        return current;
     }
     private void refresh(){
-        if(results==null)return;
+        if(results==null||isFinishing()||isDestroyed())return;
+        if(signal!=null)signal.cancel();
+        final android.os.CancellationSignal read=signal=new android.os.CancellationSignal();
         final int seq=++request;
         final String parent=documentId;
         final int requested=page;
-        location.setText(parent);
+        final String expected=epoch;
+        final boolean verifyStart=verifyJump;
+        location.setText(currentName);
+        results.removeAllViews();
         status.setText("Reading page "+(page+1));
         io.submit(()->{
             try{
-                Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent);
-                Bundle opts=new Bundle();
-                opts.putInt(FgTeraboxDocumentsProvider.PAGE_OFFSET,requested*PAGE);
-                opts.putInt(FgTeraboxDocumentsProvider.PAGE_LIMIT,PAGE);
-                String[] columns={
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE
-                };
-                ArrayList<FileEntry> entries=new ArrayList<>();
-                boolean loading=false;
-                try(Cursor cursor=getContentResolver().query(children,columns,opts,null)){
-                    if(cursor==null)throw new IllegalStateException("Document provider is unavailable");
-                    loading=cursor.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING,false);
-                    int id=cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
-                    int name=cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-                    int mime=cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
-                    int size=cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
-                    while(cursor.moveToNext()&&entries.size()<PAGE){
-                        String itemId=cursor.getString(id);
-                        String itemName=cursor.getString(name);
-                        String itemMime=cursor.getString(mime);
-                        long length=size<0||cursor.isNull(size)?-1:cursor.getLong(size);
-                        entries.add(new FileEntry(itemId,itemName,itemMime,length));
-                    }
+                final String checked=requireConnection(expected);
+                if(verifyStart){
+                    FgSearchIndex verify=new FgSearchIndex(this,new FgSearchIndex.Listener(){
+                        public void onResult(String s){}
+                        public void onProgress(String s){}
+                    },uri->new NexusSourceRegistry(getApplicationContext()).connections().get(uri));
+                    try{
+                        if(!verify.contains(tree,parent))throw new SecurityException("The selected folder changed");
+                    }finally{verify.close();}
                 }
-                final boolean pending=loading;
+                read.throwIfCanceled();
+                DevicePage entries=NexusDevicePaging.read(this,tree,parent,requested,read);
+                requireConnection(checked);
                 runOnUiThread(()->{
-                    if(seq!=request||!parent.equals(documentId)||requested!=page)return;
-                    show(entries,pending);
-                    status.setText(entries.size()+" items · page "+(requested+1)+
-                        (pending?" · cloud listing in progress":""));
+                    if(seq!=request||read.isCanceled()||isFinishing()||isDestroyed())return;
+                    epoch=checked;verifyJump=false;
+                    show(entries.getRows(),entries.getMore());
+                    status.setText(entries.getRows().size()+" items · page "+(requested+1));
+                    int y=restoreScroll;
+                    restoreScroll=0;
+                    scroller.post(()->{if(seq==request)scroller.scrollTo(0,y);});
                 });
             }catch(Exception error){
                 runOnUiThread(()->{
-                    if(seq==request)status.setText("Folder unavailable: "+
-                        error.getClass().getSimpleName()+": "+error.getMessage());
+                    if(seq!=request||read.isCanceled()||isFinishing()||isDestroyed())return;
+                    status.setText(error instanceof SecurityException?"Folder access changed. Reopen this source.":
+                        "This page is not ready. Check the connection and retry.");
+                    results.addView(button("Retry this page",this::refresh),space(12));
+                    if(page>0)results.addView(button("Previous page",()->{page--;refresh();}),space(12));
+                    scroller.scrollTo(0,0);
                 });
             }
         });
     }
-    private void show(List<FileEntry> files,boolean loading){
+
+    /** Do not infer identity from a displayed leaf, or substitute another
+     * account or revision after the listing or search result was produced. */
+    static void confirm(Context c,Uri tree,String epoch,Uri child,String name,String mime,long size,long modified,
+                        android.os.CancellationSignal signal){
+        NexusSourceRegistry registry=new NexusSourceRegistry(c);
+        if(epoch==null||!epoch.equals(registry.connections().get(tree))||
+            !tree.getAuthority().equals(child.getAuthority())||
+            !DocumentsContract.getTreeDocumentId(tree).equals(DocumentsContract.getTreeDocumentId(child)))
+            throw new SecurityException("The selected source changed");
+        String[] fields={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED};
+        try(Cursor row=c.getContentResolver().query(child,fields,null,null,null,signal)){
+            if(row==null||!row.moveToFirst()||
+                row.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING,false)||
+                row.getExtras().getString(DocumentsContract.EXTRA_ERROR)!=null||
+                !DocumentsContract.getDocumentId(child).equals(row.getString(row.getColumnIndexOrThrow(fields[0])))||
+                !name.equals(row.getString(row.getColumnIndexOrThrow(fields[1])))||
+                !mime.equals(row.getString(row.getColumnIndexOrThrow(fields[2]))))
+                throw new IllegalStateException("Refresh the changed entry");
+            int bytes=row.getColumnIndex(fields[3]),time=row.getColumnIndex(fields[4]);
+            if(size>=0&&(bytes<0||row.isNull(bytes)||row.getLong(bytes)!=size)||
+                modified>0&&(time<0||row.isNull(time)||row.getLong(time)!=modified)||row.moveToNext())
+                throw new IllegalStateException("The selected revision changed");
+        }
+        if(!epoch.equals(registry.connections().get(tree)))throw new SecurityException("Folder access changed");
+    }
+    private void open(DeviceChild item){
+        if(signal!=null)signal.cancel();
+        int seq=++request;
+        android.os.CancellationSignal read=signal=new android.os.CancellationSignal();
+        String connection=epoch;
+        status.setText("Checking the selected original…");
+        io.submit(()->{
+            try{
+                confirm(this,tree,connection,item.getUri(),item.getName(),item.getMime(),item.getSize(),item.getModified(),read);
+                runOnUiThread(()->{
+                    if(seq!=request||read.isCanceled()||isFinishing()||isDestroyed())return;
+                    try{
+                        NexusFileOpen.open(this,item.getUri(),item.getMime(),item.getName());
+                    }catch(RuntimeException failure){status.setText("Cannot open this file. Check its format and access.");}
+                });
+            }catch(Exception failure){
+                runOnUiThread(()->{
+                    if(seq==request&&!read.isCanceled()&&!isFinishing()&&!isDestroyed())
+                        status.setText("The selected original changed or is unavailable. Refresh this page.");
+                });
+            }
+        });
+    }
+    private void show(List<DeviceChild> files,boolean more){
         results.removeAllViews();
-        for(FileEntry file:files){
-            boolean folder=DocumentsContract.Document.MIME_TYPE_DIR.equals(file.mime);
+        for(DeviceChild file:files){
+            boolean folder=file.getFolder();
             LinearLayout item=new LinearLayout(this);item.setOrientation(LinearLayout.VERTICAL);
             item.setPadding(dp(16),dp(16),dp(16),dp(16));item.setBackground(surface());
             item.setMinimumHeight(dp(70));item.setClickable(true);item.setFocusable(true);
-            item.addView(text(file.name,16,true));
-            item.addView(text(folder?"Folder":file.mime+
-                (file.size<0?"":" · "+file.size/1024+" KiB"),12,false),space(7));
+            item.addView(text(file.getName(),16,true));
+            item.addView(text(folder?"Folder":file.getMime()+
+                (file.getSize()<0?"":" · "+file.getSize()/1024+" KiB"),12,false),space(7));
             item.setOnClickListener(v->{
                 if(folder){
-                    parents.push(documentId);documentId=file.documentId;page=0;refresh();
-                }else {
-                    try{
-                        Uri uri=DocumentsContract.buildDocumentUriUsingTree(tree,file.documentId);
-                        NexusFileOpen.open(this,uri,file.mime,file.name);
-                    }catch(Exception e){status.setText("Open failed: "+e.getMessage());}
-                }
+                    for(Location old:parents)if(old.id().equals(file.getId())){
+                        status.setText("This folder links to an earlier parent.");return;
+                    }
+                    parents.push(new Location(documentId,currentName,page,scroller.getScrollY()));
+                    documentId=file.getId();currentName=file.getName();page=0;restoreScroll=0;refresh();
+                }else open(file);
             });
             results.addView(item,space(9));
         }
@@ -170,16 +225,37 @@ public final class NexusSafBrowserActivity extends Activity {
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);
             p.rightMargin=dp(8);navigation.addView(previous,p);
         }
-        if(files.size()>=PAGE){
+        if(more){
             navigation.addView(button("Next",()->{page++;refresh();}),
                 new LinearLayout.LayoutParams(0,-2,1));
         }
         if(navigation.getChildCount()>0)results.addView(navigation,space(18));
-        if(files.isEmpty())results.addView(text(loading?"Listing not yet available":"Folder empty",14,false),space(10));
+        if(files.isEmpty())results.addView(text(page==0?"Folder empty":"End of folder",14,false),space(10));
     }
-    @Override public void onBackPressed(){
-        if(parents.isEmpty())super.onBackPressed();
-        else{documentId=parents.pop();page=0;refresh();}
+    private void up(){
+        if(parents.isEmpty()){finish();return;}
+        Location previous=parents.pop();
+        documentId=previous.id();currentName=previous.name();page=previous.page();restoreScroll=previous.scroll();
+        refresh();
     }
-    @Override protected void onDestroy(){io.shutdownNow();super.onDestroy();}
+    @Override public Object onRetainNonConfigurationInstance(){
+        if(scroller==null)return null;
+        return new Trail(tree,epoch,new Location(documentId,currentName,page,scroller.getScrollY()),new ArrayDeque<>(parents),verifyJump);
+    }
+    @Override public void onBackPressed(){up();}
+    @Override protected void onPause(){
+        if(signal!=null)signal.cancel();
+        request++;refreshOnReturn=true;
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(refreshOnReturn&&scroller!=null){
+            refreshOnReturn=false;restoreScroll=scroller.getScrollY();refresh();
+        }
+    }
+    @Override protected void onDestroy(){
+        if(signal!=null)signal.cancel();
+        io.shutdownNow();super.onDestroy();
+    }
 }

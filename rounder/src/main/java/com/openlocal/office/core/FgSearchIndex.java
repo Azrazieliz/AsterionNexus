@@ -39,19 +39,31 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
     private volatile long lastProgressMs=0;
     private volatile boolean closed=false;
     private static final ConcurrentHashMap<String,java.util.concurrent.locks.ReentrantLock> ROOT_LEASES=new ConcurrentHashMap<>();
-    private boolean authorized(Uri tree){
-        return app.getContentResolver().getPersistedUriPermissions().stream()
-            .anyMatch(p->p.isReadPermission()&&p.getUri().equals(tree));
+    private final java.util.function.Function<Uri,String> connection;
+
+    private String grant(Uri tree){
+        if(tree==null||closed)return null;
+        try{
+            String epoch=connection==null?"standalone-saf":connection.apply(tree);
+            if(epoch==null||epoch.isEmpty())return null;
+            for(android.content.UriPermission p:app.getContentResolver().getPersistedUriPermissions()){
+                if(p.isReadPermission()&&p.getUri().equals(tree))
+                    return FgSearchGrant.key(tree.toString(),p.getPersistedTime(),epoch);
+            }
+        }catch(RuntimeException unavailable){return null;}
+        return null;
     }
-    private void requireAuthorized(Uri tree)throws java.io.IOException{
+    private void requireAuthorized(Uri tree,String captured)throws java.io.IOException{
         if(closed||Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Search stopped");
-        if(!authorized(tree))throw new java.io.IOException("Folder access revoked");
+        if(captured==null||!captured.equals(grant(tree)))throw new java.io.IOException("Folder connection changed");
     }
 
-    public FgSearchIndex(Context app,Listener listener){
+    public FgSearchIndex(Context app,Listener listener){this(app,listener,null);}
+    public FgSearchIndex(Context app,Listener listener,java.util.function.Function<Uri,String> connection){
         super(app.getApplicationContext(),"rounder-search-v1.db",null,1);
         this.app=app.getApplicationContext();
         this.listener=listener;
+        this.connection=connection;
         setWriteAheadLoggingEnabled(true);
     }
     @Override public void onConfigure(SQLiteDatabase db){
@@ -97,16 +109,18 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         }
     }
     public void ensure(Uri tree,boolean force){
-        if(tree==null||closed||!authorized(tree))return;
-        final String root=tree.toString();
+        ensure(tree,force,grant(tree));
+    }
+    private void ensure(Uri tree,boolean force,String root){
+        if(tree==null||closed||root==null)return;
         if(!force && complete.contains(root))return;
         if(!force && System.currentTimeMillis()<retryAfter.getOrDefault(root,0L))return;
         if(!scheduled.add(root))return;
         if(force)complete.remove(root);
         scanner.execute(()->{
-            java.util.concurrent.locks.ReentrantLock lease=ROOT_LEASES.computeIfAbsent(root,k->new java.util.concurrent.locks.ReentrantLock());
+            java.util.concurrent.locks.ReentrantLock lease=ROOT_LEASES.computeIfAbsent(tree.toString(),k->new java.util.concurrent.locks.ReentrantLock());
             boolean acquired=false;
-            try{lease.lockInterruptibly();acquired=true;requireAuthorized(tree);build(tree,force);}
+            try{lease.lockInterruptibly();acquired=true;requireAuthorized(tree,root);build(tree,force,root);}
             catch(Exception error){
                 if(closed||Thread.currentThread().isInterrupted())return;
                 retryAfter.put(root,System.currentTimeMillis()+60000L);
@@ -115,13 +129,12 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                     execute(getWritableDatabase(),
                         "UPDATE roots SET error=? WHERE root=?",
                         new Object[]{String.valueOf(error.getMessage()),root});
-                    progress(root);
+                    progress(tree,root);
                 }catch(Exception ignored){}
             }finally{if(acquired)lease.unlock();scheduled.remove(root);}
         });
     }
-    private void build(Uri tree,boolean force) throws Exception {
-        final String root=tree.toString();
+    private void build(Uri tree,boolean force,String root) throws Exception {
         final SQLiteDatabase db=getWritableDatabase();
         State s=state(db,root);
         int generation=s.building;
@@ -140,39 +153,47 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
             complete.add(root);
             return;
         }
-        progress(root);
+        progress(tree,root);
         Folder folder;
         while((folder=next(db,root,generation))!=null){
-            requireAuthorized(tree);
+            requireAuthorized(tree,root);
             boolean success=false;
             Exception last=null;
             for(int attempt=0;attempt<3&&!success;attempt++){
                 try{
+                    requireAuthorized(tree,root);
                     visit(tree,root,generation,folder,db);
                     success=true;
                 }catch(Exception error){
+                    requireAuthorized(tree,root);
                     last=error;
                     if(attempt<2)Thread.sleep((attempt+1)*1200L);
                 }
             }
             if(!success)throw last==null?new java.io.IOException("Unable to index directory"):last;
-            requireAuthorized(tree);
+            requireAuthorized(tree,root);
             execute(db,"DELETE FROM pending WHERE root=? AND generation=? AND doc=?",
                 new Object[]{root,generation,folder.id});
-            progress(root);
+            progress(tree,root);
         }
-        requireAuthorized(tree);
+        requireAuthorized(tree,root);
         db.beginTransactionNonExclusive();
         try{
             execute(db,"UPDATE roots SET active=?,building=0,error=NULL WHERE root=?",
                 new Object[]{generation,root});
             execute(db,"DELETE FROM files WHERE root=? AND generation<>?",
                 new Object[]{root,generation});
+            // Only after a complete replacement is available, retire stale
+            // derived rows for this exact tree. Never touch the provider.
+            for(String table:new String[]{"files","pending","roots"})
+                db.delete(table,"root=? OR (root GLOB ? AND root<>?)",
+                    new String[]{tree.toString(),FgSearchGrant.prefix(tree.toString())+"*",root});
+            requireAuthorized(tree,root);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
         complete.add(root);
         retryAfter.remove(root);
-        progress(root);
+        progress(tree,root);
         android.util.Log.i("FG_SEARCH","Index complete root="+tree.getAuthority());
     }
     private static final String[] COLUMNS={
@@ -211,16 +232,17 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                 e.size=size<0||cursor.isNull(size)?-1:cursor.getLong(size);
                 e.modified=modified<0||cursor.isNull(modified)?0:cursor.getLong(modified);
                 batch.add(e);
-                if(batch.size()>=BATCH){save(db,root,generation,batch);batch.clear();}
+                if(batch.size()>=BATCH){save(tree,db,root,generation,batch);batch.clear();}
             }
             Bundle extras=cursor.getExtras();
             if(extras!=null&&(extras.getBoolean(DocumentsContract.EXTRA_LOADING,false)||
                 extras.getString(DocumentsContract.EXTRA_ERROR)!=null))
                 throw new java.io.IOException("Provider directory listing is still loading");
         }
-        if(!batch.isEmpty())save(db,root,generation,batch);
+        if(!batch.isEmpty())save(tree,db,root,generation,batch);
     }
-    private void save(SQLiteDatabase db,String root,int generation,ArrayList<Entry> batch){
+    private void save(Uri tree,SQLiteDatabase db,String root,int generation,ArrayList<Entry> batch)throws java.io.IOException{
+        requireAuthorized(tree,root);
         db.beginTransactionNonExclusive();
         try{
             SQLiteStatement insert=db.compileStatement(
@@ -248,11 +270,12 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
             }finally{insert.close();folder.close();}
             execute(db,"UPDATE roots SET seen=seen+? WHERE root=?",
                 new Object[]{batch.size(),root});
+            requireAuthorized(tree,root);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
         // In a 300k-file single directory, surface progressive matches while
         // metadata is streaming; throttle UI callbacks rather than per-row spam.
-        progress(root);
+        progress(tree,root);
     }
     private static String kind(String name){
         String n=name.toLowerCase(Locale.ROOT);
@@ -276,16 +299,16 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         if(literalName==null||literalName.length()>256||literalName.indexOf(0)>=0||minimum!=null&&minimum<0||maximum!=null&&maximum<0||
             minimum!=null&&maximum!=null&&minimum>maximum)throw new IllegalArgumentException("Invalid device search filter");
         if(tree==null||closed)return;
-        ensure(tree,false);
+        final String root=grant(tree);
+        ensure(tree,false,root);
         queries.execute(()->{
             try {
-                requireAuthorized(tree);
-                String root=tree.toString();
+                requireAuthorized(tree,root);
                 SQLiteDatabase db=getReadableDatabase();
                 State state=state(db,root);
                 int gen=state.active>0?state.active:state.building;
                 JSONObject reply=new JSONObject();
-                reply.put("token",request).put("root",root).put("offset",Math.max(0,offset))
+                reply.put("token",request).put("root",tree.toString()).put("offset",Math.max(0,offset))
                     .put("indexed",state.seen).put("building",state.building!=0||gen==0&&scheduled.contains(root))
                     .put("generation",gen).put("active_generation",state.active)
                     .put("error",state.error);
@@ -327,12 +350,14 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
                         }
                     }
                 }
-                requireAuthorized(tree);
+                requireAuthorized(tree,root);
                 State latest=state(db,root);
                 if((latest.active>0?latest.active:latest.building)!=gen)
                     throw new java.io.IOException("Folder index changed; refresh results");
                 reply.put("items",rows).put("hasMore",more);
-                if(listener!=null&&!closed)listener.onResult(reply.toString());
+                String json=reply.toString();
+                requireAuthorized(tree,root);
+                if(listener!=null&&!closed)listener.onResult(json);
             }catch(Exception error){
                 android.util.Log.e("FG_SEARCH","Query failed",error);
                 try{if(listener!=null&&!closed)listener.onResult(new JSONObject().put("token",request).put("root",tree.toString())
@@ -343,15 +368,19 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         });
     }
     public boolean contains(Uri tree,String id){
-        if(tree==null||id==null||id.isBlank()||closed||!authorized(tree))return false;
+        String root=grant(tree);
+        if(root==null||id==null||id.isBlank())return false;
         try{
             SQLiteDatabase db=getReadableDatabase();
-            State s=state(db,tree.toString());
+            State s=state(db,root);
             int gen=s.active>0?s.active:s.building;
             if(gen==0)return false;
             try(Cursor c=db.rawQuery("SELECT 1 FROM files WHERE root=? AND generation=? AND doc=? LIMIT 1",
-                    new String[]{tree.toString(),Integer.toString(gen),id})){
-                return c.moveToFirst();
+                    new String[]{root,Integer.toString(gen),id})){
+                if(!c.moveToFirst())return false;
+                requireAuthorized(tree,root);
+                State now=state(db,root);
+                return (now.active>0?now.active:now.building)==gen;
             }
         }catch(Exception error){return false;}
     }
@@ -361,13 +390,14 @@ public final class FgSearchIndex extends SQLiteOpenHelper {
         queries.shutdownNow();
         super.close();
     }
-    private void progress(String root){
+    private void progress(Uri tree,String root){
         long now=android.os.SystemClock.elapsedRealtime();
         if(now-lastProgressMs<1300L&&!complete.contains(root))return;
         lastProgressMs=now;
         try{
             State s=state(getReadableDatabase(),root);
-            if(listener!=null&&!closed)listener.onProgress(new JSONObject().put("root",root)
+            requireAuthorized(tree,root);
+            if(listener!=null&&!closed)listener.onProgress(new JSONObject().put("root",tree.toString())
                 .put("indexed",s.seen).put("building",s.building!=0)
                 .put("generation",s.active>0?s.active:s.building).put("active_generation",s.active)
                 .put("error",s.error).toString());

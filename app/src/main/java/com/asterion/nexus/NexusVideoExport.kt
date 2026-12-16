@@ -28,8 +28,12 @@ object NexusVideoExport {
     data class Clip(val sha:String,val startMs:Long,val endMs:Long,val audioTrack:Int=-2)
     data class Profile @JvmOverloads constructor(val width:Int,val height:Int,val bitrate:Int,val hevc:Boolean,
         val mute:Boolean,val omitOtherTracks:Boolean=false,val requiredAudioChannels:Int=0,val requiredAudioRate:Int=0)
-    data class AudioTrack @JvmOverloads constructor(val index:Int,val language:String,val mime:String,val main:Boolean=false)
-    data class Source(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,val audioTracks:List<AudioTrack>,val otherTracks:Int){val audio:Boolean get()=audioTracks.isNotEmpty()}
+    data class AudioTrack @JvmOverloads constructor(val index:Int,val language:String,val mime:String,val main:Boolean=false,
+        val rate:Int=0,val channels:Int=0)
+    data class Source @JvmOverloads constructor(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,
+        val audioTracks:List<AudioTrack>,val otherTracks:Int,val framesPerSecond:Double=0.0){
+        val audio:Boolean get()=audioTracks.isNotEmpty()
+    }
     @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source =
         sourceAt(context,sha,0L,progress)
     internal fun sourceAt(context:Context,sha:String,location:Long,progress:NexusVideoInputs.InputProgress?=null):Source {
@@ -37,17 +41,27 @@ object NexusVideoExport {
         require(item.mime.startsWith("video/")){"Video required"}
         val file=NexusVideoInputs.file(context,item,progress)
         val extractor=MediaExtractor()
-        val audio=mutableListOf<AudioTrack>();var video=-1;var duration=0L;var other=0
+        val audio=mutableListOf<AudioTrack>();var video=-1;var duration=0L;var other=0;var fps=0.0
         try{
             extractor.setDataSource(file.absolutePath)
             for(i in 0 until extractor.trackCount){
                 val format=extractor.getTrackFormat(i)
                 val mime=format.getString("mime").orEmpty()
                 when{
-                    mime.startsWith("video/")->{require(video<0){"Multiple video tracks require dedicated mapping"};video=i;duration=if(format.containsKey("durationUs"))format.getLong("durationUs")/1000 else 0}
+                    mime.startsWith("video/")->{
+                        require(video<0){"Multiple video tracks require dedicated mapping"}
+                        video=i
+                        duration=if(format.containsKey("durationUs"))format.getLong("durationUs")/1000 else 0
+                        // Some extractors supply a Float here and others an Int.
+                        // Missing rate metadata is not evidence that the file is unplayable.
+                        fps=runCatching{format.getNumber("frame-rate")?.toDouble()}.getOrNull()
+                            ?.takeIf{it.isFinite()&&it>0}?:0.0
+                    }
                     mime.startsWith("audio/")->{
                         val main=format.containsKey("is-default")&&format.getInteger("is-default")==1
-                        val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,main)
+                        val rate=if(format.containsKey("sample-rate"))format.getInteger("sample-rate") else 0
+                        val channels=if(format.containsKey("channel-count"))format.getInteger("channel-count") else 0
+                        val track=AudioTrack(i,format.getString("language").orEmpty().ifBlank{"und"},mime,main,rate,channels)
                         if(main)audio.add(0,track)else audio.add(track)
                     }
                     else->other++
@@ -60,7 +74,7 @@ object NexusVideoExport {
             finally{retriever.release()}
         }
         require(video>=0&&duration>0){"One decodable video track required"}
-        return Source(item,file,duration,video,audio,other)
+        return Source(item,file,duration,video,audio,other,fps)
     }
     /** Episode Assembly only: select a deterministic standard MP4 canvas
      * and main audio, without requiring the professional editing surface. */
@@ -126,8 +140,65 @@ object NexusVideoExport {
         require(newOutput>=0&&selectedTracks>=0&&metadata>=0)
         return Math.addExact(Math.addExact(newOutput,selectedTracks),metadata)
     }
+    /** Android's editor/player reports duration and seeks in signed Int
+     * milliseconds. MediaExtractor and the MP4 readback use Long microseconds.
+     * A codec can still refuse the negotiated format; don't silently change it. */
+    internal fun timelineDuration(clips:List<Clip>,sources:List<Source>):Long{
+        require(clips.isNotEmpty()&&clips.size==sources.size)
+        var total=0L
+        clips.forEachIndexed{i,clip->
+            require(clip.startMs>=0&&clip.startMs<clip.endMs&&clip.endMs<=sources[i].duration){"Trim outside source duration"}
+            require(clip.endMs<=Long.MAX_VALUE/1000L){"Trim outside the extractor clock"}
+            total=Math.addExact(total,clip.endMs-clip.startMs)
+            require(total<=Int.MAX_VALUE.toLong()){"The selected video exceeds the phone's playback clock. Export it in parts."}
+        }
+        return total
+    }
+    internal data class EncodeBudget(val payload:Long,val tables:Long,val liveWrites:Long)
+    private fun ceilDiv(n:Long,d:Long):Long{
+        require(n>=0&&d>0)
+        return n/d + if(n%d==0L)0L else 1L
+    }
+    /** Price only retained spans and the selected audio, not every dub in
+     * every source. A mixed audio/silent composition has one continuous AAC
+     * timeline. Reserve its silence, priming and short access units too.
+     * Rates are planning hints, never a substitute for checking actual bytes. */
+    internal fun encodeBudget(clips:List<Clip>,sources:List<Source>,selected:List<Int>,profile:Profile):EncodeBudget{
+        val duration=timelineDuration(clips,sources)
+        require(selected.size==clips.size)
+        var frames=0L
+        var channels=0
+        var rate=0
+        clips.forEachIndexed{i,clip->
+            val source=sources[i]
+            val fps=source.framesPerSecond.takeIf{it>0&&it.isFinite()}?:60.0
+            val count=kotlin.math.ceil((clip.endMs-clip.startMs)*fps/1000.0)
+            require(count.isFinite()&&count<Int.MAX_VALUE.toDouble()){"Frame count exceeds the phone's sample index"}
+            frames=Math.addExact(frames,count.toLong()+1)
+            val audio=selected[i]
+            if(audio>=0){
+                val track=source.audioTracks.singleOrNull{it.index==audio}?:error("Selected audio track unavailable")
+                rate=maxOf(rate,track.rate.takeIf{it>0}?:48000,profile.requiredAudioRate)
+                channels=maxOf(channels,track.channels.takeIf{it>0}?:2,profile.requiredAudioChannels)
+            }
+        }
+        val audioPackets=if(rate==0)0L else Math.addExact(
+            ceilDiv(Math.multiplyExact(duration,rate.toLong()),512000L),4L*clips.size)
+        require(frames<=Int.MAX_VALUE&&audioPackets<=Int.MAX_VALUE){"Output exceeds the phone's MP4 sample index"}
+        val audioBits=if(rate==0)0L else maxOf(512000L,Math.multiplyExact(rate.toLong(),4L*channels))
+        val bits=Math.addExact(profile.bitrate.toLong(),audioBits)
+        val payload=ceilDiv(Math.multiplyExact(duration,bits),8000L)
+        val tables=Math.addExact(NexusTrackMapping.INDEX_PREFIX,
+            Math.multiplyExact(Math.addExact(frames,audioPackets),NexusTrackMapping.PACKET_INDEX_BYTES))
+        // Keep at least two seconds of planned writes in reserve between
+        // free-space polls, without requiring that much again after close.
+        return EncodeBudget(payload,tables,ceilDiv(bits,4L))
+    }
     private fun room(dir:File,bytes:Long){
-        require(NexusPhoneBudget.spendable(dir)>=bytes){"Not enough private storage above the reserve for the current video phase"}
+        val available=NexusPhoneBudget.spendable(dir)
+        require(available>=bytes){
+            "Video needs "+ceilDiv(bytes,1L shl 20)+" MiB for this step. "+(available.coerceAtLeast(0) shr 20)+" MiB free above the phone reserve."
+        }
     }
     @JvmStatic fun locationPin(item:NexusRegistry.Item,remote:NexusRegistry.RemoteLocation?):JSONObject{
         require(item.locationId>0&&item.length>0&&NexusCorpusProtocol.sha.matches(item.sha256))
@@ -152,7 +223,8 @@ object NexusVideoExport {
         val registry=NexusRegistry(context)
         val originals=clips.map{it.sha}.distinct()
         require(locations.isEmpty() || (locations.keys==originals.toSet() && locations.values.all{it>0}))
-        val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L)}
+        val checkProgress=NexusVideoInputs.InputProgress{_,_->stopped(cancel)}
+        val inputs=originals.associateWith{stopped(cancel);sourceAt(context,it,locations[it]?:0L,checkProgress)}
         val sources=clips.map{inputs.getValue(it.sha)}
         if(ownerEdit)require(locations.isNotEmpty() &&
             reviewedTracks==NexusEpisodeLanguage.scope(sources,clips.map{it.audioTrack},profile.mute)){
@@ -175,11 +247,7 @@ object NexusVideoExport {
                 "The source location or authorized object revision changed. Reopen this video selection."
             }
         }
-        val duration=clips.zip(sources).fold(0L){total,(clip,source)->
-            require(clip.startMs>=0&&clip.startMs<clip.endMs&&clip.endMs<=source.duration){"Trim outside source duration"}
-            Math.addExact(total,clip.endMs-clip.startMs)
-        }
-        require(duration<=12L*60*60*1000){"Timeline exceeds 12 hours"}
+        val duration=timelineDuration(clips,sources)
         require(profile.omitOtherTracks||sources.none{it.otherTracks>0}){"Explicitly acknowledge subtitles/other tracks retained in originals"}
         val selected=clips.zip(sources).map{(clip,source)->NexusTrackMapping.resolve(source.audioTracks.map{it.index},clip.audioTrack,profile.mute)}
         val hasAudio=selected.any{it>=0}
@@ -234,10 +302,17 @@ object NexusVideoExport {
             if(error!=null)row.put("error",error.take(500))
             save(receipt,row)
         }
-        val estimate=maxOf(1L,Math.multiplyExact(duration,profile.bitrate.toLong()+512000)/8000)
-        val indexHeadroom=1L shl 20
+        // Atomic receipt replacement, retained interval observations and
+        // registration still need space when adopting an *existing* MP4.
+        // Do not charge a second encoder output or sample tables on retry.
+        val journalHeadroom=maxOf(1L shl 20,4L*spec.toString(2).toByteArray(Charsets.UTF_8).size+1024L*clips.size)
         val output=File(dir,identity.substringAfter(':')+".partial.mp4")
         val mime=if(profile.hevc)MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
+        fun verified(item:NexusRegistry.Item):Boolean{
+            stopped(cancel)
+            return registry.localPresent(item)&&NexusOriginalStore.matches(
+                registry.original(item),item.length,item.sha256){stopped(cancel)}
+        }
         fun publish():NexusRegistry.Item{
             val exact=checkNotNull(proof)
             if(output.isFile)NexusMediaOutputProof.requireExact(output,exact,cancel::get)
@@ -245,10 +320,11 @@ object NexusVideoExport {
                 "Restore the verified export before registering it."
             }
             if(durableState!="VERIFIED"){
-                validate(output,duration,profile,mime,hasAudio)
+                validate(output,duration,profile,mime,hasAudio,cancel)
                 if(clips.size>1)intervalProof=NexusEpisodeJoinReadback.inspect(output,clips,selected){stopped(cancel)}
                 sources.distinctBy{it.item.sha256}.forEach{
-                    stopped(cancel);check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during export"}
+                    stopped(cancel)
+                    check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256){stopped(cancel)}){"Original changed during export"}
                 }
                 journal("VERIFIED");durableState="VERIFIED"
             }
@@ -257,12 +333,13 @@ object NexusVideoExport {
             stopped(cancel)
             registry.job(identity,"VERIFIED",exact.bytes(),null)
             val existing=registry.findSourceIdentity("nexus-video-edit","device",identity)
-                ?.takeIf{it.sha256==exact.sha256()&&it.length==exact.bytes()&&registry.verifyOriginal(it)}
+                ?.takeIf{it.sha256==exact.sha256()&&it.length==exact.bytes()&&verified(it)}
             val item=existing?:run{
-                room(dir,indexHeadroom)
+                room(dir,journalHeadroom)
                 registry.adoptVideo(identity,true,title.trim().removeSuffix(".mp4")+".mp4",exact,cancel::get)
             }
-            check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&registry.verifyOriginal(item)){"Registered video differs from the verified output"}
+            check(item.sha256==exact.sha256()&&item.length==exact.bytes()&&(existing!=null||verified(item))){"Registered video differs from the verified output"}
+            stopped(cancel)
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
             journal("INDEXED")
             registry.job(identity,"INDEXED",item.length,null)
@@ -295,6 +372,9 @@ object NexusVideoExport {
             val historical=File(dir,identity.substringAfter(':')+".unverified-"+java.util.UUID.randomUUID()+".mp4")
             check(output.renameTo(historical)){"Historical output could not be preserved"}
         }
+        val budget=encodeBudget(clips,sources,selected,profile)
+        val estimate=budget.payload
+        val indexHeadroom=phaseBytes(budget.tables,journalHeadroom)
         if(output.exists())check(output.delete()){"Old incomplete export cannot be cleared"}
         room(dir,phaseBytes(estimate,0L,indexHeadroom))
         val stageDir=File(dir,identity.substringAfter(':')+".staging")
@@ -379,13 +459,17 @@ object NexusVideoExport {
                 }catch(e:Throwable){error.set(e);done.countDown()}
             }
             val progress=ProgressHolder()
+            val progressPending=AtomicBoolean(false)
             while(!done.await(500,TimeUnit.MILLISECONDS)){
                 stopped(cancel)
                 // The codec remains the actual writer. Check live free
                 // space periodically instead of treating bitrate as a limit.
-                room(dir,maxOf(indexHeadroom,(profile.bitrate.toLong()+512000L)/4L))
-                handler.post{
-                    runCatching{if(transformer.get()?.getProgress(progress)==Transformer.PROGRESS_STATE_AVAILABLE)onProgress(progress.progress)}
+                room(dir,phaseBytes(indexHeadroom,budget.liveWrites))
+                if(progressPending.compareAndSet(false,true))handler.post{
+                    try{
+                        if(done.count!=0L&&!abort.get()&&!cancel.get())
+                            runCatching{if(transformer.get()?.getProgress(progress)==Transformer.PROGRESS_STATE_AVAILABLE)onProgress(progress.progress)}
+                    }finally{progressPending.set(false)}
                 }
             }
             stopped(cancel);error.get()?.let{throw IOException("Codec export failed: "+it.message,it)}
@@ -440,7 +524,12 @@ object NexusVideoExport {
             }finally{if(interrupted)Thread.currentThread().interrupt()}
         }
     }
-    private fun validate(file:File,duration:Long,profile:Profile,mime:String,audio:Boolean){
+    internal fun requireDuration(duration:Long,reported:Long){
+        check(duration in 1..Int.MAX_VALUE.toLong()&&reported in 1..Int.MAX_VALUE.toLong()&&
+            abs(reported-duration)<=maxOf(500L,duration/10000)){"Output duration mismatch. The encoded clock is not usable on this phone."}
+    }
+    private fun validate(file:File,duration:Long,profile:Profile,mime:String,audio:Boolean,cancel:AtomicBoolean){
+        stopped(cancel)
         val ex=MediaExtractor()
         var v=0;var a=0
         try{
@@ -453,7 +542,7 @@ object NexusVideoExport {
                     val w=f.getInteger("width");val h=f.getInteger("height")
                     val rotation=if(f.containsKey("rotation-degrees"))f.getInteger("rotation-degrees") else 0
                     check(if(rotation%180==0)w==profile.width&&h==profile.height else h==profile.width&&w==profile.height){"Output dimensions differ"}
-                    check(abs(f.getLong("durationUs")/1000-duration)<=maxOf(500L,duration/10000)){"Output duration mismatch"}
+                    requireDuration(duration,f.getLong("durationUs")/1000L)
                 }else if(type.startsWith("audio/")){
                     a++;check(type==MimeTypes.AUDIO_AAC){"Unexpected audio format"}
                     if(profile.requiredAudioChannels>0)
@@ -467,7 +556,13 @@ object NexusVideoExport {
         val retriever=MediaMetadataRetriever()
         try{
             retriever.setDataSource(file.absolutePath)
+            // Some muxers have shorter movie-header clocks than the track
+            // timeline. A wrapped movie duration is not a playable success.
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.let{
+                requireDuration(duration,it.toLongOrNull()?:0L)
+            }
             for(ms in listOf(0L,duration/2,(duration-250).coerceAtLeast(0))){
+                stopped(cancel)
                 val frame=retriever.getScaledFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST,320,180)
                     ?:error("Output frame could not be decoded")
                 frame.recycle()

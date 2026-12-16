@@ -1052,6 +1052,19 @@ class NexusVideoEditActivity:ComponentActivity(){
         catch(e:Exception){status.text=e.message?:"Retained scene review invalid";return}
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
         val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,acceptTrackSelection.isChecked)
+        val duration=runCatching{NexusVideoExport.timelineDuration(clips,rows.map{it.source})}
+            .getOrElse{status.text=it.message?:"Check clip times";return}
+        val withAudio=if(profile.mute)0 else clips.count{it.audioTrack>=0}
+        val summary=buildString{
+            append(android.text.format.DateUtils.formatElapsedTime(duration/1000L)).append(" · ")
+            when(withAudio){
+                0->append("No audio")
+                clips.size->append("Selected audio")
+                else->append("Selected audio in ").append(withAudio).append(" of ").append(clips.size).append(" clips")
+            }
+            if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1})
+                append("\nAlternate audio, subtitles and other tracks stay in the originals.")
+        }
         val name=titleField.text.toString().trim()
         if(!NexusEpisodeOrder.validTitle(name)){titleField.error="Enter 1–150 characters without slashes or control characters";return}
         if(!saveDraft(true)){status.text="Could not retain the exact export timeline";return}
@@ -1060,7 +1073,7 @@ class NexusVideoEditActivity:ComponentActivity(){
         val reviewedTracks=trackScope(rows)
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=false
-        status.text="Preparing export…"
+        status.text="Preparing export…\n"+summary
         worker.execute{
             val result=runCatching{
                 val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,
@@ -1082,15 +1095,15 @@ class NexusVideoEditActivity:ComponentActivity(){
                 for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
                 result.onSuccess{(item,publication,canUpload)->
                     status.text=publication
-                    showOutput(item,publication,canUpload)
+                    showOutput(item,summary,publication,canUpload)
                 }.onFailure{status.text="Export incomplete: "+it.message}
             }
         }
     }
-    private fun showOutput(item:NexusRegistry.Item,publication:String,canUpload:Boolean){
+    private fun showOutput(item:NexusRegistry.Item,summary:String,publication:String,canUpload:Boolean){
         val uri=NexusLibraryProvider.uriForItem(this,item)
         val output=android.app.AlertDialog.Builder(this).setTitle("Video output")
-            .setMessage(item.displayName+"\nOriginals retained.\n"+publication)
+            .setMessage(item.displayName+"\n"+summary+"\nOriginals retained.\n"+publication)
             .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,uri,item.mime,item.displayName)}
             .setNegativeButton("Close",null)
         if(canUpload)output.setNeutralButton("Upload to TeraBox"){_,_->
