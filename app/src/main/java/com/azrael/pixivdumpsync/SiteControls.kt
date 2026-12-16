@@ -174,9 +174,9 @@ object SiteControls {
  * All registered module hosts, including disabled ones, belong to their
  * modules. Search may still discover other sites through public indexes. */
 internal object NexusSourceScope {
-    fun registeredHosts(context:Context):Set<String> =
-        (AlohaSources.all.map{it.url}+
-            SourceIndexDb(context).use{db->db.sources().map{it.url}})
+    fun registeredHosts(context:Context):Set<String> = SourceIndexDb(context).use{db->registeredHosts(db)}
+    fun registeredHosts(db:SourceIndexDb):Set<String> =
+        (AlohaSources.all.map{it.url}+db.sources().map{it.url})
             .map(SiteControls::key).filter{it.isNotBlank()}.toSet()
     fun covered(hosts:Set<String>,vararg addresses:String?):Boolean =
         addresses.any{address->

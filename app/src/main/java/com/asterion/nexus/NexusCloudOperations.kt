@@ -40,7 +40,7 @@ object NexusCloudOperations {
     private fun inspect(client:FgTeraboxClient,account:String,location:String,
         revision:com.openlocal.office.core.FgCloudRevision.Selection?=null):Remote{
         client.requireScope(account)
-        val data=client.fileDetails(path(location))
+        val data=client.selectedFileDetails(path(location))
         revision?.requireDetails(data)
         val remote=observed(account,location,data)
         client.requireScope(account)
@@ -49,7 +49,7 @@ object NexusCloudOperations {
     private fun observed(account:String,location:String,data:JSONObject):Remote{
         require(data.optString("path")==location&&data.optInt("isdir",-1)==0){"Not the selected remote file"}
         val md5=data.optString("md5").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
-        return Remote(account,NexusOrganizationListing.objectId(data),location,data.optLong("size",-1),md5)
+        return Remote(account,NexusOrganizationListing.objectId(data),location,data.optString("size").toLong(),md5)
     }
     fun inspect(context:Context,account:String,location:String):Remote =
         inspect(FgTeraboxClient.forScope(context,account),account,location)
@@ -188,7 +188,7 @@ object NexusCloudOperations {
         // A large source folder may have taken many pages to check. Reopen
         // the destination before rewriting any local receipt or projection.
         client.requireScope(remote.account)
-        val fresh=client.fileDetails(to)
+        val fresh=client.selectedFileDetails(to)
         val current=observed(remote.account,to,fresh)
         check(remote.same(current)){"Destination changed during reconciliation"}
         client.requireScope(remote.account)

@@ -27,7 +27,8 @@ import kotlinx.coroutines.withContext
 
 /** Public queries only. A one-shot receipt is not a recurring grant. */
 @Composable
-internal fun SearchWatchAction(query:String,mode:Int,revision:Int){
+internal fun SearchWatchAction(query:String,mode:Int,revision:Int,
+    results:Map<Int,List<NexusUnifiedEntry>>){
     if(!AsterionSearchHub.watchable(query))return
     val app=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
@@ -64,7 +65,14 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int){
                 try{
                     watches=withContext(Dispatchers.IO){
                         SourceIndexDb(app).use{db->
-                            if(remove)db.unwatch(current) else db.watchSearch(query,modes-current.map{it.mode}.toSet(),outside)
+                            if(remove)db.unwatch(current) else db.watchSearch(query,modes-current.map{it.mode}.toSet(),outside){category->
+                                results[category].orEmpty().asSequence().mapNotNull{row->
+                                    val url=row.web?:return@mapNotNull null
+                                    if(row.area!=AsterionSearchHub.modeArea(category))return@mapNotNull null
+                                    AsterionSearchHub.Found(row.title,url,row.source,row.preview.orEmpty(),
+                                        row.filename.orEmpty(),kind=row.kind,referer=row.origin,creators=row.creators)
+                                }
+                            }
                             db.watches(query).filter{it.mode in modes}
                         }
                     }
@@ -84,7 +92,7 @@ internal fun SearchWatchAction(query:String,mode:Int,revision:Int){
                 Text(modes.joinToString(" · "){NexusOnlineFederationPolicy.label(it)},fontSize=13.sp)
                 Spacer(Modifier.height(10.dp))
                 Text(if(active)"Stop future checks. A request already sent may finish. Saved results stay on this phone."
-                    else "Nexus will send this query to public indexes about every six hours while enabled. Open Watched searches to see matches. Nothing is downloaded automatically.")
+                    else "Save current public matches with reusable links in Watched searches. While enabled, Nexus repeats this query on public indexes about every six hours. Nothing downloads automatically.")
                 if(!active){
                     if(current.isNotEmpty())Text("Existing categories keep their scope.",fontSize=12.sp)
                     Row(verticalAlignment=Alignment.CenterVertically){
@@ -209,6 +217,7 @@ private fun WatchMatchesDialog(seed:SourceIndexDb.DiscoverySeed,close:()->Unit){
             Text(NexusOnlineFederationPolicy.label(seed.mode)+" · saved public matches",fontSize=12.sp)
             Text(when{
                 checking->"Checking this watch…"
+                current.checked==0L&&!page?.rows.isNullOrEmpty()->"Saved from your search · waiting for the first repeat"
                 current.checked==0L->"Waiting for the first check"
                 else->(if(current.failures>0)"Incomplete · retry pending · " else "Checked ")+
                     android.text.format.DateUtils.getRelativeTimeSpanString(current.checked).toString()

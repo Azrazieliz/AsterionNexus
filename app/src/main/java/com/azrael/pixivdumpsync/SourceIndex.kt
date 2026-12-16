@@ -210,20 +210,27 @@ class SourceIndexDb(context:Context):
 
     /** One transaction for a deliberate, exact set of public categories.
      * An already active watch keeps its due time and its immutable grant. */
-    internal fun watchSearch(term:String,modes:Set<Int>,externalOnly:Boolean=false){
+    internal fun watchSearch(term:String,modes:Set<Int>,externalOnly:Boolean=false,
+        initial:(Int)->Sequence<AsterionSearchHub.Found> = {emptySequence()}){
         require(AsterionSearchHub.watchable(term)&&modes.isNotEmpty()&&modes.all{it in 0..6})
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
             val active=watches(term).mapTo(hashSetOf()){it.mode}
-            val due=System.currentTimeMillis()+6L*60*60*1000L
+            val now=System.currentTimeMillis()
+            val due=now+6L*60*60*1000L
             for(mode in modes-active){
+                val watch=DiscoverySeed(mode,term,0,java.util.UUID.randomUUID().toString(),externalOnly,0L)
                 val values=ContentValues().apply{
                     put("mode",mode);put("term",term);put("due",due)
                     put("last_checked",0L);put("failures",0)
-                    put("watch_id",java.util.UUID.randomUUID().toString());put("external_only",if(externalOnly)1 else 0)
+                    put("watch_id",watch.watchId);put("external_only",if(externalOnly)1 else 0)
                 }
                 check(db.insertWithOnConflict("discovery_seeds",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+                // Preserve the public response that prompted this opt-in. It
+                // is not a new check, and grants no acquisition authority.
+                val items=initial(mode).mapNotNull{AsterionSearchHub.savedMatch(it,term,mode,now)}
+                writeDiscoveryRows(db,items,watch)
             }
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -280,54 +287,63 @@ class SourceIndexDb(context:Context):
      * A native source may later independently admit the same exact URL. */
     internal fun upsertDiscovery(items:List<IndexedItem>,watch:DiscoverySeed?=null):Int{
         val db=writableDatabase
-        var fresh=0
+        val fresh:Int
         db.beginTransaction()
         try{
             if(watch!=null&&!stillWatching(watch))return 0
-            for(item in items){
-                if(watch!=null){
-                    check(item.discoveryQuery==watch.term&&item.area==AsterionSearchHub.modeArea(watch.mode))
-                    // A shared entry can be observed through many watches. Store the
-                    // exact path, filename and referer that belong to this watch;
-                    // another query must not retarget it by updating entries.
-                    val route=AsterionSearchHub.storeResult(AsterionSearchHub.Found(
-                        item.title,item.url,item.providerName.orEmpty(),item.preview.orEmpty(),
-                        item.filename.orEmpty(),kind=item.kind,referer=item.referer.orEmpty(),creators=item.creators))
-                    db.execSQL("INSERT OR IGNORE INTO discovery_matches(watch_id,item_url,first_seen) VALUES(?,?,?)",
-                        arrayOf<Any>(watch.watchId,item.url,item.discoveredAt))
-                    db.execSQL("UPDATE discovery_matches SET watch_route=? WHERE watch_id=? AND item_url=?",
-                        arrayOf<Any>(route.toString(),watch.watchId,item.url))
-                }
-                val details=ContentValues().apply{
-                    item.filename?.takeIf{it.isNotBlank()}?.let{put("discovery_filename",it)}
-                    item.referer?.takeIf{it.isNotBlank()}?.let{put("discovery_referer",it)}
-                    item.providerName?.takeIf{it.isNotBlank()}?.let{put("discovery_provider",it)}
-                    item.discoveryQuery?.takeIf{it.isNotBlank()}?.let{put("discovery_query",it)}
-                    if(item.creators.isNotEmpty())put("discovery_creators",org.json.JSONArray(item.creators).toString())
-                }
-                val record=ContentValues(details).apply{
-                    put("url",item.url);put("title",item.title.take(220));put("source",item.source)
-                    put("area",item.area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
-                    put("discovery_only",1);item.preview?.let{put("preview",it)}
-                }
-                if(db.insertWithOnConflict("entries",null,record,SQLiteDatabase.CONFLICT_IGNORE)!=-1L)fresh++
-                else{
-                    // Refresh only the matching discovery route. In particular
-                    // a model search cannot attach a filename to a video or
-                    // retarget a queued, native or different referer's entry.
-                    val display=ContentValues(details).apply{
-                        put("title",item.title.take(220))
-                        put("preview",item.preview)
-                        for(field in listOf("discovery_filename","discovery_referer","discovery_provider",
-                            "discovery_query","discovery_creators"))if(!containsKey(field))putNull(field)
-                    }
-                    db.update("entries",display,"url=? AND source=? AND area=? AND kind=? AND discovery_only=1 AND queued=0",
-                        arrayOf(item.url,item.source,item.area,item.kind))
-                }
-            }
+            fresh=writeDiscoveryRows(db,items.asSequence(),watch)
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         if(items.isNotEmpty())DownloadStateSignals.catalogChanged(signalContext)
+        return fresh
+    }
+
+    private fun writeDiscoveryRows(db:SQLiteDatabase,items:Sequence<IndexedItem>,watch:DiscoverySeed?):Int{
+        check(db.inTransaction())
+        val hosts=if(watch?.externalOnly==true)NexusSourceScope.registeredHosts(this) else emptySet()
+        var fresh=0
+        for(item in items){
+            if(watch!=null){
+                check(item.discoveryQuery==watch.term&&item.area==AsterionSearchHub.modeArea(watch.mode))
+                if(watch.externalOnly&&NexusSourceScope.covered(hosts,item.url,item.source,item.referer))continue
+                // A shared entry can be observed through many watches. Store the
+                // exact path, filename and referer that belong to this watch;
+                // another query must not retarget it by updating entries.
+                val route=AsterionSearchHub.storeResult(AsterionSearchHub.Found(
+                    item.title,item.url,item.providerName.orEmpty(),item.preview.orEmpty(),
+                    item.filename.orEmpty(),kind=item.kind,referer=item.referer.orEmpty(),creators=item.creators))
+                db.execSQL("INSERT OR IGNORE INTO discovery_matches(watch_id,item_url,first_seen) VALUES(?,?,?)",
+                    arrayOf<Any>(watch.watchId,item.url,item.discoveredAt))
+                db.execSQL("UPDATE discovery_matches SET watch_route=? WHERE watch_id=? AND item_url=?",
+                    arrayOf<Any>(route.toString(),watch.watchId,item.url))
+            }
+            val details=ContentValues().apply{
+                item.filename?.takeIf{it.isNotBlank()}?.let{put("discovery_filename",it)}
+                item.referer?.takeIf{it.isNotBlank()}?.let{put("discovery_referer",it)}
+                item.providerName?.takeIf{it.isNotBlank()}?.let{put("discovery_provider",it)}
+                item.discoveryQuery?.takeIf{it.isNotBlank()}?.let{put("discovery_query",it)}
+                if(item.creators.isNotEmpty())put("discovery_creators",org.json.JSONArray(item.creators).toString())
+            }
+            val record=ContentValues(details).apply{
+                put("url",item.url);put("title",item.title.take(220));put("source",item.source)
+                put("area",item.area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
+                put("discovery_only",1);item.preview?.let{put("preview",it)}
+            }
+            if(db.insertWithOnConflict("entries",null,record,SQLiteDatabase.CONFLICT_IGNORE)!=-1L)fresh++
+            else{
+                // Refresh only the matching discovery route. In particular
+                // a model search cannot attach a filename to a video or
+                // retarget a queued, native or different referer's entry.
+                val display=ContentValues(details).apply{
+                    put("title",item.title.take(220))
+                    put("preview",item.preview)
+                    for(field in listOf("discovery_filename","discovery_referer","discovery_provider",
+                        "discovery_query","discovery_creators"))if(!containsKey(field))putNull(field)
+                }
+                db.update("entries",display,"url=? AND source=? AND area=? AND kind=? AND discovery_only=1 AND queued=0",
+                    arrayOf(item.url,item.source,item.area,item.kind))
+            }
+        }
         return fresh
     }
     internal data class WatchEdge(val time:Long,val url:String,val backwards:Boolean=false)

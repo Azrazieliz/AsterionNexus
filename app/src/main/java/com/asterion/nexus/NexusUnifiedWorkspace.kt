@@ -2617,10 +2617,8 @@ private fun NexusCloudContentTile(
     val mime=entry.mime
     val book=NexusFolderPolicy.visible("Books",entry.path?:entry.title,mime,false)
     val visual=mime.startsWith("image/")||mime.startsWith("video/")||book
-    val revisionKey="${entry.account}:${entry.path?:entry.uri}:${entry.objectId}:${entry.size}:${entry.modified}"
-    val uri=entry.uri?:entry.path?.takeIf{cloud!=null&&entry.size>=0}?.let{
-        FgTeraboxDocumentsProvider.uriForAccount(accountScope,it,entry.size)
-    }
+    val revisionKey="${entry.account}:${entry.uri?:entry.path}:${entry.objectId}:${entry.size}:${entry.modified}"
+    val uri=entry.uri
     val warm=remember(revisionKey,book){
         entry.path?.takeIf{cloud!=null}?.let{
             NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book)
@@ -2648,7 +2646,8 @@ private fun NexusCloudContentTile(
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
         .background(if(entry.folder)C_CARD else NexusVisual.imageBackdrop)
-        .combinedClickable(onClick=onOpen,onLongClick=if(entry.folder)null else onDetails)){
+        .combinedClickable(onClick=onOpen,onLongClickLabel=if(entry.folder)null else "File details and offline options",
+            onLongClick=if(entry.folder)null else onDetails)){
         Box(Modifier.fillMaxWidth().aspectRatio(ratio),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview.asImageBitmap(),entry.title,
                 Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
@@ -2705,6 +2704,9 @@ private fun NexusUnifiedCloud(
     var folder by remember{mutableStateOf("/")}
     var page by remember{mutableIntStateOf(1)}
     var hasNextCloudPage by remember{mutableStateOf(false)}
+    var listingJob by remember{mutableStateOf<Job?>(null)}
+    var cloudToken by remember{mutableStateOf(Any())}
+    val cloudHistory=remember{mutableStateListOf<Triple<String,String,Int>>()}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var sourceRoots by remember{mutableStateOf(registry.roots())}
     var selected by remember{mutableStateOf<NexusUnifiedEntry?>(null)}
@@ -2726,46 +2728,61 @@ private fun NexusUnifiedCloud(
     fun refresh(explicit:Boolean=false){
         val path=folder;val current=page;val requestedScope=accountScope
         val chosen=accounts.filter{requestedScope.isEmpty()||it.scope==requestedScope}
-        if(chosen.isEmpty()){rows=emptyList();return}
-        scope.launch{
-            status="Reading "+path
-            runCatching{withContext(Dispatchers.IO){
-                val found=mutableListOf<NexusUnifiedEntry>()
-                val errors=mutableListOf<String>()
-                var more=false
-                for(account in chosen){
-                    runCatching{
-                        val client=FgTeraboxClient.forScope(ctx,account.scope)
-                        // Ordinary opening reuses persisted provider pages regardless of age.
-                        // A missing page alone may require an authorized listing request.
-                        val raw=if(explicit)client.refreshDirectoryPage(path,current)
-                            else client.cachedDirectoryPage(path,current,true)
-                                ?:client.refreshDirectoryPage(path,current)
-                        client.requireScope(account.scope)
-                        if(raw.length()>=FgTeraboxClient.pageSize())more=true
-                        for(i in 0 until raw.length()){
-                            val j=FgTeraboxClient.mapEntry(raw.optJSONObject(i)?:continue)
-                            val loc=j.optString("path")
-                            if(!loc.startsWith("/"))continue
-                            val name=j.optString("name",loc)
-                            val isFolder=j.optBoolean("folder",j.optInt("isdir")!=0)
-                            found.add(NexusUnifiedEntry(name,
-                                if(isFolder)"Folder" else (j.optLong("size",0)/1024).toString()+" KiB",
-                                account.label,mime=FgTeraboxClient.mime(name),
-                                path=loc,size=j.optLong("size",-1),folder=isFolder,account=account.scope,
-                                modified=j.optLong("modified",0),objectId=(raw.optJSONObject(i)?.optLong("fs_id",0)?:0).toString(),
-                                listingPage=current))
-                        }
-                    }.onFailure{errors.add(account.label)}
+        val token=Any()
+        cloudToken=token
+        listingJob?.cancel()
+        rows=emptyList();selected=null;hasNextCloudPage=false
+        if(chosen.isEmpty()||selectedTree!=null)return
+        fun stillSelected()=cloudToken===token&&selectedTree==null&&folder==path&&page==current&&requestedScope==accountScope
+        listingJob=scope.launch{
+            status="Reading "+NexusCloudTreeActions.literal(path)
+            try{
+                val result=runInterruptible(Dispatchers.IO){
+                    val found=mutableListOf<NexusUnifiedEntry>()
+                    val errors=mutableListOf<String>()
+                    var more=false
+                    var rejected=0
+                    for(account in chosen){
+                        if(Thread.currentThread().isInterrupted)throw CancellationException("Source changed")
+                        try{
+                            val client=FgTeraboxClient.forScope(ctx,account.scope)
+                            val raw=if(explicit)client.refreshDirectoryPage(path,current)
+                                else client.cachedDirectoryPage(path,current,true)
+                                    ?:client.refreshDirectoryPage(path,current)
+                            val decoded=NexusSourceCloudRows.decode(account.scope,account.label,path,current,raw)
+                            client.requireScope(account.scope)
+                            if(raw.length()>=FgTeraboxClient.pageSize())more=true
+                            found+=decoded.rows
+                            rejected+=decoded.rejected
+                        }catch(stopped:CancellationException){throw stopped}
+                        catch(_:Exception){errors.add(NexusCloudTreeActions.literal(account.label))}
+                    }
+                    val notice=buildList<String>{
+                        if(errors.isNotEmpty())add("Could not read: "+errors.joinToString(", ")+". Retry or check account access.")
+                        if(rejected>0)add("Could not verify $rejected entries. Refresh the folder.")
+                        if(found.isEmpty()&&isEmpty())add(if(current==1)"This folder is empty." else "No more items on this page.")
+                    }
+                    Triple(found,notice.joinToString(" "),more)
                 }
-                Triple(found,errors,more)
-            }}.onSuccess{(items,errors,more)->
-                if(path==folder&&current==page&&requestedScope==accountScope){
-                    rows=items;hasNextCloudPage=more
-                    status=if(errors.isEmpty())"" else "Could not read: "+errors.joinToString(", ")+". Retry or check account access."
+                if(stillSelected()){
+                    rows=result.first;status=result.second;hasNextCloudPage=result.third
                 }
-            }.onFailure{status="TeraBox is unavailable. Check your connection and retry."}
+            }catch(stopped:CancellationException){throw stopped}
+            catch(_:Exception){
+                if(stillSelected())status="TeraBox is unavailable. Check your connection and retry."
+            }
         }
+    }
+
+    fun currentCloudFile(entry:NexusUnifiedEntry):Uri? {
+        val uri=entry.uri
+        if(uri==null||entry !in rows||entry.listingPage!=page||entry.folder||
+            entry.path?.substringBeforeLast('/')?.ifEmpty{"/"}!=folder||
+            (accountScope.isNotEmpty()&&entry.account!=accountScope)||!FgTeraboxClient.scopeActive(ctx,entry.account)){
+            status="This selection changed. Refresh the folder."
+            return null
+        }
+        return uri
     }
     fun browseTree(tree:Uri,id:String,offset:Int){
         selectedTree=tree
@@ -2819,7 +2836,7 @@ private fun NexusUnifiedCloud(
             }.onFailure{status="The selected folder could not be read. Retry or renew its access."}
         }
     }
-    LaunchedEffect(accounts,accountScope,folder,page){refresh()}
+    LaunchedEffect(accounts,accountScope,folder,page,selectedTree){refresh()}
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text(if(selectedTree==null)"TeraBox" else "Device folders",color=C_TEXT,
@@ -2947,8 +2964,17 @@ private fun NexusUnifiedCloud(
             }
         }
         if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
-            Text(folder,color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
-            TextButton(onClick={folder=folder.substringBeforeLast('/',"/").ifBlank{"/"};page=1},enabled=folder!="/"){Text("Up")}
+            Text(NexusCloudTreeActions.literal(folder),color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
+            TextButton(onClick={
+                val parent=folder.substringBeforeLast('/',"/").ifBlank{"/"}
+                val prior=cloudHistory.lastOrNull()?.takeIf{it.second==parent&&
+                    (it.first.isEmpty()||it.first==accountScope)}
+                if(prior!=null){
+                    cloudHistory.removeAt(cloudHistory.lastIndex)
+                    accountScope=prior.first;page=prior.third
+                }else{cloudHistory.clear();page=1}
+                folder=parent;rows=emptyList();selected=null;hasNextCloudPage=false
+            },enabled=folder!="/"){Text("Up")}
             TextButton(onClick={refresh(true)}){Text("Refresh")}
         }
         if(selectedTree==null&&accounts.isEmpty()){
@@ -2965,9 +2991,9 @@ private fun NexusUnifiedCloud(
             Box{
                 TextButton(onClick={menu=true}){Text(accounts.firstOrNull{it.scope==accountScope}?.label?:"All accounts")}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                    DropdownMenuItem(text={Text("All accounts")},onClick={menu=false;accountScope="";folder="/";page=1;rows=emptyList();selected=null})
+                    DropdownMenuItem(text={Text("All accounts")},onClick={menu=false;cloudHistory.clear();if(accountScope.isEmpty()&&folder=="/"&&page==1)refresh() else{rows=emptyList();accountScope="";folder="/";page=1}})
                     accounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={
-                        menu=false;accountScope=account.scope;folder="/";page=1;rows=emptyList();selected=null
+                        menu=false;cloudHistory.clear();if(accountScope==account.scope&&folder=="/"&&page==1)refresh() else{rows=emptyList();accountScope=account.scope;folder="/";page=1}
                     })}
                 }
             }
@@ -3027,51 +3053,52 @@ private fun NexusUnifiedCloud(
                     }
                 }
             }else{
+                if(page>1)item(span={GridItemSpan(maxLineSpan)}){
+                    UnifiedButton("Previous page · "+(page-1)){
+                        if(page>1){rows=emptyList();hasNextCloudPage=false;page--}
+                    }
+                }
                 val visibleRows=rows
                 items(visibleRows,key={it.account+":"+it.path}){entry->
                     val entryClient=remember(entry.account){runCatching{FgTeraboxClient.forScope(ctx,entry.account)}.getOrNull()}
-                    NexusCloudContentTile(entry,entryClient,entry.account,folder,page,onDetails={selected=entry},onOpen={
-                        when{
-                            entry.path!=null&&entry.folder->{accountScope=entry.account;folder=entry.path;page=1;rows=emptyList()}
-                            entry.path!=null&&entryClient!=null&&entry.size>=0->
-                                onOpen(FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,entry.path,entry.size,entry.objectId,entry.modified),entry.mime,entry.title,-1)
-                            entry.uri!=null&&!entry.folder->onOpen(entry.uri,entry.mime,entry.title,-1)
-                            else->status="Select the folder in the authorized source list"
-                        }
+                    NexusCloudContentTile(entry,entryClient,entry.account,folder,page,onDetails={
+                        if(currentCloudFile(entry)!=null)selected=entry
+                    },onOpen={
+                        if(entry.folder&&entry.path!=null){
+                            if(entry in rows&&entry.listingPage==page&&entryClient!=null&&FgTeraboxClient.scopeActive(ctx,entry.account)){
+                                cloudHistory.add(Triple(accountScope,folder,page))
+                                accountScope=entry.account;folder=entry.path;page=1;rows=emptyList();hasNextCloudPage=false
+                            }else status="This folder changed. Refresh its parent."
+                        }else currentCloudFile(entry)?.let{onOpen(it,entry.mime,entry.title,-1)}
                     })
                 }
                 if(hasNextCloudPage)item(span={GridItemSpan(maxLineSpan)}){
-                    UnifiedButton("Next cloud page"){page++}
+                    UnifiedButton("Next cloud page"){
+                        if(page<100000){rows=emptyList();hasNextCloudPage=false;page++}
+                        else status="The provider’s last page is full. This folder may have more items."
+                    }
                 }
             }
         }
     }
     selected?.let{entry->
         AlertDialog(onDismissRequest={selected=null},
-            title={Text(entry.title)},
+            title={Text(NexusCloudTreeActions.literal(entry.title))},
             text={Text("Open, view metadata or create a verified offline copy.")},
             confirmButton={
                 TextButton(onClick={
                     selected=null
-                    val path=entry.path?:return@TextButton
-                    if(entry.size>=0)onOpen(FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,path,entry.size,entry.objectId,entry.modified),
-                        entry.mime,entry.title,-1)
+                    currentCloudFile(entry)?.let{onOpen(it,entry.mime,entry.title,-1)}
                 }){Text("Open")}
             },
             dismissButton={
                 TextButton(onClick={
                     selected=null
-                    val path=entry.path?:return@TextButton
-                    if(entry.size>=0)NexusFileDetails.show(ctx as Activity,
-                        FgTeraboxDocumentsProvider.uriForAccountVersion(entry.account,path,entry.size,entry.objectId,entry.modified),entry.mime,entry.title)
+                    currentCloudFile(entry)?.let{NexusFileDetails.show(ctx as Activity,it,entry.mime,entry.title)}
                 }){Text("Details")}
                 TextButton(onClick={
                     selected=null
-                    val path=entry.path?:return@TextButton
-                    val selection=runCatching{FgTeraboxDocumentsProvider.uriForAccountVersion(
-                        entry.account,path,entry.size,entry.objectId,entry.modified)}.getOrElse{
-                        status="Refresh the folder to verify this file.";return@TextButton
-                    }
+                    val selection=currentCloudFile(entry)?:return@TextButton
                     NexusCloudActions.pin(ctx as Activity,selection,entry.title,entry.mime){
                         status="Pinned: "+entry.title;onRefresh()
                     }

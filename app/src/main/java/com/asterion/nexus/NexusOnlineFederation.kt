@@ -430,7 +430,11 @@ internal fun NexusOnlineFederation(query:String,mode:Int,session:String,startNew
             }
             Text(if(resultCount==1)"1 candidate loaded" else "$resultCount candidates loaded",
                 fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
-            SearchWatchAction(query,mode,watchRevision)
+            // Take only the current session's independent public responses,
+            // never the merged catalogue cards or a previous search.
+            key(session,query,mode){
+                SearchWatchAction(query,mode,watchRevision,public.associate{it.mode to it.hits})
+            }
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(coverageFailures>0)Text(if(coverageFailures==1)"1 category incomplete · see affected results"

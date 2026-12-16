@@ -313,10 +313,25 @@ internal object NexusAdaptiveProviderSimulation {
                 db.writableDatabase.execSQL("INSERT INTO discovery_seeds(mode,term,due) VALUES(4,?,0)",arrayOf(term))
                 check(db.watches(term).isEmpty()) // Old searches have no watch grant.
                 check(db.dueDiscoverySeeds(listOf(4),8,true).none{it.term==term})
-                db.watchSearch(term,setOf(4),externalOnly=true)
+                val initial=AsterionSearchHub.Found("Book",item.url+"/initial","Book public index",
+                    filename="exact.epub",kind="epub",referer=item.source)
+                db.watchSearch(term,setOf(4),externalOnly=true){category->
+                    check(category==4)
+                    sequenceOf(initial,initial.copy(url=item.url+"/signed?s%69g=temporary"))
+                }
                 val old=db.watches(term).single()
-                check(old.externalOnly)
+                check(old.externalOnly&&old.checked==0L)
+                val kept=db.watchedWindow(old,null){true}.rows.single()
+                check(kept.filename==initial.filename&&kept.url==initial.url&&kept.referer==item.source&&!kept.queued)
+                db.watchSearch(term,setOf(4)){error("An active watch must not be re-seeded")}
+                check(db.watches(term).single()==old)
                 db.unwatch(listOf(old))
+                check(db.watchedMatch(old,initial.url)==null)
+                check(runCatching{db.watchSearch(term,setOf(4)){sequence{
+                    yield(initial)
+                    error("Interrupted before storing all observations")
+                }}}.isFailure)
+                check(db.watches(term).isEmpty())
                 db.watchSearch(term,setOf(4))
                 val current=db.watches(term).single()
                 check(current.watchId!=old.watchId&&!current.externalOnly)
