@@ -12,6 +12,10 @@ import com.azrael.galleryflow.DownloadResult
 import com.azrael.pixivdumpsync.DirectRetryVault
 import com.azrael.pixivdumpsync.ChapterQueue
 import com.azrael.pixivdumpsync.ChapterPublication
+import com.azrael.pixivdumpsync.NovelEpubParser
+import com.azrael.pixivdumpsync.NovelEpubQueue
+import com.azrael.pixivdumpsync.NovelPublication
+import com.azrael.pixivdumpsync.NovelText
 import com.azrael.pixivdumpsync.NduBoundUpload
 import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduRemoteReceipt
@@ -131,8 +135,97 @@ internal object NexusDirectBookReceiptFixture {
         check(!NexusDirectOriginal.evidence(context,row).openable)
         check(temporary.readBytes().contentEquals(payload))
         val png=ZipInputStream(payload.inputStream()).use{zip->check(zip.nextEntry.name=="001.png");zip.readBytes()}
+        novelEditions(context,upload,browser,provider)
         comicEdition(context,png,upload,browser,provider)
         repeatedBytes(context,png,provider)
+    }
+
+    /** Real generated EPUB, not an archive-shaped byte prefix. Folder
+     * observation and successful remote copies are simulated offline. */
+    private fun novelEditions(context:Context,upload:String,browser:String,provider:NexusLibraryProvider){
+        val file=File(context.noBackupFilesDir,"fixture-book.epub")
+        val title="静かな本".repeat(22)+".."
+        val source="https://freewebnovel.com/novel/neutral-local"
+        val remote="https://freewebnovel.com/novel/neutral-scoped"
+        val registry=NexusRegistry(context)
+        val signature=NexusOriginalStore.sourceKey("chapter one")
+        fun create(url:String){
+            file.outputStream().use{NovelEpubParser.writeEpub(it,title,url,
+                listOf(NovelText("Chapter one",listOf("The morning light fell across an open book."))))}
+        }
+        fun read(local:NexusSavedOriginal.Local,item:NexusRegistry.Item){
+            check(local.uri==NexusLibraryProvider.uriForLocalReceipt(context,item))
+            ZipInputStream(ParcelFileDescriptor.AutoCloseInputStream(provider.openFile(local.uri,"r"))).use{zip->
+                var page:String?=null
+                while(true){
+                    val entry=zip.nextEntry?:break
+                    if(entry.name=="OEBPS/chapter-1.xhtml")page=String(zip.readBytes(),Charsets.UTF_8)
+                    zip.closeEntry()
+                }
+                check(checkNotNull(page).contains("The morning light fell across an open book."))
+            }
+        }
+        NovelEpubQueue(context).use{db->
+            check(NovelPublication.destination(context)==null)
+            check(db.enqueue(source,title))
+            val first=checkNotNull(db.claimNext())
+            create(source)
+            check(runCatching{NovelPublication.retain(context,first,file,title,signature,2){false}}.isFailure)
+            val local=NovelPublication.retain(context,first,file,title,signature,1){false}
+            check(local.displayName.toByteArray().size<=180&&local.displayName.endsWith(".epub"))
+            check(db.interrupted(first))
+            val second=checkNotNull(db.claimNext())
+            check(!NovelPublication.commit(context,db,first,signature,local))
+            check(NovelPublication.retained(context,second,signature)?.locationId==local.locationId)
+            check(NovelPublication.commit(context,db,second,signature,local))
+            val row=db.list().single()
+            check(row.state=="DONE"&&row.scope==null&&!row.syncEnabled)
+            val evidence=NovelPublication.evidence(context,db,row)
+            read(checkNotNull(evidence.local),local)
+            check(!NexusCloudPublication.enqueueIfConnected(context,local))
+            check(!db.enqueue(source,title,upload to "/Books"))
+            check(db.list().single().scope==null)
+            check(db.requestedRefresh(source))
+            check(runCatching{NovelPublication.evidence(context,db,row)}.isFailure)
+            val current=checkNotNull(db.claimNext())
+            check(db.unchanged(current,checkNotNull(db.previous(current))))
+            check(db.list().single().savedUri==row.savedUri)
+            check(db.enqueue(remote,title,upload to "/Books"))
+            db.writableDatabase.execSQL("UPDATE novels SET folder_id=939 WHERE url=?",arrayOf(remote))
+            val task=checkNotNull(db.claimNext())
+            create(remote)
+            val manifest=file.inputStream().use{NduBoundUpload.scan(it,file.length(),128,{false})}
+            val staged=NovelPublication.retain(context,task,file,title,signature,1){false}
+            check(!NexusCloudPublication.enqueueIfConnected(context,staged))
+            check(NovelPublication.commit(context,db,task,signature,staged))
+            check(db.list().single{it.url==remote}.state=="PUBLISHING")
+            NovelPublication.repair(context,db)
+            val now=System.currentTimeMillis()
+            val proof=NduRemoteReceipt("/Books/"+staged.displayName,file.length(),9019L,manifest.md5,now,
+                readbackSha256=manifest.sha256,readbackAt=now)
+            NduCloudQueue(context).use{queue->
+                val job=queue.nextBatchScoped(upload,10,true).single{it.category=="books"}
+                check(job.destinationFolderId==939L&&job.destination=="/Books"&&job.name==staged.displayName)
+                check(NovelPublication.allowed(db,job))
+                check(db.pause(remote)&&!NovelPublication.allowed(db,job))
+                check(db.resumePaused(remote)&&NovelPublication.allowed(db,job)&&db.claimNext()==null)
+                file.inputStream().use{NduBoundUpload.verifyStream(it,manifest){false}}
+                check(queue.completed(job,proof))
+            }
+            NovelPublication.repair(context,db)
+            check(db.list().single{it.url==remote}.state=="PUBLISHING")
+            registry.bindReadbackRemote(staged,browser,proof.fsId,proof.path,file.length(),manifest.md5,now)
+            NovelPublication.repair(context,db)
+            val saved=db.list().single{it.url==remote}
+            check(saved.state=="DONE"&&saved.scope==upload&&saved.folder==939L&&saved.pending==null)
+            read(checkNotNull(NovelPublication.evidence(context,db,saved).local),staged)
+            registry.evictAfterReadback(staged,checkNotNull(registry.remote(browser,proof.fsId)),now,true)
+            val released=NovelPublication.evidence(context,db,saved)
+            check(released.state==NexusSavedOriginal.State.CLOUD_RECEIPT&&released.publication?.fsId==proof.fsId)
+            registry.noteRemoteMove(browser,proof.fsId,proof.path,"/Other/"+staged.displayName,file.length(),manifest.md5)
+            check(!NovelPublication.evidence(context,db,saved).openable)
+            check(db.list().single{it.url==remote}.state=="DONE"&&db.claimNext()==null)
+        }
     }
 
     private fun comicEdition(context:Context,png:ByteArray,upload:String,browser:String,provider:NexusLibraryProvider){

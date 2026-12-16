@@ -38,6 +38,8 @@ internal class NexusCreatorIntakeDraft : androidx.lifecycle.ViewModel() {
     val manual = mutableStateOf(false)
     val trusted = mutableStateOf<Uri?>(null)
     val paste = mutableStateOf(false)
+    val authoring = mutableStateOf(false)
+    val imported = mutableStateOf(false)
 }
 
 @Composable
@@ -61,6 +63,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
     var manual by draft.manual
     var trusted by draft.trusted
     var paste by draft.paste
+    var authoring by draft.authoring
+    var imported by draft.imported
     LaunchedEffect(draft) {
         selected.filterNotNull().forEach(protect)
         trusted?.let(protect)
@@ -73,6 +77,8 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         group = false
         manual = false
         paste = false
+        imported = false
+        authoring = false
     }
     var review by remember { mutableStateOf<NexusCreatorForeground.Review?>(null) }
     var active by remember { mutableStateOf<CancellationSignal?>(null) }
@@ -360,6 +366,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         }
     }
 
+    if (host is NexusExecutableLearningActivity && authoring && active==null && review==null) {
+        NexusCreatorPersonalUi(host,protect,close={authoring=false;message=""}) { approved ->
+            clearDraft()
+            review=approved
+            message=""
+        }
+        return
+    }
     val current = review
     val free = active == null && picking == -1
     val picked = selected.none { it == null }
@@ -394,6 +408,17 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                     Text(if (paused == null) "Choose new lessons" else "Choose files again")
                 }
                 return@Column
+            }
+            if (host is NexusExecutableLearningActivity && followUp==null && empty) {
+                if (!imported) {
+                    Text("Use four frames and a stereo WAV you own. Mark the moving detail and explain it in your own words. Set aside a different original for later.")
+                    Button(enabled=free && !unavailable,onClick={ authoring=true; message="" },modifier=Modifier.fillMaxWidth()) {
+                        Text("Teach digital motion")
+                    }
+                    TextButton(enabled=free,onClick={ imported=true;message="" }) { Text("I already have signed Creator lessons") }
+                    return@Column
+                }
+                TextButton(enabled=free,onClick={ imported=false;message="" }) { Text("‹  Use my own originals") }
             }
             followUp?.let { Text("For trial ${it.round}, choose fresh lessons. They can start only after independent review, activation and a regression check of this trial.") }
             Text("Choose the signed Creator lesson sheet and its matching image, audio and video observations. The sheet includes text and geometry.", style = MaterialTheme.typography.bodyMedium)
@@ -466,7 +491,14 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
         } else {
             val kind = NexusAstraExecutables.knowledge.getValue(current.pin.derivative)
             Text("Eight verified lessons · $kind", style = MaterialTheme.typography.titleMedium)
-            Text("The owner’s signature and all 13 source fingerprints match.", style = MaterialTheme.typography.bodyMedium)
+            if(current.personal!=null) {
+                val saved=current.personal.recipe
+                Text(saved.marker+" · "+saved.instruction)
+                Text(saved.image+" · "+saved.motion+" · "+saved.sound)
+                Text(saved.basis.description+" · "+saved.fps+" fps · "+saved.audioMs+" ms into the recording",
+                    style=MaterialTheme.typography.bodySmall)
+                Text("Your phone verified the marks, recording and notes. The separate reserve stays excluded.")
+            } else Text("The owner’s signature and all 13 source fingerprints match.", style = MaterialTheme.typography.bodyMedium)
             if (current.pin.derivative == "K06") Text("Motion covers digital animation only, not physical measurements.")
             Text("Signed limits: " + current.approval.limits)
             Text("Private storage: up to " + NexusCreatorSpans.label(current.approval.maximumStorageBytes) +
@@ -495,11 +527,12 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 })
                 Text("Learn on this phone in 16 steps, saving every four. Lessons, observations and progress stay private. Preparing requests needs Writing later. This does not certify quality or publish a file.")
                 if (host is NexusExecutableLearningActivity && resume == null)
-                    Text("Nexus remembers document fingerprints for manual resume. A background campaign needs separate approval.",
+                    Text(if(current.personal!=null)"Only you can resume this lesson. It can’t start a background campaign."
+                        else "Nexus remembers document fingerprints for manual resume. A background campaign needs separate approval.",
                         style = MaterialTheme.typography.bodySmall)
                 Button(onClick = { run(current) }, modifier = Modifier.fillMaxWidth()) {
                     Text(when (resume?.step) {
-                        null -> "Approve and start or resume"
+                        null -> if(current.personal!=null)"Start learning" else "Approve and start or resume"
                         16 -> "Finish saving this study"
                         else -> "Approve and resume"
                     })
@@ -520,7 +553,7 @@ internal fun NexusCreatorIntakeUi(protect: (Uri) -> Unit, onAcquired: () -> Unit
                 Button(enabled=cases.all{it.kind.matches(Regex("K0[1-7]"))&&it.brief.isNotBlank()&&it.expected.isNotBlank()},
                     onClick={approveNext(current,offer)}) { Text("Approve one conditional follow-up") }
             }
-            OutlinedButton(onClick = { review = null }) { Text(if (resume == null) "Edit inputs" else "Back to Creator") }
+            OutlinedButton(onClick = { review = null }) { Text(if (resume==null&&current.personal==null) "Edit inputs" else "Back to Creator") }
         }
     }
 }

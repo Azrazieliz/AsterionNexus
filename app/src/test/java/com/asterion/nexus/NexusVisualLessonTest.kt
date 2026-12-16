@@ -7,10 +7,12 @@ import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.zip.InflaterInputStream
+import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
 /** Disposable source fixtures only. No asset, key, checkpoint or permit is installed. */
@@ -146,6 +148,28 @@ class NexusVisualLessonTest {
         assertEquals(pixels.lastIndex, crop.move(0, crop.width, crop.height))
         assertEquals(24 * 13 + 7, crop.move(24 * 12 + 6, 1, 1))
         reject { crop.move(pixels.size, 0, -1) }
+    }
+
+    @Test fun staticReserveReadsThroughEofAndCannotHideTrailingOrAnimatedData() {
+        val png = NexusVisualLesson.png(crop, pixels)
+        fun reserve(data: ByteArray, declared: Long = data.size.toLong()): String =
+            NexusVisualStill.fingerprint(declared, NexusVisualStill.Purpose.RESERVE, {}) { at, out, start, limit ->
+                val offset = at.toInt()
+                val count = minOf(data.size - offset, 3, limit)
+                if (count > 0) data.copyInto(out, start, offset, offset + count)
+                count
+            }
+        assertEquals(NexusVisualRights.hash(png), reserve(png))
+        reject { reserve(png.copyOf(png.size - 1)) }
+        reject { reserve(png + byteArrayOf(1, 2, 3)) }
+        reject { reserve(png + byteArrayOf(1), png.size.toLong()) }
+        reject { reserve(png, png.size + 1L) }
+        reject { reserve(png.copyOf().also { it[56] = (it[56].toInt() xor 1).toByte() }) }
+        val payload = ByteBuffer.allocate(12).putInt(0x6163544c).putInt(2).putInt(0).array()
+        val animation = ByteBuffer.allocate(20).putInt(8).put(payload)
+            .putInt(CRC32().also { it.update(payload) }.value.toInt()).array()
+        // An animation chunk even after IDAT cannot be hidden by a valid prefix.
+        reject { reserve(png.copyOfRange(0, png.size - 12) + animation + png.copyOfRange(png.size - 12, png.size)) }
     }
 
     @Test fun digitalPanelCoordinatesAndPhotometryMatchTheActualSixRoleRequest() {

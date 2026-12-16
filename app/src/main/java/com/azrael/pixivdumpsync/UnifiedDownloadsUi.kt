@@ -542,17 +542,18 @@ object UnifiedDownloadsUi {
         }}
         source("Novels"){NovelEpubQueue(a).use{db->
             val tracked=listOf(listOf("WORKING"),listOf("PENDING"),listOf("RETRY"),listOf("WAIT_LOGIN"),
-                listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
+                listOf("WAIT_STORAGE"),listOf("PUBLISHING"),listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
                 .flatMap{states->db.listForDownloads(states,if(states==listOf("WORKING"))100 else 60)}
                 .distinctBy{it.url}
             for(item in tracked){
                 val zip=NovelEpubParser.readableZipSeries(item.url)
                 val mime=if(zip)"application/zip" else "application/epub+zip"
-                val present=readable(a,item.savedUri)
+                val receipt=if(item.state=="DONE")runCatching{
+                    NovelPublication.evidence(a.applicationContext,db,item)
+                }.getOrDefault(NexusSavedOriginal.unavailable) else null
                 val state=when{
-                    item.state=="DONE" && present->State.DONE
-                    item.state=="WAIT_LOGIN"->State.HELD
-                    item.state=="DONE" && !present->State.FAILED
+                    receipt!=null->State.DONE
+                    item.state in setOf("WAIT_LOGIN","WAIT_STORAGE")->State.HELD
                     item.state=="ERROR"->State.FAILED
                     item.state=="RETRY" && (item.error.isNullOrBlank() ||
                         item.error.startsWith("Chapter extraction continuing:"))->
@@ -563,18 +564,20 @@ object UnifiedDownloadsUi {
                     else->State.QUEUED
                 }
                 val type=if(zip)"Novel ZIP" else "EPUB"
-                val name=fileName(a,if(present)item.savedUri else null,
-                    item.title+if(zip)".zip" else ".epub")
-                val cached=NovelEpubService.cachedCount(a,item.url)
+                val name=receipt?.publication?.name?:item.title+if(zip)".zip" else ".epub"
+                val cached=if(receipt!=null||item.pending!=null)0 else NovelEpubService.cachedCount(a,item.url)
+                val key="novel:"+(item.selection?:com.asterion.nexus.NexusOriginalStore.sourceKey(item.url))+
+                    ":"+item.signature.orEmpty()
                 val providerCooling=item.state=="RETRY" &&
                     item.error.orEmpty().contains("HTTP 429") &&
                     item.retryAfter>System.currentTimeMillis()
                 rows+=Row(type,name,
                     type+" · "+when(state){
-                        State.DONE->"Saved on device"
+                        State.DONE->checkNotNull(receipt).detail
                         State.FAILED->item.error?:"Saved archive is missing"
                         State.HELD->if(item.state=="WAIT_LOGIN")
                             "Account sign-in required"
+                            else if(item.state=="WAIT_STORAGE")NovelPublication.DestinationIssue().message.orEmpty()
                             else if(providerCooling)
                                 "Publisher rate limit · automatically resumes at "+
                                     java.text.DateFormat.getDateTimeInstance()
@@ -583,13 +586,15 @@ object UnifiedDownloadsUi {
                             else "Automatic retry scheduled · "+item.error.orEmpty().take(90)
                         State.ACTIVE->"$cached chapters cached · Extracting"
                         State.PAUSED->"$cached chapters cached · Paused"
-                        State.QUEUED->if(item.state=="RETRY")
+                        State.QUEUED->if(item.state=="PUBLISHING")
+                            "EPUB verified · waiting for TeraBox readback"
+                            else if(item.state=="RETRY")
                             "$cached chapters cached · next chapter retrieval scheduled"
                             else "$cached chapters cached · Waiting for original"
                         else->"$cached chapters cached · Continuing"
                     },state,null,item.updated,{
                     when(state){
-                        State.DONE->item.savedUri?.let{open(a,it,mime,name)}
+                        State.DONE->NovelPublication.open(a,item)
                         State.HELD->if(item.state=="WAIT_LOGIN"){
                             a.startActivity(Intent(a,
                                 com.azrael.galleryflow.SiteLoginActivity::class.java)
@@ -616,8 +621,9 @@ object UnifiedDownloadsUi {
                         }
                         else->{}
                     }
-                },if(present)item.savedUri else null,mime=mime,
+                },receipt?.local?.uri?.toString(),mime=mime,exactReceipt=receipt!=null,
                     actionText=when{
+                        receipt!=null->if(receipt.openable)"Open" else "Check access"
                         state==State.ACTIVE->"PAUSE"
                         state==State.QUEUED->"HOLD"
                         state==State.PAUSED->"RESUME"
@@ -629,9 +635,9 @@ object UnifiedDownloadsUi {
                     },
                     onRemove={
                         if(state==State.DONE)hideRow(a,Row(type,name,"",state,
-                            null,0L,{},key="novel:"+item.url))
+                            null,0L,{},key=key))
                         else NovelEpubQueue(a).use{it.cancel(item.url)}
-                    },key="novel:"+item.url)
+                    },key=key,transferStage=if(item.pending!=null)"epub_publication_pending" else null)
             }
         }}
         source("X"){XPhotoQueue(a).use{db->
@@ -1221,8 +1227,8 @@ object UnifiedDownloadsUi {
                 counts["Novel ZIP"]=Totals()
                 for((kind,values) in byType){
                     counts[kind]=aggregate(values,setOf("DONE"),
-                        setOf("ERROR"),setOf("PENDING","RETRY"),
-                        setOf("WORKING"),setOf("PAUSED"),setOf("HELD","WAIT_LOGIN"))
+                        setOf("ERROR"),setOf("PENDING","RETRY","PUBLISHING"),
+                        setOf("WORKING"),setOf("PAUSED"),setOf("HELD","WAIT_LOGIN","WAIT_STORAGE"))
                 }
             }
         }

@@ -22,6 +22,8 @@ internal class SavedTeraBoxBindingChanged:java.io.IOException("Saved TeraBox dow
  */
 object NexusCloudPublication {
     private const val PREF="nexus_cloud_binding"
+    internal fun retainedBinding(context:Context):Boolean =
+        context.getSharedPreferences(PREF,0).let{it.contains("browser")||it.contains("upload")}
     fun canPublish(context:Context):Boolean{
         if(!NduSettings.enabled(context)||!NduSettings.cloudOnly(context))return false
         val scope=NduSettings.currentAccountScope(context)
@@ -48,7 +50,7 @@ object NexusCloudPublication {
      * account authority and the live folder identity. */
     internal fun videoDestination(context:Context)=acquisitionDestination(context,"videos")
     @Synchronized internal fun acquisitionDestination(context:Context,category:String):Pair<String,String?>?{
-        require(category=="videos"||category=="comics")
+        require(category=="videos"||category=="comics"||category=="books")
         if(!NduSettings.enabled(context))return null
         val selected=NduSettings.currentAccountScope(context)
         val binding=context.getSharedPreferences(PREF,0)
@@ -147,7 +149,8 @@ object NexusCloudPublication {
      * account and both provider views first. An expired, unbound legacy slot
      * cannot be matched on a path or label and stays held for review. */
     @Synchronized internal fun renewAccount(context:Context,browserScope:String,input:String,
-            publication:Boolean):FgTeraboxClient.Account{
+            expectedUpload:String):FgTeraboxClient.Account{
+        val publication=expectedUpload.isNotEmpty()
         val cloud=FgTeraboxClient.forScope(context,browserScope)
         val account=FgTeraboxClient.accounts(context).singleOrNull{it.scope==browserScope}
             ?:throw SavedTeraBoxBindingChanged()
@@ -156,7 +159,8 @@ object NexusCloudPublication {
         if(publication){
             val lease=NduSettings.uploadAccounts(context).singleOrNull{it.browserScope==browserScope}
                 ?:throw SavedTeraBoxBindingChanged()
-            if(!cloud.sameAuthorizedSession(browserScope,lease.token))throw SavedTeraBoxBindingChanged()
+            if(lease.scope!=expectedUpload||!cloud.sameAuthorizedSession(browserScope,lease.token))
+                throw SavedTeraBoxBindingChanged()
             val token=supplied?:lease.token
             val change=cloud.prepareRenewal(browserScope,token)
             NduTeraboxClient(token,lease.host).verifyRenewal(change)
@@ -295,6 +299,7 @@ object NexusCloudPublication {
         item.sourceKind=="nexus-extraction-folder"->"originals"
         item.sourceKind==com.asterion.videoflow.VideoPublication.KIND->"videos"
         item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND->"comics"
+        item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND->"books"
         item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
         item.sourceKind=="nexus-comic"->"comics"
         item.sourceKind=="nexus-novel"->"books"
@@ -614,7 +619,9 @@ object NexusCloudPublication {
         // Hierarchy members belong only to their explicit path/identity
         // reservations. Generic automatic routing must never adopt them.
         if(item.sourceKind in setOf(NexusPhoneUpload.KIND,"nexus-comic-release","nexus-extraction-folder","device-direct","torrent-local",
-                "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND))return null
+                "nexus-comic",com.azrael.pixivdumpsync.ChapterPublication.KIND,
+                "nexus-novel",com.azrael.pixivdumpsync.NovelPublication.LOCAL,
+                com.azrael.pixivdumpsync.NovelPublication.KIND))return null
         if(item.sourceKind!="nexus-translation"){
             recordedUploadScope(item)?.let{return it}
             // A browsing reconnect or later upload selection is not a
@@ -644,7 +651,9 @@ object NexusCloudPublication {
         if(item.sourceKind==NexusPhoneUpload.KIND||item.sourceKind=="nexus-comic-release")return@withArtworkIntakeLock false
         if(item.sourceKind=="nexus-extraction-folder"||
             item.sourceKind==com.asterion.videoflow.VideoPublication.KIND||
-            item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND)return@withArtworkIntakeLock false
+            item.sourceKind==com.azrael.pixivdumpsync.ChapterPublication.KIND||
+            item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND||
+            item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.LOCAL)return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
         if(item.sourceKind!="nexus-translation"&&registry.publicationEdition(item.sha256)!=0L)return@withArtworkIntakeLock false
         if(item.sourceKind=="downloader-direct"&&!registry.directReady(item))return@withArtworkIntakeLock false
@@ -683,13 +692,17 @@ object NexusCloudPublication {
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         if(item.sourceKind=="nexus-comic-release")return "Local comic release · direct transfers are in Upload history"
-        if(item.sourceKind in setOf("device-direct","torrent-local"))return "Verified in Library · manual transfers are in Upload history"
+        if(item.sourceKind==com.azrael.pixivdumpsync.NovelPublication.KIND)
+            return "EPUB edition · exact saving and access are in Downloads"
+        if(item.sourceKind in setOf("device-direct","torrent-local",com.azrael.pixivdumpsync.NovelPublication.LOCAL))return "Verified in Library · manual transfers are in Upload history"
         if(item.sourceKind=="nexus-extraction-folder")return "Archive member · review exact destination receipts in Activity"
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)
         return runCatching{
             NduCloudQueue(context).use{
                 val assigned=if(route==null&&independentEdition(item))it.publicationScopes(uri,category(item),item.displayName)else emptyList()
+                if(assigned.isEmpty()&&item.sourceKind=="nexus-novel")
+                    return@use "Existing EPUB · no automatic destination assigned"
                 if(assigned.isEmpty()&&item.sourceKind=="nexus-translation"&&
                     (!isProse(item.mime)||!NexusMediaEditionUpload.allowedForPublication(context,item)))
                     return@use "Local review copy · direct releases are available from Translation"

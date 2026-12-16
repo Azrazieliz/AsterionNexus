@@ -122,6 +122,33 @@ public final class FgTeraboxClient {
         }
         return result;
     }
+    /** Settings and admission must distinguish a genuinely new installation
+     * from a directory whose incomplete rows the legacy listing omits.
+     * This is a local shape check; no decryption, repair or provider call. */
+    public static java.util.List<Account> checkedAccounts(Context context)throws IOException{
+        Context app=context.getApplicationContext();
+        if(FgCloudReaderAuthority.separated(app))throw new IOException("Account controls unavailable in the reader");
+        synchronized(SLOT_CHANGES){
+            java.util.List<Account> result=accounts(app);
+            SharedPreferences primary=app.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE);
+            boolean retained=primary.contains("preview_scope")||primary.contains("ndus")||
+                primary.contains("iv")||primary.contains("account_subject");
+            Map<String,?> names=app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).getAll();
+            if(names.size()+(retained?1:0)!=result.size())
+                throw new IOException("A saved account is incomplete");
+            java.util.HashSet<String> seen=new java.util.HashSet<>();
+            for(Account account:result){
+                if(!seen.add(account.scope)||account.label.trim().isEmpty()||account.label.length()>60)
+                    throw new IOException("A saved account is ambiguous");
+                SharedPreferences slot=account.primary?primary:
+                    app.getSharedPreferences(DEFAULT_PREFS+"_"+account.scope,Context.MODE_PRIVATE);
+                if(!account.scope.equals(slot.getString("preview_scope",""))||
+                    slot.getString("ndus","").length()<16||slot.getString("iv","").isEmpty())
+                    throw new IOException("A saved account is incomplete");
+            }
+            return result;
+        }
+    }
     private static final android.util.LruCache<String,FgTeraboxClient> scopedClients=new android.util.LruCache<>(8);
     public static FgTeraboxClient forScope(Context context,String scope)throws IOException{
         if(!validScope(scope))throw new IOException("Cloud account identity unavailable");

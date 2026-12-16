@@ -109,24 +109,25 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                              recheck:()->Unit={},connected:(FgTeraboxClient.Account)->Unit){
     val context=LocalContext.current.applicationContext
     val directory=remember(context){NexusCloudAccess(context,controls=false)}
-    fun role():Boolean{
-        check(directory.read().accounts.any{
+    fun role():String{
+        val accounts=directory.read().accounts
+        check(accounts.any{
             it.scope==account.scope&&it.primary==account.primary&&it.label==account.label
         })
-        return NexusCloudPublication.hasUploadAccount(context,account.scope)
+        return NduSettings.checkedUploadDirectory(context,accounts.map{it.scope}).byBrowser[account.scope].orEmpty()
     }
     // Directory reads allocate fresh Account objects. A refresh of the same
     // slot must not discard the input or restart a pending confirmation.
     var retry by remember(account.scope,account.primary,account.label){mutableIntStateOf(0)}
     val read by key(account.scope,account.primary,account.label,retry){
-        produceState<Result<Boolean>?>(null){
+        produceState<Result<String>?>(null){
             value=try{Result.success(runInterruptible(Dispatchers.IO){role()})}
                 catch(cancelled:CancellationException){throw cancelled}
                 catch(failure:Exception){Result.failure(failure)}
         }
     }
-    val publication=read?.getOrNull()
-    if(publication==null){
+    val expected=read?.getOrNull()
+    if(expected==null){
         AlertDialog(onDismissRequest=dismiss,title={Text("Reconnect TeraBox")},text={
             if(read==null)LinearProgressIndicator(Modifier.fillMaxWidth())
             else Text("This saved account is unavailable or changed. Retry or close and refresh the account list.")
@@ -134,6 +135,7 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
             dismissButton={TextButton(onClick=dismiss){Text("Cancel")}})
         return
     }
+    val publication=expected.isNotEmpty()
     val tasks=rememberCoroutineScope()
     // Never save or log a session, including across recreation.
     var input by remember(account.scope){mutableStateOf("")}
@@ -160,8 +162,8 @@ internal fun BrowseReconnect(account:FgTeraboxClient.Account,dismiss:()->Unit,
                 try{
                     val result=runInterruptible(Dispatchers.IO){
                         recheck()
-                        if(role()!=publication)throw ChangedRole()
-                        NexusCloudPublication.renewAccount(context,account.scope,supplied,publication)
+                        if(role()!=expected)throw ChangedRole()
+                        NexusCloudPublication.renewAccount(context,account.scope,supplied,expected)
                     }
                     connected(result)
                 }catch(cancelled:CancellationException){throw cancelled}

@@ -7,15 +7,17 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.net.URI
 import java.util.Locale
 
-data class NovelEpubTask(val url:String,val title:String,val attempts:Int,val claim:String="")
+data class NovelEpubTask(val url:String,val title:String,val attempts:Int,val claim:String="",
+    val selection:String="",val scope:String?=null,val destination:String?=null,val folder:Long=0L)
 data class NovelArchiveStatus(val url:String,val title:String,val state:String,
     val attempts:Int,val error:String?,val savedUri:String?,val updated:Long,
     val syncEnabled:Boolean=false,val lastCheck:Long=0L,
-    val retryAfter:Long=0L)
+    val retryAfter:Long=0L,val selection:String?=null,val signature:String?=null,
+    val scope:String?=null,val destination:String?=null,val folder:Long=0L,val pending:String?=null)
 
 /** Separate EPUB collection queue; no PDF/CBZ and no changes to manga ZIP jobs. */
 class NovelEpubQueue(context:Context):
-    SQLiteOpenHelper(context,"asterion_novel_epub.sqlite",null,3) {
+    SQLiteOpenHelper(context,"asterion_novel_epub.sqlite",null,4) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE novels(
             url TEXT PRIMARY KEY,title TEXT NOT NULL,
@@ -27,6 +29,7 @@ class NovelEpubQueue(context:Context):
             last_check INTEGER NOT NULL DEFAULT 0,
             fingerprint TEXT,claim TEXT,automatic INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX novel_epub_queue ON novels(state,retry_after)")
+        NovelPublication.install(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,old:Int,next:Int){
         if(old<2){
@@ -41,12 +44,17 @@ class NovelEpubQueue(context:Context):
             db.execSQL("ALTER TABLE novels ADD COLUMN claim TEXT")
             db.execSQL("ALTER TABLE novels ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0")
         }
+        if(old<4)NovelPublication.install(db)
     }
-    @Synchronized fun enqueue(url:String,title:String):Boolean{
+    @Synchronized fun enqueue(url:String,title:String,target:Pair<String,String>?=null):Boolean{
         require(NovelEpubParser.supportedSeries(url)){
             "Supported chapter-based novel series URL required"
         }
+        val selection=java.util.UUID.randomUUID().toString()
+        target?.let{require(it.first.matches(Regex("[0-9a-f-]{36}"))&&
+            it.second==NduSettings.validateDirectory(it.second)&&it.second!="/")}
         val v=ContentValues().apply{
+            put("selection",selection);put("upload_scope",target?.first);put("destination",target?.second)
             put("url",url);put("title",title.take(180))
             put("sync_enabled",0);put("automatic",0)
             put("state","PENDING");put("last_update",System.currentTimeMillis())
@@ -57,6 +65,8 @@ class NovelEpubQueue(context:Context):
         return writableDatabase.update("novels",ContentValues().apply{
             put("state","PENDING");put("sync_enabled",0);put("automatic",0)
             put("title",title.take(180));putNull("claim");put("attempts",0)
+            put("selection",selection);put("upload_scope",target?.first);put("destination",target?.second)
+            put("folder_id",0L);putNull("pending");putNull("saved_uri");putNull("fingerprint");put("last_check",0L)
             put("retry_after",0L);putNull("last_error")
             put("last_update",System.currentTimeMillis())
         },"url=? AND state='DISMISSED'",arrayOf(url))>0
@@ -73,16 +83,17 @@ class NovelEpubQueue(context:Context):
         try{
             val now=System.currentTimeMillis()
             val task=db.rawQuery(
-                "SELECT url,title,attempts FROM novels "+
+                "SELECT url,title,attempts,selection,upload_scope,destination,folder_id FROM novels "+
                     "WHERE state IN ('PENDING','RETRY') AND retry_after<=? "+
                     "ORDER BY last_update ASC LIMIT 1",
                 arrayOf(now.toString())).use{c->
                 if(c.moveToFirst())NovelEpubTask(
-                    c.getString(0),c.getString(1),c.getInt(2),java.util.UUID.randomUUID().toString()) else null
+                    c.getString(0),c.getString(1),c.getInt(2),java.util.UUID.randomUUID().toString(),
+                    c.getString(3)?:java.util.UUID.randomUUID().toString(),c.getString(4),c.getString(5),c.getLong(6)) else null
             }
             if(task==null){db.setTransactionSuccessful();return null}
             val fields=ContentValues().apply{
-                put("state","WORKING");put("last_update",now);put("claim",task.claim)
+                put("state","WORKING");put("last_update",now);put("claim",task.claim);put("selection",task.selection)
             }
             val changed=db.update("novels",fields,
                 "url=? AND state IN ('PENDING','RETRY') AND retry_after<=?",
@@ -115,7 +126,7 @@ class NovelEpubQueue(context:Context):
             if(c.moveToFirst())c.getString(0)else null
         }
         return Snapshot(counts.getOrDefault("PENDING",0)+
-            counts.getOrDefault("RETRY",0),counts.getOrDefault("WORKING",0),
+            counts.getOrDefault("RETRY",0)+counts.getOrDefault("PUBLISHING",0),counts.getOrDefault("WORKING",0),
             counts.getOrDefault("DONE",0),error)
     }
     /** Per-book pause and cancel persist across process death. No chapter
@@ -125,14 +136,14 @@ class NovelEpubQueue(context:Context):
         writableDatabase.update("novels",ContentValues().apply{
             put("state","PAUSED");put("retry_after",0L);putNull("claim")
             put("last_update",System.currentTimeMillis())
-        },"url=? AND state IN ('WORKING','PENDING','RETRY','ERROR','WAIT_LOGIN')",
+        },"url=? AND state IN ('WORKING','PENDING','RETRY','ERROR','WAIT_LOGIN','WAIT_STORAGE','PUBLISHING')",
             arrayOf(url))>0
-    fun resumePaused(url:String):Boolean =
-        writableDatabase.update("novels",ContentValues().apply{
-            put("state","PENDING");put("retry_after",0L)
-            putNull("last_error")
-            put("last_update",System.currentTimeMillis())
-        },"url=? AND state='PAUSED'",arrayOf(url))>0
+    fun resumePaused(url:String):Boolean=writableDatabase.compileStatement("""
+        UPDATE novels SET state=CASE WHEN pending IS NOT NULL THEN 'PUBLISHING' ELSE 'PENDING' END,
+        retry_after=0,last_error=NULL,last_update=? WHERE url=? AND state='PAUSED'""").use{
+            it.bindLong(1,System.currentTimeMillis());it.bindString(2,url)
+            it.executeUpdateDelete()==1
+        }
     private val ownership="url=? AND state='WORKING' AND claim=?"
     private fun args(task:NovelEpubTask)=arrayOf(task.url,task.claim.also{require(it.isNotEmpty())})
     internal fun working(task:NovelEpubTask):Boolean=readableDatabase.rawQuery(
@@ -161,7 +172,7 @@ class NovelEpubQueue(context:Context):
         val where=if(states.isEmpty())"" else " AND state IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
             """SELECT url,title,state,attempts,last_error,saved_uri,last_update,
-                      sync_enabled,last_check,retry_after
+                      sync_enabled,last_check,retry_after,selection,fingerprint,upload_scope,destination,folder_id,pending
                FROM novels WHERE state!='DISMISSED'"""+where+" ORDER BY last_update DESC,url LIMIT ?",
             (states+limit.coerceIn(1,300).toString()).toTypedArray()).use{cursor->
             while(cursor.moveToNext()){
@@ -169,7 +180,8 @@ class NovelEpubQueue(context:Context):
                     cursor.getString(0),cursor.getString(1),cursor.getString(2),
                     cursor.getInt(3),cursor.getString(4),cursor.getString(5),
                     cursor.getLong(6),cursor.getInt(7)==1,
-                    cursor.getLong(8),cursor.getLong(9))
+                    cursor.getLong(8),cursor.getLong(9),cursor.getString(10),cursor.getString(11),
+                    cursor.getString(12),cursor.getString(13),cursor.getLong(14),cursor.getString(15))
             }
         }
         return results
@@ -225,7 +237,7 @@ class NovelEpubQueue(context:Context):
             // automatic refresh restores the earlier completed edition;
             // a manual download or explicit Check new remains independent.
             if(!enabled)db.update("novels",ContentValues().apply{
-                put("automatic",0);putNull("claim");put("state","DONE")
+                put("automatic",0);putNull("claim");put("state","DONE");putNull("pending")
                 put("retry_after",0L);putNull("last_error");put("last_update",System.currentTimeMillis())
             },"url=? AND automatic=1 AND state<>'DISMISSED' AND saved_uri IS NOT NULL",arrayOf(url))
             db.setTransactionSuccessful()
@@ -237,14 +249,14 @@ class NovelEpubQueue(context:Context):
             put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
-        },"url=? AND state IN ('RETRY','ERROR','DONE')",arrayOf(url))>0
+        },"url=? AND state IN ('RETRY','ERROR','DONE','WAIT_STORAGE')",arrayOf(url))>0
 
     fun requestedRefresh(url:String):Boolean =
         writableDatabase.update("novels",ContentValues().apply{
             put("state","PENDING");put("retry_after",0L);put("automatic",0);put("attempts",0)
             put("last_update",System.currentTimeMillis())
             putNull("last_error")
-        },"url=? AND state IN ('DONE','RETRY','ERROR')",arrayOf(url))>0
+        },"url=? AND state IN ('DONE','RETRY','ERROR','WAIT_STORAGE')",arrayOf(url))>0
 
     internal fun previous(task:NovelEpubTask):Pair<String,String>?=readableDatabase.rawQuery(
         "SELECT saved_uri,fingerprint FROM novels WHERE $ownership",args(task)).use{c->
@@ -257,7 +269,16 @@ class NovelEpubQueue(context:Context):
             put("fingerprint",fingerprint);put("last_check",System.currentTimeMillis())
             put("retry_after",0);putNull("last_error")
             put("last_update",System.currentTimeMillis())
-        },ownership,args(task))==1
+        },ownership+" AND upload_scope IS NULL AND destination IS NULL AND folder_id=0",args(task))==1
+    /** A matching catalogue is not permission to replace the previous
+     * location. Keep its receipt when access is temporarily unavailable. */
+    internal fun unchanged(task:NovelEpubTask,previous:Pair<String,String>):Boolean =
+        writableDatabase.update("novels",ContentValues().apply{
+            put("state","DONE");put("attempts",0);put("automatic",0);putNull("claim")
+            put("last_check",System.currentTimeMillis());put("last_update",System.currentTimeMillis())
+            put("retry_after",0);putNull("last_error")
+        },ownership+" AND selection=? AND saved_uri=? AND fingerprint=?",
+            args(task)+arrayOf(task.selection,previous.first,previous.second))==1
     /** Only network-transient failures retry automatically. A broken
      * parser or missing chapter is not a connection failure: hold the job
      * for inspection, without consuming bandwidth or losing chapter cache.
@@ -279,6 +300,12 @@ class NovelEpubQueue(context:Context):
             val shift=(attempt-1).coerceIn(0,4)
             return (15_000L shl shift).coerceAtMost(5L*60_000L)
         }
+    }
+    internal fun waitForDestination(task:NovelEpubTask,issue:NovelPublication.DestinationIssue){
+        writableDatabase.update("novels",ContentValues().apply{
+            put("state","WAIT_STORAGE");putNull("claim")
+            put("last_error",issue.message);put("last_update",System.currentTimeMillis())
+        },ownership,args(task))
     }
     fun failure(item:NovelEpubTask,error:String,notBeforeEpochMs:Long=0L){
         val n=(item.attempts+1).coerceAtMost(30)

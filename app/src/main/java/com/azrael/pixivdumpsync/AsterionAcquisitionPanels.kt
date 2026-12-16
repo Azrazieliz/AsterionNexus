@@ -127,7 +127,12 @@ internal class AsterionAcquisitionPanels(
                         design.secondary,true),13)
                 val showAll=bookUi.getBoolean("all_recent",false)
                 for(item in recent.take(if(showAll)12 else 3)){
-                    val cached=NovelEpubService.cachedCount(this,item.url)
+                    val phase=when{
+                        item.state=="DONE"->"Saved EPUB"
+                        item.pending!=null->if(item.state=="PAUSED")"Saving paused" else "Waiting for TeraBox verification"
+                        else->item.state
+                    }
+                    val cached=if(item.pending!=null||item.state=="DONE")0 else NovelEpubService.cachedCount(this,item.url)
                     val publisherCooling=item.state=="RETRY" &&
                         item.error.orEmpty().contains("HTTP 429") &&
                         item.retryAfter>System.currentTimeMillis()
@@ -143,12 +148,12 @@ internal class AsterionAcquisitionPanels(
                     }
                     put(archive,design.action(this,
                         (if(expanded)"▾ " else "▸ ")+item.title+
-                        " · "+item.state+" · "+cached+" chapters",false){
+                        " · "+phase+if(cached>0)" · $cached chapters cached" else "",false){
                         bookUi.edit().putBoolean(key,!expanded).apply()
                         refresh()
                     },7)
                     if(!expanded)continue
-                    put(archive,text("Current state: "+item.state,12f,
+                    put(archive,text(phase,12f,
                         stateColor,true),4)
                     val control=design.row(this)
                     val sync=Switch(this).apply{
@@ -202,7 +207,7 @@ internal class AsterionAcquisitionPanels(
                         },5)
                     if(item.state=="DONE" && item.savedUri!=null)
                         put(archive,button("OPEN EPUB"){
-                            openFile(Uri.parse(item.savedUri), "application/epub+zip", item.title)
+                            NovelPublication.open(activity,item)
                         },5)
                 }
                 if(recent.size>3)put(archive,button(

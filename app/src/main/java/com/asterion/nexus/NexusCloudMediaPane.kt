@@ -224,7 +224,7 @@ internal fun NexusCloudMediaPane(
     val context = LocalContext.current
     val activity = context as Activity
     val uploadFromPhone=rememberPhoneUploadPicker(activity)
-    val accounts = remember(context, previewEnabled) { FgTeraboxClient.accounts(context) }
+    val accounts=rememberNexusCloudAccess(controls=false,active=previewEnabled)?.snapshot?.accounts?:return
     val preferences = remember(context) { context.getSharedPreferences("nexus_folder_views", Context.MODE_PRIVATE) }
     val folderKey = "folder:$accountScope"
     val ownerKey = "scope:$accountScope"
@@ -864,7 +864,7 @@ internal fun NexusCloudMediaPane(
                                 if(accountScope.isEmpty())navigate("/","")else onAccount("")
                             }){Text("Return to connected accounts")}
                         }
-                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect TeraBox") }
+                        accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Manage TeraBox") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Selected cloud account is unavailable",color=NexusVisual.muted)
                             TextButton(onClick=onManageSources){Text("Manage TeraBox accounts")}

@@ -12,9 +12,8 @@ import android.system.Os
 import android.system.OsConstants
 import com.asterion.nexus.NexusVisualLesson.Crop
 import com.asterion.nexus.NexusVisualLesson.Problem
+import com.asterion.nexus.NexusVisualStill.Purpose
 import java.io.FileDescriptor
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 
 /** The system picker grants temporary access for editing. A retained read
  * is taken only for the teaching original, only on approval. The displayed
@@ -53,56 +52,10 @@ internal object NexusVisualLessonSource {
         }
     }
 
-    /** Streaming raw commitment only. No path, feature extraction or pixel
-     * decoder may be used for a reserved item by any learning operation. */
-    private fun digest(fd: FileDescriptor, size: Long, signal: CancellationSignal): String {
-        val hash = MessageDigest.getInstance("SHA-256")
-        val scratch = ByteArray(128 * 1024)
-        var at = 0L
-        while (at < size) {
-            signal.throwIfCanceled()
-            val n = Os.pread(fd, scratch, 0, minOf(size - at, scratch.size.toLong()).toInt(), at)
-            require(n > 0)
-            hash.update(scratch, 0, n)
-            at += n
+    private fun digest(fd: FileDescriptor, size: Long, signal: CancellationSignal, purpose: Purpose): String =
+        NexusVisualStill.fingerprint(size, purpose, signal::throwIfCanceled) { at, bytes, offset, count ->
+            Os.pread(fd, bytes, offset, count, at)
         }
-        require(Os.pread(fd, scratch, 0, 1, at) == 0)
-        return NexusCorpusProtocol.hex(hash.digest())
-    }
-
-    /** Refuse animated PNGs and unsupported headers. Read no compressed
-     * pixels here; independent review remains responsible for acceptance. */
-    private fun png(fd: FileDescriptor, size: Long, signal: CancellationSignal) {
-        val header = ByteBuffer.allocate(33)
-        fun fetch(at: Long, n: Int): ByteBuffer {
-            signal.throwIfCanceled()
-            require(at >= 0L && at <= size - n)
-            header.clear()
-            var start = 0
-            while (start < n) {
-                val count = Os.pread(fd, header.array(), start, n - start, at + start)
-                require(count > 0)
-                start += count
-            }
-            return header
-        }
-        val fields = fetch(0L, 33)
-        if (fields.long != 0x89504e470d0a1a0aUL.toLong() || fields.int != 13 || fields.int != 0x49484452 ||
-            fields.int < 16 || fields.int < 16)
-            throw Problem("Choose a still PNG of at least 16 pixels on each side.")
-        var offset = 33L
-        while (offset <= size - 12) {
-            val chunk = fetch(offset, 8)
-            val length = chunk.int
-            require(length >= 0 && length <= size - offset - 12)
-            when (chunk.int) {
-                0x6163544c -> throw Problem("Choose a still picture, not an animation.")
-                0x49444154 -> return
-            }
-            offset += 12L + length
-        }
-        throw Problem("The PNG is incomplete. Choose a different picture.")
-    }
 
     fun reserve(c: Context, files: List<Uri>, learning: Preview, signal: CancellationSignal): List<String> {
         if (files.isEmpty() || files.any { it == learning.uri } || files.distinct().size != files.size)
@@ -113,8 +66,7 @@ internal object NexusVisualLessonSource {
         val selected = sortedSetOf<String>()
         for (uri in files) {
             val fingerprint = read(c, uri, false, signal) { fd, size ->
-                png(fd, size, signal)
-                digest(fd, size, signal)
+                digest(fd, size, signal, Purpose.RESERVE)
             }
             if (fingerprint == learning.sha || !selected.add(fingerprint))
                 throw Problem("A reserved image is a copy of the lesson or another reserve. Choose independent originals.")
@@ -132,7 +84,7 @@ internal object NexusVisualLessonSource {
 
     fun preview(c: Context, uri: Uri, profile: String, signal: CancellationSignal, fixed: Crop? = null): Preview =
         read(c, uri, false, signal) { fd, size ->
-            val sha = digest(fd, size, signal)
+            val sha = digest(fd, size, signal, Purpose.PICTURE)
             NexusVisualLessonVault.allowPreview(c, sha, signal)
             val bounds = options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFileDescriptor(fd, null, bounds)
@@ -141,7 +93,6 @@ internal object NexusVisualLessonSource {
             if (bounds.outMimeType !in setOf("image/png", "image/jpeg") || w < 16 || h < 16 ||
                 w.toLong() * h > Int.MAX_VALUE / 4L)
                 throw Problem("Choose a readable PNG or JPEG with at least 16 pixels on each side.")
-            if (bounds.outMimeType == "image/png") png(fd, size, signal)
             val prior = if (fixed != null || NexusIntegratedExecutables.operationalJournal(c, profile) == null) null
                 else NexusCreatorTraining.architectureSource(c, profile).getJSONObject("proposal")
                     .getJSONObject("architecture").getJSONObject("source").getJSONObject("imageProfile").getJSONArray("extent")
@@ -160,7 +111,7 @@ internal object NexusVisualLessonSource {
     @Suppress("DEPRECATION") // The FileDescriptor overload without isShareable requires API 31.
     fun detail(c: Context, uri: Uri, expected: String, crop: Crop, signal: CancellationSignal,
                retained: Boolean): IntArray = read(c, uri, retained, signal) { fd, size ->
-        if (digest(fd, size, signal) != expected)
+        if (digest(fd, size, signal, Purpose.RECHECK) != expected)
             throw Problem("The original changed. Return to the picture and choose it again.")
         signal.throwIfCanceled()
         val region = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))

@@ -126,6 +126,7 @@ internal object NexusCreatorPersonalSource {
             }
         }
         val config=options().apply { while(maxOf(w,h)/inSampleSize>640)inSampleSize*=2 }
+        Os.lseek(fd,0L,OsConstants.SEEK_SET)
         val preview=BitmapFactory.decodeFileDescriptor(fd,null,config) ?:throw Problem("This frame could not be opened.")
         require(preview.width in 1..768 && preview.height in 1..768)
         return Frame(w,h,preview)

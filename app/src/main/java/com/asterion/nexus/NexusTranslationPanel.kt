@@ -13,6 +13,24 @@ import com.azrael.pixivdumpsync.NocturneDesign as Design
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Main-thread admission for the panel's existing single worker. A tap
+ * replaces a pending status observation, never another owner command. */
+internal class NexusTranslationPanelTurns{
+    class Turn(val owner:Boolean)
+    private var current:Turn?=null
+    val ownerBusy get()=current?.owner==true
+    val idle get()=current==null
+    fun claim(owner:Boolean):Turn?{
+        if(ownerBusy || !owner&&!idle)return null
+        return Turn(owner).also{current=it}
+    }
+    fun complete(turn:Turn):Boolean{
+        if(current!==turn)return false
+        current=null
+        return true
+    }
+}
+
 /** The same owner workflow from Activity, the reader and file actions. Only
  * the visible panel observes this one local job. Opening it does not enqueue,
  * retry, contact a provider or start a model. */
@@ -31,9 +49,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     }
     private val dialog=AlertDialog.Builder(activity).setTitle("Offline translation")
         .setView(ScrollView(activity).apply{addView(body)}).setNegativeButton("Close",null).create()
-    private var busy=false
-    private var command=false
-    private var pausing=false
+    private val turns=NexusTranslationPanelTurns()
     private var shown:Display?=null
     private var selected:Target?=null
     private val tick=Runnable{if(active() && dialog.window?.decorView?.hasWindowFocus()==true)observe() else later()}
@@ -47,7 +63,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     private fun active()=!closed.get() && !activity.isFinishing && !activity.isDestroyed && dialog.isShowing
     private fun later(){
         main.removeCallbacks(tick)
-        if(active() && !pausing)main.postDelayed(tick,if(shown?.job?.state in setOf("queued","running"))2500L else 6000L)
+        if(active() && turns.idle)main.postDelayed(tick,if(shown?.job?.state in setOf("queued","running"))2500L else 6000L)
     }
 
     private fun read():Display {
@@ -88,45 +104,53 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         observe()
     }
 
-    private fun observe(expected:Display?=null,operation:((Display)->Unit)?=null,
-                        after:((Display)->Unit)?=null){
-        if(!active() || busy || pausing)return
-        busy=true
-        command=expected!=null || operation!=null || after!=null
+    private fun <T> submit(owner:Boolean,title:String="Checking book…",work:()->T,done:(Result<T>)->Unit){
+        if(!active())return
+        val turn=turns.claim(owner)?:return
         main.removeCallbacks(tick)
+        if(owner)dialog.setTitle(title)
         worker.execute{
-            val result=runCatching {
-                val live=read()
-                if(expected!=null){
-                    check(live.book==expected.book && live.derivative==expected.derivative &&
-                        live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
-                        live.job?.language==expected.job?.language &&
-                        live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
-                        live.job?.generation==expected.job?.generation &&
-                        live.output==expected.output && live.upload==expected.upload){"Translation changed. Check its current state and try again."}
-                }
-                if(closed.get())throw InterruptedException()
-                if(operation!=null){operation(live);read()} else live
+            val result=runCatching{
+                if(closed.get()||Thread.currentThread().isInterrupted)throw InterruptedException()
+                work()
             }
             main.post{
-                busy=false
-                command=false
-                if(!active() || pausing)return@post
-                result.onSuccess{value->
-                    if(value!=shown){
-                        shown=value
-                        render(value)
-                    }
-                    if(after!=null)runCatching{after(value)}.onFailure{
-                        Toast.makeText(activity,it.message?:"Could not open this edition.",Toast.LENGTH_LONG).show()
-                    }
-                }.onFailure{
-                    shown=null
-                    body.removeAllViews()
-                    label(it.message?:"This copy is no longer available.")
-                    action("Refresh"){observe()}
-                }
+                if(!turns.complete(turn)||!active())return@post
+                if(owner)dialog.setTitle("Offline translation")
+                done(result)
                 later()
+            }
+        }
+    }
+
+    private fun observe(expected:Display?=null,operation:((Display)->Unit)?=null,
+                        after:((Display)->Unit)?=null){
+        submit(expected!=null || operation!=null || after!=null,work={
+            val live=read()
+            if(expected!=null){
+                check(live.book==expected.book && live.derivative==expected.derivative &&
+                    live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
+                    live.job?.language==expected.job?.language &&
+                    live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
+                    live.job?.generation==expected.job?.generation &&
+                    live.output==expected.output && live.upload==expected.upload){"Translation changed. Check its current state and try again."}
+            }
+            if(closed.get())throw InterruptedException()
+            if(operation!=null){operation(live);read()} else live
+        }){result->
+            result.onSuccess{value->
+                if(value!=shown){
+                    shown=value
+                    render(value)
+                }
+                if(after!=null)runCatching{after(value)}.onFailure{
+                    Toast.makeText(activity,it.message?:"Could not open this edition.",Toast.LENGTH_LONG).show()
+                }
+            }.onFailure{
+                shown=null
+                body.removeAllViews()
+                label(it.message?:"This copy is no longer available.")
+                action("Refresh"){observe()}
             }
         }
     }
@@ -136,40 +160,24 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             if(heading)Design.white else Design.secondary,heading),Design.lp(activity,8,6))
     }
     private fun action(text:String,primary:Boolean=false,run:()->Unit){
-        body.addView(Design.action(activity,text,primary){if(!busy && !pausing && active())run()},Design.lp(activity,4,4))
+        body.addView(Design.action(activity,text,primary){if(!turns.ownerBusy && active())run()},Design.lp(activity,4,4))
     }
 
     private fun pauseAction(expected:Display){
-        val control=Design.action(activity,"Pause translation"){}
-        control.setOnClickListener{
-            // A background status read is not a competing owner command.
-            // Queue behind that read instead of silently ignoring the tap.
-            if(!active() || pausing || command)return@setOnClickListener
+        action("Pause translation"){
             val job=checkNotNull(expected.job)
-            pausing=true
-            main.removeCallbacks(tick)
-            control.isEnabled=false
-            control.text="Pausing…"
-            worker.execute{
-                val paused=runCatching{
-                    val original=NexusTranslationCopies.selected(app,uri)
-                    check(target(original)==expected.book && !expected.derivative &&
-                        !NexusLibraryProvider.retainedPin(app,uri) && !registry.hasTranslationSource(original.sha256))
-                    if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
-                    queue.pause(original.sha256,original.locationId,job)
-                }.getOrDefault(false)
-                main.post{
-                    pausing=false
-                    if(!active())return@post
-                    control.text="Pause translation"
-                    control.isEnabled=true
-                    if(!paused)Toast.makeText(activity,"The translation changed. Check its current status.",
-                        Toast.LENGTH_LONG).show()
-                    observe()
-                }
+            submit(true,"Pausing…",work={
+                val original=NexusTranslationCopies.selected(app,uri)
+                check(target(original)==expected.book && !expected.derivative &&
+                    !NexusLibraryProvider.retainedPin(app,uri) && !registry.hasTranslationSource(original.sha256))
+                if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
+                queue.pause(original.sha256,original.locationId,job)
+            }){result->
+                if(result.getOrDefault(false).not())Toast.makeText(activity,
+                    "The translation changed. Check its current status.",Toast.LENGTH_LONG).show()
+                observe()
             }
         }
-        body.addView(control,Design.lp(activity,4,4))
     }
     private fun render(value:Display){
         val job=value.job
@@ -295,11 +303,19 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             }
         }
         action(if(value.derivative)"Read this edition" else "Read original"){
-            observe(value,after={live->
-                check(NexusFileOpen.openNative(activity,uri,live.book.mime,live.book.title,-1L)){
-                    "No native reader for this file."
-                }
-            })
+            // Reading is not a translation operation. A new worker lease,
+            // part or diagnosis cannot invalidate an unchanged original.
+            submit(true,"Opening book…",work={
+                val exact=target(NexusTranslationCopies.selected(app,uri))
+                check(exact==value.book){"The selected copy changed. Reopen this book."}
+                exact
+            }){result->
+                result.mapCatching{book->
+                    check(NexusFileOpen.openNative(activity,uri,book.mime,book.title,-1L)){
+                        "No native reader for this file."
+                    }
+                }.onFailure{Toast.makeText(activity,it.message?:"Reopen the selected book.",Toast.LENGTH_LONG).show()}
+            }
         }
     }
 }

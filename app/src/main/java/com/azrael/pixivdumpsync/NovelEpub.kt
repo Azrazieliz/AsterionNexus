@@ -272,7 +272,9 @@ object NovelEpubParser {
         ZipOutputStream(output.buffered()).use{zip->
             fun bytes(name:String,value:String,stored:Boolean=false){
                 val data=value.toByteArray(StandardCharsets.UTF_8)
-                val entry=ZipEntry(name)
+                // Stable revisions do not acquire a different digest merely
+                // because Android interrupted a previous archive pass.
+                val entry=ZipEntry(name).apply{time=0L}
                 if(stored) {
                     entry.method=ZipEntry.STORED
                     entry.size=data.size.toLong()
