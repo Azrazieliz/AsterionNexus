@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -105,6 +106,7 @@ class CollectionOrderTest(unittest.TestCase):
     def population(self):
         db=sqlite3.connect(":memory:")
         db.create_function("nexus_collection_origin",1,lambda text:hashlib.sha256(text.encode()).hexdigest())
+        db.create_function("nexus_fold_name",1,lambda text:unicodedata.normalize("NFKC",text or "").lower().replace("ς","σ"))
         db.executescript("CREATE TABLE local_evictions(sha256 TEXT);CREATE TABLE remote_locations(sha256 TEXT,account TEXT,fs_id INTEGER,bytes INTEGER,remote_md5 TEXT,pinned INTEGER);CREATE TABLE remote_content_proofs(sha256 TEXT,account TEXT,fs_id INTEGER,bytes INTEGER,md5 TEXT);")
         db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,filename TEXT,uri TEXT,size_bytes INTEGER,modified_at_ms INTEGER,mime_type TEXT,active INTEGER,scanned_at_ms INTEGER)")
         rng=random.Random(7713)
@@ -128,6 +130,13 @@ class CollectionOrderTest(unittest.TestCase):
             metric=value if known else 0
             return (not known,-metric if order in ["Newest first","Largest first"] else metric,*tail)
         return sorted(rows,key=key)
+
+    def test_unicode_literal_filter_keeps_selected_alias_and_does_not_expand_wildcards(self):
+        with self.population() as db:
+            db.execute("INSERT INTO images VALUES(7,?,'content://fixture/card',1,1,'image/png',1,1)",("ＣＡＦÉ-ΟΣ%_.jpg",))
+            db.execute("INSERT INTO images VALUES(8,?,'content://fixture/other',1,1,'image/png',1,1)",("ＣＡＦÉ-ΟΣ-1.jpg",))
+            sql,*args=self.query(name="cafe\u0301-οσ%_")
+            self.assertEqual([7],[row[0] for row in db.execute(sql,args)])
 
     def test_whole_collection_keysets_keep_all_ties_unknowns_and_64_bit_registry_ids(self):
         for order in ["Collection order","Name A–Z","Name Z–A","Newest first","Oldest first","Largest first","Smallest first"]:
@@ -212,6 +221,9 @@ class CollectionOrderTest(unittest.TestCase):
             sql,*args=self.query(limit=2,operation="registry-page")
             self.assertEqual([4,5],[r[0] for r in db.execute(sql,args)])
             sql,*args=self.query(name="actual",operation="registry-page")
+            self.assertEqual([99],[r[0] for r in db.execute(sql,args)])
+            db.execute("UPDATE locations SET display_name='ＣＡＦÉ-ΟΣ%_.jpg' WHERE id=99")
+            sql,*args=self.query(name="cafe\u0301-οσ%_",operation="registry-page")
             self.assertEqual([99],[r[0] for r in db.execute(sql,args)])
             db.execute("INSERT INTO local_evictions SELECT sha256 FROM locations WHERE id=5")
             sql,*args=self.query(limit=2,operation="registry-page")

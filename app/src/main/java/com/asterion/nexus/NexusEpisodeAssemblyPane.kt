@@ -43,6 +43,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     }.collectAsState(initial = emptyList())
     var submitted by rememberSaveable { mutableStateOf<String?>(null) }
     var saved by rememberSaveable { mutableStateOf(false) }
+    var timelines by rememberSaveable { mutableStateOf(false) }
     val job = info.firstOrNull { !it.state.isFinished }
         ?: info.maxWithOrNull(compareBy<WorkInfo>({ NexusEpisodeAssemblyWorker.submissionTime(it.tags) }, { it.id.toString() == submitted }))
     val activeJob = job?.takeUnless { it.state.isFinished }
@@ -110,6 +111,10 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
         NexusSavedEpisodePage{saved=false;selectionReload++;libraryReload++}
         return
     }
+    if(timelines){
+        NexusTimelinePage{timelines=false;selectionReload++;libraryReload++}
+        return
+    }
     LaunchedEffect(query, anchor, libraryReload) {
         loadingVideos = true
         libraryProblem = ""
@@ -170,7 +175,10 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item{
-                TextButton(enabled=!busy && !editing,onClick={saved=true}){Text("Saved MP4s · review joins and upload")}
+                Column{
+                    TextButton(enabled=!busy && !editing,onClick={timelines=true}){Text("Saved timelines · resume editing")}
+                    TextButton(enabled=!busy && !editing,onClick={saved=true}){Text("Saved MP4s · review joins and upload")}
+                }
             }
             if (job != null && job.state.isFinished && !starting) item {
                 AssemblyStatus(job, onStop = {}, onReview = { episodes, reviewTitle, automatic, selectedLocations ->

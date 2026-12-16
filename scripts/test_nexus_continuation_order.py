@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -69,6 +70,7 @@ class ContinuationOrderTest(unittest.TestCase):
     def population(self,legacy=False):
         db=sqlite3.connect(":memory:")
         db.create_function("nexus_collection_origin",1,lambda value:hashlib.sha256(value.encode()).hexdigest())
+        db.create_function("nexus_fold_name",1,lambda text:unicodedata.normalize("NFKC",text or "").lower().replace("ς","σ"))
         db.executescript("""
           CREATE TABLE local_evictions(sha256 TEXT);
           CREATE TABLE remote_locations(account TEXT,fs_id INTEGER,bytes INTEGER,sha256 TEXT,remote_md5 TEXT,pinned INTEGER);
@@ -132,6 +134,18 @@ class ContinuationOrderTest(unittest.TestCase):
                             r=page[-1];anchor=(r[10],r[2],r[8],r[11])
                         self.assertEqual(self.expected(order,name,minimum,maximum,watching),[r[:11] for r in found])
                         self.assertEqual(len(found),len({r[10] for r in found}))
+
+    def test_combined_history_uses_the_same_unicode_filter_before_the_page_limit(self):
+        with self.population() as db:
+            sha="e"*64
+            name="ＣＡＦÉ-ΟΣ%_.epub"
+            db.execute("INSERT INTO originals VALUES(?,100,'text/plain')",(sha,))
+            db.execute("INSERT INTO locations VALUES(999,?,?,'device','','')",(sha,name))
+            db.execute("INSERT INTO reading_progress(sha256,position,total,updated_at) VALUES(?,1,4,66)",(sha,))
+            db.execute("INSERT INTO device_progress VALUES('content://device/a','read',?,'text/plain','device-revision:example',1,4,67,100,1,0)",(name,))
+            db.execute("INSERT INTO cloud_progress VALUES('content://cloud/b/book','read','b',?,'text/plain','b:example',1,4,68,100,1,0)",(name,))
+            sql,*args=self.query(name="cafe\u0301-οσ%_",limit=3)
+            self.assertEqual(["cloud","device","local"],[r[0] for r in db.execute(sql,args)])
 
     def test_registry_history_uses_the_eligible_selected_location_and_exact_pin(self):
         with self.population() as db:

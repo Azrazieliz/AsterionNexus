@@ -32,9 +32,16 @@ public final class FusionCollectionOrder {
         public final List<String> args;
         Predicate(String sql,List<String> args){this.sql=sql;this.args=args;}
     }
+    /** Literal display-name comparison only. Keep source URIs, canonical
+     * identities and the existing sort/keyset tie-breaks untouched. */
+    public static String fold(String value){
+        if(value==null||value.isEmpty())return "";
+        return java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC)
+            .toLowerCase(java.util.Locale.ROOT).replace('ς','σ');
+    }
     public static Predicate filter(View view){
         List<String> clauses=new ArrayList<>(),args=new ArrayList<>();clauses.add("1=1");
-        if(!view.name.isEmpty()){clauses.add("instr(lower(i.filename),lower(?))>0");args.add(view.name);}
+        if(!view.name.isEmpty()){clauses.add("instr(nexus_fold_name(i.filename),?)>0");args.add(fold(view.name));}
         if(view.minimum!=null){clauses.add("i.size_bytes>=CAST(? AS INTEGER)");args.add(view.minimum.toString());}
         if(view.maximum!=null){clauses.add("i.size_bytes>=0 AND i.size_bytes<=CAST(? AS INTEGER)");args.add(view.maximum.toString());}
         return new Predicate(String.join(" AND ",clauses),args);

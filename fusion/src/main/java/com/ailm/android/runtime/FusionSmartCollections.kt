@@ -10,8 +10,7 @@ import java.util.UUID
  * image catalog, rating store, or copied media bytes. */
 class FusionSmartCollections(private val database:LocalDatabase){
     companion object{
-        internal fun foldOption(value:String?):String=java.text.Normalizer
-            .normalize(value.orEmpty(),java.text.Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
+        internal fun foldOption(value:String?):String=FusionCollectionOrder.fold(value)
         internal fun aliasTerms(raw:String?):String {
             if(raw.isNullOrBlank())return ""
             val values=try{org.json.JSONArray(raw)}catch(_:org.json.JSONException){return ""}

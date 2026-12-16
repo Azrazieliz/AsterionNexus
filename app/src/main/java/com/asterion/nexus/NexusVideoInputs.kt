@@ -166,18 +166,24 @@ object NexusVideoInputs{
         for((sha,location) in locations){require(location>0);selected(context,sha,location)}
     }
 
-    @JvmStatic @JvmOverloads fun file(context:Context,item:NexusRegistry.Item,progress:InputProgress?=null):File=locked{
+    @JvmStatic @JvmOverloads fun file(context:Context,item:NexusRegistry.Item,progress:InputProgress?=null,
+                                     strictLocal:Boolean=false):File=locked{
         cancelled()
         val registry=NexusRegistry(context)
         val hashProgress=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
-        if(item.sourceKind==NexusDeviceEpisodes.KIND){
+        if(strictLocal || item.sourceKind==NexusDeviceEpisodes.KIND){
             // This selection grants a private copy only. Neither a cached
             // cloud stage nor a same-SHA remote location can replace it.
-            val exact=selected(context,item.sha256,item.locationId)
-            check(exact.registeredSelectionKey()==item.registeredSelectionKey())
+            val exact=registry.findLocation(item.locationId,item.sha256)?:error("The selected copy is unavailable.")
+            check(exact.registeredSelectionKey()==item.registeredSelectionKey() && exact.sourceKind!="cloud-verified")
+            if(exact.sourceKind==NexusDeviceEpisodes.KIND)
+                NexusDeviceEpisodes.requireLocal(exact,registry.localPresent(exact),registry.isPublicationStaging(exact.sha256))
+            else check(registry.localPresent(exact) && !registry.isPublicationStaging(exact.sha256)){
+                "Restore the selected Library copy, then reopen this timeline."
+            }
             val original=registry.original(exact)
             check(NexusOriginalStore.matches(original,exact.length,exact.sha256,hashProgress)){
-                "The saved episode changed. Save it again from its device folder."
+                "The selected copy changed. Restore that original before editing."
             }
             return@locked original
         }

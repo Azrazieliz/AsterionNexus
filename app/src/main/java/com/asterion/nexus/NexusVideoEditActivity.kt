@@ -14,6 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NexusVideoEditActivity:ComponentActivity(){
     companion object{
         private const val OBSERVE="com.asterion.nexus.OBSERVE_EPISODE_ASSEMBLY"
+        private const val RESUME="com.asterion.nexus.RESUME_SAVED_TIMELINE"
+        internal fun resume(context:Context,entry:NexusTimelineHistory.Header){
+            context.startActivity(Intent(context,NexusVideoEditActivity::class.java).setAction(RESUME)
+                .putExtra("timeline",entry.key).putExtra("revision",entry.revision))
+        }
         // PendingIntent identity includes the worker UUID. No source URI,
         // file name or credential is placed on the notification.
         internal fun observeAssembly(context:Context,id:java.util.UUID,pin:String)=
@@ -90,9 +95,13 @@ class NexusVideoEditActivity:ComponentActivity(){
     private var running=false
     private var initialTask:java.util.concurrent.Future<*>?=null
     private var ready=false
-    private var draftKey=""
+    private var draftSession:NexusTimelineHistory.Session?=null
+    private var draftSelection:NexusTimelineHistory.Selection?=null
+    private var stale=false
     private var automaticEditor=false
     private data class Initial(val originals:List<Row>,val rows:List<Row>,val proof:org.json.JSONArray)
+    private data class Prepared(val items:Initial,val session:NexusTimelineHistory.Session,
+        val selected:NexusTimelineHistory.Selection,val rebind:Boolean)
     private var initialRows=emptyList<Row>()
     private var unverifiedLegacy=false
     private var reviewLog=org.json.JSONArray()
@@ -101,8 +110,16 @@ class NexusVideoEditActivity:ComponentActivity(){
     private var clipPreview:android.app.AlertDialog?=null
     private var pauseClip:(()->Unit)?=null
     private lateinit var repeatsButton:Button
+    private fun preventOverwrite(){
+        stale=true
+        draftProblem="A newer timeline is saved. These changes did not replace it. Reopen Saved timelines."
+        exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false
+        status.text=draftProblem
+    }
     private fun saveDraft(synchronous:Boolean=false):Boolean{
-        if(!ready||draftKey.isEmpty()||draftProblem!=null)return false
+        if(!ready||draftProblem!=null||stale)return false
+        val session=draftSession?:return false
+        val selection=draftSelection?:return false
         sync()
         val clips=org.json.JSONArray()
         rows.forEach{clips.put(org.json.JSONObject().put("sha",it.source.item.sha256).put("start",it.start).put("end",it.end).put("audio_track",it.audioTrack))}
@@ -112,13 +129,19 @@ class NexusVideoEditActivity:ComponentActivity(){
             .put("track_selection_confirmed",acceptTrackSelection.isChecked).put("focused_clip",focused)
             .put("editor_receipt_version",2).put("unverified_legacy",unverifiedLegacy)
             .put("track_scope",trackScope(rows))
-        val editor=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).edit().putString(draftKey,draft.toString())
-        return if(synchronous)editor.commit() else{editor.apply();true}
+        val result=try{session.replace(selection,draft,synchronous)}
+            catch(_:Exception){NexusTimelineHistory.Write.FAILED}
+        if(result==NexusTimelineHistory.Write.SAVED)return true
+        if(result==NexusTimelineHistory.Write.CONFLICT)preventOverwrite()
+        else status.text="The timeline could not be saved. Check available space."
+        return false
     }
     private fun restoreDraft(items:List<Row>):List<Row>{
-        val raw=getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).getString(draftKey,null)?:return items
+        val session=draftSession?:return items
+        val raw=session.expected?:return items
         return runCatching{
             val d=org.json.JSONObject(raw)
+            val prior=NexusTimelineHistory.Selection.read(session.key,d)
             val a=d.getJSONArray("clips")
             require(a.length() in 1..300)
             val sources=items.associateBy{it.source.item.sha256}
@@ -135,7 +158,8 @@ class NexusVideoEditActivity:ComponentActivity(){
             bitrate.setSelection(d.optInt("bitrate").coerceIn(0,3))
             codec.setSelection(d.optInt("codec").coerceIn(0,1))
             mute.isChecked=d.optBoolean("mute")
-            acceptTrackSelection.isChecked=d.optBoolean("track_selection_confirmed") &&
+            acceptTrackSelection.isChecked=(prior==null || prior==draftSelection) &&
+                d.optBoolean("track_selection_confirmed") &&
                 d.optString("track_scope")==trackScope(restored)
             reviewLog=d.optJSONArray("repeat_review")?:org.json.JSONArray()
             unverifiedLegacy=d.optBoolean("unverified_legacy") ||
@@ -153,6 +177,11 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
     }
     private lateinit var highlightButton:Button
+    override fun onSaveInstanceState(outState:Bundle){
+        super.onSaveInstanceState(outState)
+        if(intent.action==RESUME)outState.putString("revision",
+            draftSession?.lastRevision?:intent.getStringExtra("revision"))
+    }
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
         NexusPhoneUploadActions.attach(this)
@@ -162,6 +191,23 @@ class NexusVideoEditActivity:ComponentActivity(){
             val pin=intent.getStringExtra("order")
             if(id==null||pin==null||!NexusAssemblyRequest.HEX.matches(pin)){finish();return}
             setContent{NexusSkin{NexusEpisodeReturn(id,pin){finish()}}}
+            return
+        }
+        if(intent.action==RESUME){
+            val key=intent.getStringExtra("timeline").orEmpty()
+            val revision=state?.getString("revision")?:intent.getStringExtra("revision").orEmpty()
+            intent.putExtra("revision",revision)
+            setContentView(TextView(this).apply{text="Checking saved originals…";gravity=android.view.Gravity.CENTER})
+            initialTask=worker.submit{
+                val result=runCatching{NexusTimelineHistory.reopen(applicationContext,key,revision)}
+                runOnUiThread{
+                    if(isFinishing||isDestroyed||cancel.get())return@runOnUiThread
+                    result.onSuccess{openEditor(state,null,it)}.onFailure{
+                        Toast.makeText(this,"Timeline or original unavailable. Refresh Saved timelines or restore the selected copies.",Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                }
+            }
             return
         }
         val pin=intent.getStringExtra("cloud_order")
@@ -180,9 +226,9 @@ class NexusVideoEditActivity:ComponentActivity(){
             }
         }
     }
-    private fun openEditor(state:Bundle?,pinned:NexusAssemblyRequest?){
-        val registeredIds=intent.getStringArrayListExtra("sources").orEmpty()
-        val registeredLocations=intent.getLongArrayExtra("source_locations")?.toList().orEmpty()
+    private fun openEditor(state:Bundle?,pinned:NexusAssemblyRequest?,retained:NexusTimelineHistory.Reopen?=null){
+        val registeredIds=retained?.selection?.originals?.map{it.sha}?:intent.getStringArrayListExtra("sources").orEmpty()
+        val registeredLocations=retained?.selection?.originals?.map{it.location}?:intent.getLongArrayExtra("source_locations")?.toList().orEmpty()
         if(registeredLocations.isNotEmpty() && (registeredLocations.size!=registeredIds.size ||
             registeredLocations.any{it<=0})){finish();return}
         val cloudUris=pinned?.cloud?.map{it.uri}?:intent.getStringArrayListExtra("cloud_uris").orEmpty()
@@ -190,13 +236,14 @@ class NexusVideoEditActivity:ComponentActivity(){
         val cloudTypes=pinned?.cloud?.map{it.mime}?:intent.getStringArrayListExtra("cloud_types").orEmpty()
         val cloudIdentities=pinned?.cloud?.map{it.identity}?:intent.getStringArrayListExtra("cloud_identities").orEmpty()
         val cloud=cloudUris.isNotEmpty()
+        if(retained!=null && cloud){finish();return}
         if(cloud){
             if(cloudUris.size>100||cloudNames.size!=cloudUris.size||
                 cloudTypes.size!=cloudUris.size||cloudIdentities.size!=cloudUris.size||
                 cloudUris.any{android.net.Uri.parse(it).authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY}||
                 cloudTypes.any{!it.startsWith("video/")}){finish();return}
         }else if(registeredIds.isEmpty()||registeredIds.size>100){finish();return}
-        if(intent.getBooleanExtra("automatic",false)&&intent.getBooleanExtra("auto_export",false)){
+        if(retained==null&&intent.getBooleanExtra("automatic",false)&&intent.getBooleanExtra("auto_export",false)){
             // Only the observer belongs to this Activity. Leaving it must
             // not cancel staging, the verified assembly or its publication.
             val order=try {
@@ -219,7 +266,14 @@ class NexusVideoEditActivity:ComponentActivity(){
         layout.addView(editorTitle)
         titleField=EditText(this).apply{hint="Output title";setSingleLine(true);setText(pinned?.title?:intent.getStringExtra("title").orEmpty().ifBlank{"Edited video"});setTextColor(-1)}
         layout.addView(titleField)
-        val reset=Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running){android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset all edits and restore every full original?").setPositiveButton("Reset"){_,_->focused=0;rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray();unverifiedLegacy=false;draftProblem=null;acceptTrackSelection.isChecked=false;renderRows();saveDraft(true);status.text="Initial timeline restored"}.setNegativeButton("Cancel",null).show()}}}
+        val reset=Button(this).apply{text="Reset timeline draft";setOnClickListener{if(ready&&!running&&!stale){
+            android.app.AlertDialog.Builder(this@NexusVideoEditActivity).setMessage("Reset all edits and restore every full original?")
+                .setPositiveButton("Reset"){_,_->
+                    focused=0;rows.clear();rows.addAll(initialRows.map{it.copy()});reviewLog=org.json.JSONArray()
+                    unverifiedLegacy=false;draftProblem=null;acceptTrackSelection.isChecked=false;renderRows()
+                    if(saveDraft(true))status.text="Initial timeline restored"
+                }.setNegativeButton("Cancel",null).show()
+        }}}
         filmstrip=androidx.compose.ui.platform.ComposeView(this).apply{
             visibility=android.view.View.GONE
             setContent{
@@ -286,7 +340,7 @@ class NexusVideoEditActivity:ComponentActivity(){
             highlightButton.visibility=if(automatic)android.view.View.GONE else android.view.View.VISIBLE
             repeatsButton.visibility=if(automatic)android.view.View.VISIBLE else android.view.View.GONE
         }
-        displayMode(intent.getBooleanExtra("automatic",false))
+        displayMode(retained?.selection?.automatic?:intent.getBooleanExtra("automatic",false))
         layout.addView(reset)
         cancelButton=Button(this).apply{text="Cancel processing";isEnabled=false;setOnClickListener{
             cancel.set(true);isEnabled=false
@@ -310,6 +364,10 @@ class NexusVideoEditActivity:ComponentActivity(){
         setContentView(root)
         androidx.core.view.ViewCompat.requestApplyInsets(root)
         cancelButton.isEnabled=true
+        if(retained!=null){
+            prepareTimeline(registeredIds,registeredLocations,automaticEditor,::refreshFormat,retained)
+            return
+        }
         initialTask=worker.submit{
             fun report(message:String){
                 runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text=message}
@@ -367,24 +425,34 @@ class NexusVideoEditActivity:ComponentActivity(){
     /** All origins resolve to one exact ordered key before choosing a draft.
      * Switching modes keeps the already staged cloud source lease. */
     private fun prepareTimeline(ids:List<String>,locations:List<Long>,automatic:Boolean,
-                                refreshFormat:()->Unit){
-        draftKey=NexusTimelineDrafts.key(ids,automatic)
+                                refreshFormat:()->Unit,retained:NexusTimelineHistory.Reopen?=null){
+        val draftKey=NexusTimelineDrafts.key(ids,automatic)
         initialTask=worker.submit{
             fun report(message:String){
                 runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text=message}
             }
             val result=runCatching{
+                val session=retained?.session?:NexusTimelineHistory.Session(NexusTimelineHistory.preferences(applicationContext),draftKey)
+                check(session.key==draftKey && session.current()){"Reopen the updated timeline."}
                 val sources=ids.mapIndexed{index,id->
                     report("Opening episode "+(index+1)+" of "+ids.size)
                     NexusVideoExport.sourceAt(applicationContext,id,locations.getOrNull(index)?:0L,NexusVideoInputs.InputProgress{stage,bytes->
                         report(assemblyStageLabel(stage,index+1,ids.size)+" · "+bytes/1048576L+" MiB")
-                    })
+                    },retained?.selection?.originals?.get(index))
                 }
+                val registry=NexusRegistry(applicationContext)
+                val selected=NexusTimelineHistory.Selection(automatic,sources.map{
+                    NexusTimelineHistory.Original.capture(registry,it.item)
+                })
+                require(selected.key==draftKey)
+                if(retained!=null)check(selected==retained.selection){"Reopen the exact saved originals."}
+                val prior=runCatching{session.expected?.let{
+                    NexusTimelineHistory.Selection.read(draftKey,org.json.JSONObject(it))
+                }}.getOrNull()
                 val originals=sources.map{Row(it)}
                 val uncut=Initial(originals,originals,org.json.JSONArray())
                 // Never rescan or inject a different cut set into a saved draft.
-                if(automatic&&sources.size>=2&&
-                    !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)){
+                val items=if(automatic&&sources.size>=2&&session.expected==null){
                     val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
                     val plan=NexusEpisodeAssembly.exactPlanForSources(sources,main){stage,index,total,_->
                         report(assemblyStageLabel(stage,index,total))
@@ -400,21 +468,40 @@ class NexusVideoEditActivity:ComponentActivity(){
                         Initial(originals,suggested,NexusEpisodeProofReceipt.forEditor(plan.proofs))
                     }
                 }else uncut
+                if(retained!=null)for(original in selected.originals){
+                    if(cancel.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
+                    original.live(registry)
+                }
+                Prepared(items,session,selected,prior!=null && prior!=selected)
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
                 cancelButton.isEnabled=false
                 if(cancel.get())return@runOnUiThread
-                result.onSuccess{items->
-                    initialRows=items.originals.map{it.copy()}
-                    reviewLog=items.proof
-                    rows.addAll(restoreDraft(items.rows));renderRows();refreshFormat()
-                    status.text=draftProblem?:when{
-                        unverifiedLegacy->"Earlier edits retained. Check all cuts before export."
-                        reviewLog.length()>0->"Reviewed timeline · Check joins and selected tracks"
-                        else->"Trim and reorder clips"
+                result.onSuccess{prepared->
+                    fun show(){
+                        if(isDestroyed||isFinishing||cancel.get()||ready)return
+                        if(!prepared.session.current()){
+                            status.text="A newer timeline is saved. Reopen Saved timelines.";return
+                        }
+                        draftSession=prepared.session;draftSelection=prepared.selected
+                        val items=prepared.items
+                        initialRows=items.originals.map{it.copy()}
+                        reviewLog=items.proof
+                        rows.addAll(restoreDraft(items.rows));renderRows();refreshFormat()
+                        status.text=draftProblem?:when{
+                            unverifiedLegacy->"Earlier edits retained. Check all cuts before export."
+                            reviewLog.length()>0->"Reviewed timeline · Check joins and selected tracks"
+                            else->"Trim and reorder clips"
+                        }
+                        exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true
+                        repeatsButton.isEnabled=items.originals.size in 2..100
                     }
-                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.rows.map{it.source.item.sha256}.distinct().size in 2..100
+                    if(prepared.rebind)android.app.AlertDialog.Builder(this).setTitle("Use these copies for the saved edits?")
+                        .setMessage("The videos match, but at least one saved copy or location is different. Continuing replaces the draft’s source selection on save. Cuts are kept; check the tracks again.")
+                        .setPositiveButton("Use selected copies"){_,_->show()}.setNegativeButton("Back"){_,_->finish()}
+                        .setOnCancelListener{finish()}.show()
+                    else show()
                 }.onFailure{status.text="Cannot edit: "+it.message}
             }
         }
@@ -474,7 +561,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                 acceptTrackSelection.isChecked=false
                 renderRows()
                 status.text=if(saveDraft(true))"Selected ${language.uppercase(java.util.Locale.ROOT)} for every clip. Check the preview before exporting."
-                    else "Tracks changed here but the draft could not be saved."
+                    else draftProblem?:"Tracks changed here but the draft could not be saved."
             }.setNegativeButton("Cancel",null).show()
     }
 
@@ -595,7 +682,7 @@ class NexusVideoEditActivity:ComponentActivity(){
                 row.start=marks.start.toString()
                 row.end=marks.end.toString()
                 renderRows()
-                if(!saveDraft(true))status.text="Marks changed here, but the timeline could not be saved."
+                if(!saveDraft(true))status.text=draftProblem?:"Marks changed here, but the timeline could not be saved."
             }
         }
         val handle=showNexusClip(input,initial,applyMarks=applyMarks){dialog->
@@ -605,6 +692,10 @@ class NexusVideoEditActivity:ComponentActivity(){
         pauseClip=handle.pause
     }
     override fun onPause(){pauseClip?.invoke();saveDraft(true);super.onPause()}
+    override fun onResume(){
+        super.onResume()
+        if(ready && (stale || draftSession?.current()==false))preventOverwrite()
+    }
     private fun reviewRepeats(){
         if(running||!ready)return
         sync()
@@ -934,17 +1025,18 @@ class NexusVideoEditActivity:ComponentActivity(){
         }
         val name=titleField.text.toString().trim()
         if(!NexusEpisodeOrder.validTitle(name)){titleField.error="Enter 1–150 characters without slashes or control characters";return}
-        if(!saveDraft(true)){status.text="Could not retain the exact export timeline";return}
+        if(!saveDraft(true)){status.text=draftProblem?:"Could not retain the exact export timeline";return}
         val reviewEvidence=reviewLog.toString()
         val selectedLocations=rows.associate{it.source.item.sha256 to it.source.item.locationId}
+        val retained=if(intent.action==RESUME)(draftSelection?:return) else null
         val reviewedTracks=trackScope(rows)
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false;cancelButton.isEnabled=true
         for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=false
         status.text="Preparing export…\n"+summary
         worker.execute{
             val result=runCatching{
-                val item=NexusVideoExport.export(applicationContext,name,clips,profile,cancel,reviewEvidence,
-                    ownerEdit=true,locations=selectedLocations,reviewedTracks=reviewedTracks){percent->
+                val item=NexusVideoExport.exportTimeline(applicationContext,name,clips,profile,cancel,reviewEvidence,
+                    ownerEdit=true,locations=selectedLocations,reviewedTracks=reviewedTracks,retained=retained){percent->
                     runOnUiThread{if(!isDestroyed)status.text="Exporting · $percent%"}
                 }
                 // A failed cloud reservation does not undo a finished,

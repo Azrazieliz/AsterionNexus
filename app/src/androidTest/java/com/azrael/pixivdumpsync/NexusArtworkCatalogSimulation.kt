@@ -232,6 +232,11 @@ internal object NexusArtworkCatalogSimulation {
                 check(collections.manualCover(album,originalId)==null&&collections.page(album).entries.isEmpty())
                 setChecksum("a".repeat(32))
                 check(collections.stillVisible(card)&&collections.manualCover(album,originalId)==card)
+                dbMove.execSQL("UPDATE images SET filename=? WHERE image_id=?",arrayOf("ＣＡＦÉ-ΟΣ%_.jpg",originalId))
+                val literal=com.ailm.android.runtime.FusionCollectionOrder.View("Name A–Z","cafe\u0301-οσ%_",null,null)
+                check(collections.page(album,view=literal).entries.single().imageId==originalId)
+                check(collections.visibleCount(collections.list().single{it.id==album},literal)==1L)
+                dbMove.execSQL("UPDATE images SET filename=? WHERE image_id=?",arrayOf(card.filename,originalId))
                 val sha="d".repeat(64)
                 dbMove.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,source_modified_ms,updated_at_ms) VALUES(?,?,1234,1000,1)",
                     arrayOf(originalId,sha))

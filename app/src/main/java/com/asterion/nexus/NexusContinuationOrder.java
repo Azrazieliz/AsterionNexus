@@ -42,7 +42,7 @@ final class NexusContinuationOrder {
                 " AND substr(p.identity,1,length(p.scope)+1)=p.scope||':' AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri "+
                 "AND substr(newer.identity,1,length(newer.scope)+1)=newer.scope||':' AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))";
             List<String> where=new ArrayList<>();where.add("1=1");
-            if(!view.name.isEmpty()){where.add("instr(lower(name),lower(?))>0");args.add(view.name);}
+            if(!view.name.isEmpty()){where.add("instr(nexus_fold_name(name),?)>0");args.add(FusionCollectionOrder.fold(view.name));}
             if(view.minimum!=null){where.add("source_bytes>=CAST(? AS INTEGER)");args.add(view.minimum.toString());}
             if(view.maximum!=null){where.add("source_bytes>=0 AND source_bytes<=CAST(? AS INTEGER)");args.add(view.maximum.toString());}
             recent=view.order.equals("Collection order");order=recent?"Newest first":view.order;
