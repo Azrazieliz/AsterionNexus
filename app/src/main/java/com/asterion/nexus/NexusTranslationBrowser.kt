@@ -22,6 +22,7 @@ internal object NexusTranslationBrowser {
         ALL("All translation jobs","1"),
         ATTENTION("Needs attention","state IN ('wording_review','language_review','failed','waiting_remote','blocked_engine','blocked_layout','paused')"),
         WORK("Queued or running","state IN ('queued','running')"),
+        CANCELLED("Cancelled","state='cancelled'"),
         EDITIONS("All completed drafts","state='draft_verified'"),
         REVIEW("Drafts to review","decision='review'"),
         ACCEPTED("Accepted by me","decision IN ('wording','lettering')"),
@@ -245,7 +246,7 @@ internal object NexusTranslationBrowser {
                                     "blocked_layout"->"Unsupported layout"
                                     else->hit.state.replace('_',' ').replaceFirstChar{it.uppercase()}
                                 }
-                                val parts=if(hit.total>0)" · "+hit.done+" / "+hit.total else ""
+                                val parts=if(hit.total>0 && hit.state!="cancelled")" · "+hit.done+" / "+hit.total else ""
                                 val line=hit.book?.label()?:if(hit.location>0)state+parts else "Select copy or recover original"
                                 results.addView(Design.action(activity,hit.name+"\n"+line){
                                     if(hit.book!=null)inspect(hit.book) else if(!busy)open(activity,hit.sha,hit.location)

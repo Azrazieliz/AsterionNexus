@@ -32,6 +32,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.asterion.nexus.NexusVisualLesson.Crop
+import com.asterion.nexus.NexusVisualLesson.Frozen
 import com.asterion.nexus.NexusVisualLesson.Line
 import com.asterion.nexus.NexusVisualLesson.Problem
 import com.asterion.nexus.NexusVisualLesson.Recipe
@@ -88,6 +89,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     var brighten by mutableStateOf<Boolean?>(null)
     var repair by mutableStateOf<Approved?>(null)
     var reserved by mutableStateOf<List<String>>(emptyList())
+    var frozen by mutableStateOf<Frozen?>(null)
     var names by mutableStateOf<List<String>>(emptyList())
     var lesson by mutableStateOf<Recipe?>(null)
     var saved by mutableStateOf<Approved?>(null)
@@ -97,7 +99,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
     fun clear() {
         page = null; choosing = null; source = null; crop = null; pixels = null
         from = null; to = null; ink = VISUAL_INK; names = emptyList(); reserved = emptyList()
-        lesson = null; saved = null; status = ""; repair = null
+        lesson = null; saved = null; status = ""; repair = null; frozen = null
         ambient = null; lamp = null; brighten = null
         allowance = (NexusCreatorSpans.LEGACY_BYTES shr 20).toString()
     }
@@ -118,7 +120,7 @@ internal class NexusPersonalVisualDraft : ViewModel() {
             NexusVisualLight(checkNotNull(ambient), checkNotNull(lamp), a, b, checkNotNull(brighten)) else null
         val maximum = checkNotNull(NexusCreatorSpans.fromMiB(allowance))
         lesson = Recipe(image.uri.toString(), image.sha, checkNotNull(crop), stroke,
-            reserved.toList(), System.currentTimeMillis(), maximum, light)
+            reserved.toList(), System.currentTimeMillis(), maximum, light, frozen)
         page = VisualLessonStep.REVIEW
         status = ""
     }
@@ -239,7 +241,7 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
             signal.throwIfCanceled()
             draft.source = preview
             draft.detail(area, detail)
-            draft.reserved = emptyList(); draft.names = emptyList()
+            draft.reserved = emptyList(); draft.names = emptyList(); draft.frozen = null
             draft.page = VisualLessonStep.DETAIL
         }
     }
@@ -295,12 +297,19 @@ internal fun NexusVisualLessonUi(mode: NexusVisualIntake.Profile, protect: (Uri)
         val image = draft.source
         if (expected && files.isNotEmpty() && active == null && draft.page == VisualLessonStep.EDIT && image != null) {
             work("Recording the files to keep out of learning…") { signal ->
-                val fingerprints = withContext(Dispatchers.IO) {
-                    NexusVisualLessonSource.reserve(app, files, image, signal)
+                val (fingerprints, frozen) = withContext(Dispatchers.IO) {
+                    val ids = NexusVisualLessonSource.reserve(app, files, image, signal)
+                    val suite = NexusIntegratedExecutables.imageReview(app, mode.code)
+                    ids to Frozen.capture(suite, ids.toSet())
                 }
                 signal.throwIfCanceled()
-                draft.reserved = fingerprints
-                draft.names = files.map(::localVisualFileLabel)
+                val previous = frozen?.previous.orEmpty().toSet()
+                draft.reserved = fingerprints.sorted()
+                draft.frozen = frozen
+                draft.names = files.mapIndexed { i, file ->
+                    val label = localVisualFileLabel(file)
+                    if (fingerprints[i] in previous) "Previously reviewed · $label" else label
+                }
                 acknowledged = false
                 draft.review(mode)
             }
@@ -517,7 +526,7 @@ private fun VisualStrokeEditor(draft: NexusPersonalVisualDraft, idle: Boolean, r
 @Composable
 internal fun VisualReserveActions(draft: NexusPersonalVisualDraft, mode: NexusVisualIntake.Profile,
                                   idle: Boolean, reserve: () -> Unit) {
-    Text("Keep at least one unrelated, unused PNG out of learning. If you froze a comparison, include every reference. Only fingerprints are saved here, not the pictures or their locations.",
+    Text("Set aside an unrelated, unused PNG. If you froze a comparison, include all its references, even the ones checked before. Only fingerprints are saved here, not pictures or locations.",
         style = MaterialTheme.typography.bodyMedium)
     val valid = NexusCreatorSpans.fromMiB(draft.allowance) != null
     if (draft.reserved.isNotEmpty()) {
@@ -562,6 +571,12 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
     Text((if (lesson.light == null) "" else "Palette: ") + localVisualFileLabel(Uri.parse(lesson.reference)) + " · " +
         teaching.pair.coverage.count { it == 'E' } + " changed pixels", style = MaterialTheme.typography.bodyMedium)
     Text("Reserved for later checks: " + lesson.reserved.size)
+    lesson.frozen?.let { frozen ->
+        Text(if (frozen.previous.isEmpty()) "Includes your frozen comparison."
+            else "Your frozen comparison keeps " + frozen.previous.size +
+                " previously reviewed references. They cannot count as new examples.",
+            style = MaterialTheme.typography.bodySmall)
+    }
     if (draft.names.isNotEmpty()) {
         var first by remember(lesson) { mutableIntStateOf(0) }
         val end = minOf(first + 5, draft.names.size)
@@ -583,7 +598,7 @@ private fun VisualLessonReview(draft: NexusPersonalVisualDraft, idle: Boolean, a
         Row(Modifier.fillMaxWidth().toggleable(acknowledged, enabled = idle, role = Role.Checkbox, onValueChange = accept),
             verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = acknowledged, onCheckedChange = null, enabled = idle)
-            Text(NexusVisualLesson.DECLARATION, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(lesson.declaration, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         }
         Button(enabled = idle && acknowledged, onClick = start) { Text("Approve and learn") }
         TextButton(enabled = idle, onClick = {

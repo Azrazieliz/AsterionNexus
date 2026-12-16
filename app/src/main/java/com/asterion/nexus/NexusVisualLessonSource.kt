@@ -63,7 +63,9 @@ internal object NexusVisualLessonSource {
         // Each roster entry needs at least five full SHA-256 values.
         if (files.size > NexusVisualRights.LIMIT / (64 * 5))
             throw Problem("This group of reserved images is too large. Choose a smaller group.")
-        val selected = sortedSetOf<String>()
+        // Keep picker order for the transient name-to-commitment review;
+        // the immutable signed recipe sorts the hashes independently.
+        val selected = linkedSetOf<String>()
         for (uri in files) {
             val fingerprint = read(c, uri, false, signal) { fd, size ->
                 digest(fd, size, signal, Purpose.RESERVE)

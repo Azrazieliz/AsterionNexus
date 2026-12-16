@@ -141,6 +141,38 @@ class NexusVisualLessonTest {
         assertEquals(0, a.copy().compareTo(a))
     }
 
+    @Test fun previouslyMeasuredReferencesAreNotNewOrTransferableToAnotherComparison() {
+        val held = List(4) { p.digest("reference-" + it) }
+        val cases = JSONArray(held.mapIndexed { i, sha ->
+            JSONObject().put("sha256", sha).put("purpose", if (i < 2) "preserve" else "novel")
+                .put("brief", "Reserved instruction " + i)
+        })
+        val spec = JSONObject().put("schema", "nexus.image-comparison/1").put("automatic", true)
+            .put("baseline", p.digest("baseline")).put("protectedCases", 2)
+            .put("used", JSONArray(held.take(2))).put("cases", cases)
+        val pin = checkNotNull(NexusVisualLesson.Frozen.capture(spec, held.toSet()))
+        assertEquals(held.take(2).sorted(), pin.previous)
+        val study = setOf(recipe.original)
+        fun admit(same: Boolean = true, selected: List<String> = held, origin: Set<String> = study) =
+            NexusVisualLessonVault.comparison(spec, origin, selected.toSet(), same, pin)
+        admit()
+        reject { admit(same = false) }
+        reject { admit(selected = held.drop(1)) }
+        reject { admit(origin = setOf(held[1])) }
+        reject { NexusVisualLessonVault.comparison(spec, study, held.toSet(), true) }
+        val bound = recipe.copy(reserved = held.sorted(), frozen = pin)
+        assertEquals(bound, NexusVisualLesson.Recipe.read(bound.wire()))
+        assertTrue(bound.declaration.contains("never as fresh evidence"))
+        assertFalse(bound.wire().toString().contains("Reserved instruction"))
+        assertNotEquals(bound.inspect(pixels, owner).pin, bound.copy(frozen = null).inspect(pixels, owner).pin)
+        cases.getJSONObject(0).put("brief", "Another observation")
+        reject { admit() }
+        cases.getJSONObject(0).put("purpose", "novel")
+        reject { NexusVisualLesson.Frozen.capture(spec, held.toSet()) }
+        spec.put("automatic", false)
+        reject { admit() }
+    }
+
     @Test fun preciseNonTouchSelectionNeverWrapsRowsOrDropsCorners() {
         assertEquals(23, crop.move(23, 1, 0))
         assertEquals(24, crop.move(24, -1, 0))

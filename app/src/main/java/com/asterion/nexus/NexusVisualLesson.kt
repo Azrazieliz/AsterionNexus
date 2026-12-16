@@ -128,6 +128,63 @@ internal object NexusVisualLesson {
     private fun sha(value: ByteArray) = NexusVisualRights.hash(value)
     private fun digest(value: String) = require(p.sha.matches(value) && value.any { it != '0' })
 
+    /** No pixels, labels or measured scores. A comparison already frozen
+     * by the owner may contain old regression obligations. Their existing
+     * roles must survive; they are never fresh evidence for qualification. */
+    data class Frozen(val suite: String, val previous: List<String>) {
+        init {
+            digest(suite)
+            require(previous == previous.distinct().sorted())
+            previous.forEach(::digest)
+        }
+
+        fun wire(): JSONObject = JSONObject().put("suite", suite).put("previous", JSONArray(previous))
+
+        companion object {
+            fun read(row: JSONObject): Frozen {
+                val ids = row.getJSONArray("previous")
+                return Frozen(row.getString("suite"), List(ids.length()) { ids.getString(it) })
+            }
+
+            fun capture(spec: JSONObject?, held: Set<String>): Frozen? {
+                if (spec == null || !spec.optBoolean("automatic")) return null
+                require(spec.getString("schema") == "nexus.image-comparison/1")
+                digest(spec.getString("baseline"))
+                val rows = spec.getJSONArray("cases")
+                val count = spec.optInt("protectedCases")
+                require(count in 0..rows.length())
+                val used = spec.optJSONArray("used")
+                val history = if (used == null) emptySet() else List(used.length()) { used.getString(it) }.toSet()
+                val previous = sortedSetOf<String>()
+                val seen = mutableSetOf<String>()
+                var preserved = 0
+                var novel = 0
+                var diagnostics = 0
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    val sha = row.getString("sha256")
+                    val purpose = row.getString("purpose")
+                    digest(sha)
+                    require(seen.add(sha))
+                    when (purpose) {
+                        "preserve" -> preserved++
+                        "novel" -> novel++
+                        "diagnostic" -> diagnostics++
+                        else -> throw Problem("The frozen comparison has an unknown reference type.")
+                    }
+                    if (sha !in held)
+                        throw Problem("Select all the frozen comparison pictures, including retained references.")
+                    if (i < count) {
+                        require(sha in history && purpose != "novel")
+                        previous.add(sha)
+                    } else require(sha !in history)
+                }
+                require(preserved >= 2 && novel >= 2 && diagnostics != 1)
+                return Frozen(p.digest(spec), previous.toList())
+            }
+        }
+    }
+
     class Teaching(val pair: Pairing, val brief: String, val construction: JSONObject, val direct: JSONObject,
                    val inverse: JSONObject? = null, val bracket: IntArray? = null)
 
@@ -153,16 +210,23 @@ internal object NexusVisualLesson {
      * exact lineage. Multi-work/related material must use the signed import. */
     data class Recipe(
         val reference: String, val original: String, val crop: Crop, val line: Line?,
-        val reserved: List<String>, val start: Long, val maximum: Long, val light: NexusVisualLight? = null
+        val reserved: List<String>, val start: Long, val maximum: Long, val light: NexusVisualLight? = null,
+        val frozen: Frozen? = null
     ) {
         val profile = if (light != null) Profile.RADIOMETRIC else Profile.IMAGE
         val purpose = if (light != null) NexusVisualLight.PURPOSE + " " + PURPOSE else PURPOSE
+        val declaration = if (frozen == null || frozen.previous.isEmpty()) DECLARATION else
+            "I own these originals and the edit. The study and each reserved original are independent, " +
+            "with no shared subject, work, source or ancestry. No reserve was used for learning. " +
+            "Only the " + frozen.previous.size + " marked references were reviewed before. " +
+            "They remain for regression or diagnosis, never as fresh evidence."
         val expires = Math.addExact(start, PERMIT_MS)
         init {
             require((line != null) != (light != null))
             digest(original)
             require(reference.isNotBlank() && reference.length <= 8192 && start > 0 && expires <= 253402300799999L)
             require(reserved.isNotEmpty() && reserved == reserved.distinct().sorted())
+            if (frozen != null) require(reserved.toSet().containsAll(frozen.previous))
             if (original in reserved) throw Problem("The learning image is also reserved. Choose an unrelated original.")
             reserved.forEach(::digest)
             NexusCreatorSpans.range(maximum)
@@ -171,6 +235,7 @@ internal object NexusVisualLesson {
         fun wire(): JSONObject = JSONObject().put("schema", SCHEMA).put("profile", profile.code)
             .put("reference", reference).put("original", original).put("crop", crop.wire())
             .apply { if (light != null) put("light", light.wire()) else put("line", checkNotNull(line).wire()) }
+            .apply { if (frozen != null) put("frozen", frozen.wire()) }
             .put("reserved", JSONArray(reserved)).put("start", start).put("maximum", maximum)
 
         fun teaching(pixels: IntArray): Teaching = light?.study(crop, pixels) ?: drawing(crop, pixels, checkNotNull(line))
@@ -178,7 +243,7 @@ internal object NexusVisualLesson {
         fun inspect(pixels: IntArray, owner: ByteArray): NexusVisualRights.Open {
             val lesson = teaching(pixels)
             val body = wire().put("reference", p.digest(reference)).put("owner", sha(owner))
-                .put("declaration", DECLARATION).put("purpose", purpose).put("expires", expires)
+                .put("declaration", declaration).put("purpose", purpose).put("expires", expires)
             val receipt = p.digest(body)
             val before = png(crop, lesson.pair.before)
             val after = png(crop, lesson.pair.after)
@@ -222,7 +287,7 @@ internal object NexusVisualLesson {
             val held = JSONArray(reserved.map { record(it, it, emptyList()) })
             val roster = bytes(JSONObject().put("schema", "nexus.visual-rights/1").put("profile", profile.code)
                 .put("ownerSpkiHex", p.hex(owner)).put("notBeforeUtcMs", start).put("expiresAtUtcMs", expires)
-                .put("boundaries", DECLARATION + " " + purpose).put("selection", selection).put("heldOut", held))
+                .put("boundaries", declaration + " " + purpose).put("selection", selection).put("heldOut", held))
             if (roster.size > NexusVisualRights.LIMIT)
                 throw Problem("This group of reserved images is too large. Choose a smaller group.")
             return NexusVisualRights.open(profile, inputs, roster, sha(owner), maximum)
@@ -233,7 +298,8 @@ internal object NexusVisualLesson {
                 val reserve = row.getJSONArray("reserved")
                 return Recipe(row.getString("reference"), row.getString("original"), Crop.read(row.getJSONObject("crop")),
                     row.optJSONObject("line")?.let { Line.read(it) }, List(reserve.length()) { reserve.getString(it) },
-                    row.getLong("start"), row.getLong("maximum"), row.optJSONObject("light")?.let { NexusVisualLight.read(it) })
+                    row.getLong("start"), row.getLong("maximum"), row.optJSONObject("light")?.let { NexusVisualLight.read(it) },
+                    row.optJSONObject("frozen")?.let { Frozen.read(it) })
                     .also { require(p.same(it.wire(), row)) }
             }
         }

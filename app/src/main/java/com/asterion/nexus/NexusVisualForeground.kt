@@ -152,6 +152,7 @@ internal class NexusVisualForeground private constructor(
     override fun prepare(c:Context,signal:CancellationSignal)=prepareVisual(c,signal,null)
     fun prepareVisual(c: Context, signal: CancellationSignal,prior:JSONObject?): JSONObject {
         val (input, signature) = reopen(c, signal)
+        personal?.let { NexusVisualLessonVault.requireFrozen(c, it.recipe) }
         val graph = ByteArray(review.mode.bytes)
         DataInputStream(c.assets.open(review.mode.asset)).use {
             it.readFully(graph)

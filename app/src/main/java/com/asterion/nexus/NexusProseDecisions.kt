@@ -88,7 +88,7 @@ internal class NexusProseDecisions(context: Context, private val selected: Uri,
         val item = NexusTranslationCopies.selected(app,selected)
         if (NexusComicEdition.supports(item.mime) || registry.hasTranslationSource(sha)) return null
         return db.rawQuery("""SELECT language,state,updated,model FROM jobs WHERE sha=? AND
-            language IN ('ja','ko') AND state NOT IN ('queued','running')
+            language IN ('ja','ko') AND state NOT IN ('queued','running','paused','cancelled')
             AND (source_location IS NULL OR source_location=?)""",arrayOf(sha,item.locationId.toString())).use { c ->
             if (!c.moveToFirst()) null else {
                 val language = c.getString(0)

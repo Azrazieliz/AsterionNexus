@@ -93,6 +93,39 @@ internal object NexusTranslationLocationFixture {
             db.execSQL("UPDATE jobs SET state='running',run_token='worker',source_location=9 WHERE sha='legacy-bound'")
             check(!NexusTranslationQueue.pauseCurrent(db,"legacy-bound",8L,pending))
             check(NexusTranslationQueue.pauseCurrent(db,"legacy-bound",9L,pending))
+
+            // Cancellation follows a moving part of the same edition, but
+            // cannot displace a newly started job or a finished draft.
+            db.execSQL("INSERT INTO jobs VALUES('stop','text/plain','ja','running',2,7,'rev-a','prior',1,'lease-a',8,NULL,0)")
+            db.execSQL("INSERT INTO jobs VALUES('issued','text/plain','ja','draft_verified',7,7,'rev','draft',2,NULL,7,NULL,0)")
+            val issued=read("issued")
+            val first=read("stop")
+            fun cancel(view:NexusTranslationQueue.CursorState,location:Long=8L,mime:String="text/plain")=
+                NexusTranslationQueue.cancelCurrent(db,"stop",location,mime,view)
+            check(!cancel(first,9L) && !cancel(first,mime="application/epub+zip"))
+            check(!cancel(first.copy(generation=first.generation+1)) && !cancel(first.copy(language="ko")))
+            check(!cancel(first.copy(model=null)) && !cancel(first.copy(output=null)) && read("stop")==first)
+            db.execSQL("UPDATE jobs SET state='queued',next=3,run_token=NULL WHERE sha='stop'")
+            db.execSQL("UPDATE jobs SET state='running',run_token='lease-b' WHERE sha='stop'")
+            check(cancel(first))
+            val ended=read("stop")
+            check(ended==first.copy(state="cancelled",next=3,lease=null))
+            check(!NexusTranslationQueue.canCancel(ended) && !cancel(first))
+            db.execSQL("UPDATE jobs SET state='queued' WHERE sha='stop' AND state='running' AND run_token='lease-b'")
+            check(read("stop")==ended && read("issued")==issued)
+            check(!db.rawQuery("SELECT 1 FROM jobs WHERE "+NexusTranslationQueue.RESUME_CURSOR,
+                arrayOf("stop","text/plain","ja","3","rev-a","8")).use{it.moveToFirst()})
+            db.execSQL("UPDATE jobs SET state='queued' WHERE sha='stop'")
+            val fresh=read("stop")
+            check(fresh.generation>first.generation && !cancel(first) && read("stop")==fresh)
+            db.execSQL("UPDATE jobs SET state='draft_verified',output='new',next=7 WHERE sha='stop'")
+            check(!cancel(fresh) && read("stop").output=="new")
+            val paused=read("legacy-bound")
+            check(NexusTranslationQueue.cancelCurrent(db,"legacy-bound",9L,"text/plain",paused))
+            check(read("legacy-bound").state=="cancelled" && read("legacy").state=="paused")
+            db.execSQL("UPDATE jobs SET state='waiting_remote' WHERE sha='sibling'")
+            check(NexusTranslationQueue.cancelCurrent(db,"sibling",5L,"text/plain",read("sibling")))
+            check(read("sibling").state=="cancelled" && read("issued")==issued)
         }
     }
 

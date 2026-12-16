@@ -159,6 +159,35 @@ class NexusTranslationQueue(context:Context){
                 arrayOf(sha,expected.language,expected.generation.toString(),location.toString(),
                     expected.location.toString()))==1
         }
+        internal fun canCancel(job:CursorState):Boolean=job.language in setOf("ja","ko") &&
+            job.state in setOf("queued","running","paused","waiting_remote","blocked_engine","failed","wording_review","blocked_layout")
+
+        /** The owner ends this request, not the book, technical checkpoints
+         * or any earlier edition. Part leases may rotate while confirming;
+         * a new generation, model, output or decision must never be stopped. */
+        internal fun cancelCurrent(db:SQLiteDatabase,sha:String,location:Long,mime:String,
+                                   expected:CursorState):Boolean{
+            if(location<=0 || !canCancel(expected) ||
+                (expected.location!=0L && expected.location!=location))return false
+            db.beginTransactionNonExclusive()
+            try{
+                val live=cursorState(db,sha)?:return false
+                val active=expected.state in setOf("queued","running") &&
+                    live.state in setOf("queued","running")
+                val same=if(active)expected.copy(state=live.state,lease=live.lease,
+                    next=live.next,total=live.total,location=live.location) else expected
+                if(same!=live || (live.location!=location &&
+                    !(expected.location==0L && live.location==0L)))return false
+                val row=ContentValues().apply{
+                    put("state","cancelled");put("source_location",location)
+                    putNull("run_token");putNull("error");put("updated",System.currentTimeMillis())
+                }
+                val changed=db.update("jobs",row,"sha=? AND mime=? AND state=? AND pause_generation=?",
+                    arrayOf(sha,mime,live.state,live.generation.toString()))==1
+                if(changed)db.setTransactionSuccessful()
+                return changed
+            }finally{db.endTransaction()}
+        }
         // The JobService may be recreated while its previous native inference
         // is unwinding. One process-local writer owns checkpoint files at a time.
         private val runLock=java.util.concurrent.locks.ReentrantLock(true)
@@ -215,6 +244,7 @@ class NexusTranslationQueue(context:Context){
             else->"queued"
         }
         val helper=DB(app)
+        val wake:Boolean
         try{
             val row=ContentValues().apply{
                 put("sha",sha);put("mime",mime);put("language",language?:"und");put("source_location",location)
@@ -242,10 +272,11 @@ class NexusTranslationQueue(context:Context){
                     db.update("jobs",revised,"sha=? AND language_authority<>'owner' AND state IN ('language_review','deferred_language','blocked_layout') "+
                         "AND "+matches,arrayOf(sha,location.toString()))
                 }
+                wake=state=="queued" && cursorState(db,sha)?.state in setOf("queued","running")
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }finally{helper.close()}
-        if(state=="queued")schedule()
+        if(wake)schedule()
     }
     fun schedule(){NexusBookWake.TRANSLATION.request(app)}
     data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
@@ -256,7 +287,7 @@ class NexusTranslationQueue(context:Context){
         val helper=DB(app)
         val rows=try{
             helper.readableDatabase.rawQuery("SELECT sha,language,state,next,total,error,source_location,$REVIEW_DECISION FROM jobs j "+
-                "WHERE state<>'deferred_language' ORDER BY CASE WHEN state IN ('running','queued') THEN 0 "+
+                "WHERE state NOT IN ('deferred_language','cancelled') ORDER BY CASE WHEN state IN ('running','queued') THEN 0 "+
                 "WHEN state IN ('wording_review','failed','waiting_remote','blocked_engine','language_review','blocked_layout','paused') THEN 1 ELSE 2 END,updated DESC LIMIT ?",
                 arrayOf(limit.toString())).use{c->
                 buildList{while(c.moveToNext())add(ActivityEntry(c.getString(0),"",c.getString(1),c.getString(2),
@@ -286,6 +317,7 @@ class NexusTranslationQueue(context:Context){
         val helper=DB(app)
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language,$REVIEW_DECISION FROM jobs j WHERE sha=?",arrayOf(sha)).use{c->
             if(!c.moveToFirst())return "Awaiting private text index / CJK language evidence"
+                if(c.getString(0)=="cancelled")return "Translation cancelled. Your original and earlier editions are unchanged."
             if(c.getString(0)=="wording_review")return "Your wording is needed. "+c.getString(3)
             if(c.getString(5)=="zh"&&c.getString(0)!="draft_verified")return "Chinese translation deferred.\n"+
                 runCatching{NexusBookIndex(app).status(sha)}.getOrDefault("Private index status unavailable.")
@@ -315,6 +347,11 @@ class NexusTranslationQueue(context:Context){
      * Changing the choice cannot overwrite an accepted prior draft or an
      * active job. Chinese remains deferred as required. */
     fun confirmLanguage(sha:String,language:String,location:Long){
+        val current=cursorState(sha)
+        check(current?.state!="cancelled"){"Choose a new run from the cancelled translation."}
+        confirmLanguage(sha,language,location,current)
+    }
+    internal fun confirmLanguage(sha:String,language:String,location:Long,expected:CursorState?){
         require(language in setOf("ja","ko","zh")){"Unsupported source language"}
         val item=registry.findLocation(location,sha)?:throw IOException("Verified original unavailable")
         require(!derived(item)&&NexusBookIndex.supported(item.mime)&&!registry.hasTranslationSource(sha)){"Choose an original book"}
@@ -323,13 +360,12 @@ class NexusTranslationQueue(context:Context){
             val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
             try{
-                val existing=db.rawQuery("SELECT state,language,source_location FROM jobs WHERE sha=?",arrayOf(sha)).use{r->
-                    if(!r.moveToFirst())null else {
-                        check(r.isNull(2)||r.getLong(2)==location){"Reopen the original selected for this translation."}
-                        r.getString(0) to r.getString(1)
-                    }
+                val existing=cursorState(db,sha)
+                check(existing==expected){"Translation changed. Check its status before starting a new run."}
+                check(existing==null || existing.location==0L || existing.location==location){
+                    "Reopen the original selected for this translation."
                 }
-                require(existing?.first !in setOf("running","queued")){"Pause the active translation before changing language"}
+                require(existing?.state !in setOf("running","queued")){"Pause the active translation before changing language"}
                 val state=when{
                     language=="zh"->"deferred_language"
                     !supportsEdition(item.mime)->"blocked_layout"
@@ -344,12 +380,12 @@ class NexusTranslationQueue(context:Context){
                         "blocked_layout"->"Native edition adapter unavailable"
                         else->null
                     })
-                    if(existing==null||existing.second!=language){
+                    if(existing==null || existing.language!=language || existing.state=="cancelled"){
                         put("next",0);put("total",0);putNull("model");putNull("output")
                     }
                 }
                 if(existing==null)db.insertOrThrow("jobs",null,row)
-                else if(existing.first=="draft_verified"&&existing.second==language)
+                else if(existing.state=="draft_verified" && existing.language==language)
                     db.execSQL("UPDATE jobs SET language_authority='owner' WHERE sha=?",arrayOf(sha))
                 else check(db.update("jobs",row,"sha=?",arrayOf(sha))==1)
                 db.setTransactionSuccessful()
@@ -494,15 +530,20 @@ class NexusTranslationQueue(context:Context){
         if(decision=="correct")schedule()
     }
     fun regenerate(sha:String,location:Long){
-        val helper=DB(app)
-        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='queued',next=0,total=0,model=NULL,output=NULL,error=NULL,run_token=NULL,updated=?,source_location=? "+
-            "WHERE sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued') AND (source_location IS NULL OR source_location=?)",
-            arrayOf(System.currentTimeMillis(),location,sha,location))}
-        finally{helper.close()}
-        schedule()
+        val changed=DB(app).use{helper->
+            helper.writableDatabase.update("jobs",ContentValues().apply{
+                put("state","queued");put("next",0);put("total",0);putNull("model");putNull("output")
+                putNull("error");putNull("run_token");put("updated",System.currentTimeMillis())
+                put("source_location",location)
+            },"sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued','paused','cancelled') "+
+                "AND (source_location IS NULL OR source_location=?)",arrayOf(sha,location.toString()))==1
+        }
+        if(changed)schedule()
     }
     internal fun pause(sha:String,location:Long,expected:CursorState):Boolean=
         DB(app).use{pauseCurrent(it.writableDatabase,sha,location,expected)}
+    internal fun cancel(sha:String,location:Long,mime:String,expected:CursorState):Boolean=
+        DB(app).use{cancelCurrent(it.writableDatabase,sha,location,mime,expected)}
     private fun hasPending():Boolean{
         val helper=DB(app)
         try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}}

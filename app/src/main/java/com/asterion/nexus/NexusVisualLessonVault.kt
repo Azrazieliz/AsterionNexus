@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.content.Context
 import android.os.CancellationSignal
 import android.util.AtomicFile
+import com.asterion.nexus.NexusVisualLesson.Frozen
 import com.asterion.nexus.NexusVisualLesson.Problem
 import com.asterion.nexus.NexusVisualLesson.Recipe
 import com.asterion.nexus.NexusVisualLessonPermit.Approved
@@ -78,7 +79,7 @@ internal object NexusVisualLessonVault {
     /** Where a manual import or prior comparison supplies a usable history,
      * enforce its actual boundaries as well as the local declaration. */
     private fun existing(c: Context, study: Set<String>, held: Set<String>, signal: CancellationSignal,
-                         learningProfile: String? = null) {
+                         recipe: Recipe? = null) {
         fun deny() : Nothing = throw Problem("An original overlaps earlier learning or review. Choose separate, previously unused originals.")
         val store = NexusIntegratedExecutables
         for (mode in NexusVisualIntake.Profile.entries) {
@@ -92,8 +93,14 @@ internal object NexusVisualLessonVault {
                 for (row in scope.getJSONArray("selection").rows())
                     if (row.getString("sha256") in held || row.getJSONArray("lineage").texts().any { it in held }) deny()
             }
-            val suite = store.imageReview(c, mode.code) ?: continue
-            comparison(suite, study, held, learningProfile == mode.code)
+            val suite = store.imageReview(c, mode.code)
+            val same = recipe?.profile == mode
+            val frozen = if (same) recipe?.frozen else null
+            if (suite == null) {
+                if (frozen != null) throw Problem("The frozen comparison is unavailable. Check the saved references.")
+                continue
+            }
+            comparison(suite, study, held, same, frozen)
         }
     }
 
@@ -101,29 +108,53 @@ internal object NexusVisualLessonVault {
      * comparison requires the exact prospective references in this profile's
      * signed held-out list. No pixel, prompt or reviewer decision is returned
      * to the producer. Never re-label a measured case as a new original. */
-    internal fun comparison(suite: JSONObject, study: Set<String>, held: Set<String>, same: Boolean) {
+    internal fun comparison(suite: JSONObject, study: Set<String>, held: Set<String>, same: Boolean,
+                            frozen: Frozen? = null) {
+        if (frozen != null && (!same || Frozen.capture(suite, held) != frozen))
+            throw Problem("The frozen comparison changed. Review its references and select the reserve again.")
+        val previous = frozen?.previous.orEmpty().toSet()
         val used = suite.optJSONArray("used")?.texts().orEmpty().toSet()
         val cases = suite.getJSONArray("cases")
         val protected = suite.optInt("protectedCases")
         require(protected in 0..cases.length())
-        if (study.any { it in used } || held.any { it in used })
+        if (study.any { it in used } || held.any { it in used && it !in previous })
             throw Problem("An original has already been measured. Don’t use it as a new example or reserve.")
         for (i in 0 until cases.length()) {
             val sha = cases.getJSONObject(i).getString("sha256")
-            if (sha in study || (sha in held && (!same || i < protected)))
+            if (sha in study || (sha in held && (!same || (i < protected && sha !in previous))))
                 throw Problem("This picture belongs to an independent review. Choose a separate, unused original.")
             if (same && suite.optBoolean("automatic") && sha !in held)
                 throw Problem("Include every frozen comparison reference in the reserve for this lesson.")
         }
     }
 
-    private fun disjoint(dir: File, study: Set<String>, held: Set<String>, signal: CancellationSignal) {
+    /** Called inside the existing run's identity transition. A newer set
+     * must not replace the set the owner saw before giving approval. */
+    fun requireFrozen(c: Context, recipe: Recipe) {
+        val frozen = recipe.frozen ?: return
+        val suite = NexusIntegratedExecutables.imageReview(c, recipe.profile.code)
+        if (Frozen.capture(suite, recipe.reserved.toSet()) != frozen)
+            throw Problem("The approved comparison changed. Restore it before continuing this lesson.")
+    }
+
+    private fun disjoint(dir: File, study: Set<String>, held: Set<String>, signal: CancellationSignal,
+                         input: NexusVisualRights.Open? = null, frozen: Frozen? = null) {
+        val missing = frozen?.previous.orEmpty().toMutableSet()
+        val owner = input?.let { NexusVisualRights.hash(it.owner) }
         each(dir, signal) { record ->
-            if (record.getJSONArray("reserved").texts().any { it in study })
+            val reserved = record.getJSONArray("reserved").texts()
+            if (reserved.any { it in study })
                 throw Problem("This original was reserved for checking results. Choose a different learning image.")
             if (record.getJSONArray("study").texts().any { it in held })
                 throw Problem("A reserved original was previously selected for learning. Choose a different reserve.")
+            // The present job cannot vouch for itself. Require an earlier
+            // signed, same-profile phone exclusion under this same owner.
+            if (missing.isNotEmpty() && input != null && record.getString("job") != input.pin.job &&
+                record.getString("profile") == input.selection.profile.code && record.optString("trusted") == owner)
+                missing.removeAll(reserved.toSet())
         }
+        if (missing.isNotEmpty())
+            throw Problem("A retained reference can’t be traced to this phone’s earlier lessons. Use the original signed import in Advanced.")
     }
 
     /** Shared with other owner-authored lessons. Only commitments enter;
@@ -157,24 +188,26 @@ internal object NexusVisualLessonVault {
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
         creator(c, enrolled, held, signal)
-        existing(c, enrolled, held, signal, recipe.profile.code)
-        locked(c) { dir -> disjoint(dir, enrolled, held, signal) }
+        existing(c, enrolled, held, signal, recipe)
+        locked(c) { dir -> disjoint(dir, enrolled, held, signal, input, recipe.frozen) }
     }
 
     fun keep(c: Context, approval: Approved, input: NexusVisualRights.Open, signal: CancellationSignal) {
         val recipe = approval.recipe
         require(input.pin.job == approval.job && input.pin.binding == approval.binding && input.roster == approval.roster)
+        require(NexusVisualRights.hash(input.owner) == approval.trusted && input.selection.profile == recipe.profile)
         val enrolled = study(input, recipe)
         val held = recipe.reserved.toSet()
         NexusLessonCustody.enroll(c, signal) {
             // The Creator vault is always released before opening ours.
             creator(c, enrolled, held, signal)
-            existing(c, enrolled, held, signal, recipe.profile.code)
+            existing(c, enrolled, held, signal, recipe)
             locked(c) { dir ->
-                disjoint(dir, enrolled, held, signal)
+                disjoint(dir, enrolled, held, signal, input, recipe.frozen)
                 require(NexusPhoneReview.load(file(dir, approval.job)) == null)
                 signal.throwIfCanceled()
                 val row = JSONObject().put("schema", SCHEMA).put("profile", approval.profile).put("job", approval.job)
+                    .put("trusted", approval.trusted)
                     .put("binding", approval.binding).put("study", JSONArray(enrolled.sorted()))
                     .put("reserved", JSONArray(recipe.reserved)).put("active", approval.record())
                 write(dir, row)

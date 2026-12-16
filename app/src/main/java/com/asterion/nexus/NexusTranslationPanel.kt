@@ -132,7 +132,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                     live.job?.location==expected.job?.location && live.job?.state==expected.job?.state &&
                     live.job?.language==expected.job?.language &&
                     live.job?.model==expected.job?.model && live.job?.lease==expected.job?.lease &&
-                    live.job?.generation==expected.job?.generation &&
+                    live.job?.generation==expected.job?.generation && live.job?.output==expected.job?.output &&
                     live.output==expected.output && live.upload==expected.upload){"Translation changed. Check its current state and try again."}
             }
             if(closed.get())throw InterruptedException()
@@ -163,20 +163,30 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
         body.addView(Design.action(activity,text,primary){if(!turns.ownerBusy && active())run()},Design.lp(activity,4,4))
     }
 
-    private fun pauseAction(expected:Display){
-        action("Pause translation"){
-            val job=checkNotNull(expected.job)
-            submit(true,"Pausing…",work={
-                val original=NexusTranslationCopies.selected(app,uri)
-                check(target(original)==expected.book && !expected.derivative &&
-                    !NexusLibraryProvider.retainedPin(app,uri) && !registry.hasTranslationSource(original.sha256))
-                if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
-                queue.pause(original.sha256,original.locationId,job)
-            }){result->
-                if(result.getOrDefault(false).not())Toast.makeText(activity,
-                    "The translation changed. Check its current status.",Toast.LENGTH_LONG).show()
-                observe()
-            }
+    private fun stop(expected:Display,cancel:Boolean){
+        val job=checkNotNull(expected.job)
+        submit(true,if(cancel)"Cancelling…" else "Pausing…",work={
+            val original=NexusTranslationCopies.selected(app,uri)
+            check(target(original)==expected.book && !expected.derivative &&
+                !NexusLibraryProvider.retainedPin(app,uri) && !registry.hasTranslationSource(original.sha256))
+            if(closed.get() || Thread.currentThread().isInterrupted)throw InterruptedException()
+            if(cancel)queue.cancel(original.sha256,original.locationId,original.mime,job)
+            else queue.pause(original.sha256,original.locationId,job)
+        }){result->
+            if(result.getOrDefault(false).not())Toast.makeText(activity,
+                "The translation changed. Check its current status.",Toast.LENGTH_LONG).show()
+            observe()
+        }
+    }
+
+    private fun cancelAction(value:Display){
+        action("Cancel translation"){
+            AlertDialog.Builder(activity).setTitle("Cancel this translation?")
+                .setMessage(value.book.title+"\n\nThis ends the job and its automatic retries. "+
+                    "The original, earlier editions and saved parts stay intact. "+
+                    "Starting another translation requires a new language choice.")
+                .setNegativeButton("Keep job",null)
+                .setPositiveButton("Cancel translation"){_,_->stop(value,true)}.show()
         }
     }
     private fun render(value:Display){
@@ -206,11 +216,11 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             return
         }
         if(job!=null && job.location==0L && state!="draft_verified"){
-            label("Earlier job · selecting an action to resume will use copy #"+value.book.id+
+            label("Earlier job · translation controls apply to copy #"+value.book.id+
                 if(value.book.kind=="cloud-verified")" from TeraBox." else " from Library.")
         }
         label(value.status)
-        if(job!=null && job.total>0 && state!="draft_verified"){
+        if(job!=null && job.total>0 && state!="draft_verified" && state!="cancelled"){
             body.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{
                 max=job.total
                 progress=job.next.coerceIn(0,max)
@@ -274,27 +284,31 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         }})
                     }
                 }
-                pauseAction(value)
+                action("Pause translation"){stop(value,false)}
             }else{
                 if(state in setOf("blocked_engine","failed","waiting_remote","paused") ||
                     (state=="blocked_layout" && NexusTranslationQueue.supportsEdition(value.book.mime)))
                     action(if(state=="paused")"Resume translation" else "Retry translation",true){
                         observe(value,{queue.retry(sha,it.book.id)})
                     }
-                if(job==null || state=="language_review")
-                    label("Choose the source language to start now. "+NexusReaderBooks.editionNotice(comic))
-                action(if(job==null || state=="language_review")"Translate / choose language" else "Confirm source language",
-                    job==null || state=="language_review"){
+                val start=job==null || state=="language_review" || state=="cancelled"
+                if(start)label("Choose the source language to start now. "+NexusReaderBooks.editionNotice(comic))
+                action(when{
+                    state=="cancelled"->"Start a new translation"
+                    start->"Translate / choose language"
+                    else->"Confirm source language"
+                },start){
                     AlertDialog.Builder(activity).setTitle("Source language")
                         .setItems(arrayOf("Japanese → English draft","Korean → English draft","Chinese · index only")){_,index->
                             val language=listOf("ja","ko","zh")[index]
                             observe(value,{
-                                queue.confirmLanguage(sha,language,it.book.id)
+                                queue.confirmLanguage(sha,language,it.book.id,it.job)
                                 if(language=="zh")NexusBookIndex(app).retry(sha,it.book.id)
                             })
                         }.setNegativeButton("Cancel",null).show()
                 }
             }
+            if(job!=null && NexusTranslationQueue.canCancel(job))cancelAction(value)
             action("Start / refresh private book index"){
                 var notice=""
                 observe(value,{notice=NexusBookIndex(app).retry(sha,it.book.id)},{
