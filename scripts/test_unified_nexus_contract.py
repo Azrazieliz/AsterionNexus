@@ -29,6 +29,16 @@ def check():
                 launchers.append(attr(node,"name"))
     assert launchers==["com.asterion.nexus.NexusPremiumHomeActivity"], launchers
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
+    entry,=[a for a in application.findall("activity") if attr(a,"name")=="com.asterion.nexus.NexusIncomingFileActivity"]
+    view,=entry.findall("intent-filter")
+    assert {attr(a,"name") for a in view.findall("action")}=={"android.intent.action.VIEW"}
+    assert {attr(d,"scheme") for d in view.findall("data") if attr(d,"scheme")}=={"content"}
+    types={attr(d,"mimeType") for d in view.findall("data")}
+    assert {"application/x-cbz","application/x-cbr","application/x-zip-compressed","application/x-asterion"}<=types
+    assert not types.intersection({"*/*","application/*","application/octet-stream"})
+    incoming=(APP/"java/com/asterion/nexus/NexusIncomingFileActivity.kt").read_text(encoding="utf-8")
+    assert 'picker,nativeOnly=true' in incoming and 'if(!nativeOnly)try{' in incoming
+    assert 'NexusFileOpen.openNative(owner,uri,mime,name,-1L)' in incoming
     work_service=[s for s in application.findall("service") if attr(s,"name")=="androidx.work.impl.foreground.SystemForegroundService"]
     assert len(work_service)==1 and "dataSync" in attr(work_service[0],"foregroundServiceType"), "WorkManager dataSync type must match the native worker promotion"
 

@@ -4,8 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -16,66 +17,36 @@ import kotlinx.coroutines.runInterruptible
 
 /** A native file entry, not a second application or a library-import flow. */
 class NexusIncomingFileActivity:ComponentActivity(){
-    private val signal=android.os.CancellationSignal()
-    private var cancelled=false
-    private fun cancelOpen(){
-        cancelled=true
-        signal.cancel()
-        finish()
-    }
-    override fun onDestroy(){
-        cancelled=true
-        signal.cancel()
-        super.onDestroy()
-    }
+    private val picker by lazy{ViewModelProvider(this)[NexusPickedDocument::class.java]}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val uri=intent?.data
         if(intent?.action!=Intent.ACTION_VIEW||uri==null||uri.scheme!="content"){
             finish();return
         }
-        onBackPressedDispatcher.addCallback(this,object:androidx.activity.OnBackPressedCallback(true){
-            override fun handleOnBackPressed()=cancelOpen()
-        })
-        val controls=android.widget.LinearLayout(this).apply{
-            orientation=android.widget.LinearLayout.VERTICAL
-            gravity=android.view.Gravity.CENTER
-            setBackgroundColor(NexusViewRoles.CANVAS)
-            val space=NexusViewRoles.dp(this,16)
-            setPadding(space,space,space,space)
-            addView(android.widget.ProgressBar(context).apply{
-                indeterminateTintList=android.content.res.ColorStateList.valueOf(NexusViewRoles.ACCENT)
-                importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            })
-            addView(android.widget.TextView(context).apply{
-                text="Opening the selected file…"
-                textSize=17f
-                setTextColor(NexusViewRoles.TEXT)
-                setPadding(0,space,0,space)
-                accessibilityLiveRegion=android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
-            })
-            addView(android.widget.Button(context).apply{
-                text="Cancel"
-                isAllCaps=false
-                setTextColor(NexusViewRoles.ACCENT)
-                setBackgroundColor(NexusViewRoles.PANEL)
-                setPadding(space,0,space,0)
-                NexusViewRoles.action(this)
-                setOnClickListener{cancelOpen()}
-            })
+        if(picker.pending?.uri!=uri){
+            picker.choose(uri)
+            // A failed external open stays failed across recreation; the
+            // original ACTION_VIEW still owns its temporary read grant.
+            val saved=savedInstanceState?.getString(ISSUE)
+            NexusDocumentIssue.values().firstOrNull{it.name==saved}?.let{
+                picker.failed(checkNotNull(picker.pending),it)
+            }
         }
-        NexusViewRoles.install(this,android.widget.ScrollView(this).apply{
-            setBackgroundColor(NexusViewRoles.CANVAS)
-            isFillViewport=true
-            addView(controls)
-        })
-        openSelected(this,uri,intent.type,{message->
-            if(!cancelled)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
-        },{finish()},nativeOnly=true,fallbackTitle=intent.getStringExtra("nexus_fallback_title"),signal=signal)
+        setContent{
+            NexusSkin{
+                NexusPickedDocumentProgress(this@NexusIncomingFileActivity,picker,nativeOnly=true){finish()}
+            }
+        }
+    }
+    override fun onSaveInstanceState(outState:Bundle){
+        picker.pending?.issue?.let{outState.putString(ISSUE,it.name)}
+        super.onSaveInstanceState(outState)
     }
     companion object{
+        private const val ISSUE="nexus.document.open.issue"
         internal fun openSelected(owner:ComponentActivity,uri:Uri,declaredMime:String?,
-                                  onFailure:(String)->Unit,onFinished:()->Unit={},nativeOnly:Boolean=false,fallbackTitle:String?=null,
+                                  onFailure:(NexusDocumentIssue)->Unit,onFinished:()->Unit={},nativeOnly:Boolean=false,fallbackTitle:String?=null,
                                   signal:android.os.CancellationSignal=android.os.CancellationSignal(),
                                   stillCurrent:()->Boolean={true}):kotlinx.coroutines.Job{
             return owner.lifecycleScope.launch{
@@ -88,7 +59,12 @@ class NexusIncomingFileActivity:ComponentActivity(){
                         val resolver=owner.contentResolver
                         // Only the explicit Android picker grants a possible
                         // durable read. ACTION_VIEW remains a one-time grant.
-                        if(!nativeOnly)try{resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+                        if(!nativeOnly)try{
+                            // Re-taking an existing document grant on Retry
+                            // or rotation can change its persisted clock.
+                            if(resolver.persistedUriPermissions.none{it.isReadPermission&&it.uri==uri})
+                                resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
                         catch(_:SecurityException){/* Some providers grant temporary reads only. */}
                         catch(_:IllegalArgumentException){/* Not a persistable document. */}
                         signal.throwIfCanceled()
@@ -124,16 +100,12 @@ class NexusIncomingFileActivity:ComponentActivity(){
                         if(detached!=null)owner.startActivity(detached)
                         else if(nativeOnly){
                             if(!NexusFileOpen.openNative(owner,uri,mime,name,-1L))
-                                onFailure("No native reader for this file")
+                                onFailure(NexusDocumentIssue.UNSUPPORTED)
                         }else NexusFileOpen.open(owner,uri,mime,name)
                     }
                 }catch(cancelled:CancellationException){throw cancelled}
                 catch(failure:Exception){
-                    if(current())onFailure(when(failure){
-                        is SecurityException->"File access expired. Select it again to allow reading."
-                        is java.io.FileNotFoundException->"File unavailable. Reconnect the source or choose another copy."
-                        else->"Could not open this file. Check the source and available storage, then try again."
-                    })
+                    if(current())onFailure(NexusDocumentIssue.from(failure))
                 }
                 finally{if(current())onFinished()}
             }

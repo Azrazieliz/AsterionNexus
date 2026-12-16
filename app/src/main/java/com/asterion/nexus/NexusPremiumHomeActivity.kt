@@ -355,6 +355,16 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             pickedDocument.choose(uri)
         }
     }
+    private fun chooseExistingDocument():Boolean{
+        homeHandoff.cancel()
+        return try{
+            openExistingDocument.launch(arrayOf("*/*"))
+            true
+        }catch(_:Exception){
+            android.widget.Toast.makeText(this,"The Android file picker is unavailable.",android.widget.Toast.LENGTH_LONG).show()
+            false
+        }
+    }
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -470,12 +480,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     status=error,
                     onMore={loadPage(reset=false)},
                     onImport={openDocument.launch(arrayOf("*/*"))},
-                    onOpenFile={
-                        homeHandoff.cancel()
-                        try{openExistingDocument.launch(arrayOf("*/*"))}
-                        catch(_:Exception){android.widget.Toast.makeText(owner,
-                            "The Android file picker is unavailable.",android.widget.Toast.LENGTH_LONG).show()}
-                    },
+                    onOpenFile={chooseExistingDocument()},
                     onAcquire={homeHandoff.cancel();directDialog=true},
                     onOpen={item->openRegistered(item)},
                     onRoute=::navigate,onSwitchDestination=::switchDestination,
@@ -497,7 +502,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     }
                 )
                 }
-                NexusPickedDocumentProgress(owner,pickedDocument)
+                NexusPickedDocumentProgress(owner,pickedDocument,chooseAnother=::chooseExistingDocument)
                 registeredOpen?.takeIf{homeHandoff.accepts(it.ticket)}?.let{attempt->
                     var show by remember(attempt.ticket){mutableStateOf(false)}
                     LaunchedEffect(attempt.ticket){

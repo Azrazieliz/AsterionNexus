@@ -187,9 +187,12 @@
                 <data android:mimeType="application/pdf"/>
                 <data android:mimeType="application/epub+zip"/>
                 <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/x-zip-compressed"/>
                 <data android:mimeType="application/vnd.comicbook+zip"/>
+                <data android:mimeType="application/x-cbz"/>
                 <data android:mimeType="application/vnd.comicbook-rar"/>
                 <data android:mimeType="application/x-cbr"/>
+                <data android:mimeType="application/x-asterion"/>
                 <data android:mimeType="application/msword"/>
                 <data android:mimeType="application/vnd.ms-excel"/>
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
