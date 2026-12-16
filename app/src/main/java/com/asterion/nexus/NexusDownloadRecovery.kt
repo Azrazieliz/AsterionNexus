@@ -10,6 +10,8 @@ internal enum class NexusDownloadRequirement(val guidance:String,val needsNetwor
     VPN("Acquisition requires an active authorized Android VPN. Connect it, then retry.",true),
     ROUTE("Acquisition route unavailable. Check Network route for Android VPN or a supported proxy.",true),
     ROUTE_CHANGED("Acquisition route unavailable because it changed. Check Network route and retry the same download.",true),
+    DNS("The source or configured proxy could not be resolved. Check the saved network route and Android DNS, then retry the same download.",true),
+    NETWORK("The source could not be reached on the saved network route. Check the connection, then retry the same download.",true),
     ACCOUNT("Check Downloads → Options → TeraBox account. Browsing alone doesn’t select a download account."),
     FOLDER("Check Downloads → Options → Download destinations. Existing requests keep their original folder."),
     ANDROID("Android didn’t confirm the transfer service. Keep Nexus open and retry this download.")
@@ -35,6 +37,12 @@ internal object NexusDownloadRecovery {
         // arbitrary provider diagnostic.
         if(reasons.any{it.message=="Active Android VPN required for this site; connect a remote VPN exit"})
             return NexusDownloadRequirement.VPN
+        // Resolution and connection failures do not withdraw a saved account
+        // or destination grant. Keep the route; never fall back to another
+        // network, proxy or source while recovering the exact request.
+        if(reasons.any{it is java.net.UnknownHostException})return NexusDownloadRequirement.DNS
+        if(reasons.any{it is java.net.ConnectException||it is java.net.NoRouteToHostException||
+                it is java.net.SocketTimeoutException})return NexusDownloadRequirement.NETWORK
         return null
     }
 }

@@ -1091,10 +1091,12 @@ internal fun NexusLibraryHome(
                                     acquiring=true;status="Resolving selected original"
                                     tasks.launch{
                                         try{
-                                            status=withContext(Dispatchers.IO){acquireNexusEntry(activity,entry)}
+                                            status=withContext(Dispatchers.IO){
+                                                NexusOriginalAdmission.acquireSuggestion(activity,"ALL",entry)
+                                            }
                                             onLibraryRefresh()
                                         }catch(cancelled:CancellationException){throw cancelled}
-                                        catch(failure:Exception){status=failure.message?:"Original unavailable"}
+                                        catch(failure:Exception){status=NexusOriginalAdmission.failure(failure).detail}
                                         finally{acquiring=false}
                                     }
                                 }

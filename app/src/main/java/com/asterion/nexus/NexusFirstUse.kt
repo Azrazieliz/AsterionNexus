@@ -36,7 +36,16 @@ internal object NexusFirstUse {
      * Each optional production command uses the same verified general pin. */
     fun phoneIntake(profile:String):Boolean=profile in setOf("E03","E04","E05","E06","E07","E08")
 
-    fun offerWriting(state:State)=state.needsWriting && state.pending
+    fun offerWriting(state:State,inLearning:Boolean=false)=!inLearning && state.needsWriting && state.pending
+
+    fun learningSummary(state:State):String=when{
+        state.trial -> "A candidate is retained for separate review. Learning is not independent qualification."
+        state.learning=="running" -> "Learning is in progress on this phone."
+        state.pending -> "Learned checkpoint retained. Production preparation can use it later; do not repeat this run."
+        state.interrupted -> "Learning paused. Reopen the same approved lesson to resume."
+        state.edition -> "A saved edition is indexed. Reopening checks its exact bytes and dependencies."
+        else -> "Choose supported originals, review what will be learned, then approve learning on this phone."
+    }
 
     data class Tool(val title:String,val activity:Class<out Activity>)
     fun anotherTool(profile:String):Tool?=when(profile){
@@ -59,12 +68,12 @@ internal object NexusFirstUse {
     fun guide(profile: String): Guide = when (profile) {
         "E01" -> Guide("Starting image, target and marked areas in a prepared, signed drawing lesson.", "Draw or revise an image")
         "E02" -> Guide("Matched camera views, exposure and marked areas in a prepared, signed lesson.", "Make a realistic image")
-        "E03" -> Guide("A measured surface and rig, reference, texture, depth and signed approval.", "Build a 3D model")
-        "E04" -> Guide("Eight digital frames in an APNG, timing, corrections and signed approval.", "Direct an animated shot")
-        "E05" -> Guide("Six stereo WAV originals and the matching approved sound study.", "Compose sound")
-        "E06" -> Guide("Speech and singing WAVs with a signed performer sheet.", "Produce a voice performance")
-        "E07" -> Guide("Four local text files for language, narrative, continuity and revision.", "Write or edit a passage")
-        "E08" -> Guide("A PNG, JPEG or WebP and its measured observation sheet.", "Inspect an image")
+        "E03" -> Guide("A measured surface and rig with its reference, texture and observed depth.", "Build a 3D model")
+        "E04" -> Guide("A supported digital animation and your timing, movement and scene annotations.", "Direct an animated shot")
+        "E05" -> Guide("Supported sound originals and the listening annotations you approve.", "Compose sound")
+        "E06" -> Guide("Supported speech and singing originals, your annotations and performer permission.", "Produce a voice performance")
+        "E07" -> Guide("Write or choose examples for language, narrative, continuity and revision.", "Write or edit a passage")
+        "E08" -> Guide("A PNG, JPEG or WebP with the regions and observations you mark.", "Inspect an image")
         "E09" -> Guide("Eight signed lessons plus raw image, audio and video observations.", "Create Knowledge")
         else -> error("Unknown integrated intelligence")
     }
@@ -178,18 +187,23 @@ internal fun NexusFirstUsePanel(
         }
     }
     fun learn(role: String) {
-        activity.startActivity(NexusExecutableLearningActivity.intent(activity, role).putExtra("project", project))
+        if(!idle||active!=null||activity.isFinishing||activity.isDestroyed||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))return
+        try{activity.startActivity(NexusExecutableLearningActivity.intent(activity, role).putExtra("project", project))}
+        catch(_:android.content.ActivityNotFoundException){problem="The learning screen is unavailable in this build."}
+        catch(_:SecurityException){problem="Android could not open this learning screen. Reopen the workspace and retry."}
     }
     val observed = saved
     val free = idle && active == null
     val phoneIntake=NexusFirstUse.phoneIntake(profile)
     if (observed != null) {
         val fresh=phoneIntake&&!observed.edition&&!observed.pending&&!observed.trial&&observed.learning==null
-        Text(if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
+        Text(if(inLearning)NexusFirstUse.learningSummary(observed)
+            else if(fresh)"Start with originals you have permission to use. Learning stays on this phone."
             else observed.summary,style=MaterialTheme.typography.bodyMedium)
         if (!inLearning && !observed.edition && !observed.pending && !observed.trial)
             Text(guide.inputs, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (NexusFirstUse.offerWriting(observed)) {
+        if (NexusFirstUse.offerWriting(observed,inLearning)) {
             OutlinedButton(enabled = free, onClick = { learn("E07") }) {
                 Text(if(phoneIntake)"Prepare Writing for production" else "Set up Writing")
             }

@@ -50,13 +50,9 @@ internal class NexusOriginalAdmission:ViewModel(){
         scope.launch(start=CoroutineStart.UNDISPATCHED){
             val result=try{
                 withContext(Dispatchers.IO){
-                    if(surface==Surface.Suggestions){
-                        val current=com.azrael.pixivdumpsync.AsterionContentSuggestions.currentOriginal(
-                            owner,requireNotNull(suggestionArea),requireNotNull(entry.web))
-                        check(current?.nexusEntry()?.copy(detail=entry.detail)==entry){"Suggestion changed"}
-                        ensureActive()
-                    }
-                    acquireNexusEntry(owner,entry)
+                    if(surface==Surface.Suggestions||surface==Surface.Home)
+                        acquireSuggestion(owner,suggestionArea?:"ALL",entry)
+                    else acquireNexusEntry(owner,entry)
                 }
             }catch(cancelled:CancellationException){
                 publish(Result("Interrupted. Check Downloads before trying again."))
@@ -71,6 +67,19 @@ internal class NexusOriginalAdmission:ViewModel(){
     }
 
     companion object{
+        /** The rendered tile is a selection, never durable acquisition
+         * authority. Recheck exact identity and current source eligibility
+         * immediately before dispatch, including Home's optional shelf. */
+        internal suspend fun acquireSuggestion(owner:Activity,area:String,entry:NexusUnifiedEntry):String{
+            val current=com.azrael.pixivdumpsync.AsterionContentSuggestions.currentOriginal(
+                owner,area,requireNotNull(entry.web))
+            check(sameSuggestion(entry,current?.nexusEntry())){"Suggestion changed"}
+            currentCoroutineContext().ensureActive()
+            return acquireNexusEntry(owner,entry)
+        }
+        internal fun sameSuggestion(selected:NexusUnifiedEntry,current:NexusUnifiedEntry?):Boolean=
+            current!=null&&current.copy(detail=selected.detail)==selected
+
         // Never copy an exception, signed path or provider payload into
         // remembered UI. Only local, known decisions carry specific guidance.
         fun failure(problem:Exception):Result{
