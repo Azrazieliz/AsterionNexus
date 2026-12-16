@@ -45,7 +45,7 @@ internal object NexusPublicationSelection {
         bound()
         val client=FgTeraboxClient.forScope(activity,browser)
         client.requireScope(browser)
-        val pin=pin(row,client.fileDetails(path))
+        val pin=pin(row,client.selectedFileDetails(path))
         client.requireScope(browser)
         bound()
         val uri=FgTeraboxDocumentsProvider.uriForAccountSelection(browser,pin)

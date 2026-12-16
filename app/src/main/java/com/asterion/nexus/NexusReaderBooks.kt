@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
 import android.text.format.Formatter
-import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -20,6 +19,10 @@ internal object NexusReaderBooks {
 
     private fun active(a:Activity)=!a.isFinishing && !a.isDestroyed
 
+    internal fun editionNotice(comic:Boolean)=if(comic)
+        "Lettering drafts stay on this phone. After accepting the pages, you can choose to upload an image-only CBZ."
+    else "Drafts stay on this phone. Only accepted editions can follow your automatic TeraBox settings."
+
     @JvmStatic fun open(a:Activity,uri:Uri,title:String,mime:String,device:NexusDeviceRevision?,
                         cloud:String?,gate:NexusReaderRevisionGate,worker:ExecutorService){
         if(!active(a) || !NexusBookIndex.supported(mime))return
@@ -27,21 +30,15 @@ internal object NexusReaderBooks {
             NexusTranslationPanel(a,uri).show()
             return
         }
-        val notice="Nexus indexes the book privately. Japanese or Korean text can produce an English draft on this phone. "+
-            "Drafts follow your existing TeraBox publication settings."
+        val notice="Nexus indexes the book privately and can draft English from Japanese or Korean. "+
+            editionNotice(NexusComicEdition.supports(mime))
         if(cloud!=null){
             // Carry the actual reader binding into the verification action.
-            // Never reopen an old unversioned path as its latest occupant.
+            // A bound URI may include an observed checksum. Never strip
+            // that evidence by rebuilding an ID-only path, or reopen an
+            // old unversioned path as its latest occupant.
             val selected=runCatching{
-                val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-                val parts=cloud.split(':')
-                check(parts.size==4 && parts[0]==file.scope && parts[2].toLong()==file.size)
-                val pinned=FgTeraboxDocumentsProvider.uriForAccountVersion(
-                    file.scope,file.path,file.size,parts[1],parts[3].toLong())
-                val version=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(pinned))
-                NexusPlaybackHistory.selectedCloud(file.scope,file.path,file.size,version,
-                    pinned.toString(),cloud,cloud)
-                pinned
+                NexusPlaybackHistory.boundCloudUri(uri,NexusPlaybackHistory.Binding("cloud",cloud))
             }.getOrNull()
             if(selected==null){unavailable(a,"Reopen this book from its current TeraBox folder.");return}
             AlertDialog.Builder(a).setTitle("Verify this TeraBox book?")

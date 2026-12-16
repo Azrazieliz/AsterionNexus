@@ -231,7 +231,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                         observe(value,{queue.retry(sha,it.book.id)})
                     }
                 if(job==null || state=="language_review")
-                    label("Choose the source language to start now. English drafts follow your TeraBox publication settings.")
+                    label("Choose the source language to start now. "+NexusReaderBooks.editionNotice(comic))
                 action(if(job==null || state=="language_review")"Translate / choose language" else "Confirm source language",
                     job==null || state=="language_review"){
                     AlertDialog.Builder(activity).setTitle("Source language")

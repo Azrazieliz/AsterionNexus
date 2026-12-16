@@ -931,7 +931,7 @@ object NexusCloudPublication {
         fun confirm():com.openlocal.office.core.FgCloudRevision.Selection{
             if(stop()||Thread.currentThread().isInterrupted)throw NexusCloudReadback.Stopped()
             cloud.requireScope(scope)
-            val row=cloud.fileDetails(receipt.path)
+            val row=cloud.selectedFileDetails(receipt.path)
             cloud.requireScope(scope)
             val bound=pin.bind(scope,receipt.path,receipt.size,null,row)
             bound.requireRetained(scope,receipt.path,receipt.fsId,receipt.size,md5)

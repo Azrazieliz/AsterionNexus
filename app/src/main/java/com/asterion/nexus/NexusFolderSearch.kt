@@ -80,7 +80,7 @@ internal data class FolderMatch(
         check(!directory)
         val client=FgTeraboxClient.forScope(context,account.scope)
         client.requireScope(account.scope)
-        val pin=NexusSearchSelection.pin(path,size,objectId,modified){client.fileDetails(path)}
+        val pin=NexusSearchSelection.pin(path,size,objectId,modified){client.selectedFileDetails(path)}
         client.requireScope(account.scope)
         return FgTeraboxDocumentsProvider.uriForAccountSelection(account.scope,pin)
     }

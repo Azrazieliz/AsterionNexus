@@ -55,7 +55,7 @@ object NexusCloudRetention{
         fun confirm():FgCloudRevision.Selection {
             if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original read cancelled")
             client.requireScope(remote.account)
-            val row=client.fileDetails(remote.path)
+            val row=client.selectedFileDetails(remote.path)
             client.requireScope(remote.account)
             val bound=pin.bind(remote.account,remote.path,remote.length,requested,row)
             bound.requireRetained(remote.account,remote.path,remote.fsId,remote.length,remote.md5)

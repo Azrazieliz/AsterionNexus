@@ -12,6 +12,29 @@ public class FgDirectoryEvidenceTest {
         return new JSONObject().put("path",path).put("isdir",dir).put("fs_id",id);
     }
 
+    @Test public void selectedFileNeverUsesAnAmbiguousOrFailedObservation()throws Exception{
+        String path="/Série/Été.txt";
+        JSONObject target=row(path,0,9_007_199_254_740_993L);
+        JSONObject reply=new JSONObject().put("errno",0).put("info",new JSONArray().put(target));
+        assertSame(target,FgDirectoryEvidence.selectedFileRow(reply,path));
+        assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,"/Série/été.txt"));
+        reply.getJSONArray("info").put(target);
+        assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,path));
+        reply.put("info",new JSONArray());
+        assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,path));
+        reply.put("info",new JSONArray().put(target));
+        for(Object bad:new Object[]{JSONObject.NULL,-9,"bad",false,0.5}){
+            target.put("errno",bad);
+            assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,path));
+        }
+        target.put("errno","0").put("isdir",1);
+        assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,path));
+        target.put("isdir","0");
+        assertSame(target,FgDirectoryEvidence.selectedFileRow(reply,path));
+        reply.remove("errno");
+        assertThrows(IOException.class,()->FgDirectoryEvidence.selectedFileRow(reply,path));
+    }
+
     @Test public void metadataRequiresOneExactSuccessfulRow()throws Exception{
         JSONObject target=row("/Art/Artworks",1,17);
         assertSame(target,FgDirectoryEvidence.exactMetadataRow(new JSONArray().put(target),"/Art/Artworks"));

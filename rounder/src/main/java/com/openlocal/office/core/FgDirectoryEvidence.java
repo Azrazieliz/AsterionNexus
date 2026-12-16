@@ -16,6 +16,19 @@ final class FgDirectoryEvidence {
         return row!=null&&row.optInt("errno",0)==0&&expected.equals(row.optString("path",""))?row:null;
     }
 
+    /** A selected file is not a directory listing, and missing metadata
+     * never proves that the object is absent. Require one exact successful
+     * file row before a caller binds identity or uses its deferred link. */
+    static JSONObject selectedFileRow(JSONObject response,String expected)throws IOException {
+        if(response==null||!"0".equals(String.valueOf(response.opt("errno"))))
+            throw new IOException("Unconfirmed selected file metadata");
+        JSONObject row=exactMetadataRow(response.optJSONArray("info"),expected);
+        if(row==null||!expected.equals(row.opt("path"))||!"0".equals(String.valueOf(row.opt("isdir")))||
+            (row.has("errno")&&!"0".equals(String.valueOf(row.opt("errno")))))
+            throw new IOException("Selected file metadata is missing or ambiguous");
+        return row;
+    }
+
     /** Inspect the entire returned page before accepting any matching row.
      * A duplicated, malformed or out-of-parent response cannot establish
      * an exact directory identity or justify a subsequent absence decision. */

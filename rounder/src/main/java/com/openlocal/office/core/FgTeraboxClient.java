@@ -1249,11 +1249,21 @@ public final class FgTeraboxClient {
     }
 
     public JSONObject fileDetails(String path) throws Exception{
-        JSONArray names=new JSONArray();names.put(safePath(path));
+        return fileDetails(path,false);
+    }
+    /** Same scoped client and request as browsing. An explicit selection
+     * cannot take the first row of an ambiguous single-target response. */
+    public JSONObject selectedFileDetails(String path) throws Exception{
+        return fileDetails(path,true);
+    }
+    private JSONObject fileDetails(String path,boolean selected) throws Exception{
+        String safe=safePath(path);
+        JSONArray names=new JSONArray();names.put(safe);
         Map<String,String> args=new LinkedHashMap<>();
         args.put("target",names.toString());args.put("dlink","1");
         args.put("origin","dlna");
         JSONObject result=api("/api/filemetas",args);
+        if(selected)return FgDirectoryEvidence.selectedFileRow(result,safe);
         JSONArray info=result.optJSONArray("info");
         if(info==null||info.length()<1)throw new IOException("TeraBox file metadata unavailable");
         JSONObject details=info.getJSONObject(0);
@@ -1387,7 +1397,7 @@ public final class FgTeraboxClient {
         Link cached=linkCache.get(key);
         long now=android.os.SystemClock.elapsedRealtime();
         if(!refresh&&cached!=null&&now-cached.timestamp<180000)return cached.url;
-        JSONObject details=fileDetails(path);
+        JSONObject details=revision==null?fileDetails(path):selectedFileDetails(path);
         if(revision!=null)revision.requireDetails(details);
         String link=details.optString("dlink","");
         if(!link.startsWith("https://"))
@@ -1574,7 +1584,7 @@ public final class FgTeraboxClient {
                 return verifiedRoute==null?new URL(current.url):verifiedRoute;
             current=null;
             verifiedRoute=null;
-            JSONObject details=fileDetails(id.path);
+            JSONObject details=selectedFileDetails(id.path);
             requireAccess();
             try{
                 if(!"0".equals(details.optString("isdir","")))throw new IOException("Indexed file required");

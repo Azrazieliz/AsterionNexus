@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Instrumentation
 import android.net.Uri
+import com.openlocal.office.core.FgCloudRevision
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -20,6 +21,11 @@ internal object NexusPlaybackQueueSimulation {
         val revision=checkNotNull(FgTeraboxDocumentsProvider.revisionForUri(pinned))
         check(revision.path=="/Books/Title.docx"&&revision.objectId==414L&&revision.modified==1700000000000L)
         check(NexusPlaybackHistory.boundCloudUri(pinned,observed)==pinned)
+        val checksum="c".repeat(32)
+        val strict=FgTeraboxDocumentsProvider.uriForAccountSelection(scope,
+            FgCloudRevision.Selection(revision.path,revision.objectId,revision.size,revision.modified,checksum))
+        val boundBook=NexusPlaybackHistory.boundCloudUri(strict,observed)
+        check(boundBook==strict&&FgTeraboxDocumentsProvider.revisionForUri(boundBook)?.md5==checksum)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(pinned,NexusPlaybackHistory.Binding("cloud","$scope:415:4096:1700000000000"))}.isFailure)
         check(runCatching{NexusPlaybackHistory.boundCloudUri(legacy,NexusPlaybackHistory.Binding("cloud","other:414:4096:1700000000000"))}.isFailure)
         // Opening Assemble episodes must not collapse either alias, switch
