@@ -66,7 +66,7 @@ internal object NexusComicReviewDialog{
                      stop:AtomicBoolean):Page{
         val registry=NexusRegistry(context)
         check(!NexusLibraryProvider.retainedPin(context,selected)){"Open the registered original before comparing editions."}
-        val opened=NexusLibraryProvider.selectedOriginal(context,selected)
+        val opened=NexusTranslationCopies.selected(context,selected)
         check(supports(opened.mime))
         val queue=NexusTranslationQueue(context)
         val fromOriginal=!registry.hasTranslationSource(opened.sha256)
@@ -138,8 +138,8 @@ internal object NexusComicReviewDialog{
         val bound=receipt?.source
         check(expectedSource==null || bound==null || expectedSource==bound){"The original for this draft changed."}
         val location=expectedSource?:bound
-        val original=(if(location==null)registry.find(source) else registry.findLocation(location,source))
-            ?:error("Restore the original Library copy used for this draft.")
+        val original=NexusTranslationCopies.resolve(registry,source,location?:0L)
+            ?:error("Open Offline translation on the exact original copy used for this draft.")
         files.verifyPair(context,registry,original,item,false){stop.get()}
         if(stop.get())throw InterruptedIOException("Review closed")
         val report=book
@@ -183,6 +183,10 @@ internal object NexusComicReviewDialog{
         val right=ceil((region.right+padding)*sx).toInt().coerceIn(left+1,image.width)
         val bottom=ceil((region.bottom+padding)*sy).toInt().coerceIn(top+1,image.height)
         return Bitmap.createBitmap(image,left,top,right-left,bottom-top)
+    }
+    fun showPair(activity:Activity,selectedUri:Uri,page:Int,original:Long){
+        require(original>0)
+        show(activity,selectedUri,page,original,NexusComicReviewFiles())
     }
     @JvmStatic fun show(activity:Activity,selectedUri:Uri,page:Int)=
         show(activity,selectedUri,page,null,NexusComicReviewFiles())

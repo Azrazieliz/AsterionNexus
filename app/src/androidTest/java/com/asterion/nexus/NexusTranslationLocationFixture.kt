@@ -76,8 +76,9 @@ internal object NexusTranslationLocationFixture {
             }finally{db.endTransaction()}
             check(NexusTranslationQueue.locations(db,"x","rev","draft")==null)
             db.setCustomScalarFunction("nexus_fold_name"){com.openlocal.office.core.FgFilenameSearch.fold(it)}
-            db.execSQL("CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT)")
-            db.execSQL("INSERT INTO locations VALUES(1,'x','Earlier'),(2,'x','Chosen'),(3,'y','Legacy')")
+            db.execSQL("CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,"+
+                "source_kind TEXT DEFAULT 'local',account_key TEXT DEFAULT 'device')")
+            db.execSQL("INSERT INTO locations(id,sha256,display_name) VALUES(1,'x','Earlier'),(2,'x','Chosen'),(3,'y','Legacy')")
             check(NexusBookIndex.legacySource(db,"x","unknown")==0L)
             check(NexusBookIndex.legacySource(db,"x","Chosen")==2L)
             check(NexusBookIndex.legacySource(db,"y","unknown")==3L)
@@ -86,18 +87,35 @@ internal object NexusTranslationLocationFixture {
             check(find("")==mapOf("x" to (2L to "Chosen"),"y" to (3L to "Legacy")))
             check(find("Earlier").isEmpty())
             check(find("chosen")["x"]==(2L to "Chosen"))
-            db.execSQL("INSERT INTO locations VALUES(4,'y','Alternate')")
-            check(find("Alternate").isEmpty())
+            check(NexusTranslationCopies.soleId(db,"x")==0L && NexusTranslationCopies.soleId(db,"y")==3L)
+            db.execSQL("INSERT INTO locations(id,sha256,display_name) VALUES(4,'y','Alternate')")
+            check(find("Alternate").isEmpty() && find("Legacy").isEmpty() && "y" !in find(""))
+            check(NexusTranslationCopies.soleId(db,"y")==0L)
+            repeat(16){db.execSQL("INSERT INTO locations(id,sha256,display_name) VALUES(?,'y','Copy')",arrayOf(10L+it))}
+            val first=NexusTranslationCopies.choices(db,"y",0L)
+            val second=NexusTranslationCopies.choices(db,"y",first[11].id)
+            check(first.size==13 && second.size==6 && first.last().id==second.first().id)
+            check(NexusTranslationCopies.choices(db,"y",-second.first().id).reversed()==first.take(12))
             db.execSQL("UPDATE locations SET display_name='ÉTOILE－２.epub' WHERE id=2")
             check(find("e\u0301toile 2")["x"]?.first==2L)
             check(find("%").isEmpty())
             db.execSQL("DELETE FROM locations WHERE id=2")
             check("x" !in find(""))
-            db.execSQL("INSERT INTO locations VALUES(2,'z','Chosen')")
+            db.execSQL("INSERT INTO locations(id,sha256,display_name) VALUES(2,'z','Chosen')")
             check("x" !in find("Chosen"))
         }
         SQLiteDatabase.create(null).use{db->
             NexusTranslationQueue.DB(context).use{it.onCreate(db)}
+            db.beginTransaction()
+            try{
+                db.execSQL("INSERT INTO jobs(sha,mime,language,state,updated) VALUES('legacy','text/plain','ko','queued',3)")
+                NexusTranslationCopies.retain(db,"legacy",8L)
+                NexusTranslationCopies.retain(db,"legacy",8L)
+                check(runCatching{NexusTranslationCopies.retain(db,"legacy",9L)}.isFailure)
+                check(db.rawQuery("SELECT source_location,state FROM jobs WHERE sha='legacy'",null).use{
+                    it.moveToFirst() && it.getLong(0)==8L && it.getString(1)=="queued"
+                })
+            }finally{db.endTransaction()}
             db.execSQL("""INSERT INTO jobs(sha,mime,language,state,next,total,model,output,updated,source_location)
                 VALUES('book','text/plain','ja','draft_verified',1,1,'rev','draft',1,4)""")
             db.execSQL("INSERT INTO translation_locations VALUES('book','rev','draft',4,8)")

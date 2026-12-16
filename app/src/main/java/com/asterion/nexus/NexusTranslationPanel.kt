@@ -49,7 +49,7 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
     }
 
     private fun read():Display {
-        val item=NexusLibraryProvider.selectedOriginal(app,uri)
+        val item=NexusTranslationCopies.selected(app,uri)
         val book=target(item)
         check(selected==null || selected==book){"The selected copy changed. Reopen this book."}
         selected=book
@@ -159,6 +159,10 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
             }
             return
         }
+        if(job!=null && job.location==0L && state!="draft_verified"){
+            label("Earlier job · selecting an action to resume will use copy #"+value.book.id+
+                if(value.book.kind=="cloud-verified")" from TeraBox." else " from Library.")
+        }
         label(value.status)
         if(job!=null && job.total>0 && state!="draft_verified"){
             body.addView(ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply{
@@ -204,7 +208,8 @@ internal class NexusTranslationPanel(private val activity:Activity,private val u
                 observe(value,after={live->
                     val draft=live.output
                     val source=if(draft==null)uri else NexusLibraryProvider.uriForCollection(activity,draft.sha,draft.id,false)
-                    NexusComicReviewDialog.show(activity,source,0)
+                    if(draft==null)NexusComicReviewDialog.show(activity,source,0)
+                    else NexusComicReviewDialog.showPair(activity,source,0,live.book.id)
                 })
             }
         }else if(!comic && (value.derivative||job!=null) && NexusTranslationQueue.supportsEdition(value.book.mime)){
