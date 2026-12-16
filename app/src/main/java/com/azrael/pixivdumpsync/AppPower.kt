@@ -80,6 +80,25 @@ object AppPower {
                 runCatching{ChapterRecovery.ensure(app)}
                 step{NduCloudScheduler.restoreAfterPowerOn(app)}
                 step{RounderDispatch.scanAsync(app)}
+                // Reinstalling periodic jobs alone can leave a retained
+                // owner selection idle for the first 15-minute interval.
+                // Wake the existing queues under their current policy.
+                // Resume itself creates no request or retry grant.
+                step{
+                    if(app.getDatabasePath("videoflow.sqlite").isFile&&
+                        com.asterion.videoflow.VideoDb(app).use{it.next()!=null}&&current(app,permit))
+                        com.asterion.videoflow.Scheduling.requestImmediate(app,scan=false)
+                }
+                step{
+                    if(app.getDatabasePath("asterion_chapter_queue.sqlite").isFile&&
+                        ChapterQueue(app).use{it.next()!=null}&&current(app,permit))
+                        ChapterArchives.schedule(app)
+                }
+                step{
+                    if(app.getDatabasePath("asterion_novel_epub.sqlite").isFile&&
+                        NovelEpubQueue(app).use{it.next()!=null}&&current(app,permit))
+                        NovelEpubService.schedule(app)
+                }
                 step{com.asterion.videoflow.NexusDirectAcquisitionWorker.restoreQueuedAfterPowerOn(app)}
             }
         }else{
