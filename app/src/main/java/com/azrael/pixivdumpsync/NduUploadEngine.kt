@@ -150,6 +150,8 @@ object NduUploadEngine {
         if(oneOff==0L)com.asterion.videoflow.VideoPublication.repair(context,videos)
         ChapterQueue(context).use{chapters->
         if(oneOff==0L)ChapterPublication.repair(context,chapters)
+        NovelEpubQueue(context).use{novels->
+        if(oneOff==0L)runCatching{NovelPublication.repair(context,novels)}
         val accounts=NduSettings.uploadAccounts(context)
         // The same-account credential may have committed just before process
         // death or a busy ledger. Rejoin only known login failures, never
@@ -204,6 +206,7 @@ object NduUploadEngine {
                         return when(job.category){
                             "videos"->videos.publicationAllowed(job)
                             "comics"->ChapterPublication.allowed(chapters,job)
+                            "books"->runCatching{NovelPublication.allowed(novels,job)}.getOrDefault(false)
                             "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
                             "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
                             else->true
@@ -294,6 +297,9 @@ object NduUploadEngine {
                         if(nexus&&job.category=="comics")runCatching{
                             ChapterPublication.repair(context,chapters,job.uri,account.scope)
                         }
+                        if(nexus&&job.category=="books")runCatching{
+                            NovelPublication.repair(context,novels,job.uri,account.scope)
+                        }
                         uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException){
@@ -366,6 +372,7 @@ object NduUploadEngine {
                 waiting.count+(if(oneOff==0L)registry.cleanupOutstanding(account.browserScope) else 0)
             }
             return Result(uploaded,attempted,pending,error,continuation,nextDueAt)
+        }
         }
         }
         }

@@ -752,14 +752,14 @@ public final class NexusRegistry {
                         "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
                 }
-                // A video or comic owner can be killed after intake but before its
+                // A video, comic or EPUB owner can be killed after intake but before its
                 // claim CAS installs an exact NDU obligation. Do not release
                 // shared bytes on another account or folder's receipt.
                 // Direct intake has the same gap between the verified location
                 // and exact queue reservation. Another same-SHA upload may not
                 // release these bytes while this acquisition is interrupted.
                 if(staging && (kind.equals("downloader/video-selection")||kind.equals("downloader/comic-selection")||
-                        kind.equals("downloader-direct"))){
+                        kind.equals("downloader/novel-selection")||kind.equals("downloader-direct"))){
                     db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
                         "SELECT id,0 FROM locations WHERE sha256=? AND source_kind=? AND account_key=? AND origin_key=?",
                         new Object[]{bytes.sha256,kind,account,origin});
@@ -1023,9 +1023,9 @@ public final class NexusRegistry {
             "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
             "LEFT JOIN gallery_route_outbox q ON q.location_id=l.id WHERE l.id>? AND l.id<=? AND ("+
             "((q.location_id IS NULL OR q.queued_at=0) AND "+DIRECT_READY+") OR "+
-            "(q.location_id IS NULL AND (l.source_kind IN ('nexus-novel','nexus-assembly','nexus-video-edit',"+
+            "(q.location_id IS NULL AND (l.source_kind IN ('nexus-assembly','nexus-video-edit',"+
             "'nexus-derivative','nexus-translation') OR ((l.source_kind IN ('nexus-extraction','office-edit') OR "+
-            "(l.source_kind LIKE 'downloader/%' AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection'))) "+
+            "(l.source_kind LIKE 'downloader/%' AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader/novel-selection'))) "+
             "AND EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256))))) "+
             "ORDER BY l.id LIMIT ?",
             new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
@@ -1210,6 +1210,9 @@ public final class NexusRegistry {
     public void confirmVideoObligation(Item item,String request){
         confirmSelectionObligation(item,request,"downloader/video-selection");
     }
+    public void confirmNovelObligation(Item item,String request){
+        confirmSelectionObligation(item,request,"downloader/novel-selection");
+    }
     public void confirmComicObligation(Item item,String request){
         confirmSelectionObligation(item,request,"downloader/comic-selection");
     }
@@ -1251,7 +1254,7 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader-direct') "+
+            "WHERE q.queued_at=0 AND l.source_kind NOT IN ('downloader/video-selection','downloader/comic-selection','downloader/novel-selection','downloader-direct') "+
             (phoneOnly?"AND l.source_kind='downloader/phone-upload' ":"")+
             "AND q.location_id>? AND q.location_id<=? "+
             (upload==null?"":"AND l.account_key=? AND EXISTS (SELECT 1 FROM phone_upload_folders f "+

@@ -6,11 +6,7 @@ import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
-import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
 import com.azrael.galleryflow.SiteSession
 import com.azrael.galleryflow.HttpClient
 import org.json.JSONArray
@@ -60,7 +56,8 @@ object NovelEpubService {
         return document
     }
     fun enqueue(context:Context,url:String,title:String):Boolean {
-        val fresh=NovelEpubQueue(context).use{it.enqueue(url,title)}
+        val destination=NovelPublication.destination(context)
+        val fresh=NovelEpubQueue(context).use{it.enqueue(url,title,destination)}
         ensure(context)
         schedule(context)
         return fresh
@@ -517,35 +514,35 @@ object NovelEpubService {
         storeChapterText(chapter,text,directory)
         return NovelText(chapter.title,text.paragraphs)
     }
-    private fun safeName(raw:String):String=raw
-        .replace(Regex("[^\\p{L}\\p{N} ._-]"),"_").trim().take(85)
-        .ifBlank{"Novel"}
-    private fun commit(context:Context,file:File,title:String,asZip:Boolean,source:String):String {
-        val extension=if(asZip)".zip" else ".epub"
-        val item=file.inputStream().use{input->
-            com.asterion.nexus.NexusRegistry(context).ingestForPublication(input,safeName(title)+extension,
-                if(asZip)"application/zip" else "application/epub+zip",
-                "nexus-novel","owner",source,file.length(),null)
+    private fun generate(context:Context,claim:NovelEpubTask,stopped:()->Boolean,db:NovelEpubQueue){
+        val binding=NovelPublication.bind(context,db,claim,stopped)
+        val task=binding.task
+        val stop={
+            binding.requireCurrent(context)
+            stopped()
         }
-        com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,item)
-        return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
-    }
-    private fun generate(context:Context,task:NovelEpubTask,stop:()->Boolean,
-                         db:NovelEpubQueue):Pair<String,String>{
         val scan=discover(context,task.url,stop)
         val (title,chapters)=scan
         val signature=fingerprint(chapters)
         val cached=db.previous(task)
-        if(cached!=null && cached.second==signature &&
-            Uri.parse(cached.first).authority==context.packageName+".library"){
-            // Only treat this as an existing successful EPUB when Android can
-            // still open the actual MediaStore entry. Never guess cloud presence.
-            val present=runCatching{
-                context.contentResolver.openAssetFileDescriptor(
-                    Uri.parse(cached.first),"r")?.use{it.length!=0L}?:false
-            }.getOrDefault(false)
-            if(present)return cached
+        if(cached!=null&&cached.second==signature){
+            // A temporary storage problem is not a missing chapter.
+            // Keep the receipt; Open will check the exact saved edition.
+            if(!stop())db.unchanged(task,cached)
+            return
         }
+        fun accept(item:com.asterion.nexus.NexusRegistry.Item){
+            if(stop())return
+            if(!NovelPublication.commit(context,db,task,signature,item))return
+            if(task.scope!=null){
+                runCatching{NovelPublication.repair(context,db)}
+                runCatching{NduCloudScheduler.requestImmediate(context)}
+            }
+            // Auxiliary catalogue caching must not turn a committed EPUB
+            // into a failed publisher request, or queue its chapters again.
+            if(!scan.cacheReused)runCatching{saveCatalog(context,task.url,scan)}
+        }
+        NovelPublication.retained(context,task,signature)?.let{accept(it);return}
         val cache=cacheDir(context,task.url)
         val part=File(cache,"novel.epub.part")
         try{
@@ -558,12 +555,8 @@ object NovelEpubService {
                     chapterText(context,task.url,chapters[index],cache)
                 }
             }
-            require(part.length()>2000){"Book archive content unexpectedly empty"}
-            part.inputStream().use{ArchiveIntegrity.inspect(it,"EPUB")}
-            check(!stop()){"EPUB job paused or cancelled before publishing"}
-            val saved=commit(context,part,title,false,task.url)
-            if(!scan.cacheReused)saveCatalog(context,task.url,scan)
-            return saved to signature
+            check(!stop()){"EPUB job paused or cancelled before saving"}
+            accept(NovelPublication.retain(context,task,part,title,signature,chapters.size,stop))
         }finally{part.delete()}
     }
     fun run(context:Context,stop:()->Boolean={false}){
@@ -578,7 +571,12 @@ object NovelEpubService {
             try{
                 NovelEpubQueue(context).use{db->
                     db.recover()
-                    db.refreshDue()
+                    if(!stopped()&&NduSettings.enabled(context)){
+                        runCatching{NovelPublication.repair(context,db)}
+                        if(db.readableDatabase.rawQuery("SELECT 1 FROM novels WHERE state='PUBLISHING' LIMIT 1",
+                                null).use{it.moveToFirst()})runCatching{NduCloudScheduler.requestImmediate(context)}
+                    }
+                    if(!stopped())db.refreshDue()
                 }
                 // Two true parallel EPUB download/generator lanes. Each has a
                 // separate DB connection with a single transactional series claim.
@@ -597,12 +595,13 @@ object NovelEpubService {
                                     val lock=cacheLocks[task.url.hashCode() and (cacheLocks.size-1)]
                                     synchronized(lock){
                                         if(!stopTask()){
-                                            val (saved,signature)=generate(context,task,stopTask,db)
-                                            if(!stopTask())db.completed(task,saved,signature)
+                                            generate(context,task,stopTask,db)
                                         }
                                     }
                                 }catch(t:ContinueNovel){
                                     if(!stopTask())db.continueLater(task)
+                                }catch(t:NovelPublication.DestinationIssue){
+                                    if(!stopTask())db.waitForDestination(task,t)
                                 }catch(t:NovelRateLimited){
                                     if(!stopTask())db.failure(task,t.message?:"Novel source HTTP 429",
                                         t.retryAtEpochMs)

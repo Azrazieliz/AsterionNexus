@@ -8,6 +8,11 @@ import android.net.Uri
  * released, both the exact eviction and an unambiguous verified publication
  * must describe the same remote object. Never probe a cloud stream on scroll. */
 internal object NexusLegacyBookOriginal {
+    fun device(app:Context,registry:NexusRegistry,item:NexusRegistry.Item):NexusSavedOriginal.Evidence{
+        if(!registry.localPresent(item))return NexusSavedOriginal.unavailable
+        return NexusSavedOriginal.Evidence(NexusSavedOriginal.State.ON_DEVICE,
+            NexusSavedOriginal.Local(NexusLibraryProvider.uriForLocalReceipt(app,item),item.length))
+    }
     fun evidence(app:Context,url:String,saved:String,comic:Boolean):NexusSavedOriginal.Evidence{
         val uri=Uri.parse(saved)
         if(uri.scheme=="content"&&uri.authority in setOf("media","downloads"))
