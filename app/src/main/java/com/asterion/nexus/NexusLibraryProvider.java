@@ -121,6 +121,8 @@ public final class NexusLibraryProvider extends ContentProvider {
             }catch(IOException changed){
                 if(registry.localPresent(item))throw changed;
             }
+            if(uri.getQueryParameter("location")!=null&&NexusDeviceEpisodes.KIND.equals(item.sourceKind))
+                throw new FileNotFoundException("Restore the selected episode from its device folder");
             // `find` already verifies the package signer and expiring grant.
             // Only Nexus opens the authorized cloud location. The reader gets
             // a read-only descriptor for the selected verified original.

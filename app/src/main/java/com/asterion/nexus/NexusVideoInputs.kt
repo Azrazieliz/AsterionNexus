@@ -155,7 +155,9 @@ object NexusVideoInputs{
         check(item!=null && item.mime.startsWith("video/") && item.sha256==sha) {
             "A selected video location is no longer available. Reopen the original."
         }
-        if(location>0 && (item.sourceKind=="cloud-verified" || !registry.localPresent(item)))
+        if(item.sourceKind==NexusDeviceEpisodes.KIND)
+            NexusDeviceEpisodes.requireLocal(item,registry.localPresent(item),registry.isPublicationStaging(sha))
+        else if(location>0 && (item.sourceKind=="cloud-verified" || !registry.localPresent(item)))
             NexusCloudRetention.requireProcessingSource(context,item)
         cancelled()
         return item
@@ -168,6 +170,17 @@ object NexusVideoInputs{
         cancelled()
         val registry=NexusRegistry(context)
         val hashProgress=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
+        if(item.sourceKind==NexusDeviceEpisodes.KIND){
+            // This selection grants a private copy only. Neither a cached
+            // cloud stage nor a same-SHA remote location can replace it.
+            val exact=selected(context,item.sha256,item.locationId)
+            check(exact.registeredSelectionKey()==item.registeredSelectionKey())
+            val original=registry.original(exact)
+            check(NexusOriginalStore.matches(original,exact.length,exact.sha256,hashProgress)){
+                "The saved episode changed. Save it again from its device folder."
+            }
+            return@locked original
+        }
         val existing=synchronized(this){working?.directory}
         if(existing!=null){
             val target=File(existing,item.sha256+".media")
