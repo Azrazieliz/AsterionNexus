@@ -14,7 +14,6 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -364,6 +363,17 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             pickedDocument.choose(uri)
         }
     }
+    private val characterWorkbook by lazy{androidx.lifecycle.ViewModelProvider(this)[NexusCharacterWorkbook::class.java]}
+    private val openCharacterWorkbook=registerForActivityResult(ActivityResultContracts.OpenDocument()){
+        uri:Uri?->characterWorkbook.selected(this,uri)
+    }
+    private fun chooseCharacterWorkbook(){
+        if(!characterWorkbook.pick())return
+        homeHandoff.cancel()
+        try{openCharacterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))}
+        catch(_:Exception){characterWorkbook.pickerUnavailable()}
+    }
+
     private fun chooseExistingDocument():Boolean{
         homeHandoff.cancel()
         return try{
@@ -379,6 +389,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         NexusPhoneUploadActions.attach(this)
         localFile.attach(savedInstanceState?.getBoolean("nexus_local_copy")==true)
+        characterWorkbook.attach(savedInstanceState?.getBoolean("nexus_character_import")==true)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.takeLast(40)
@@ -490,6 +501,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     status=error,
                     onMore={loadPage(reset=false)},
                     onImport=::chooseLocalFile,
+                    onCharacterImport=::chooseCharacterWorkbook,
                     onOpenFile={chooseExistingDocument()},
                     onAcquire={homeHandoff.cancel();directDialog=true},
                     onOpen={item->openRegistered(item)},
@@ -513,6 +525,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 )
                 }
                 NexusPickedDocumentProgress(owner,pickedDocument,chooseAnother=::chooseExistingDocument)
+                if(!directDialog)NexusCharacterWorkbookDialog(owner,characterWorkbook,::chooseCharacterWorkbook){
+                    navigate("Taxonomy")
+                }
                 if(activeSection=="Library:DeviceFolders"&&!directDialog)
                     NexusLocalFileReview(owner,localFile,::chooseLocalFile,
                         {loadPage(reset=true,preserveWindow=true)},{openRegistered(it,single=true)})
@@ -584,6 +599,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         pickedDocument.cancel()
         localFile.supersede()
+        characterWorkbook.supersede()
         homeHandoff.cancel()
         coldLaunch=false
         if(intent.action==Intent.ACTION_SEND){
@@ -635,6 +651,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         outState.putString("nexus_section",activeSection)
         // A restart can restore a warning, never the document grant or approval.
         outState.putBoolean("nexus_local_copy",localFile.state.value!=null)
+        outState.putBoolean("nexus_character_import",characterWorkbook.state.value!=null)
         outState.putBoolean("nexus_direct_dialog",directDialog)
         outState.putString("nexus_download_focus",downloadFocus.takeIf{activeSection=="Transfers"})
         outState.putString("nexus_website_focus",websiteFocus)
@@ -802,7 +819,7 @@ private fun NexusHome(
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,indexComplete:Boolean,indexFailure:Boolean,status:String,
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
     searchSession:Boolean,onShowSearch:(Boolean)->Unit,
-    onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
+    onMore:()->Unit,onImport:()->Unit,onCharacterImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onSwitchDestination:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onLocalHomeReady:()->Unit,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
@@ -866,41 +883,6 @@ private fun NexusHome(
         if(section!="Library:DeviceFolders"&&!deviceRequest.restoring)requestedDeviceFolder=emptyList()
     }
     var showMigration by remember { mutableStateOf(false) }
-    var knowledgeImport by remember { mutableStateOf<String?>(null) }
-    var importingKnowledge by remember { mutableStateOf(false) }
-    val knowledgeScope=rememberCoroutineScope()
-    val characterWorkbook=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
-        if(uri!=null&&!importingKnowledge){
-            importingKnowledge=true
-            knowledgeScope.launch{
-                try{
-                    knowledgeImport=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
-                        val resolver=activity.contentResolver
-                        val name=resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{
-                            if(it.moveToFirst())it.getString(0) else null
-                        }?:"Character Knowledge"
-                        val rows=resolver.openInputStream(uri)?.use { NexusSpreadsheet.characterRows(it) }
-                            ?:error("The selected workbook could not be opened")
-                        val results=com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
-                        val failure=results.firstOrNull{it["ok"]!=true}
-                        if(failure!=null)failure["message"]?.toString()?.take(320)?:"Character import unavailable"
-                        else {
-                            val receipt=results.first()
-                            "Added ${receipt["characters_imported"]} characters. Preserved ${receipt["characters_preserved"]} existing records."+
-                                (receipt["character_conflicts_review"] as? Number)?.toInt()?.takeIf{it>0}
-                                    ?.let{" Kept existing fields in $it conflicting records."}.orEmpty()
-                        }
-                    }
-                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-                catch(failure:Exception){knowledgeImport=failure.message?.take(320)?:"Character import unavailable"}
-                finally{importingKnowledge=false}
-            }
-        }
-    }
-    knowledgeImport?.let{ result ->
-        AlertDialog(onDismissRequest={knowledgeImport=null},title={Text("Character Knowledge")},text={Text(result)},
-            confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
-    }
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var localVideoFeed by rememberSaveable{mutableStateOf(false)}
     var localBookDeck by rememberSaveable{mutableStateOf(false)}
@@ -1086,10 +1068,8 @@ private fun NexusHome(
                                 }
                             }
                             "knowledge"->{
-                                DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
-                                    enabled=!importingKnowledge,onClick={done{
-                                        characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
-                                    }})
+                                DropdownMenuItem(text={Text("Import Character Knowledge")},
+                                    onClick={done(onCharacterImport)})
                                 listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
                                     "Statistics" to "Statistics").forEach{(label,route)->
                                     DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})

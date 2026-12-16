@@ -137,7 +137,13 @@ internal object ReferenceKnowledgeParser {
         val result = JSONArray()
         val idPattern = Regex("CH\\d{6}(?:-\\d+)?")
         require(rows.size in 2..50_001) { "Invalid Characters worksheet length" }
-        val columns = rows.first().mapIndexed { index, value -> value.trim() to index }.toMap()
+        val columns = linkedMapOf<String, Int>()
+        rows.first().forEachIndexed { index, value ->
+            val heading = value.trim()
+            require(heading.isEmpty() || columns.put(heading, index) == null) {
+                "Duplicate Characters worksheet heading at column ${index + 1}"
+            }
+        }
         val required = setOf("Character_ID", "Series_Code", "Name", "Aliases", "Type", "Parent_ID", "Validation")
         require(columns.keys.containsAll(required)) { "Unrecognized Characters worksheet headings" }
         val attributeColumns = listOf("Hair_IDs", "Eye_IDs", "Skin_IDs", "Sex_ID", "Age_ID", "Body_IDs", "Species_IDs")
@@ -145,6 +151,7 @@ internal object ReferenceKnowledgeParser {
         val metadataColumns = listOf("Series", "Form", "Sheet", "Sources", "Validation", "Parent_ID", "Aliases")
         val seen = hashSetOf<String>()
         for (rowIndex in 1 until rows.size) {
+            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
             val row = rows[rowIndex]
             fun cell(name: String): String = columns[name]?.let { row.getOrNull(it)?.trim() }.orEmpty()
             fun ids(name: String): List<String> = featureId.findAll(cell(name)).map { it.value }.distinct().toList()

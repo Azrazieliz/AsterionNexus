@@ -1473,7 +1473,7 @@ object UnifiedDownloadsUi {
                 complete&&pendingCleanup!=null->"Saved to TeraBox · temporary copy retained"
                 complete->"Verified at last readback. Open checks the saved copy again."
                 phone&&!powered->"Nexus is powered off. The request is retained."
-                editionHeld->"Held for edition approval. Review the exact English book or send a clean comic release from Translation. Raw drafts stay local."
+                editionHeld->"On hold. "+NexusPublicationIssue.explain(NduCloudQueue.EDITION_HOLD)
                 permissionNeeded->"Upload permission expired. Approve only this request to continue."
                 manual&&row.error==null&&row.state=="PENDING"->"One-time upload queued · automatic saving stays off"
                 providerHold->"TeraBox asked Nexus to wait before trying again."

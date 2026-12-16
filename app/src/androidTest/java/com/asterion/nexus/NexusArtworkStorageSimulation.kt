@@ -149,7 +149,61 @@ object NexusArtworkStorageSimulation {
             check(queue.nextBatchScoped(upload,10,true).single().name==last)
             check(registry.pendingPhoneIntakes(upload,browser,0L,Long.MAX_VALUE,100).map{it.locationId}==staleIds)
         }
+        registeredApproval(context,lease)
         cleanupRevocation(context,lease)
+    }
+
+    /** No provider, scheduler or account access. Stop after the writes,
+     * reopen the ledger and ensure both halves rolled back. Then retain
+     * only the reviewed location even when an identical alias exists. */
+    private fun registeredApproval(context:Context,lease:NduSettings.UploadAccount){
+        val registry=NexusRegistry(context)
+        val text="Registered phone "+UUID.randomUUID()
+        val sha=NexusOriginalStore.sourceKey(text)
+        val uri=NexusLibraryProvider.uriFor(context,sha)
+        val bytes=text.toByteArray()
+        val epoch=NduSettings.policyEpoch(context)
+        val scope=lease.scope
+        val name="Selected.bin"
+        val path="/Review"
+        val folder=781L
+        fun copy()=registry.ingest(bytes.inputStream(),name,"application/octet-stream","document","device",
+            UUID.randomUUID().toString(),bytes.size.toLong(),sha)
+        val selected=copy()
+        val other=copy()
+        check(selected.locationId!=other.locationId&&registry.phoneUploadSource(selected))
+        NduCloudQueue(context).use{queue->
+            var calls=0
+            val stopped=runCatching{queue.enqueueRegisteredPhone(lease,uri,name,path,folder,epoch,selected.locationId){
+                ++calls==2
+            }}
+            check(stopped.exceptionOrNull() is InterruptedIOException&&calls==2)
+        }
+        NduCloudQueue(context).use{queue->
+            check(queue.phonePublication(uri.toString(),scope,name,folder)==null)
+            check(!queue.approvedIntake(scope,uri,name,path,folder,epoch))
+            val saved=queue.enqueueRegisteredPhone(lease,uri,name,path,folder,epoch,selected.locationId){false}
+            check(saved.editionLocation==selected.locationId&&saved.oneOffEpoch==epoch)
+        }
+        NduCloudQueue(context).use{queue->
+            val row=checkNotNull(queue.phonePublication(uri.toString(),scope,name,folder))
+            check(!queue.approvedIntake(scope,uri,name,path,folder,epoch))
+            check(runCatching{queue.approvePhoneUpload(scope,uri,name,path,folder,epoch)}.isFailure)
+            check(runCatching{
+                queue.enqueueRegisteredPhone(lease,uri,name,path,folder,epoch,other.locationId){false}
+            }.isFailure)
+            val job=queue.nextBatchScoped(scope,10,true).single{it.name==name&&it.uri==uri.toString()}
+            check(job.editionLocation==selected.locationId&&queue.isRunnable(job))
+            check(!queue.isRunnable(job.copy(editionLocation=other.locationId)))
+            val guard=checkNotNull(NexusCloudPublication.editionLease(context,job,lease))
+            check(guard.current(true))
+            registry.retainedResultIndex().use{helper->
+                check(helper.writableDatabase.delete("locations","id=?",arrayOf(selected.locationId.toString()))==1)
+            }
+            check(!guard.current(true)&&registry.phoneUploadSource(other))
+            check(queue.publication(row.ledgerId)==row)
+            check(queue.command(row,NduCloudQueue.PublicationAction.CANCEL))
+        }
     }
 
     /** Local fixture only. Inject the receipt, withdraw its exact approval

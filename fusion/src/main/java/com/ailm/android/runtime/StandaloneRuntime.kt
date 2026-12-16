@@ -1435,8 +1435,15 @@ object StandaloneRuntime {
 
     fun importCharacterWorkbook(name: String, rows: List<List<String>>): List<Map<String, Any>> {
         ensureInitialized()
-        val source = name.removeSuffix(".xlsx").removeSuffix(".XLSX") + "-characters.json"
+        val source = CharacterWorkbookReview.source(name)
         return importReferenceDocuments(mapOf(source to ReferenceKnowledgeParser.characterWorkbook(rows)), source)
+    }
+
+    fun importCharacterWorkbook(review: CharacterWorkbookReview): List<Map<String, Any>> {
+        ensureInitialized()
+        // The review is evidence of the input only. The existing lock, live
+        // K07 writer fence and relationship checks still govern every merge.
+        return importReferenceDocuments(mapOf(review.source to review.document), review.source)
     }
 
     private fun importReferenceDocuments(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> =

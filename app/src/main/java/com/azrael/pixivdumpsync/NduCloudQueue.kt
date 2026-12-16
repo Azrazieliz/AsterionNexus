@@ -116,17 +116,67 @@ class NduCloudQueue(context: Context) :
         return epoch>0L&&epoch==NduSettings.policyEpoch(app)&&
             (NduSettings.allowsPass(app,0L)||NduSettings.allowsPass(app,epoch))
     }
-    internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
+    private fun beginPhoneApproval(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
         require(scope.matches(Regex("[0-9a-f-]{36}"))&&folder>0&&path==NduSettings.validateDirectory(path)&&
             name==NduTeraboxClient.safeFileName(name)&&uri==com.asterion.nexus.NexusLibraryProvider.uriFor(app,requireNotNull(uri.lastPathSegment)))
+        // Preferences are a wake hint only. Acquire the settings monitor
+        // before, never during, either outbox write transaction.
         NduSettings.requestPhoneWake(app,epoch)
         check(acceptsPhoneApproval(epoch))
-        writableDatabase.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
+    }
+    private fun writePhoneApproval(db:SQLiteDatabase,scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
+        db.execSQL("INSERT OR REPLACE INTO confirmed_phone_uploads(account_scope,content_uri,obligation_key,folder_id,policy_epoch) VALUES(?,?,?,?,?)",
             arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder,epoch))
+    }
+    /** A private picker intake may have to recover before its first job
+     * exists. It must not issue a new grant for an in-place Library row. */
+    internal fun approvePhoneUpload(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long){
+        beginPhoneApproval(scope,uri,name,path,folder,epoch)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            check(phonePublication(uri.toString(),scope,name,folder)?.editionLocation==null)
+            writePhoneApproval(db,scope,uri,name,path,folder,epoch)
+            check(acceptsPhoneApproval(epoch))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** In-place originals have no intake file to recover. Persist their
+     * one-time grant and immutable source binding in the SAME transaction.
+     * A lost acknowledgement can find the complete row, never just a grant
+     * which a different, same-byte picker intake could consume. */
+    @Synchronized internal fun enqueueRegisteredPhone(owner:NduSettings.UploadAccount,uri:Uri,name:String,
+            path:String,folder:Long,epoch:Long,location:Long,stopped:()->Boolean):NexusPublication{
+        require(location>0L)
+        val scope=owner.scope
+        fun active(){
+            if(stopped()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preparation stopped")
+            if(!NduSettings.uploadBindingCurrent(app,owner)||!acceptsPhoneApproval(epoch))
+                throw SecurityException("Upload authorization changed")
+        }
+        beginPhoneApproval(scope,uri,name,path,folder,epoch)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            active()
+            check(phonePublication(uri.toString(),scope,name,folder)==null){"Upload history changed"}
+            // enqueueScoped uses this helper's nested transaction, so the
+            // job isn't visible until the outer approval write commits.
+            enqueueScoped("phone-upload",name,uri,scope,path,folder,location)
+            writePhoneApproval(db,scope,uri,name,path,folder,epoch)
+            val row=checkNotNull(phonePublication(uri.toString(),scope,name,folder))
+            check(row.editionLocation==location&&row.destination==path&&row.oneOffEpoch==epoch&&row.state=="PENDING")
+            active()
+            db.setTransactionSuccessful()
+            return row
+        }finally{db.endTransaction()}
     }
     internal fun approvedIntake(scope:String,uri:Uri,name:String,path:String,folder:Long,epoch:Long):Boolean{
         require(epoch>0L)
-        return readableDatabase.rawQuery("SELECT 1 FROM confirmed_phone_uploads WHERE account_scope=? AND content_uri=? AND obligation_key=? AND folder_id=? AND policy_epoch=?",
+        return readableDatabase.rawQuery("""SELECT 1 FROM confirmed_phone_uploads a
+            WHERE a.account_scope=? AND a.content_uri=? AND a.obligation_key=? AND a.folder_id=? AND a.policy_epoch=?
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.category='phone-upload' AND j.account_scope=a.account_scope
+                AND j.content_uri=a.content_uri AND j.obligation_key=a.obligation_key AND j.edition_location IS NOT NULL)""",
             arrayOf(scope,uri.toString(),publicationObligation(name,path,folder),folder.toString(),epoch.toString())).use{it.moveToFirst()}
     }
     /** Wake hint only: approval may have been recorded before the private

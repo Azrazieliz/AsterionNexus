@@ -53,12 +53,18 @@ public final class NexusSpreadsheet {
         Sheet sheet=result.sheets.get(0);
         if(sheet.rows.isEmpty()||sheet.rows.lastKey()>50_001)throw new IOException("Invalid Characters worksheet length");
         List<List<String>> rows=new ArrayList<>(sheet.rows.size());
+        long expandedText=0;
         for(var row:sheet.rows.values()){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Knowledge import interrupted");
             if(row.lastKey()>256)throw new IOException("Character worksheet column limit");
             List<String> values=new ArrayList<>(Collections.nCopies(row.lastKey(),""));
             for(var entry:row.entrySet()){
                 Cell cell=entry.getValue();
                 if(!cell.formula.isEmpty())throw new IOException("Character worksheet contains formulas");
+                // A tiny sharedStrings.xml can expand to gigabytes when projected
+                // repeatedly into canonical character records.
+                expandedText+=cell.text.length();
+                if(expandedText>MAX_XML)throw new IOException("Character text expansion limit");
                 values.set(entry.getKey()-1,cell.text);
             }
             rows.add(values);
@@ -67,9 +73,9 @@ public final class NexusSpreadsheet {
     }
     static List<List<String>> characterRows(InputStream input)throws Exception{
         // Inspect only the selected workbook or its top-level owner checkpoint.
-        byte[] source=input.readNBytes(24*1024*1024+1);
-        if(source.length==0||source.length>24*1024*1024)throw new IOException("Knowledge source size limit");
+        byte[] source=knowledgeBytes(input);
         byte[] workbook=null;
+        boolean direct=false;
         try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(source))){
             byte[] buffer=new byte[32768];
             long expanded=0;
@@ -77,7 +83,7 @@ public final class NexusSpreadsheet {
             for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
                 if(++count>10000)throw new IOException("Knowledge archive entry limit");
                 String name=entry.getName();
-                if(name.equals("xl/workbook.xml"))return characterRows(source);
+                if(name.equals("xl/workbook.xml"))direct=true;
                 boolean candidate=!entry.isDirectory()&&name.toLowerCase(Locale.ROOT).endsWith(".xlsx");
                 if(candidate&&workbook!=null)throw new IOException("Select a checkpoint with one canonical workbook");
                 ByteArrayOutputStream part=candidate?new ByteArrayOutputStream():null;
@@ -94,8 +100,26 @@ public final class NexusSpreadsheet {
                 if(part!=null)workbook=part.toByteArray();
             }
         }
+        if(direct){
+            if(workbook!=null)throw new IOException("Select a single workbook without embedded workbooks");
+            return characterRows(source);
+        }
         if(workbook==null)throw new IOException("No character workbook in the selected file");
         return characterRows(workbook);
+    }
+    // InputStream.readNBytes isn't available on every supported Android version.
+    private static byte[] knowledgeBytes(InputStream input)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        byte[] buffer=new byte[32768];
+        for(;;){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Knowledge import interrupted");
+            int n=input.read(buffer);
+            if(n==-1)break;
+            if(n<=0||n>24*1024*1024-out.size())throw new IOException("Knowledge source size limit");
+            out.write(buffer,0,n);
+        }
+        if(out.size()==0)throw new IOException("Empty Knowledge source");
+        return out.toByteArray();
     }
     private static Map<String,byte[]> unzip(byte[] data)throws IOException{
         Map<String,byte[]> parts=new HashMap<>();
@@ -190,7 +214,8 @@ public final class NexusSpreadsheet {
                 if(name==null||id==null||!relationships.containsKey(id))throw new SAXException("Unresolved worksheet");
                 if(selected!=null&&!selected.equals(name))return;
                 String state=a.getValue("state");
-                ordered.add(new String[]{name+("hidden".equals(state)||"veryHidden".equals(state)?" (hidden)":""),relationships.get(id)});
+                if(state!=null&&!"visible".equals(state))throw new SAXException("Select a visible Characters worksheet");
+                ordered.add(new String[]{name,relationships.get(id)});
             }
         });
         List<String> shared=new ArrayList<>();
@@ -221,9 +246,10 @@ public final class NexusSpreadsheet {
             if(!used.add(entry[1]))throw new IOException("Repeated worksheet target");
             Sheet sheet=new Sheet(entry[0]);sheets.add(sheet);
             parse(parts.get(entry[1]),new DefaultHandler(){
-                int row=0,col=0;String type,formula;StringBuilder val;
-                boolean inCell,inValue,inFormula,inText;int phonetic;
+                int row=0,col=0;String type;StringBuilder val;
+                boolean inCell,inValue,inText;int phonetic;
                 @Override public void startElement(String uri,String local,String q,Attributes a)throws SAXException{
+                    if(Thread.currentThread().isInterrupted())throw new SAXException("Knowledge import interrupted");
                     String t=tag(local,q);
                     if("row".equals(t)){
                         row=number(a.getValue("r"),row+1,1048576);col=0;
@@ -236,23 +262,24 @@ public final class NexusSpreadsheet {
                             col=pos[1];
                         }else col++;
                         if(col>16384)throw new SAXException("Column limit");
-                        type=a.getValue("t");formula="";val=new StringBuilder();inCell=true;phonetic=0;
+                        type=a.getValue("t");val=new StringBuilder();inCell=true;phonetic=0;
+                        if("e".equals(type))throw new SAXException("Character worksheet contains cell errors");
                     }else if(inCell){
                         if("v".equals(t))inValue=true;
-                        else if("f".equals(t))inFormula=true;
+                        // Shared formula followers may contain only <f .../> and
+                        // a cached result. They are never owner-authored values.
+                        else if("f".equals(t))throw new SAXException("Character worksheet contains formulas");
                         else if("rPh".equals(t))phonetic++;
                         else if("t".equals(t)&&"inlineStr".equals(type)&&phonetic==0)inText=true;
                     }
                 }
                 @Override public void characters(char[] ch,int off,int len)throws SAXException{
                     if(!inCell)return;
-                    if(inFormula){if(formula.length()+len>8192)throw new SAXException("Formula length limit");formula+=new String(ch,off,len);}
-                    else if(inValue||inText){if(val.length()+len>32768)throw new SAXException("Cell text limit");val.append(ch,off,len);}
+                    if(inValue||inText){if(val.length()+len>32768)throw new SAXException("Cell text limit");val.append(ch,off,len);}
                 }
                 @Override public void endElement(String uri,String local,String q)throws SAXException{
                     String t=tag(local,q);
                     if("v".equals(t))inValue=false;
-                    else if("f".equals(t))inFormula=false;
                     else if("t".equals(t))inText=false;
                     else if("rPh".equals(t)&&inCell)phonetic--;
                     else if("c".equals(t)){
@@ -262,8 +289,8 @@ public final class NexusSpreadsheet {
                             if(idx<0||idx>=shared.size())throw new SAXException("Invalid shared string index");
                             text=shared.get(idx);
                         }else if("b".equals(type)){if(!text.equals("0")&&!text.equals("1"))throw new SAXException("Invalid boolean cell");text=text.equals("1")?"TRUE":"FALSE";}
-                        if(!text.isEmpty()||!formula.isEmpty())put(sheet,row,col,text,formula);
-                        inCell=false;inValue=false;inFormula=false;inText=false;
+                        if(!text.isEmpty())put(sheet,row,col,text,"");
+                        inCell=false;inValue=false;inText=false;
                     }
                 }
             });
