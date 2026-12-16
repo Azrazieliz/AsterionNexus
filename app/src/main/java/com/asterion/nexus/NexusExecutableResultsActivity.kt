@@ -42,6 +42,7 @@ class NexusExecutableResultsActivity:ComponentActivity(){
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        NexusPhoneUploadActions.attach(this)
         val profile=intent.getStringExtra(PROFILE)?.takeIf{it in NexusIntegratedExecutables.profiles}?:run{finish();return}
         val selectedProject=intent.getStringExtra("project")
         setContent{NexusSkin{

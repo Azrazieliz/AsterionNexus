@@ -370,6 +370,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        NexusPhoneUploadActions.attach(this)
         localFile.attach(savedInstanceState?.getBoolean("nexus_local_copy")==true)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty()

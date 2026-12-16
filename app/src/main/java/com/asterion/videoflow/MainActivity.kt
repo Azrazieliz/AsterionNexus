@@ -32,8 +32,10 @@ class MainActivity:ComponentActivity() {
         private const val SETTINGS="com.asterion.nexus.VIDEO_SETTINGS"
         private const val MONITORED="com.asterion.nexus.MONITORED_VIDEO_PAGES"
         private const val OPEN_SAVES="nexus_open_saves"
+        private const val EXACT_SAVE="nexus_exact_save"
         internal fun savingHistory(context:Context,openOnly:Boolean=false)=
             Intent(context,MainActivity::class.java).setAction(SAVING_HISTORY).putExtra(OPEN_SAVES,openOnly)
+        internal fun savingRequest(context:Context,marker:String)=savingHistory(context).putExtra(EXACT_SAVE,marker)
         internal fun directHistory(context:Context)=Intent(context,MainActivity::class.java).setAction(DIRECT_HISTORY)
         internal fun history(context:Context)=Intent(context,MainActivity::class.java).setAction(HISTORY)
         internal fun settings(context:Context)=Intent(context,MainActivity::class.java).setAction(SETTINGS)
@@ -62,8 +64,10 @@ class MainActivity:ComponentActivity() {
         window.navigationBarColor=ui.background
         when(intent?.action){
             SAVING_HISTORY->{
+                com.asterion.nexus.NexusPhoneUploadActions.attach(this,history=true)
                 val openOnly=intent.getBooleanExtra(OPEN_SAVES,false)
-                setContent{NexusSkin{com.asterion.nexus.NexusPublicationHistory(this@MainActivity,openOnly)}}
+                val exact=if(intent.hasExtra(EXACT_SAVE))intent.getStringExtra(EXACT_SAVE).orEmpty() else null
+                setContent{NexusSkin{com.asterion.nexus.NexusPublicationHistory(this@MainActivity,openOnly,exact)}}
                 return
             }
             DIRECT_HISTORY->{setContent{NexusSkin{com.asterion.nexus.NexusDirectHistory(this@MainActivity)}};return}

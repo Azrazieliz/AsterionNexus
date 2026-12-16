@@ -415,13 +415,14 @@ internal object NexusPhoneUpload {
     }
 
     fun prepare(c:Context,folder:Folder,item:Original,stopped:()->Boolean,progress:(Long)->Unit):NduCloudQueue.NexusPublication{
+        val power=AppPower.ticket(c)
         val owner=account(c,folder.browser)
         check(owner.scope==folder.upload)
         val source=source(folder.browser,folder.upload,folder.path,folder.id,item.name,item.bytes,item.sha)
         val registry=NexusRegistry(c)
         fun checkGrant(){
             active(stopped)
-            check(AppPower.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.policyEpoch(c)==folder.policy&&
+            check(AppPower.current(c,power)&&NduSettings.cloudOnly(c)&&NduSettings.policyEpoch(c)==folder.policy&&
                 NduSettings.stillAuthorized(c,owner))
         }
         checkGrant()

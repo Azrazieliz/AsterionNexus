@@ -1425,7 +1425,8 @@ object UnifiedDownloadsUi {
         val routeSite:String?=null,val routeBlocked:Boolean=false,
         val destination:String?=null,val revision:Long=0L,
         val publicationId:Long?=null,val publicationBrowser:String?=null,val cleanupRetryAt:Long?=null,
-        val reconnectPublication:Boolean=false,val recordedAt:Long=0L,val exactReceipt:Boolean=false
+        val reconnectPublication:Boolean=false,val recordedAt:Long=0L,val exactReceipt:Boolean=false,
+        val publicationGeneration:Long=0L,val publicationApproval:Long=0L,val publicationEdition:Long?=null
     ) {
         /** Row keys and byte progress alone do not authorize a click from a
          * previous render. Rebind actions to the latest identical subject. */
@@ -1433,6 +1434,8 @@ object UnifiedDownloadsUi {
             key==other.key && revision==other.revision && state==other.state && savedUri==other.savedUri &&
                 publicationId==other.publicationId && publicationBrowser==other.publicationBrowser && cleanupRetryAt==other.cleanupRetryAt &&
                 reconnectPublication==other.reconnectPublication && exactReceipt==other.exactReceipt &&
+                publicationGeneration==other.publicationGeneration&&publicationApproval==other.publicationApproval&&
+                publicationEdition==other.publicationEdition&&
                 source==other.source && title==other.title && mime==other.mime &&
                 destination==other.destination && routeBlocked==other.routeBlocked &&
                 routeSite==other.routeSite && actionLabel==other.actionLabel
@@ -1532,6 +1535,8 @@ object UnifiedDownloadsUi {
                 }),null,com.openlocal.office.core.FgTeraboxClient.mime(row.name),
                 destination=if(browser==null)null else if(complete)row.path else row.destination,revision=row.revision,
                 publicationId=row.ledgerId,publicationBrowser=browser,cleanupRetryAt=pendingCleanup?.retryAfter,
+                publicationGeneration=row.authorityGeneration,publicationApproval=row.oneOffEpoch,
+                publicationEdition=row.editionLocation,
                 reconnectPublication=browser!=null&&state=="FAILED"&&row.state in setOf("PENDING","VERIFY_PENDING")&&
                     NexusPublicationIssue.needsReconnect(row.error))
         }

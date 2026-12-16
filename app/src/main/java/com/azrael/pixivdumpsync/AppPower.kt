@@ -19,6 +19,10 @@ object AppPower {
         Thread(task,"asterion-power-effects").apply{isDaemon=true}
     })
     fun enabled(context:Context):Boolean=stamp(context,marker(context))?.enabled==true
+    // A UI confirmation can precede its worker by minutes. This in-memory
+    // marker only rejects intervening power changes. The worker must also
+    // acquire and recheck the durable ticket before touching any source.
+    internal fun requestGeneration():Any=changes.ticket()
     internal fun ticket(context:Context):Ticket{
         val marker=marker(context)
         return Ticket(marker.file,changes.ticket(),stamp(context,marker))

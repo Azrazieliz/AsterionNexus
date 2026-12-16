@@ -22,6 +22,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.azrael.pixivdumpsync.AppPower
 import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import java.text.DateFormat
 import java.util.Date
@@ -48,7 +49,10 @@ private class UploadDirectoryChanged:Exception()
  * additional transfer queue or a second count of downloaded originals. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
+internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false,exact:String?=null){
+    val targeted=exact!=null
+    val link=remember(exact){exact?.let{NexusUploadRequestLink.read(it)}}
+    val missing=remember{NduCloudQueue.PublicationPage(emptyList(),null,null)}
     val filters=remember{linkedMapOf("ALL" to "All","OPEN" to "Unfinished","ISSUES" to "Problems","PENDING" to "Pending",
         "VERIFY_PENDING" to "Checks","PAUSED" to "Paused","CANCELLED" to "Cancelled","VERIFIED" to "Receipts")}
     var group by rememberSaveable{mutableStateOf(if(openOnly)"OPEN" else "ALL")}
@@ -66,6 +70,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
     var epoch by remember{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf<String?>(null)}
     var problem by remember{mutableStateOf<String?>(null)}
+    var changedByOwner by remember(exact){mutableStateOf<String?>(null)}
     var pending by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
     var renewRequest by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
     var connecting by remember{mutableStateOf(false)}
@@ -105,7 +110,15 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
             if(busy==null&&pending==null&&renewRequest==null&&!connecting)try{
                 val next=runInterruptible(Dispatchers.IO){
                     val (page,positions)=NduCloudQueue(activity).use{queue->
-                        val page=queue.publicationPage(state,edge,term,readSignal)
+                        val page=if(!targeted)queue.publicationPage(state,edge,term,readSignal) else{
+                            // Never reinterpret an expired link as a filename
+                            // search or an invitation to show the latest page.
+                            val saved=link?.let{queue.publication(it.ledger)}
+                            val selected=saved?.takeIf{row->
+                                link?.matches(row,NduSettings.browserForReceipt(activity,row.scope))==true
+                            }
+                            if(selected==null)missing else missing.copy(rows=listOf(selected))
+                        }
                         readSignal.throwIfCanceled()
                         // A position is optional evidence, not authority.
                         // Its absence must not hide a durable request.
@@ -119,10 +132,14 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                         val access=directory.read()
                         val entries=UnifiedDownloadsUi.publicationEntries(activity,page.rows)
                         check(entries.size==page.rows.size&&access.sameDownloadSettings(directory.read()))
-                        SavingWindow(page,page.rows.zip(entries),positions,access.automatic,AppPower.enabled(activity),
-                            access)
+                        val browser=entries.singleOrNull()?.publicationBrowser
+                        val selected=page.rows.singleOrNull()
+                        if(targeted&&(browser==null||selected==null||access.uploadScopes[browser]!=selected.scope||
+                                link?.matches(selected,browser)!=true))
+                            SavingWindow(missing,authority=access)
+                        else SavingWindow(page,page.rows.zip(entries),positions,access.automatic,AppPower.enabled(activity),access)
                     }catch(cancel:CancellationException){throw cancel}
-                    catch(_:Exception){SavingWindow(page)}
+                    catch(_:Exception){SavingWindow(if(targeted)missing else page)}
                 }
                 if(next.choice==null){
                     priorPage=next.page;window=next;pending=null;renewRequest=null
@@ -205,6 +222,17 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 val valid=runInterruptible(Dispatchers.IO){access.sameDownloadSettings(directory.read())}
                 if(!valid)throw UploadDirectoryChanged()
                 NexusPublicationSelection.apply(activity,row,operation,::current)
+                if(targeted&&current())changedByOwner=when(operation){
+                    NexusPublicationSelection.Operation.PAUSE->"Saving paused."
+                    NexusPublicationSelection.Operation.CANCEL->"Saving cancelled. Originals were not deleted."
+                    NexusPublicationSelection.Operation.PRIMARY->when(row.actionLabel){
+                        "Pause saving"->"Saving paused."
+                        "Resume saving"->"Resume requested."
+                        "Upload once"->"Upload approval updated."
+                        else->null
+                    }
+                    NexusPublicationSelection.Operation.OPEN->null
+                }
             }
             catch(cancel:CancellationException){throw cancel}
             catch(_:UploadDirectoryChanged){
@@ -217,7 +245,7 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         }
     }
     val observed=window
-    val archive=observed?.page?:priorPage
+    val archive=observed?.page?:priorPage.takeUnless{targeted}
     val now=System.currentTimeMillis()
     val canBrowse=busy==null&&present&&!connecting
     val canAct=canBrowse&&!failed&&observed?.choice!=null
@@ -225,49 +253,55 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
         contentPadding=PaddingValues(horizontal=20.dp,vertical=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         item{
             Row(verticalAlignment=Alignment.CenterVertically){
-                Text("Saving to TeraBox",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
+                Text(if(targeted)"Upload request" else "Saving to TeraBox",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
                 TextButton(onClick={activity.finish()}){Text("Back")}
             }
-            Text("One request for each Library original and destination, newest request first. These are separate from downloads.",
-                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(value=draft,onValueChange={
-                rejected=!NexusNavigationFrame.validQuery(it)
-                if(!rejected)draft=it
-            },label={Text("Find a filename")},isError=rejected,
-                modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canBrowse,
-                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={find()}),
-                trailingIcon={TextButton(enabled=canBrowse,onClick={
-                    if(rejected){draft="";rejected=false}else find()
-                }){Text(if(rejected)"Clear" else "Find")}})
-            if(rejected)Text("Use a shorter filename without invalid characters. The previous search is unchanged.",
-                color=NexusVisual.error,style=MaterialTheme.typography.bodySmall)
-            if(search.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
-                Text("Matching “"+search+"”",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
-                TextButton(onClick={draft="";rejected=false;find()},enabled=canBrowse){Text("Clear")}
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                filters.forEach{(key,label)->
-                    FilterChip(selected=group==key,enabled=canBrowse,onClick={group=key;move(null)},label={Text(label)})
-                }
-            }
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Button(enabled=canAct&&observed?.powered==true&&observed.choice!=NexusCloudAccess.UploadChoice.REVIEW_SOURCES,onClick={
-                    when(window?.choice){
-                        NexusCloudAccess.UploadChoice.CONNECT_FIRST->{accountNotice="";connecting=true}
-                        NexusCloudAccess.UploadChoice.CHOOSE_FOLDER->chooseFolder()
-                        else->Unit
-                    }
-                }){Text("Upload from phone")}
-                TextButton(enabled=canBrowse,onClick={problem=null;epoch++}){Text("Refresh")}
-                if(edge!=null)TextButton(enabled=canBrowse,onClick={move(null)}){Text("Latest")}
-                archive?.before?.let{before->
-                    TextButton(enabled=canBrowse,onClick={move(before)}){Text("Newer requests")}
-                }
-            }
-            if(observed?.choice==NexusCloudAccess.UploadChoice.REVIEW_SOURCES)
-                Text("No upload account is available. Check Manage TeraBox → Sources, then refresh here. Browsing alone cannot send files.",
+            if(targeted){
+                Text("Only the selected request is shown.",
                     style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                TextButton(enabled=canBrowse,onClick={problem=null;epoch++}){Text("Refresh request")}
+            }else{
+                Text("One request for each Library original and destination, newest request first. These are separate from downloads.",
+                    style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(value=draft,onValueChange={
+                    rejected=!NexusNavigationFrame.validQuery(it)
+                    if(!rejected)draft=it
+                },label={Text("Find a filename")},isError=rejected,
+                    modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=canBrowse,
+                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={find()}),
+                    trailingIcon={TextButton(enabled=canBrowse,onClick={
+                        if(rejected){draft="";rejected=false}else find()
+                    }){Text(if(rejected)"Clear" else "Find")}})
+                if(rejected)Text("Use a shorter filename without invalid characters. The previous search is unchanged.",
+                    color=NexusVisual.error,style=MaterialTheme.typography.bodySmall)
+                if(search.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("Matching “"+search+"”",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                    TextButton(onClick={draft="";rejected=false;find()},enabled=canBrowse){Text("Clear")}
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    filters.forEach{(key,label)->
+                        FilterChip(selected=group==key,enabled=canBrowse,onClick={group=key;move(null)},label={Text(label)})
+                    }
+                }
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Button(enabled=canAct&&observed?.powered==true&&observed.choice!=NexusCloudAccess.UploadChoice.REVIEW_SOURCES,onClick={
+                        when(window?.choice){
+                            NexusCloudAccess.UploadChoice.CONNECT_FIRST->{accountNotice="";connecting=true}
+                            NexusCloudAccess.UploadChoice.CHOOSE_FOLDER->chooseFolder()
+                            else->Unit
+                        }
+                    }){Text("Upload from phone")}
+                    TextButton(enabled=canBrowse,onClick={problem=null;epoch++}){Text("Refresh")}
+                    if(edge!=null)TextButton(enabled=canBrowse,onClick={move(null)}){Text("Latest")}
+                    archive?.before?.let{before->
+                        TextButton(enabled=canBrowse,onClick={move(before)}){Text("Newer requests")}
+                    }
+                }
+                if(observed?.choice==NexusCloudAccess.UploadChoice.REVIEW_SOURCES)
+                    Text("No upload account is available. Check Manage TeraBox → Sources, then refresh here. Browsing alone cannot send files.",
+                        style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+            }
             if(observed?.powered==false)Text("Nexus is off. Upload requests are retained.",
                 style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             else if(observed?.automatic==false)Text("Automatic saving is off. Approved one-time uploads can run while Nexus is on. Other requests stay held.",
@@ -277,8 +311,11 @@ internal fun NexusPublicationHistory(activity:Activity,openOnly:Boolean=false){
                 failed->Text(if(archive==null)"Saving history is unavailable. Refresh to try again."
                     else "Could not refresh. Showing the previous page read-only.",color=NexusVisual.error)
                 observed==null->LinearProgressIndicator(Modifier.fillMaxWidth())
-                observed.choice==null->Text("Could not verify saving settings. These records are read-only. Refresh to check access.",
+                observed.choice==null->Text(if(targeted)"Could not verify access. Refresh to check this request."
+                    else "Could not verify saving settings. These records are read-only. Refresh to check access.",
                     color=NexusVisual.error)
+                targeted&&observed.visible.isEmpty()->Text((changedByOwner?:"This request changed or is no longer available.")+
+                    " Check the current entry in Upload history.")
                 observed.visible.isEmpty()->Text(if(edge==null)"No matching requests." else "This page changed. Return to Latest.")
             }
         }

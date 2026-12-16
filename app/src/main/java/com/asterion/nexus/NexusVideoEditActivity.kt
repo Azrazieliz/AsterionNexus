@@ -184,6 +184,7 @@ class NexusVideoEditActivity:ComponentActivity(){
     }
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
+        NexusPhoneUploadActions.attach(this)
         if(intent.action==OBSERVE){
             val id=intent.data?.takeIf{it.scheme=="nexus-episode"}?.schemeSpecificPart
                 ?.let{runCatching{java.util.UUID.fromString(it)}.getOrNull()}

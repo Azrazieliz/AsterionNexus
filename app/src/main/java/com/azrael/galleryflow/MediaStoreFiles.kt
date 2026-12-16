@@ -414,7 +414,7 @@ class MediaStoreFiles @JvmOverloads constructor(
     private fun receiveOriginal(gallery:GalleryMeta,media:MediaRef,journal:GalleryTransferJournal,
                                 checkLease:()->Unit):GalleryTransferJournal.Receipt{
         report("Resolving original file · "+gallery.title.take(90))
-        var previous=journal.partial(checkLease)
+        val previous=journal.partial(checkLease)
         var publisher:ResolvedGalleryOriginal?=null
         fun open(pin:GalleryRangePin?):GalleryMediaResponse{
             if(media.source==SourceId.ADAPTIVE)
@@ -454,17 +454,30 @@ class MediaStoreFiles @JvmOverloads constructor(
                 if(publishedSize!=null&&media.expectedOriginalBytes!=null&&publishedSize!=media.expectedOriginalBytes)
                     throw AdapterException("The archive size changed after selection")
                 val expected=publishedSize?:media.expectedOriginalBytes
-                if(resumed&&!GalleryRangePolicy.matches(checkNotNull(previous).pin,response))
+                if(resumed&&(previous==null||!GalleryRangePolicy.matches(previous.pin,response)))
                     throw AdapterException("Publisher did not prove the retained original range")
                 if(!resumed){
                     if(response.statusCode!=200||response.contentRange!=null)
                         throw AdapterException("Original response is neither a complete file nor a verified range")
                     if(expected!=null&&response.contentLength>=0&&response.contentLength!=expected)
                         throw AdapterException("Original extent changed after provider verification")
-                    journal.complete();previous=null
                 }
-                val prior=previous
+                val prior=previous.takeIf{resumed}
                 val total=prior?.pin?.total?:expected?:response.contentLength
+                if(total==0L)throw AdapterException("Empty original response")
+                val specialistFormat=if(media.kind==MediaKind.FILE)
+                    AdaptiveFileFormat.fromMime(media.mimeHint)?:throw AdapterException("Unknown specialist original format") else null
+                val directory=checkNotNull(journal.payload.parentFile)
+                val replacing=previous!=null&&!resumed
+                val reclaimable=if(replacing)checkNotNull(previous).pin.offset else 0L
+                val remaining=total.takeIf{it>0L}?.minus(prior?.pin?.offset?:0L)
+                checkLease()
+                GalleryRangePolicy.requireSpace(directory.usableSpace,remaining?:1L,reclaimable)
+                val input=response.input
+                if(replacing){
+                    val observed=GalleryRangePolicy.replacementPrefix(input,total,media.kind,specialistFormat,checkLease)
+                    GalleryRangePolicy.requireSpace(directory.usableSpace,remaining?:observed.toLong(),reclaimable)
+                }
                 val pin=prior?.pin?:GalleryRangePolicy.newPin(response,total)
                 val dispositionName=filenameFromDisposition(response.contentDisposition)
                 val digest=prior?.digest?:MessageDigest.getInstance("SHA-256")
@@ -476,7 +489,10 @@ class MediaStoreFiles @JvmOverloads constructor(
                 var chunkRemaining=GalleryTransferJournal.CHUNK_BYTES-(prior?.tailBytes?:0L)
                 var lastProgress=0L
                 var lastLeaseCheck=0L
+                checkLease()
                 java.io.FileOutputStream(journal.payload,resumed).use{raw->
+                    // Preserve the old sidecar even if opening the file fails.
+                    if(replacing)journal.replacementOpened()
                     val out=java.io.BufferedOutputStream(raw,128*1024)
                     val buffer=ByteArray(128*1024)
                     try{
@@ -484,13 +500,12 @@ class MediaStoreFiles @JvmOverloads constructor(
                             if(!checkpoint())throw SyncCancelledException()
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
-                            val read=response.input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
+                            val read=input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
                             if(read<0)break
-                            if(read==0)continue
-                            if(journal.payload.usableSpace<512L*1024*1024+read)
-                                throw java.io.IOException("Insufficient temporary original storage")
+                            if(read==0)throw java.io.IOException("Original did not advance")
+                            if(total>0&&read.toLong()>total-bytes)throw java.io.IOException("Original exceeds its verified extent")
+                            GalleryRangePolicy.requireSpace(directory.usableSpace,if(total>0L)total-bytes else read.toLong())
                             bytes=Math.addExact(bytes,read.toLong())
-                            if(total>0&&bytes>total)throw java.io.IOException("Original exceeds its verified extent")
                             out.write(buffer,0,read)
                             if(signatureSize<signature.size){
                                 val amount=minOf(read,signature.size-signatureSize)
@@ -555,8 +570,6 @@ class MediaStoreFiles @JvmOverloads constructor(
                         throw AdapterException("Publisher archive checksum changed; retry from the selected album")
                     }
                 }
-                val specialistFormat=if(media.kind==MediaKind.FILE)
-                    AdaptiveFileFormat.fromMime(media.mimeHint)?:throw AdapterException("Unknown specialist original format") else null
                 try{
                     if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
                     if(media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(journal.payload,media)
@@ -625,7 +638,9 @@ class MediaStoreFiles @JvmOverloads constructor(
                 last = e
                 if (e.code !in listOf(401, 403)) throw e
             } catch (t: Exception) {
-                if(t is SyncCancelledException || t is InterruptedException ||
+                if(t is com.asterion.nexus.NexusDownloadBlocked||
+                    t is AdapterException||t is IllegalStateException||t is IllegalArgumentException||
+                    t is SyncCancelledException || t is InterruptedException ||
                     Thread.currentThread().isInterrupted)throw t
                 last = t
                 // Connection/TLS failures can also be referer/path dependent on CDNs.

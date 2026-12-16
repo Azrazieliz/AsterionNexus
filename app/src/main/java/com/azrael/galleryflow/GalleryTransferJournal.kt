@@ -177,6 +177,11 @@ internal class GalleryTransferJournal private constructor(
     fun discardUncommitted(){
         if(!committed&&!partialRecord.baseFile.isFile){record.delete();payload.delete()}
     }
+    fun replacementOpened(){
+        check(!committed&&Files.notExists(sealed.toPath(),LinkOption.NOFOLLOW_LINKS)&&
+            Files.isRegularFile(payload.toPath(),LinkOption.NOFOLLOW_LINKS)&&payload.length()==0L)
+        partialRecord.delete()
+    }
     fun complete(){
         record.delete();partialRecord.delete()
         // Removing the private alias never unlinks the Registry's independent name.
