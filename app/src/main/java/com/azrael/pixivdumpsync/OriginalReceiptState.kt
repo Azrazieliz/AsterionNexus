@@ -1,6 +1,7 @@
 package com.azrael.pixivdumpsync
 
 import android.content.Context
+import com.asterion.nexus.NexusDownloadRequirement
 
 /** Untrusted HTTP success never appears as a verified saved original. */
 internal object OriginalReceiptState {
@@ -15,10 +16,27 @@ internal object OriginalReceiptState {
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(key(id),state).apply()
     }
+    private fun retryKey(id:Long)="retry-requirement:"+id
+
+    /** This is a fixed local remedy, not authorization or byte integrity. */
+    internal fun retryBlock(context:Context,id:Long):NexusDownloadRequirement?{
+        val value=context.getSharedPreferences(PREF,Context.MODE_PRIVATE).getString(retryKey(id),null)
+        return NexusDownloadRequirement.entries.firstOrNull{it.name==value}
+    }
+    internal fun recordRetryBlock(context:Context,id:Long,issue:NexusDownloadRequirement?){
+        val prefs=context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
+        val key=retryKey(id)
+        if(prefs.getString(key,null)==issue?.name)return
+        val edit=prefs.edit()
+        // Optional diagnostic: a preference I/O failure cannot change the
+        // live request, receipt state or replacement transaction.
+        (if(issue==null)edit.remove(key) else edit.putString(key,issue.name)).commit()
+    }
+
     private fun proof(id:Long)="handoff:"+id
     fun recordStaged(context:Context,id:Long,saved:DirectPublicationHandoff){
         check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE).edit()
-            .putString(proof(id),saved.encode()).putString(key(id),"STAGED").commit()){
+            .putString(proof(id),saved.encode()).putString(key(id),"STAGED").remove(retryKey(id)).commit()){
                 "Temporary original handoff could not be saved"}
     }
     fun staged(context:Context,id:Long):DirectPublicationHandoff?=
@@ -27,6 +45,6 @@ internal object OriginalReceiptState {
 
     fun clear(context:Context,id:Long){
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
-            .edit().remove(key(id)).remove(proof(id)).apply()
+            .edit().remove(key(id)).remove(proof(id)).remove(retryKey(id)).apply()
     }
 }

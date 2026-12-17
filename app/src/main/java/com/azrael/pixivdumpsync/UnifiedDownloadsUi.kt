@@ -852,8 +852,19 @@ object UnifiedDownloadsUi {
             }
             val percent=if(state==State.ACTIVE && item.total>0)
                 (item.bytes*100L/item.total).toInt().coerceIn(0,100) else null
+            val retryBlock=if(!chooseDestination&&!checkRelease&&cachedReceipt!="NEEDS_GALLERY"&&
+                state in setOf(State.FAILED,State.HELD))OriginalReceiptState.retryBlock(a,item.job.id) else null
+            val remedy=when(retryBlock){
+                com.asterion.nexus.NexusDownloadRequirement.ACCOUNT->
+                    "Reconnect the original TeraBox account, then retry. The destination stays the same."
+                com.asterion.nexus.NexusDownloadRequirement.ANDROID->
+                    "No new Android request was confirmed. Refresh Downloads and retry the retained original."
+                else->retryBlock?.guidance
+            }?.let{if(storageRetry)"Original received and verified · "+it else it}
+            val routeSite=if(retryBlock?.needsNetwork==true)
+                runCatching{DirectDownloadRetry.retryRouteSite(a,item.job.id)}.getOrNull() else null
             rows+=Row(item.job.folder,item.job.filename,
-                item.job.sourceHost+" · "+when(state){
+                item.job.sourceHost+" · "+(remedy?:when(state){
                     State.DONE->"Saved on device"
                     State.FAILED->when {
                         OriginalReceiptState.get(a,item.job.id)=="STALLED" ->
@@ -878,7 +889,7 @@ object UnifiedDownloadsUi {
                     else->if(awaitingPublication)
                         "Original received · awaiting TeraBox publication"
                         else "Queued with Android DownloadManager"
-                },state,percent,item.job.created,{
+                }),state,percent,item.job.created,{
                     when(state){
                         State.DONE->original?.let{open(a,it,"*/*",item.job.filename)}
                         State.FAILED,State.HELD->{
@@ -891,7 +902,7 @@ object UnifiedDownloadsUi {
                                             !requested->"Retry unavailable. Check the account and connection."
                                             checkRelease->"Rechecking the saved copy"
                                             storageRetry->"Retrying save of the retained original"
-                                            else->"Re-requesting original; watch actual received bytes"
+                                            else->"Checking this retry. Downloads will show whether Android accepted it."
                                         }
                                         Toast.makeText(a,message,Toast.LENGTH_LONG).show()
                                     }
@@ -927,7 +938,8 @@ object UnifiedDownloadsUi {
                         else->null
                     },
                     receivedBytes=item.bytes,totalBytes=item.total,
-                    key="android:"+item.job.id,receivingOriginal=state==State.ACTIVE&&item.bytes>0L)
+                    key="android:"+item.job.id,receivingOriginal=state==State.ACTIVE&&item.bytes>0L,
+                    routeSite=routeSite)
         }
         }
         // Integrate the existing isolated BitTorrent engine into the ONE

@@ -1,5 +1,6 @@
 package com.azrael.pixivdumpsync
 
+import com.asterion.nexus.NexusDownloadRequirement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,5 +42,19 @@ class DirectRetryPolicyTest {
         assertEquals(240_000L,DirectRetryPolicy.backoffMs(4))
         assertEquals(240_000L,DirectRetryPolicy.backoffMs(9))
         assertEquals(600_000L,DirectRetryPolicy.backoffMs(0,429))
+    }
+
+    @Test fun previousAccountOrFolderBlockDoesNotReplaceTheTransferOnATimer() {
+        for(issue in listOf(NexusDownloadRequirement.ACCOUNT,NexusDownloadRequirement.FOLDER)){
+            assertFalse(DirectRetryPolicy.mayAttemptAfterAdmission(issue,false))
+            assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(issue,true))
+        }
+        assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(NexusDownloadRequirement.VPN,false))
+        assertTrue(DirectRetryPolicy.mayAttemptAfterAdmission(null,false))
+    }
+
+    @Test fun manualBudgetStartsOnlyOnTheReplacement() {
+        assertEquals(0,DirectRetryPolicy.replacementAttemptBase(4,true))
+        assertEquals(4,DirectRetryPolicy.replacementAttemptBase(4,false))
     }
 }
