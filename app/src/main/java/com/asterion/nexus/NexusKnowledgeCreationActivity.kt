@@ -63,8 +63,9 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             }
         }.getOrElse { finish(); return }
         val project = intent.getStringExtra("project")
+        val simpleTask = !measured && intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK, false)
         if (requested == null) {
-            setContent { NexusSkin { NexusKnowledgeChoices(this, project, incoming) { finish() } } }
+            setContent { NexusSkin { NexusKnowledgeChoices(this, project, incoming, simpleTask) { finish() } } }
             return
         }
         val type = requested
@@ -76,6 +77,7 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
             var checking by remember(type) { mutableStateOf(true) }
             var unavailable by remember(type) { mutableStateOf(false) }
             var reload by remember(type) { mutableIntStateOf(0) }
+            var prepare by rememberSaveable(type) { mutableStateOf(false) }
             LaunchedEffect(type, reload) {
                 checking = true
                 unavailable = false
@@ -112,7 +114,10 @@ class NexusKnowledgeCreationActivity:ComponentActivity(){
                                 Text(NexusCreatorStudyRoute.inputs(type), style = MaterialTheme.typography.bodyMedium)
                                 if (type != "K06") Text("This study does not need a Motion test.",
                                     style = MaterialTheme.typography.bodySmall)
-                                NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
+                                if (simpleTask) TextButton(onClick = { prepare = !prepare }) {
+                                    Text(if (prepare) "Hide preparation options" else "Preparation options")
+                                }
+                                if (!simpleTask || prepare) NexusFirstUsePanel("E09", project, idle = true, inLearning = false) { verified ->
                                     chosen = NexusPrivateReviewSource.uri(applicationContext, verified.binding)
                                     checking = true
                                     reload++

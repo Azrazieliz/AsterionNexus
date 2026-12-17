@@ -47,6 +47,9 @@ class NexusWritingSequenceActivity:ComponentActivity(){
     @Composable private fun ComposeDocument(pin:NexusPrivateReviewSource.Binding,project:String){
         val scope=rememberCoroutineScope()
         val permit=intent.getStringExtra(NexusMeasuredProduction.EXTRA)
+        val simpleTask=permit==null&&intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+        var details by remember { mutableStateOf(false) }
+        val showDetails=!simpleTask||details
         var brief by remember{mutableStateOf("")}
         var sections by remember{mutableStateOf("")}
         var revise by remember{mutableStateOf("")}
@@ -123,7 +126,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
             Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)){
                 TextButton(onClick={finish()}){Text("‹  Workspace")}
-                Text("Write in sections",style=MaterialTheme.typography.headlineSmall)
+                Text(if(simpleTask)"Create writing" else "Write in sections",style=MaterialTheme.typography.headlineSmall)
                 if(permit==null)NexusAssetBriefPanel(this@NexusWritingSequenceActivity,pin,idle,
                     useDirection=if(brief.isBlank())({text:String->brief=text})else null,
                     reviseWriting=if(brief.isBlank()&&sections.isBlank()&&revise.isBlank()&&correction.isBlank())
@@ -134,17 +137,23 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                             }
                             Unit
                         })else null)
-                Text("Writing · "+pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",
+                if(showDetails)Text("Writing · "+pin.revision.take(12)+" · "+if(project.isBlank())"Independent" else "Selected project",
                     style=MaterialTheme.typography.labelMedium)
                 if(permit!=null)Text("Reviewed route · chronological reports only. Ask for one standalone A < B assertion per section, then first < last in the conclusion. Add at least two continuations. Revise a non-closing passage by inserting an event and retaining a specified phrase. Not a factual or literary judgement.")
-                Text("The brief produces section 1. Add one direction per line for later sections. Each uses the brief and excerpts from the opening and previous section. Only pinned Knowledge is used.")
-                parent?.let{Text("Revising exact retained document · "+it.sha.take(16))}
-                OutlinedTextField(brief,{brief=it},enabled=idle&&parent==null,label={Text("Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
-                OutlinedTextField(sections,{sections=it},enabled=idle&&parent==null,label={Text("Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
+                Text(if(simpleTask)"Describe the opening, then what should come next. Use a new line for each later part."
+                    else "The brief produces section 1. Add one direction per line for later sections. Each uses the brief and excerpts from the opening and previous section. Only pinned Knowledge is used.")
+                parent?.let{Text(if(showDetails)"Revising exact retained document · "+it.sha.take(16) else "Revising a saved document")}
+                OutlinedTextField(brief,{brief=it},enabled=idle&&parent==null,
+                    label={Text(if(simpleTask)"What should the opening say?" else "Opening brief")},minLines=2,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(sections,{sections=it},enabled=idle&&parent==null,
+                    label={Text(if(simpleTask)"What comes next?" else "Continue the document")},minLines=4,modifier=Modifier.fillMaxWidth())
+                if(simpleTask)TextButton(onClick={details=!details},enabled=idle){
+                    Text(if(details)"Hide revision options" else "Revision options")
+                }
                 val ordered=if(earlier.isBlank())emptyList()else earlier.split(',').mapNotNull{it.trim().toIntOrNull()}
                 val validEarlier=earlier.isBlank()||ordered.size==earlier.split(',').size&&ordered==ordered.distinct().sorted()&&
                     ordered.all{it in 2 until sections.lineSequence().count{line->line.isNotBlank()}}
-                if(permit==null&&signedSection==null){
+                if(showDetails&&permit==null&&signedSection==null){
                     OutlinedTextField(earlier,{if(it.all{c->c.isDigit()||c==','||c==' '})earlier=it},
                         enabled=idle,label={Text("Earlier passages to remember, optional")},
                         isError=!validEarlier,supportingText={Text("Use ascending section numbers, such as 2, 4. A passage is used only when it is earlier than the previous section. The opening and previous passage are already included.")})
@@ -157,21 +166,23 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                     if(recall)Text(if(continuations>=3)"The conclusion can use a verified excerpt of section "+(continuations-1)+". Ask for one line beginning with Recall: and the exact phrase. Check the returned wording."
                         else "Add enough continuations to separate the earlier passage from the opening and previous section.")
                 }
-                HorizontalDivider()
-                Text("Revise a section",style=MaterialTheme.typography.titleMedium)
-                Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
-                OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
-                    enabled=idle&&!recall&&signedSection==null,label={Text("Section number")},singleLine=true)
-                OutlinedTextField(correction,{correction=it},enabled=idle&&!recall,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
-                if(permit==null&&signedSection==null){
-                    OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
-                        label={Text("Carry into later sections through (optional)")},singleLine=true)
-                    if(through.isNotBlank())Text("Writing will revisit the intervening sections using the actual revised passage. This is a new draft, not verified continuity.")
-                }
-                if(permit!=null&&allowCarry){
-                    Text("Carry the change through the conclusion · at least two later sections")
-                    Switch(checked=carryToEnd,onCheckedChange={carryToEnd=it},enabled=idle&&revise.isNotBlank())
-                    if(carryToEnd)Text(NexusWritingConsequences.FORMAT+" The result still needs your review.")
+                if(showDetails) {
+                    HorizontalDivider()
+                    Text("Revise a section",style=MaterialTheme.typography.titleMedium)
+                    Text("The whole chosen section must fit. Other sections stay byte-for-byte unless you select a later revision. Clear the revision fields to save the first draft.")
+                    OutlinedTextField(revise,{if(it.all(Char::isDigit)){revise=it;if(it.isBlank()){through="";carryToEnd=false}}},
+                        enabled=idle&&!recall&&signedSection==null,label={Text("Section number")},singleLine=true)
+                    OutlinedTextField(correction,{correction=it},enabled=idle&&!recall,label={Text("What should change?")},modifier=Modifier.fillMaxWidth())
+                    if(permit==null&&signedSection==null){
+                        OutlinedTextField(through,{if(it.all(Char::isDigit))through=it},enabled=idle&&revise.isNotBlank(),
+                            label={Text("Carry into later sections through (optional)")},singleLine=true)
+                        if(through.isNotBlank())Text("Writing will revisit the intervening sections using the actual revised passage. This is a new draft, not verified continuity.")
+                    }
+                    if(permit!=null&&allowCarry){
+                        Text("Carry the change through the conclusion · at least two later sections")
+                        Switch(checked=carryToEnd,onCheckedChange={carryToEnd=it},enabled=idle&&revise.isNotBlank())
+                        if(carryToEnd)Text(NexusWritingConsequences.FORMAT+" The result still needs your review.")
+                    }
                 }
                 if(status.isNotBlank())Text(status,color=MaterialTheme.colorScheme.primary)
                 if(job!=null)TextButton(onClick={job?.cancel()}){Text("Stop and keep sections")}
@@ -195,7 +206,7 @@ class NexusWritingSequenceActivity:ComponentActivity(){
                         catch(_:LinkageError){status="The matching native Writing runtime is required."}
                         finally{job=null}
                     }
-                }){Text("Write or resume")}
+                }){Text(if(!simpleTask)"Write or resume" else if(revise.isNotBlank())"Resume revision" else "Create writing")}
                 TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusWritingSequenceActivity,"E07",project))}){
                     Text("Writing results and export")
                 }

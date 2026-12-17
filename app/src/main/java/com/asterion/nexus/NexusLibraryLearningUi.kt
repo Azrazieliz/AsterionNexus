@@ -80,7 +80,7 @@ internal object NexusLibraryLearningPresentation {
 @Composable
 internal fun NexusLibraryLearningEntry(onOpen: () -> Unit) {
     OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Text("Learn from Library")
+        Text("Study selected Library images")
     }
 }
 
@@ -319,10 +319,10 @@ internal fun NexusLibraryLearningPage(host: Activity, profile: String, onExit: (
             ) {
                 item {
                     TextButton(onClick = ::exit) { Text("‹  Learning") }
-                    Text("Learn from Library", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                    Text("Study selected Library images", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     Text(mode.label + " · On this phone", style = MaterialTheme.typography.titleMedium)
-                    Text("Review one group of originals and approve it once. Nexus uses the exact versions shown here. "
-                        + "Nothing is uploaded, published or activated automatically.")
+                    Text("Review one small group of images. This private study does not train on the whole Library. "
+                        + "Nexus uses only the exact selected versions. Nothing is uploaded or activated automatically.")
                 }
                 item {
                     if (signal != null) Text(busyText, Modifier.semantics { liveRegion = LiveRegionMode.Polite })

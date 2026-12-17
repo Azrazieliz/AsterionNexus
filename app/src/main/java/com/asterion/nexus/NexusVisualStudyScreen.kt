@@ -26,6 +26,9 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
     val c=activity.applicationContext
     val studies=NexusVisualKnowledge
     val restricted=permit!=null
+    val simpleTask=!restricted&&activity.intent.getBooleanExtra(NexusFirstUse.SIMPLE_TASK,false)
+    var studyDetails by remember { mutableStateOf(false) }
+    val showStudyDetails=!simpleTask||studyDetails
     val scope=rememberCoroutineScope()
     val draft = remember(activity, type, producer, permit) {
         val id="study:$type:${producer.sha}:${permit.orEmpty()}"
@@ -137,19 +140,26 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
             Text(when(type){
                 "K01"->"Select an existing Character and start with two or more opaque alternate views. Original pixels stay on this device. Identification compares regional variation across distinct views. File Creator anchors the comparison to its signed canonical illustration. Use the full workspace to construct a new Character."
                 "K05"->"Use complete WAV recordings you have permission to keep in this study. Pair each control with an attributed performance of comparable material. Start with two teaching pairs and one comparison pair. New pairs teach the next revision without changing the comparison."
-                "K06"->"Add at least four consecutive frames in time order. File Creator checks the full span against available resources. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
+                "K06"->if(simpleTask)"Add at least four consecutive frames in time order. Include the first image again at the end only if that is how the capture loops."
+                    else "Add at least four consecutive frames in time order. File Creator checks the full span against available resources. If the capture returns to its starting image, include that same original again at the end. Open captures play once. Timing adapts to a new clip using reversible matches on 32 × 32 views."
                 "K02"->"Learn colour and local detail corrections. Add three or more aligned before and after pairs, in alternating order."
                 "K03"->"Learn spatial hierarchy, light and colour relationships from at least three compositions."
                 else->"Learn edge, shading and tonal behaviour from at least three examples of the same rendering style."
             })
+            if(simpleTask)TextButton(onClick={studyDetails=!studyDetails},enabled=enabled){
+                Text(if(studyDetails)"Hide study options" else "Study options")
+            }
             if(type=="K05")OutlinedTextField(value=artist,onValueChange={artist=it.take(256)},
                 label={Text("Artist credited by the supplied source")},enabled=enabled&&base==null)
             else if(type=="K06")OutlinedTextField(value=fps,onValueChange={fps=it.filter(Char::isDigit).take(3)},
-                label={Text("Source frames per second (1–240)")},enabled=enabled&&base==null)
-            else if(type!="K01")Text("Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair.")
+                label={Text(if(simpleTask)"Recorded frames per second" else "Source frames per second (1–240)")},
+                enabled=enabled&&base==null)
+            else if(type!="K01")Text(if(showStudyDetails)
+                "Use opaque images. Full-resolution originals stay on this device. File Creator studies overlapping regions and keeps up to 16 whole views for its smaller visual heads. The regional study compares against the last distinct work or pair."
+            else "Use opaque images you have permission to learn from. Originals stay on this phone.")
             if(type=="K03"||type=="K04")Text("Use six or more distinct, complete views to compare how colour changes with light. Two views stay separate for that comparison on later revisions.")
             if(restricted)Text("Reviewed File Creator · new Composition only. This edition was compared through a fixed Illustration edition, not other consumers. New work is not independently qualified.")
-            else TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
+            else if(showStudyDetails)TextButton(enabled=enabled,onClick=other){Text("Open the full File Creator workspace")}
             if (interrupted && active == null) {
                 Text("The last attempt was not confirmed. Check Results before repeating it. Nothing resumes automatically.")
                 OutlinedButton(enabled = enabled, onClick = {
@@ -320,7 +330,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                 OutlinedButton(onClick={choose(NexusKnowledgeDraft.Picker.ORIGINAL)},enabled=enabled){Text("Add originals")}
                 TextButton(onClick={uris=uris.dropLast(1)},enabled=enabled&&uris.isNotEmpty()){Text("Remove last")}
             }
-            if(!restricted&&type in setOf("K01","K02","K03")){
+            if(showStudyDetails&&!restricted&&type in setOf("K01","K02","K03")){
                 if(type=="K01")Text("Add scenes about this Character. File Creator keeps narrative associations separate from identity and voice.")
                 Text("Optional written examples · one UTF-8 document per observation. File Creator checks complete texts against available memory and your study limits, including earlier originals. Recurring associations can guide Writing. For canvas relations include lines like @scene moon inside arch in three distinct observations.")
                 val retained=prior?.let{row->row.optInt("writtenCount",
@@ -331,7 +341,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                     TextButton(enabled=enabled&&documents.isNotEmpty(),onClick={documents=documents.dropLast(1)}){Text("Remove last")}
                 }
             }
-            if(type=="K02"){
+            if(showStudyDetails&&type=="K02"){
                 Text("Optional E03 proportions · add three or more before and after OBJ pairs. Match vertex order, faces and aligned XYZ axes. The final pair in your first set stays outside fitting, even when you add more pairs.")
                 val priorShape=prior?.optJSONObject("comparison")?.optJSONObject("proportions")
                 val oldPairs=prior?.optInt("meshPairs",priorShape?.optInt("pairCount")?:0)?:0
@@ -397,7 +407,7 @@ internal fun NexusVisualStudyScreen(activity:ComponentActivity,type:String,
                         catch(problem:Exception){message=if(signal.isCanceled)"Cancelled" else problem.message?:"Construction incomplete"}
                         finally{active=null}
                     }
-                }){Text(if(base==null)"Construct Knowledge" else "Construct next revision")}
+                }){Text(if(simpleTask&&base==null)"Create Knowledge" else if(base==null)"Construct Knowledge" else "Construct next revision")}
             }else{
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton(onClick={active?.cancel()}){Text("Cancel")}

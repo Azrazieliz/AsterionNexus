@@ -12,7 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.asterion.nexus.NexusPrivateReviewSource.Binding
@@ -139,7 +138,7 @@ internal fun NexusTaxonomyActions(activity: Activity, close: () -> Unit = {}) {
 
 @Composable
 internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null, producer: Binding? = null,
-                                   close: () -> Unit) {
+                                   simpleTask: Boolean = false, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("New Knowledge") }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp)) {
             item {
@@ -151,6 +150,7 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
                 if (!NexusCreatorEntry.draft(code)) NexusTaxonomyActions(activity, close)
                 else Row(Modifier.fillMaxWidth().clickable {
                     val next=NexusKnowledgeCreationActivity.intent(activity, code).putExtra("project",projectId)
+                        .putExtra(NexusFirstUse.SIMPLE_TASK,simpleTask)
                     if(producer!=null)next.setData(NexusPrivateReviewSource.uri(activity,producer))
                     activity.startActivity(next)
                     close()
@@ -171,18 +171,14 @@ internal fun NexusKnowledgeChoices(activity: Activity, projectId: String? = null
 internal fun NexusExecutableCommands(mode: NexusAstraProfiles.Mode, project: String, idle: Boolean,
                                      all: () -> Unit, open: (NexusIntegratedExecutables.Revision) -> Unit, projectId: String? = null,
                                      onChooseProject:(()->Unit)?=null) {
-    val activity = LocalContext.current as Activity
     val profile = mode.profile
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = all, enabled = idle) { Text("‹  All Executables") }
         Text(mode.title, style = MaterialTheme.typography.headlineSmall)
-        if(onChooseProject==null)Text(project, style = MaterialTheme.typography.bodyMedium)
-        else OutlinedButton(onClick=onChooseProject,enabled=idle,modifier=Modifier.fillMaxWidth()){
-            Text("Save in: "+project,maxLines=2)
+        if (onChooseProject == null) Text(project, style = MaterialTheme.typography.bodyMedium)
+        else TextButton(onClick = onChooseProject, enabled = idle) {
+            Text(project, maxLines = 2)
         }
-        NexusFirstUsePanel(profile, projectId, idle, inLearning = false, open = open)
-        if (profile == "E08") TextButton(onClick = {
-            activity.startActivity(Intent(activity, NexusNativeReferenceActivity::class.java))
-        }, enabled = idle) { Text("Review reference pairs") }
+        NexusFirstUsePanel(profile, projectId, idle, inLearning = false, ordinary = true, open = open)
     }
 }
