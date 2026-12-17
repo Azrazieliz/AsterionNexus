@@ -362,10 +362,20 @@ internal object OfflineRepairSimulation {
                 for (other in listOf("Open .asterion file", "Set up Writing for this tool"))
                     check(find(page) { matches(it, other, false) } == null) { "Wrong first-use route for ${entry.code}" }
                 tap(entry.action)
-                await("Learn · ${entry.title}")
+                // Fresh Writing intentionally opens its real editor first.
+                // It must not be enough to find a generic resume shortcut.
+                if (entry.code == "E07") {
+                    await("E07 / WRITING")
+                    await("Full writing acquisition")
+                } else await("Learn · ${entry.title}")
                 await(entry.input, button = true, scroll = true)
                 capture(entry.code)
                 // Never activate an input control, open a picker or approve anything.
+                if (entry.code == "E07") {
+                    tap("Learning")
+                    await("Learn · Writing")
+                    await("Writing originals and resume", button = true)
+                }
                 tap("‹  Workspace")
                 tap("‹  All Executables")
                 await("Choose an integrated intelligence to use or train.")
@@ -382,7 +392,7 @@ internal object OfflineRepairSimulation {
         Entry("E04", "Animation", "Choose an animation study", "Choose the 5 study files"),
         Entry("E05", "Sound", "Learn Sound from recordings", "Choose signed study sheet"),
         Entry("E06", "Voice", "Learn Voice from recordings", "Choose signed study sheet"),
-        Entry("E07", "Writing", "Write or choose learning examples", "Writing originals and resume"),
+        Entry("E07", "Writing", "Write or choose learning examples", "Write examples here"),
         Entry("E08", "Identification", "Choose an image and mark observations", "Choose a picture"),
         Entry("E09", "File Creator", "Choose Creator lessons", "Teach digital motion")
     )
