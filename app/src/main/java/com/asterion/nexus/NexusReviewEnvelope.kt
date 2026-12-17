@@ -196,6 +196,44 @@ internal object NexusReviewEnvelope {
         return state
     }
 
+    internal data class OpaqueReservation(val candidate:String,val generation:String,val sha256:String,val bytes:Long)
+
+    /** Read only the published sealed page's exact commitment. The caller
+     * must first verify the signed reserved-only outer grant. Unlike reopen(),
+     * this does not publish a staging file, parse cases or expose labels. */
+    internal fun verifyPublishedReservation(file:AtomicFile,descriptor:JSONObject,
+                                            signal:CancellationSignal):OpaqueReservation {
+        require(descriptor.keys().asSequence().toSet()==setOf("schema","candidate","generation","workingBytes","bytes","sha256"))
+        val source=location(file,descriptor)
+        val digest=descriptor.getString("sha256")
+        require(digest.any { it!='0' })
+        val length=p.integer(descriptor,"bytes",1L,window(descriptor.getLong("workingBytes")).toLong())
+        val hash=MessageDigest.getInstance("SHA-256")
+        val fd=Os.open(source.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC,0)
+        try {
+            val original=Os.fstat(fd)
+            require(OsConstants.S_ISREG(original.st_mode)&&original.st_size==length)
+            fun same(other:android.system.StructStat):Boolean=other.st_dev==original.st_dev&&
+                other.st_ino==original.st_ino&&other.st_size==original.st_size&&other.st_mode==original.st_mode&&
+                other.st_mtime==original.st_mtime&&other.st_ctime==original.st_ctime&&
+                other.st_mtim.tv_nsec==original.st_mtim.tv_nsec&&other.st_ctim.tv_nsec==original.st_ctim.tv_nsec
+            val block=ByteArray(64*1024)
+            var cursor=0L
+            while(cursor<length) {
+                signal.throwIfCanceled()
+                val count=minOf(length-cursor,block.size.toLong()).toInt()
+                val read=Os.pread(fd,block,0,count,cursor)
+                require(read in 1..count)
+                hash.update(block,0,read)
+                cursor+=read
+            }
+            signal.throwIfCanceled()
+            require(Os.pread(fd,block,0,1,length)==0&&p.hex(hash.digest())==digest&&
+                same(Os.fstat(fd))&&same(Os.lstat(source.path))) { "The exact reserved Writing evidence changed." }
+            return OpaqueReservation(descriptor.getString("candidate"),descriptor.getString("generation"),digest,length)
+        } finally { Os.close(fd) }
+    }
+
     /** Only after reading back the signed withdrawal. No exposed grant ever
      * reaches this path. Retain the commitment and native receipt, not an
      * obsolete second copy of editable labels. */
