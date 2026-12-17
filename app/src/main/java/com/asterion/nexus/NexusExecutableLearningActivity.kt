@@ -14,6 +14,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Training updates a permanent application identity. Existing source-specific
  * consent, evidence replay, signed optimizer journals and checkpoint cadence
@@ -38,9 +40,19 @@ class NexusExecutableLearningActivity : ComponentActivity() {
         if(savedInstanceState==null && !intent.getBooleanExtra(PRODUCTION,false))writing?.open?.value=true
         val project = intent.getStringExtra("project")
         val privateStudyAvailable=NexusLibraryLearningPresentation.supports(profile,project)
-        val wholeLibraryAvailable=NexusWholeLibraryReviewPresentation.supported(profile,project)
+        val productionOnly = intent.getBooleanExtra(PRODUCTION,false)
         setContent {
             NexusSkin {
+                // Initial composition is deliberately silent. Only the matching
+                // native linkage proof, obtained off main, can reveal the entry.
+                val wholeLibraryAvailable by produceState<Boolean?>(null,profile,project,productionOnly) {
+                    value = if (!productionOnly && project.isNullOrEmpty() && NexusLibraryLearningApproval.supports(profile)) {
+                        withContext(Dispatchers.IO) {
+                            NexusWholeLibraryLearningDriver.primeAvailability(profile) &&
+                                NexusWholeLibraryReviewPresentation.supported(profile,project)
+                        }
+                    } else false
+                }
                 val protected = remember { mutableSetOf<Uri>() }
                 val protect: (Uri) -> Unit = { protected.add(it) }
                 var privateStudy by rememberSaveable(profile) { mutableStateOf(false) }
@@ -48,7 +60,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                 var completeImageLesson by rememberSaveable(profile) { mutableStateOf(false) }
                 var completion by remember { mutableIntStateOf(0) }
                 fun completed() { completion++ }
-                if(intent.getBooleanExtra(PRODUCTION,false)){
+                if(productionOnly){
                     Surface(Modifier.fillMaxSize()){
                         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp),
                             verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -58,7 +70,15 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                             TextButton(onClick={startActivity(NexusExecutableResultsActivity.intent(this@NexusExecutableLearningActivity,profile,intent.getStringExtra("project")))}){Text("Open Results")}
                         }
                     }
-                } else if (wholeLibraryAvailable && wholeLibraryReview) {
+                } else if (wholeLibraryReview && wholeLibraryAvailable == null) {
+                    Surface(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp),
+                            verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                            TextButton(onClick={wholeLibraryReview=false}) { Text("‹  Learn") }
+                            Text("Checking Library learning support…")
+                        }
+                    }
+                } else if (wholeLibraryAvailable == true && wholeLibraryReview) {
                     NexusWholeLibraryReviewPage(this@NexusExecutableLearningActivity,profile,
                         onFullVisualLesson={wholeLibraryReview=false;completeImageLesson=true},
                         onExit={wholeLibraryReview=false})
@@ -78,7 +98,7 @@ class NexusExecutableLearningActivity : ComponentActivity() {
                         TextButton(onClick = { finish() }) { Text("‹  Workspace") }
                         Text("Learn · "+NexusInitialBaselines.profiles.getValue(profile),
                             style = MaterialTheme.typography.headlineSmall)
-                        if(wholeLibraryAvailable && !completeImageLesson) {
+                        if(wholeLibraryAvailable == true && !completeImageLesson) {
                             Button(onClick={wholeLibraryReview=true},modifier=Modifier.fillMaxWidth()) {
                                 Text("Train from Library")
                             }

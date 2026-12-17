@@ -28,9 +28,26 @@ internal object NexusWholeLibraryLearningDriver {
     private val keys = NexusExecutableKeys
 
     private class Bridge(val advance: Method,val verify: Method)
-    private fun bridge(): Bridge? = try {
-        val api = Class.forName("org.asterion.runtime.InitialAcquisition",false,javaClass.classLoader)
-        val marker = api.getMethod("wholeLibraryVisualComponentSchema")
+    @Volatile private var linkedBridge: Bridge? = null
+    private val probeOnce = lazy(LazyThreadSafetyMode.SYNCHRONIZED,::probeLinkedBridge)
+
+    /** Run only off the main thread. The additional method performs a real,
+     * harmless native linkage check. An older Java-only recipe stamp can
+     * never advertise this screen, even if the reflected methods exist. */
+    fun primeAvailability(profile: String): Boolean {
+        if (!NexusLibraryLearningApproval.supports(profile)) return false
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        linkedBridge = probeOnce.value
+        return linkedBridge != null
+    }
+
+    private fun probeLinkedBridge(): Bridge? = try {
+        linkedMethods(Class.forName("org.asterion.runtime.InitialAcquisition",false,javaClass.classLoader))
+    } catch (_: ReflectiveOperationException) { null } catch (_: LinkageError) { null }
+      catch (_: SecurityException) { null }
+
+    private fun linkedMethods(api: Class<*>): Bridge? = try {
+        val marker = api.getMethod("linkedWholeLibraryVisualComponentSchema")
         val tail = listOf(PublicKey::class.java,PublicKey::class.java,File::class.java,java.lang.Long.TYPE)
         fun method(name: String, arrays: Int, result: Class<*>): Method? {
             val type = (List(arrays) { ByteArray::class.java } + tail).toTypedArray()
@@ -43,7 +60,10 @@ internal object NexusWholeLibraryLearningDriver {
     } catch (_: ReflectiveOperationException) { null } catch (_: LinkageError) { null }
       catch (_: SecurityException) { null }
 
-    fun available(profile: String): Boolean = NexusLibraryLearningApproval.supports(profile) && bridge() != null
+    /** Neutral shape/linkage fixture only; never probes real phone data. */
+    internal fun linkedForFixture(api: Class<*>): Boolean = linkedMethods(api) != null
+
+    fun available(profile: String): Boolean = NexusLibraryLearningApproval.supports(profile) && linkedBridge != null
 
     private class Opening(val scope: NexusWholeLibraryLearningFrontier.Scope,
                           val approval: NexusWholeLibraryApproval.LibraryApproval,
@@ -52,13 +72,14 @@ internal object NexusWholeLibraryLearningDriver {
                           val proposal: JSONObject,val bridge: Bridge)
     private fun opening(c: Context,address: String,signal: CancellationSignal): Opening {
         // Do not open approval storage, keys, or a provider for an unsupported ABI.
-        val native = bridge() ?: throw NexusLibraryLearningApproval.Unavailable(
+        val native = linkedBridge ?: throw NexusLibraryLearningApproval.Unavailable(
             "This installation cannot yet run a whole-Library visual learning session.")
         val approved = approvals.requireLibraryActive(c,address,signal)
         require(approved.recipeVersion == wire.RECIPE && NexusLibraryLearningApproval.supports(approved.profile))
         val witness = approvals.requireLibraryWitness(c,address,0,signal)
         val owner = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(witness.ownerSpki))
-        val host = keys.operator()
+        val host = keys.existingOperator()
+            ?: throw NexusLibraryLearningApproval.Unavailable("This phone’s original Library session verifier is unavailable.")
         val job = frontier.jobForApproval(address)
         val course = NexusCreatorCurriculum(job,approved.profile,address,1)
         val proposal = course.wholeLibraryVisualPlan(approved.eligibleCount,frontier.MAX_PAGE)
@@ -78,7 +99,7 @@ internal object NexusWholeLibraryLearningDriver {
 
     private fun signerStill(o: Opening,signal: CancellationSignal) {
         signal.throwIfCanceled()
-        require(keys.operator().encoded.contentEquals(o.host.encoded)) { "The phone’s learning verifier identity changed." }
+        require(keys.existingOperator()?.encoded?.contentEquals(o.host.encoded) == true) { "The phone’s learning verifier identity changed." }
     }
 
     private fun nativeCall(method: Method,signal: CancellationSignal,vararg args: Any,
