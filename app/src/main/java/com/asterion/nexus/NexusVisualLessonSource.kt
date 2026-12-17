@@ -55,8 +55,10 @@ internal object NexusVisualLessonSource {
             val value = use(fd, digest(fd, stat.st_size, signal, purpose))
             signal.throwIfCanceled()
             val latest = Os.fstat(fd)
-            if (stat.st_size != latest.st_size || stat.st_mtime != latest.st_mtime || stat.st_ctime != latest.st_ctime)
-                throw Problem("The picture changed. Reopen it before learning.")
+            if (stat.st_dev != latest.st_dev || stat.st_ino != latest.st_ino || stat.st_mode != latest.st_mode ||
+                stat.st_size != latest.st_size || stat.st_mtime != latest.st_mtime || stat.st_ctime != latest.st_ctime ||
+                stat.st_mtim.tv_nsec != latest.st_mtim.tv_nsec || stat.st_ctim.tv_nsec != latest.st_ctim.tv_nsec)
+                throw Problem("The picture changed. Reopen the original.")
             local(c, uri, retained)
             value
         }
