@@ -1,0 +1,274 @@
+{
+  "schema": "nexus.experimental-library-series/1",
+  "state": "source fingerprint only; not compiled, not a QAIRT/license override, not a release pin",
+  "nexusCombined": {
+    "commit": "aa4514ab5679711f8d5683916de9a4ef4743efd5",
+    "tree": "1d2150db172c9cccddadb799d1069b680b92e218"
+  },
+  "filesBase": {
+    "commit": "d6c1a8a137ec8083833874dce36d94831122c11f",
+    "tree": "f9466395e47dfb090ebdf799d9d80d97ae8ab1d3"
+  },
+  "patchDirectory": "proposed_native_patches/library_native_windows",
+  "unchangedFiles": {
+    "native/Cargo.lock": {
+      "gitBlob": "3ae78c5fc1f1279725bdb7fdcc013da0082aa012",
+      "sha256": "280b0bb21feed6441b97d1e7eccf16bc96c9e47ca6127313ec7539fa78ac73b7",
+      "byteLength": 59773
+    },
+    "native/android/AndroidManifest.xml": {
+      "gitBlob": "b73c2648238ce6db917aaf5c98125fbd177d1bb4",
+      "sha256": "fe23393a1eac639d85c70881be1647dc3adb15c16ad653cbbd9af3cee5c16a86",
+      "byteLength": 1112
+    },
+    "native/android/build.sh": {
+      "gitBlob": "cda5c8fe72a64d95026677df8d9c37023d89ab8a",
+      "sha256": "588ac550ac669429d24feb828f6cafa687fb23fe12d3246d2764430466371739",
+      "byteLength": 13265
+    },
+    "native/android/package_qairt.py": {
+      "gitBlob": "29e205d0cbceca44e1a39f6ce6b01f06276a475e",
+      "sha256": "413cb67e9ad149996500ae649986ef178590e30c5498c9c38eeb860f0b2bc483",
+      "byteLength": 8875
+    }
+  },
+  "unchangedHost": {
+    "scripts/build_asterion_runtime.sh": {
+      "gitBlob": "443f3a1034b42cf6bd26d23a05b6553e26440657",
+      "sha256": "822b81adb8e50c3ae424473e7b78adee507888df5f8b30e72d8ebb370323f43a",
+      "byteLength": 4437
+    },
+    "scripts/admit_asterion_runtime.py": {
+      "gitBlob": "05cdf5236b67ef2e3db0bcae9b9830f65787f10e",
+      "sha256": "db6840bdd5efee806099be88ab33c1f2331821713068583e46899cb5475fd18f",
+      "byteLength": 30407
+    }
+  },
+  "preimages": {
+    "native/src/owned_training.rs": {
+      "gitBlob": "955e86a9ea72741d27cc49ce0faa27e8daa62176",
+      "sha256": "606120dbc43e0a0975b6a1234adc050efa8d254b7e8ede8d9f8caac0a6715268",
+      "byteLength": 85964
+    },
+    "native/src/initial_acquisition.rs": {
+      "gitBlob": "1f523b7a4910ec763821a3c1a89b426800852e5d",
+      "sha256": "4f7b1670ad8567e85f9b1e885b1101f1f583393562953cbf1e669d9a4dab7ad5",
+      "byteLength": 37040
+    },
+    "native/src/initial_acquisition_store.rs": {
+      "gitBlob": "a34af37472a3ee93f772db84500a31af9a4077c6",
+      "sha256": "86a90bb4a7b2834cf56bab4a18507639976f73ffe4460159df8131294a44fa2b",
+      "byteLength": 25588
+    },
+    "native/android/src/org/asterion/runtime/InitialAcquisition.java": {
+      "gitBlob": "689ab1dd8af5c143b86e381f34aa97fe3fab74ea",
+      "sha256": "a8c985988cfdd55f9a302a2f3651b14e4bef65e9981d80a05ca8f6c3d6bb0131",
+      "byteLength": 23116
+    },
+    "native/src/initial_library_proof.rs": null,
+    "native/src/initial_library_acquisition.rs": null,
+    "native/src/initial_library_wire_v1_golden.json": null,
+    "native/src/initial_library_storage_inspection.rs": null
+  },
+  "steps": [
+    {
+      "file": "01-bounded-parameter-evidence.patch",
+      "gitBlob": "9e90041609c16edcb1fbe1fca3eaa9a5b55b29f1",
+      "sha256": "00208e4f2ba6b4080e9538b6cf6b33b82c8d14578fbec667ed9a64943eb83ec2",
+      "byteLength": 12956,
+      "paths": {
+        "native/src/owned_training.rs": {
+          "gitBlob": "896b5d0d6b15f388c06b92b777b82aa97f33e608",
+          "sha256": "01487ff1a6507cb1c3428a416b4c752a21f6a83a9cab217b9d6dfe56f1dd1bf1",
+          "byteLength": 93625
+        }
+      }
+    },
+    {
+      "file": "02-authenticated-library-window-proof.patch",
+      "gitBlob": "4ccd2d9abfcff040122946e38c1bbfa62dd2c56b",
+      "sha256": "652c54327dc499b9346c2faa81cfe4f70f2ca6592444a6809e9a893d5631caa9",
+      "byteLength": 21998,
+      "paths": {
+        "native/src/initial_acquisition.rs": {
+          "gitBlob": "6e283f639ccca44c08aa5056f855a229489f3e78",
+          "sha256": "0bcb7c5e66ba268005d78290156fc320414745e9ae7fd1fd92da1b6ef7f40685",
+          "byteLength": 37096
+        },
+        "native/src/initial_library_proof.rs": {
+          "gitBlob": "bad3bec491cc8cd2d7e3589b18c8bba5a5e5f90b",
+          "sha256": "b3566a8e1f7b20668621aca0571675ab850576a23849f823281d8d99bb395292",
+          "byteLength": 21044
+        }
+      }
+    },
+    {
+      "file": "03-private-library-native-adapter.patch",
+      "gitBlob": "2a63adbebfc7f842f6a791ab5bf0176a472be3e6",
+      "sha256": "96998a96b3553853160a969c90f260f07a11cb72269efd5ba02226659e626838",
+      "byteLength": 22404,
+      "paths": {
+        "native/src/initial_acquisition.rs": {
+          "gitBlob": "4a1fb3f07367f1eff89666aef879bd35c04dc039",
+          "sha256": "c46d6c85f3d24d6be592dd48c841911def762988547a0868714a2d3b2c5004af",
+          "byteLength": 37653
+        },
+        "native/src/initial_acquisition_store.rs": {
+          "gitBlob": "b6971cca4bf795cbbb41bc53c944143ed5b52f59",
+          "sha256": "64816786e9897ef47fed20f58bf21d1917e25b7838da79b1794ab3415f262fe7",
+          "byteLength": 25599
+        },
+        "native/src/initial_library_acquisition.rs": {
+          "gitBlob": "8623afe51742ecff463a44939f2c4f93fcddd797",
+          "sha256": "62e6090bf64fde375ebc178ac666863d10b3b16e66e78bd8c2f87974fd69e56d",
+          "byteLength": 12570
+        },
+        "native/android/src/org/asterion/runtime/InitialAcquisition.java": {
+          "gitBlob": "66708099e56adf35a023db81368fbbcb71ccb795",
+          "sha256": "7cfa49f62302ea6dcf0f6774db7c425c202893d08d0e60c75eeb46e72398ac95",
+          "byteLength": 28856
+        }
+      }
+    },
+    {
+      "file": "04-library-optimizer-and-wire-fixtures.patch",
+      "gitBlob": "a4ab5f99395942bacab1a11b9a621e58071d30d8",
+      "sha256": "a9624400cfd6d49a96b10ae3e7c5fa699cdb79ce6a21a249e6282eba78edc6f7",
+      "byteLength": 13202,
+      "paths": {
+        "native/src/initial_library_acquisition.rs": {
+          "gitBlob": "ad4f6435cf30dbc7548aea306bbdde0f98c13233",
+          "sha256": "36cadaffca13d1852ee68853974f055779ecfd30d68ad89d640c07551b6d9cc0",
+          "byteLength": 16509
+        },
+        "native/src/initial_library_proof.rs": {
+          "gitBlob": "6353d18dc09768299f467cbfd28ba572e4a9fcfb",
+          "sha256": "24bab5a7bc7bec324303a3fb345317ae732b6f7560bd2cf7a8ce2afbef49eb47",
+          "byteLength": 23860
+        },
+        "native/src/initial_library_wire_v1_golden.json": {
+          "gitBlob": "eb78af189abfed264aded53e10b234575502aac8",
+          "sha256": "c808b448583e357eb50dae401eb94d84511a39e9d1ffde20b2d0b1e9afeb0f4b",
+          "byteLength": 3447
+        }
+      }
+    },
+    {
+      "file": "05-protected-library-storage-inspection.patch",
+      "gitBlob": "8258b680e8220b4233adba39d24e392417a7fac1",
+      "sha256": "a4bb022be707f2f9d502b2026b33d2d30462f74b02ad9f472b53026268bc6de3",
+      "byteLength": 27342,
+      "paths": {
+        "native/src/initial_acquisition.rs": {
+          "gitBlob": "406aa0ecac6a09be7cdf409614ab402ee5af7a15",
+          "sha256": "f0b5515f923da1c7c71c0675dabc3fc60db0d9debb1f0d1fb24f542035322d50",
+          "byteLength": 37735
+        },
+        "native/src/initial_acquisition_store.rs": {
+          "gitBlob": "0603554ecee2fc1db4c932bcf6fdee7b8740f7e2",
+          "sha256": "af1d2ed0c31370090a9bda522bffd9e019714996a21c5be21dc5b3e194463bc4",
+          "byteLength": 26212
+        },
+        "native/src/initial_library_storage_inspection.rs": {
+          "gitBlob": "77ea5e11a42ada71202e246f823adca034d4a8e0",
+          "sha256": "0e7e597961d5961bd35c29b1b27a5505373a9d73aa01433608cd70577ed0bd89",
+          "byteLength": 17449
+        },
+        "native/android/src/org/asterion/runtime/InitialAcquisition.java": {
+          "gitBlob": "a27191fa59e93aeb9dd2c37af61949824723f8d5",
+          "sha256": "2439ec8ddac10af011a85959125a0819d5a58d4d8ff9816908d5acfee559c9e2",
+          "byteLength": 35020
+        }
+      }
+    },
+    {
+      "file": "06-bind-library-private-job.patch",
+      "gitBlob": "83008cba057db7db3f63d31f20b1d2a7abd1efa9",
+      "sha256": "fd6634024fd6608a5105459f82357be98d1679a4ca65aa63b76191997bbfb082",
+      "byteLength": 6279,
+      "paths": {
+        "native/src/initial_library_proof.rs": {
+          "gitBlob": "62b76a8d554ee51d270507a2692c5bfa576d03f2",
+          "sha256": "5676725989e3c13289b5fab8af2d525a30c67b9e413e1ce6c28fd0c9edff7642",
+          "byteLength": 25887
+        }
+      }
+    },
+    {
+      "file": "07-exact-library-optimizer-readback.patch",
+      "gitBlob": "d53f9a7f245f69b4c9c91c85ea2460decdaa94f4",
+      "sha256": "48ca74af2e8d5d85e128d516a3fe4961dbd8400623435227954a5667e3f811de",
+      "byteLength": 23389,
+      "paths": {
+        "native/src/initial_library_acquisition.rs": {
+          "gitBlob": "1eb493ffcafea9e0c6a87f87ed8a92beec928060",
+          "sha256": "974328ab4e4831bece4ed62bbbb39b04a28a81b5cad56224106089e5bdab9053",
+          "byteLength": 29974
+        },
+        "native/src/initial_library_storage_inspection.rs": {
+          "gitBlob": "834f15d19ba583e4a4e16d8f833b89bb55916e24",
+          "sha256": "0861cf210e43ded211f0979c2e89cf3ce0e17610b266513f05e62fd67cf9cc84",
+          "byteLength": 17592
+        },
+        "native/src/initial_library_proof.rs": {
+          "gitBlob": "0073a5afb6d7662982e5a98cc93fcdf6aa1f4f29",
+          "sha256": "c52e310cf4755c1c617e038e66bf88a00396347e7894049f9e230c7d6d614229",
+          "byteLength": 25898
+        },
+        "native/src/owned_training.rs": {
+          "gitBlob": "ca57badd3ec8558c95d55c1f31d9e613c30977d1",
+          "sha256": "894a9ce83ea4f7c8934252492ac0b9f97542dac7b4aa67726b29c65c50fa0528",
+          "byteLength": 93636
+        }
+      }
+    }
+  ],
+  "final": {
+    "native/android/src/org/asterion/runtime/InitialAcquisition.java": {
+      "gitBlob": "a27191fa59e93aeb9dd2c37af61949824723f8d5",
+      "sha256": "2439ec8ddac10af011a85959125a0819d5a58d4d8ff9816908d5acfee559c9e2",
+      "byteLength": 35020
+    },
+    "native/src/initial_acquisition.rs": {
+      "gitBlob": "406aa0ecac6a09be7cdf409614ab402ee5af7a15",
+      "sha256": "f0b5515f923da1c7c71c0675dabc3fc60db0d9debb1f0d1fb24f542035322d50",
+      "byteLength": 37735
+    },
+    "native/src/initial_acquisition_store.rs": {
+      "gitBlob": "0603554ecee2fc1db4c932bcf6fdee7b8740f7e2",
+      "sha256": "af1d2ed0c31370090a9bda522bffd9e019714996a21c5be21dc5b3e194463bc4",
+      "byteLength": 26212
+    },
+    "native/src/initial_library_acquisition.rs": {
+      "gitBlob": "1eb493ffcafea9e0c6a87f87ed8a92beec928060",
+      "sha256": "974328ab4e4831bece4ed62bbbb39b04a28a81b5cad56224106089e5bdab9053",
+      "byteLength": 29974
+    },
+    "native/src/initial_library_proof.rs": {
+      "gitBlob": "0073a5afb6d7662982e5a98cc93fcdf6aa1f4f29",
+      "sha256": "c52e310cf4755c1c617e038e66bf88a00396347e7894049f9e230c7d6d614229",
+      "byteLength": 25898
+    },
+    "native/src/initial_library_storage_inspection.rs": {
+      "gitBlob": "834f15d19ba583e4a4e16d8f833b89bb55916e24",
+      "sha256": "0861cf210e43ded211f0979c2e89cf3ce0e17610b266513f05e62fd67cf9cc84",
+      "byteLength": 17592
+    },
+    "native/src/initial_library_wire_v1_golden.json": {
+      "gitBlob": "eb78af189abfed264aded53e10b234575502aac8",
+      "sha256": "c808b448583e357eb50dae401eb94d84511a39e9d1ffde20b2d0b1e9afeb0f4b",
+      "byteLength": 3447
+    },
+    "native/src/owned_training.rs": {
+      "gitBlob": "ca57badd3ec8558c95d55c1f31d9e613c30977d1",
+      "sha256": "894a9ce83ea4f7c8934252492ac0b9f97542dac7b4aa67726b29c65c50fa0528",
+      "byteLength": 93636
+    }
+  },
+  "selectors": [
+    "native_session::initial_acquisition::library_acquisition::tests::exact_library_adapter_reopens_and_retries_unwitnessed_windows",
+    "native_session::initial_acquisition::library_acquisition::tests::native_library_windows_beyond_sixteen_preserve_weights_moments_and_exact_lineage",
+    "native_session::initial_acquisition::library_proof::tests::decodes_kotlin_contract_golden_odd_merkle_leaf",
+    "native_session::initial_acquisition::library_proof::tests::exact_owner_roster_leaf_and_contiguous_observation_are_independently_bound"
+  ]
+}
