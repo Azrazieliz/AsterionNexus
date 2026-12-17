@@ -12,7 +12,7 @@ class NexusWholeLibraryLearningFrontierTest {
     private fun digest(i: Long) = i.toString(16).padStart(64,'0')
     private fun scope(count: Long) = NexusWholeLibraryLearningFrontier.Scope(
         digest(1),digest(2),"E01",digest(3),count,64L shl 20,
-        "4aed5843-b916-4884-a8b8-7258391c29c1",digest(4))
+        "4aed5843-b916-4884-a8b8-7258391c29c1",digest(4),digest(5))
     private fun observations(first: Long,last: Long) = (first..last).map { ordinal ->
         NexusWholeLibraryLearningFrontier.Observation(ordinal,ordinal,digest(ordinal+10),digest(ordinal+100),4096)
     }
@@ -23,6 +23,7 @@ class NexusWholeLibraryLearningFrontierTest {
         .put("approvalSha256",page.scope.approvalSha256).put("manifestSha256",page.scope.manifestSha256)
          .put("profile",page.scope.profile).put("recipeSha256",page.scope.recipeSha256)
         .put("ownerSha256",page.scope.ownerSha256).put("job",page.scope.job)
+        .put("hostSignerSha256",page.scope.hostSignerSha256)
         .put("eligibleCount",page.scope.eligibleCount).put("maximumStorageBytes",page.scope.maximumStorageBytes)
         .put("firstOrdinal",page.first).put("lastOrdinal",page.last)
         .put("priorReceiptSha256",page.previous?.receiptSha256 ?: none)

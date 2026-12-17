@@ -279,6 +279,8 @@ internal object NexusLibraryLearningExecution {
         } finally { decoder.recycle() }
     }
 
+    internal class WholeLibraryVisualIneligible(message: String): IllegalArgumentException(message)
+
     /**
      * Default first ABI recipe: one exact native-resolution region per
      * approved image, with position/time varied deterministically across
@@ -306,9 +308,7 @@ internal object NexusLibraryLearningExecution {
             }
         } catch (problem: ImageProblem) {
             signal.throwIfCanceled()
-            throw NexusLibraryLearningApproval.Unavailable(
-                "Library original $ordinal cannot supply this visual observation: ${problem.explanation}."
-            )
+            throw WholeLibraryVisualIneligible(problem.explanation)
         } catch (_: NexusVisualLesson.Problem) {
             signal.throwIfCanceled()
             throw NexusLibraryLearningApproval.Unavailable(

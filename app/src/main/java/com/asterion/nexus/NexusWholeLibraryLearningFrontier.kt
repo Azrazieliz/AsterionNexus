@@ -32,9 +32,10 @@ internal object NexusWholeLibraryLearningFrontier {
      * only, never from a preview, naked "read Library" grant, or app UI fields. */
     data class Scope(val approvalSha256: String, val manifestSha256: String, val profile: String,
                      val recipeSha256: String, val eligibleCount: Long, val maximumStorageBytes: Long,
-                     val job: String, val ownerSha256: String) {
+                     val job: String, val ownerSha256: String, val hostSignerSha256: String) {
         init {
-            hash(approvalSha256); hash(manifestSha256); hash(recipeSha256); hash(ownerSha256)
+            hash(approvalSha256); hash(manifestSha256); hash(recipeSha256); hash(ownerSha256); hash(hostSignerSha256)
+            require(ownerSha256 != hostSignerSha256)
             require(p.uuid.matches(job))
             require(profile == "E01" || profile == "E02")
             require(eligibleCount in 1..MAX_SAFE)
@@ -101,11 +102,12 @@ internal object NexusWholeLibraryLearningFrontier {
                     "recipeSha256", "eligibleCount", "maximumStorageBytes", "firstOrdinal", "lastOrdinal",
                     "priorReceiptSha256", "pageSha256", "lineageSha256", "optimizerStep", "optimizerSha256",
                     "finiteOptimizerMovement", "acquisitionPerformed", "qualified", "activated",
-                    "job", "ownerSha256", "checkpoint")
+                    "job", "ownerSha256", "hostSignerSha256", "checkpoint")
                 require(wire.get("schema") == ABI && wire.get("scopeSha256") == scope.digest &&
                     wire.get("approvalSha256") == scope.approvalSha256 && wire.get("manifestSha256") == scope.manifestSha256 &&
                     wire.get("profile") == scope.profile && wire.get("recipeSha256") == scope.recipeSha256 &&
                     wire.get("ownerSha256") == scope.ownerSha256 && wire.get("job") == scope.job &&
+                    wire.get("hostSignerSha256") == scope.hostSignerSha256 &&
                     p.integer(wire,"eligibleCount",1,MAX_SAFE) == scope.eligibleCount &&
                     p.integer(wire,"maximumStorageBytes",1,MAX_SAFE) == scope.maximumStorageBytes &&
                     wire.get("finiteOptimizerMovement") == true && wire.get("acquisitionPerformed") == true &&

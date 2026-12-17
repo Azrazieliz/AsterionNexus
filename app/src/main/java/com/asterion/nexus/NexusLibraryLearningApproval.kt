@@ -378,6 +378,9 @@ internal object NexusLibraryLearningApproval {
         }
     }
 
+    internal fun resolveExact(c: Context, selected: List<Pin>, signal: CancellationSignal): List<NexusRegistry.Item> =
+        exact(c, selected, signal)
+
     private fun recheck(c: Context, selected: Review, signal: CancellationSignal) {
         if (System.currentTimeMillis() - selected.capturedAtUtcMs !in 0..REVIEW_WINDOW)
             throw Unavailable("This review is out of date. Refresh the Library selection.")
@@ -679,6 +682,7 @@ internal object NexusLibraryLearningApproval {
 
     fun containsAnyTeachingSha(c: Context, hashes: Set<String>, signal: CancellationSignal): Boolean {
         if (hashes.isEmpty()) return false
+        if (NexusWholeLibraryRoster.containsTeaching(c, hashes, signal)) return true
         val db = ledger(c, write = false) ?: return false
         return db.use {
             hashes.chunked(128).any { slice ->
