@@ -1,0 +1,256 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
+import android.os.CancellationSignal
+import android.system.Os
+import android.system.StructStat
+import org.json.JSONObject
+import java.nio.charset.StandardCharsets
+import java.util.Random
+import java.util.UUID
+import kotlin.math.ceil
+import kotlin.math.sqrt
+
+/**
+ * One private visual component and one signed optimizer chain per exact owner scope.
+ * The application, not the Library content or its filename, authors the fixed graph.
+ * Nothing here can publish, qualify, activate or replace a normal Executable.
+ */
+internal object NexusLibraryLearningExecution {
+    private val approvals = NexusLibraryLearningApproval
+    private val p = NexusCorpusProtocol
+    private const val VERSION = "nexus-library-native-component/1"
+    private const val SIDE = 8
+
+    data class Checkpoint(val job: String, val requestSha256: String, val checkpointSha256: String,
+                          val step: Int, val steps: Int) {
+        val complete get() = step == steps
+    }
+
+    fun supports(profile: String): Boolean = approvals.supports(profile) && try {
+        NexusCreatorTraining.availableLibraryComponent()
+    } catch (_: LinkageError) { false } catch (_: Exception) { false }
+
+    internal fun identity(profile: String, approvalSha256: String): Pair<String, String> {
+        require(approvals.supports(profile) && p.sha.matches(approvalSha256))
+        val binding = p.digest(JSONObject().put("schema", VERSION)
+            .put("approval", approvalSha256).put("profile", profile))
+        return UUID.nameUUIDFromBytes(("nexus library visual " + binding).toByteArray(StandardCharsets.US_ASCII))
+            .toString() to binding
+    }
+
+    private fun scope(c: Context, approvalSha256: String, signal: CancellationSignal):
+        NexusLibraryLearningApproval.Approval {
+        val active = approvals.requireActive(c, approvalSha256, signal)
+        if (!supports(active.profile))
+            throw NexusLibraryLearningApproval.Unavailable("This installation cannot verify stored Library learning.")
+        require(active.recipeVersion == VERSION && active.batchCount == 1 &&
+            active.sources.size in 1..NexusCreatorCurriculum.STEPS) {
+            "Review one Library scope for one retained visual component."
+        }
+        return active
+    }
+
+    /** Do not use the advisory native result: verify exact signed, committed lineage. */
+    private fun checkpoint(c: Context, approval: NexusLibraryLearningApproval.Approval,
+                           id: String, binding: String, signal: CancellationSignal): Checkpoint? {
+        val row = NexusCreatorTraining.committedLibraryComponent(c, id, signal) ?: return null
+        val expected = approval.sources.map { it.sha256 }
+        val roots = row.getJSONArray("originalDigests")
+        val steps = row.getInt("steps")
+        val step = row.getInt("step")
+        val request = row.getString("requestSha256")
+        val digest = row.getString("digest")
+        require(row.getString("profile") == approval.profile && row.getString("approvalBinding") == binding &&
+            row.getLong("maximumStorageBytes") == approval.batchStorageBytes(0) &&
+            roots.length() == expected.size && expected.indices.all { roots.getString(it) == expected[it] } &&
+            !row.getBoolean("historical") && p.sha.matches(request) && p.sha.matches(digest) &&
+            steps == NexusCreatorCurriculum.STEPS && step in 1..steps &&
+            step % NexusCreatorCurriculum.CHECKPOINT == 0 && row.getBoolean("complete") == (step == steps))
+        signal.throwIfCanceled()
+        return Checkpoint(id, request, digest, step, steps)
+    }
+
+    /** Shows last witnessed progress only. No original read or native optimizer dispatch. */
+    fun status(c: Context, approvalSha256: String, signal: CancellationSignal): Checkpoint? {
+        val active = scope(c, approvalSha256, signal)
+        val (id, binding) = identity(active.profile, approvalSha256)
+        val draft = java.io.File(c.noBackupFilesDir.canonicalFile, "nexus-creator-drafts/$id")
+        require(draft.canonicalFile == draft)
+        if (!draft.exists()) return null
+        return NexusCreatorDrafts(c, id).exclusive {
+            val result = checkpoint(c, active, id, binding, signal)
+            scope(c, approvalSha256, signal)
+            result
+        }
+    }
+
+    private data class Stat(val device: Long, val inode: Long, val bytes: Long, val mode: Int,
+                            val modified: Long, val changed: Long, val modifiedNs: Long, val changedNs: Long) {
+        companion object {
+            fun capture(s: StructStat) = Stat(s.st_dev, s.st_ino, s.st_size, s.st_mode, s.st_mtime, s.st_ctime,
+                s.st_mtim.tv_nsec, s.st_ctim.tv_nsec)
+        }
+    }
+
+    private fun sourceStamps(c: Context, items: List<NexusRegistry.Item>, signal: CancellationSignal): List<Stat> {
+        val registry = NexusRegistry(c)
+        return items.map { item ->
+            signal.throwIfCanceled()
+            Stat.capture(Os.lstat(registry.original(item).path))
+        }
+    }
+
+    /** Explicit foreground continuation. Cancellation can stop at an exact signed boundary;
+     * if the process is killed, do not advance until the same scope reopens that boundary. */
+    fun advance(c: Context, approvalSha256: String, signal: CancellationSignal,
+                progress: (String) -> Unit): Checkpoint {
+        val approved = scope(c, approvalSha256, signal)
+        val (id, binding) = identity(approved.profile, approvalSha256)
+        val maximum = approved.batchStorageBytes(0)
+        val roots = approved.sources.map { it.sha256 }.toSet()
+        fun current(): List<NexusRegistry.Item> {
+            signal.throwIfCanceled()
+            val active = scope(c, approvalSha256, signal)
+            require(active.profile == approved.profile && active.sources == approved.sources &&
+                active.recipeVersion == approved.recipeVersion && active.batchStorageBytes(0) == maximum)
+            return approvals.requireBatchSources(c, approvalSha256, 0, signal)
+        }
+        fun excludeComparison() {
+            NexusVisualLessonVault.enforceBoundaries(c, roots, emptySet(), signal)
+            NexusCreatorPersonalVault.enforceBoundaries(c, roots, emptySet(), signal)
+        }
+        return NexusIntegratedExecutables.learningLease(c, approved.profile) {
+            NexusPhoneBudget.exclusive(c, signal) {
+                NexusCreatorDrafts(c, id).exclusive draft@{
+                    val previous = checkpoint(c, approved, id, binding, signal)
+                    if (previous?.complete == true) {
+                        scope(c, approvalSha256, signal)
+                        return@draft previous
+                    }
+                    val items = NexusLessonCustody.enroll(c, signal) {
+                        excludeComparison()
+                        current()
+                    }
+                    val stamps = sourceStamps(c, items, signal)
+                    val course = NexusCreatorCurriculum(id, approved.profile, binding, items.size)
+                    for ((i, original) in items.withIndex()) {
+                        signal.throwIfCanceled()
+                        progress("Checking original ${i + 1} of ${items.size}")
+                        val pin = approved.sources[i]
+                        course.add(pin.sha256) { count, emit ->
+                            val uri = NexusLibraryProvider.uriForLocalReceipt(c, original)
+                            val samples = NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.PICTURE) { fd, receipt ->
+                                require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
+                                    receipt.length == pin.length && receipt.mime == pin.mime)
+                                pixels(fd, count, signal)
+                            }
+                            samples.forEachIndexed { at, art ->
+                                signal.throwIfCanceled()
+                                flow(art, approved.profile, seed(pin.sha256, at), (at + .5) / count, emit)
+                            }
+                        }
+                    }
+                    val request = course.request()
+                    request.getJSONObject("authority").put("maximumStorageBytes", maximum)
+                    // The standard custody lease covers authorization, native compute and witnessed commit.
+                    // Another comparison cannot reserve one of these sources midway through that slice.
+                    NexusLessonCustody.enroll(c, signal) {
+                        fun stillApproved() {
+                            require(sourceStamps(c, current(), signal) == stamps) {
+                                "An approved image changed during this learning slice. No file was substituted."
+                            }
+                            excludeComparison()
+                            signal.throwIfCanceled()
+                        }
+                        stillApproved()
+                        NexusPhoneBudget.beforeSlice(c, signal, id, maximum)
+                        NexusNativeHost.initialize(c)
+                        NexusCreatorTraining.advanceLibraryComponent(c, request, signal, ::stillApproved, progress)
+                        val result = checkNotNull(checkpoint(c, approved, id, binding, signal))
+                        require(result.step == (previous?.step ?: 0) + NexusCreatorCurriculum.CHECKPOINT &&
+                            (previous == null || result.requestSha256 == previous.requestSha256))
+                        result
+                    }
+                }
+            }
+        }
+    }
+
+    /** Bounded native-resolution windows distributed in original coordinates.
+     * Each window is direct observed detail, not a crop chosen for the user or a dense full-image model. */
+    internal fun tiles(width: Int, height: Int, count: Int): List<List<Int>> {
+        require(width >= SIDE && height >= SIDE && width.toLong() * height <= 128_000_000L &&
+            count in 1..NexusCreatorCurriculum.STEPS)
+        val columns = ceil(sqrt(count.toDouble() * width / height)).toInt().coerceIn(1, count)
+        val rows = (count + columns - 1) / columns
+        return List(count) { i ->
+            val y = i / columns
+            val lower = minOf(columns, count - y * columns)
+            val x = i % columns
+            val left = ((2L * x + 1) * width / (2 * lower) - SIDE / 2).toInt().coerceIn(0, width - SIDE)
+            val top = ((2L * y + 1) * height / (2 * rows) - SIDE / 2).toInt().coerceIn(0, height - SIDE)
+            listOf(left, top, left + SIDE, top + SIDE)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pixels(fd: java.io.FileDescriptor, count: Int, signal: CancellationSignal): List<IntArray> {
+        val decoder = checkNotNull(BitmapRegionDecoder.newInstance(fd, false))
+        return try {
+            tiles(decoder.width, decoder.height, count).map { (left, top, right, bottom) ->
+                signal.throwIfCanceled()
+                val bitmap = checkNotNull(decoder.decodeRegion(Rect(left, top, right, bottom),
+                    BitmapFactory.Options().apply {
+                        inScaled = false
+                        inSampleSize = 1
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inPremultiplied = false
+                    }))
+                try {
+                    require(bitmap.width == SIDE && bitmap.height == SIDE)
+                    IntArray(SIDE * SIDE).also { pixels ->
+                        bitmap.getPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
+                        require(pixels.all { it ushr 24 == 255 }) {
+                            "This visual component needs opaque image regions. No selected original was skipped."
+                        }
+                    }
+                } finally { bitmap.recycle() }
+            }
+        } finally { decoder.recycle() }
+    }
+
+    private fun seed(sha: String, at: Int) = sha.take(15).toLong(16) xor (65537L * at)
+
+    /** Same observed RGB channels and component codec as CreatorCurriculum:
+     * regress noise-to-pixel flow and reconstruct the native pixel patch. */
+    private fun flow(art: IntArray, profile: String, seed: Long, time: Double,
+                     emit: (List<Number>, List<Number>) -> Unit) {
+        val random = Random(seed)
+        val size = SIDE * SIDE
+        val linear = profile == "E02"
+        fun value(pixel: Int, ch: Int): Double {
+            val v = ((pixel shr (16 - 8 * ch)) and 255) / 255.0
+            return 2 * (if (!linear) v else if (v <= .04045) v / 12.92 else
+                StrictMath.pow((v + .055) / 1.055, 2.4)) - 1
+        }
+        val input = ArrayList<Number>(8 * size)
+        val target = ArrayList<Number>(3 * size)
+        for (pixel in art) {
+            for (ch in 0..2) {
+                val clean = value(pixel, ch)
+                val noise = random.nextGaussian()
+                input.add(((1 - time) * noise + time * clean).toFloat())
+                target.add((clean - noise).toFloat())
+            }
+            input.add(time.toFloat())
+        }
+        for (ch in 0..2) for (pixel in art) input.add(value(pixel, ch).toFloat())
+        repeat(size) { input.add(1f) }
+        emit(input, target)
+    }
+}

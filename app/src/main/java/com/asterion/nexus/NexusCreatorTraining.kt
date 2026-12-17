@@ -1508,26 +1508,89 @@ internal object NexusCreatorTraining {
     }
 
     /** Caller holds the exact job's write lock and has re-read all originals. */
+
+    /** Committed heads only; staged output and bare initial weights never count.
+     * Caller holds this exact draft's lock. Reading cannot enroll or train. */
+    internal fun committedLibraryComponent(c: Context, id: String, signal: CancellationSignal): JSONObject? {
+        check(availableLibraryComponent())
+        require(p.uuid.matches(id))
+        val root = File(c.noBackupFilesDir.canonicalFile, "nexus-creator-components")
+        val dir = File(root, id)
+        require(root.canonicalFile == root && dir.canonicalFile == dir)
+        if (!dir.exists()) return null
+        require(dir.isDirectory)
+        signal.throwIfCanceled()
+        val journal = Journal(c, id, signal = signal)
+        val step = journal.head() ?: return null
+        if (step == 0) return null
+        NexusNativeHost.initialize(c)
+        val checked = open(journal, step, id)
+        val approval = checked.request.json()
+        require(approval.getString("schema") == NexusCreatorSpans.SCHEMA)
+        signal.throwIfCanceled()
+        return checkNotNull(checked.summary)
+    }
+
+    /** At most one authenticated native slice. No legacy in-memory fallback. */
+    internal fun advanceLibraryComponent(c: Context, request: JSONObject, signal: CancellationSignal,
+                                         stillApproved: () -> Unit, progress: (String) -> Unit): JSONObject {
+        check(availableLibraryComponent())
+        require(request.getString("profile") in setOf("E01", "E02"))
+        return runComponent(c, request, signal, stillApproved, progress, oneStoredSlice = true)
+    }
+
+    private fun sameLibraryComponent(stored: JSONObject, incoming: JSONObject, signal: CancellationSignal) {
+        require(stored.getString("schema") == NexusCreatorSpans.SCHEMA &&
+            p.same(stored.getJSONObject("proposal"), incoming.getJSONObject("proposal")))
+        val approved = stored.getJSONArray("samples")
+        val expected = incoming.getJSONArray("samples")
+        require(approved.length() == expected.length())
+        for (i in 0 until approved.length()) {
+            signal.throwIfCanceled()
+            val old = approved.getJSONObject(i)
+            val row = expected.getJSONObject(i)
+            val pin = NexusSymbolicRequest.sample(incoming, row, check = signal::throwIfCanceled)
+            require(old.getString("stage") == row.getString("stage") &&
+                p.canonical(old.getJSONArray("evidence")) == p.canonical(row.getJSONArray("evidence")) &&
+                old.getString("sampleSha256") == pin.sha && old.getInt("sampleBytes") == pin.bytes) {
+                "An approved image observation changed. No sample was substituted."
+            }
+        }
+    }
+
     fun run(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
-            progress: (String) -> Unit): JSONObject {
+            progress: (String) -> Unit): JSONObject =
+        runComponent(c, request, signal, beforeSlice, progress, oneStoredSlice = false)
+
+    private fun runComponent(c: Context, request: JSONObject, signal: CancellationSignal, beforeSlice: () -> Unit,
+                             progress: (String) -> Unit, oneStoredSlice: Boolean): JSONObject {
         val id = request.getString("job")
-        if(storedAvailable())NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request),signal)
+        val canStore = storedAvailable()
+        require(!oneStoredSlice || canStore)
+        if (oneStoredSlice) beforeSlice()
+        if(canStore)NexusCreatorSpans.admit(c.noBackupFilesDir.canonicalFile,id,NexusCreatorSpans.approvedMaximum(request),signal)
         val journal = Journal(c, id,signal=signal)
         signal.throwIfCanceled()
         if (journal.head() == null) {
             val orphan = journal.staged(0)
             if (orphan != null) {
                 require(sameSelection(orphan.json(), request))
+                if (oneStoredSlice) {
+                    sameLibraryComponent(orphan.json(),request,signal)
+                    beforeSlice()
+                }
                 journal.commit(0, orphan)
             } else {
-                val selected = if (storedAvailable()) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
+                val selected = if (canStore) NexusCreatorSpans(journal.spans).stage(request, signal::throwIfCanceled)
                     else request
                 val raw = p.utf8(p.canonical(selected))
                 require(raw.size <= (if (selected.getString("schema") == NexusCreatorSpans.SCHEMA) REQUEST else 1 shl 20))
                 signal.throwIfCanceled()
                 beforeSlice()
                 enroll()
-                journal.commit(0, sign(raw))
+                val signed = sign(raw)
+                if (oneStoredSlice) beforeSlice()
+                journal.commit(0, signed)
             }
         }
         var step = checkNotNull(journal.head())
@@ -1536,13 +1599,16 @@ internal object NexusCreatorTraining {
         require(sameSelection(approved, request)) { "The authorized original selection or study changed" }
         val raw = head.request.raw
         val stored = approved.getString("schema") == NexusCreatorSpans.SCHEMA
+        require(!oneStoredSlice || stored)
+        if (oneStoredSlice) sameLibraryComponent(approved,request,signal)
         val method = if (stored) storedBridge("advanceStored") else bridge()
         var previous = head.previous
         val key = journal.publicKey()
         val requestSha = sha(raw); val keySha = sha(key.encoded)
         var summary = head.summary
         val deadline = android.os.SystemClock.elapsedRealtime() + 180000L
-        while (step < STEPS && android.os.SystemClock.elapsedRealtime() < deadline) {
+        val until = if (oneStoredSlice) minOf(STEPS, step + SLICE) else STEPS
+        while (step < until && android.os.SystemClock.elapsedRealtime() < deadline) {
             signal.throwIfCanceled()
             beforeSlice()
             progress("Private component study · step " + step + "/" + STEPS)
@@ -1562,6 +1628,7 @@ internal object NexusCreatorTraining {
             }
             val signed = pending ?: sign(bytes)
             if (stored) verifyStored(journal, head.request, signed)
+            if (oneStoredSlice) beforeSlice()
             journal.commit(next, signed)
             previous = signed
             step = next
