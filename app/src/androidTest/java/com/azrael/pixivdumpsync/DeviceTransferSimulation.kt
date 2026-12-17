@@ -120,6 +120,10 @@ class DeviceTransferSimulation:Instrumentation() {
                         com.asterion.nexus.NexusArtOutputFixture.run(this,args,::status)
                         "NEXUS_OFFLINE_ART_OUTPUT_PREVIEW_PASS"
                     }
+                    com.asterion.nexus.NexusRetainedCanvasReadbackFixture.KEYS->{
+                        com.asterion.nexus.NexusRetainedCanvasReadbackFixture.run(this,args,::status)
+                        "NEXUS_OFFLINE_VISUAL_RETAINED_READBACK_PASS"
+                    }
                     else->error("Unsupported or mixed isolated fixture arguments")
                 }
                 status(pass)
