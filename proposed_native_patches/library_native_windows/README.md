@@ -10,6 +10,10 @@ This patch adds a private, opt-in mode to the existing native acquisition slice.
 
 An unrun regression exercises 4,097 distinct original digests, exact batch-boundary independence, steady receipt size, and rejection of changed scope, parameter, or update count.
 
+## Patch 02: bounded owner and roster proof
+
+Apply `02-authenticated-library-window-proof.patch` after patch 01. This adds the native binary/JSON proof verifier for the exact Kotlin owner approval and 64-row indexed Merkle roster at Nexus `163a6f668d832de42938ddb3265645ef1bbf4ca5`. It validates the exact owner key fingerprint, approval lifetime, immutable profile/roster/count/storage/proposal, local receipt identities, permitted format, one Merkle leaf and indexed siblings, and the next contiguous original/derived-sample digest-and-length records. It verifies private receipt identity, optimizer descriptor hash and clock separately from proof of optimizer spans. An unrun fixture covers correct membership, swapped leaf/location, wrong or expired approval, and replay. No Java entry point or optimizer dispatch is exposed by this tranche.
+
 ## Adapter boundary
 
 The next tranche must verify the owner-signed immutable roster, exact Merkle membership for each original, the app-signed prepared byte digest and length, the exact previous receipt (or a witnessed genesis), and the storage allowance. Only then may it construct this private slice, pass the next contiguous ordinals to `acquire_windowed`, and verify and return the actual native optimizer/consumption receipt. Staged native spans do not mark progress; the application must revalidate current authorization and witness the exact receipt atomically. Until then this patch does not expose a Java/JNI API or enable Library learning.
