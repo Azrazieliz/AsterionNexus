@@ -47,6 +47,15 @@ class NexusWholeLibraryLearningFrontierTest {
         }
     }
 
+    @Test fun theExistingVisualProposalCanBeSealedToTheFullSchedule() {
+        val scope = scope(120_000L)
+        val proposal = NexusCreatorCurriculum(scope.job,scope.profile,scope.approvalSha256,1)
+            .wholeLibraryVisualPlan(scope.eligibleCount,NexusWholeLibraryLearningFrontier.MAX_PAGE)
+        assertEquals(120_000L,proposal.getJSONObject("acquisition").getLong("steps"))
+        assertEquals(16,proposal.getJSONObject("acquisition").getInt("checkpoint_every"))
+        assertEquals("E01",proposal.getJSONObject("architecture").getString("profile"))
+    }
+
     @Test fun journalCannotAcceptScopeSubstitutionOrResetAfterProcessRestart() {
         val scope = scope(100_000)
         val first = NexusWholeLibraryLearningFrontier.Page(scope,null,observations(1,16))

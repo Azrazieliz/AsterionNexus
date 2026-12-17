@@ -244,15 +244,19 @@ internal object NexusLibraryLearningExecution {
         throw ImageProblem("couldn’t be decoded")
     }
 
+    private fun pixels(fd: java.io.FileDescriptor, count: Int, signal: CancellationSignal): List<IntArray> =
+        pixels(fd,signal) { width,height -> tiles(width,height,count) }
+
     @Suppress("DEPRECATION")
-    private fun pixels(fd: java.io.FileDescriptor, count: Int, signal: CancellationSignal): List<IntArray> {
+    private fun pixels(fd: java.io.FileDescriptor, signal: CancellationSignal,
+                       plan: (Int,Int) -> List<List<Int>>): List<IntArray> {
         val decoder = decode { BitmapRegionDecoder.newInstance(fd, false) }
         return try {
             if (decoder.width < SIDE || decoder.height < SIDE)
                 throw ImageProblem("is smaller than the ${SIDE}×${SIDE} original-pixel window")
             if (decoder.width.toLong() * decoder.height > MAX_IMAGE_PIXELS)
                 throw ImageProblem("exceeds the supported image dimensions")
-            tiles(decoder.width, decoder.height, count).map { (left, top, right, bottom) ->
+            plan(decoder.width,decoder.height).map { (left, top, right, bottom) ->
                 signal.throwIfCanceled()
                 val bitmap = decode {
                     decoder.decodeRegion(Rect(left, top, right, bottom), BitmapFactory.Options().apply {
@@ -273,6 +277,51 @@ internal object NexusLibraryLearningExecution {
                 } finally { bitmap.recycle() }
             }
         } finally { decoder.recycle() }
+    }
+
+    /**
+     * Default first ABI recipe: one exact native-resolution region per
+     * approved image, with position/time varied deterministically across
+     * different originals, not a crop/reduction of the full image.
+     *
+     * The whole-Library admission owner calls this inside its custody
+     * transaction after matching the prospective exact original to the
+     * signed manifest. No source permission is conferred here.
+     */
+    internal fun wholeLibraryVisualSample(c: Context, original: NexusRegistry.Item, ordinal: Long,
+                                          profile: String, course: NexusCreatorCurriculum,
+                                          signal: CancellationSignal): JSONObject {
+        require(profile in setOf("E01","E02") && ordinal > 0L)
+        val sha = original.sha256
+        val selector = (sha.take(15).toLong(16) xor ordinal) and Long.MAX_VALUE
+        val uri = NexusLibraryProvider.uriForLocalReceipt(c,original)
+        val art = try {
+            NexusVisualLessonLibrary.read(c,uri,signal,NexusVisualStill.Purpose.PICTURE) { fd,receipt ->
+                require(receipt.location == original.locationId && receipt.sha == sha && receipt.length == original.length &&
+                    receipt.mime == original.mime && receipt.source == original.sourceKind && receipt.account == original.accountKey)
+                pixels(fd,signal) { width,height ->
+                    val candidates = tiles(width,height,16)
+                    listOf(candidates[(selector % candidates.size).toInt()])
+                }.single()
+            }
+        } catch (problem: ImageProblem) {
+            signal.throwIfCanceled()
+            throw NexusLibraryLearningApproval.Unavailable(
+                "Library original $ordinal cannot supply this visual observation: ${problem.explanation}."
+            )
+        } catch (_: NexusVisualLesson.Problem) {
+            signal.throwIfCanceled()
+            throw NexusLibraryLearningApproval.Unavailable(
+                "Library original $ordinal could not reopen as the same supported still PNG or JPEG."
+            )
+        }
+        signal.throwIfCanceled()
+        var sample: JSONObject? = null
+        val time = (selector % 256 + .5) / 256
+        flow(art,profile,selector,time) { input,target ->
+            sample = course.wholeLibraryVisualSample(sha,input,target)
+        }
+        return checkNotNull(sample)
     }
 
     private fun seed(sha: String, at: Int) = sha.take(15).toLong(16) xor (65537L * at)

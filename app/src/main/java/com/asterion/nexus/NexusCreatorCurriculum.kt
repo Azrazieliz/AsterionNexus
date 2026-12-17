@@ -414,6 +414,27 @@ internal class NexusCreatorCurriculum(
             .put("proposal", JSONObject().put("architecture", architecture()).put("acquisition", acquisition()))
     }
 
+    /** Future whole-Library ABI only. Reuse this exact app-owned visual
+     * graph, but do not pass its full roster through old InitialAcquisition. */
+    internal fun wholeLibraryVisualPlan(eligibleCount: Long, maximumSlice: Int): JSONObject {
+        require(profile in setOf("E01","E02") && roots.isEmpty() && samples.length() == 0 &&
+            nodes.length() == 0 && p.uuid.matches(job) && p.sha.matches(approvalBinding) &&
+            eligibleCount in 1..9_007_199_254_740_991L && maximumSlice in 1..16)
+        return JSONObject().put("architecture",architecture()).put("acquisition",acquisition()
+            .put("steps",eligibleCount).put("checkpoint_every",maximumSlice))
+    }
+
+    /** Format one actual native-pixel observation for an admitted gallery
+     * page. No full-size image payload or global corpus list enters this bank. */
+    internal fun wholeLibraryVisualSample(sha: String, x: List<Number>, y: List<Number>): JSONObject {
+        require(profile in setOf("E01","E02") && p.sha.matches(sha) && sha.any { it != '0' })
+        val extent = inputShape.fold(1, Int::times)
+        require(x.size == extent * 2)
+        val fields = JSONObject().put("target",tensor(targetShape,y)).put("input",tensor(inputShape,x.take(extent)))
+        checkNotNull(codec).bind(fields,x.drop(extent),x)
+        return JSONObject().put("stage","stage-0").put("evidence",JSONArray().put(sha)).put("fields",fields)
+    }
+
     /** Shared owned program for the separately admitted E09 creator heads.
      * No sample, initialized parameter or external plan is supplied here. */
     internal fun creatorProgram(): JSONObject {
