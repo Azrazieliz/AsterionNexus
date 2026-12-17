@@ -12,4 +12,18 @@ internal object GalleryReceiptRecovery {
         beforeFetch()
         return fetch()
     }
+
+    internal data class IllustratedArchive(val selection:String,val binding:String?,
+                                           val pages:Int,val bytes:Long,val sha256:String)
+
+    /** Reopen only the exact composed edition. A missing, changed or old
+     * unbound proof for validator-pinned pages is not a completed archive. */
+    internal fun reopenIllustrated(receipt:IllustratedArchive?,selection:String,binding:String,
+                                   pages:Int,allowLegacy:Boolean,actualBytes:Long?,sha:()->String):String? {
+        if(receipt==null||receipt.selection!=selection||receipt.pages!=pages||
+            (receipt.binding!=binding&&!(receipt.binding==null&&allowLegacy))||
+            actualBytes==null||actualBytes<=0L||receipt.bytes!=actualBytes||
+            !receipt.sha256.matches(Regex("[0-9a-f]{64}")))return null
+        return sha().takeIf{it==receipt.sha256}
+    }
 }

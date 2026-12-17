@@ -198,12 +198,21 @@ class MediaStoreFiles @JvmOverloads constructor(
                     cleanupPages();archiveReceipt.delete();archive.delete();File(dir,"complete.zip.part").delete()
                 }
                 retained(media,destination)?.let{cleanup();return DownloadOutcome(it,emptyList())}
-                val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
+                // A sealed archive or page can be adopted while TeraBox is
+                // unreachable. The original account is still mandatory.
+                val lease=NexusCloudPublication.requireGalleryAccount(context,destination)
                 fun checkActive(){
                     if(!checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
                     if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
                         throw GalleryDestinationDeferred("Reserved publication account was revoked")
                 }
+                fun requireLiveFolder(){
+                    checkActive()
+                    if(destination!=null)NexusCloudPublication.requireGalleryFolder(context,destination,checkNotNull(lease))
+                    else NexusCloudPublication.requireGalleryAccount(context,null)
+                    checkActive()
+                }
+                checkActive()
                 fun sha(file:File)=com.azrael.pixivdumpsync.NexusPdfEditionJournal.sha(file,::checkActive)
                 fun read(file:android.util.AtomicFile):org.json.JSONObject?=
                     try{org.json.JSONObject(file.readFully().toString(Charsets.UTF_8))}
@@ -217,20 +226,23 @@ class MediaStoreFiles @JvmOverloads constructor(
                     checkActive()
                     val title=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(gallery.title).take(100).ifBlank{"Illustrated book"}
                     val accepted=stage(StagedFile(archive,title+".zip","application/vnd.comicbook+zip",
-                        archive.length(),hash,null),media,destination)
+                        archive.length(),hash,null),media,destination){checkActive()}
                     cleanup()
                     return DownloadOutcome(accepted,emptyList())
                 }
                 val priorArchive=read(archiveReceipt)
                 val archiveBinding=GalleryTransferJournal.identity(media)
-                if(priorArchive!=null&&priorArchive.optString("selection")==media.stableId&&
-                    (priorArchive.optString("binding")==archiveBinding||
-                        !priorArchive.has("binding")&&media.illustratedPages.none{it.observedTag!=null})&&
-                    priorArchive.optInt("pages")==media.illustratedPages.size&&archive.isFile&&archive.length()>0&&
-                    priorArchive.optLong("bytes",-1)==archive.length()){
-                    val hash=sha(archive)
-                    if(hash==priorArchive.optString("sha256"))return publish(hash)
+                val witness=priorArchive?.let{
+                    GalleryReceiptRecovery.IllustratedArchive(
+                        it.optString("selection"),if(it.has("binding"))it.optString("binding") else null,
+                        it.optInt("pages"),it.optLong("bytes",-1),it.optString("sha256")
+                    )
                 }
+                GalleryReceiptRecovery.reopenIllustrated(
+                    witness,media.stableId,archiveBinding,media.illustratedPages.size,
+                    media.illustratedPages.none{it.observedTag!=null},
+                    archive.takeIf{it.isFile}?.length(),{sha(archive)}
+                )?.let{return publish(it)}
                 archiveReceipt.delete();archive.delete()
                 val receipts=org.json.JSONArray()
                 val pages=ArrayList<File>()
@@ -256,7 +268,11 @@ class MediaStoreFiles @JvmOverloads constructor(
                         val part=File(dir,key+".part")
                         try{
                             GalleryTransferJournal.open(context,page).use{journal->
-                                val received=journal.recover(::checkActive)?:receiveOriginal(gallery,page,journal,::checkActive)
+                                val received=GalleryReceiptRecovery.resume(
+                                    recover={journal.recover(::checkActive)},
+                                    beforeFetch=::requireLiveFolder,
+                                    fetch={receiveOriginal(gallery,page,journal,::checkActive)}
+                                )
                                 val ext=when(received.mime){
                                     "image/jpeg"->"jpg";"image/png"->"png";"image/webp"->"webp"
                                     "image/gif"->"gif";"image/avif"->"avif"
