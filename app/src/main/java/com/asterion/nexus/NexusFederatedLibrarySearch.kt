@@ -124,7 +124,7 @@ internal fun NexusPrivateSearchSources(group:String,selected:String?,choose:(Str
     val label=when{
         selected==null->group
         group=="TeraBox"->access.cloud.entries.firstOrNull{it.scope==selected}?.label?:"Selected TeraBox account"
-        else->access.folders.entries.firstOrNull{(root,epoch)->
+        else->access.folders.entries.entries.firstOrNull{(root,epoch)->
             NexusFederationPolicy.folderKey(root.toString(),epoch)==selected
         }?.let{runCatching{NexusDeviceRootLabel.of(it.key).let{label->label.title+" · "+label.key}}.getOrNull()}
             ?:"Selected device folder"
