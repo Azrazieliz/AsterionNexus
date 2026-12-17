@@ -40,6 +40,40 @@ internal object DiscoveryPageBody {
     }
 }
 
+internal enum class PublicWebProblem(val explanation: String) {
+    ACCESS("The public index requires access verification. Nexus did not switch providers."),
+    SIGN_IN("The public index requires sign-in. Nexus did not send an alternate request."),
+    DNS("The public index address could not be resolved. Check your connection, then retry."),
+    TIMEOUT("The public index did not finish in time. Retry this page."),
+    CONNECTION("Nexus could not connect to the public index. Check your connection, then retry."),
+    SECURE_CONNECTION("Nexus could not verify a secure connection to the public index."),
+    RATE_LIMIT("The public index is limiting requests. Wait a little before retrying."),
+    HTTP("The public index did not return an available search page."),
+    INCOMPLETE_RESPONSE("The public index returned an incomplete or oversized response."),
+    UNREADABLE_FIRST("Nexus could not read publisher links from the public index response."),
+    UNREADABLE_NEXT("Nexus could not read publisher links from this continuation page."),
+    INCOMPLETE_CONTINUATION("The next page could not be verified. Existing links remain available."),
+    UNAVAILABLE("The public web page is unavailable. Retry the same page.");
+
+    companion object {
+        // Never expose arbitrary exception messages: they may contain the query,
+        // full request URL, proxy address, authentication data or a local path.
+        fun from(error: Throwable): PublicWebProblem {
+            val causes = generateSequence(error) { it.cause }.take(8).toList()
+            return causes.filterIsInstance<PublicWebFailure>().firstOrNull()?.problem
+                ?: when {
+                    causes.any { it is java.net.UnknownHostException } -> DNS
+                    causes.any { it is java.net.SocketTimeoutException || it is java.util.concurrent.TimeoutException } -> TIMEOUT
+                    causes.any { it is javax.net.ssl.SSLException } -> SECURE_CONNECTION
+                    causes.any { it is java.net.ConnectException || it is java.net.NoRouteToHostException } -> CONNECTION
+                    else -> UNAVAILABLE
+                }
+        }
+    }
+}
+
+internal class PublicWebFailure(val problem: PublicWebProblem) : IllegalStateException(problem.explanation)
+
 object KeywordSources {
     private const val PREFS="asterion_keyword_sources"
     // The owner explicitly rejected these publishers. Discovery across the
@@ -585,15 +619,12 @@ object KeywordSources {
     internal fun publicWebPage(html:String,query:String,first:Long):GeneralWebPage{
         val base=generalWebAddress(query,first)
         val doc=Jsoup.parse(html,base)
-        check(doc.selectFirst(PUBLIC_CHALLENGE)==null){
-            "The public index requires access verification. No alternate request was sent."
-        }
+        if(doc.selectFirst(PUBLIC_CHALLENGE)!=null)throw PublicWebFailure(PublicWebProblem.ACCESS)
         val hits=organicLinks(doc,base,false)
         // A regular results page may carry an unused account dialog.
         // On an otherwise empty response, don't try RSS past a sign-in form.
-        check(hits.isNotEmpty()||doc.selectFirst("input[type=password]")==null){
-            "The public index requires sign-in. No alternate request was sent."
-        }
+        if(hits.isEmpty()&&doc.selectFirst("input[type=password]")!=null)
+            throw PublicWebFailure(PublicWebProblem.SIGN_IN)
         val step=indexStep(doc,base,query,first,30,PUBLIC_ORGANIC)
         // A 200 response, absent cards or a provider shell is not evidence
         // of a successful zero-result search. Require the index's empty state.
@@ -643,10 +674,10 @@ object KeywordSources {
         val results=publicWebPage(fetch(address,false),query,first)
         checkCancelled()
         if(results.noMatch||results.hits.isNotEmpty()||results.nextFirst!=null)return results
-        check(first==1L){"No additional organic page could be read"}
+        if(first!=1L)throw PublicWebFailure(PublicWebProblem.UNREADABLE_NEXT)
         val rss=parseGeneralWeb(fetch(address+"&format=rss",true),address,true)
         checkCancelled()
-        check(rss.isNotEmpty()){"No organic results could be verified from the index response"}
+        if(rss.isEmpty())throw PublicWebFailure(PublicWebProblem.UNREADABLE_FIRST)
         return GeneralWebPage(rss,null,incomplete=true)
     }
 
@@ -660,7 +691,18 @@ object KeywordSources {
                 .header("Accept",if(rss)"application/rss+xml, application/xml;q=0.9, text/xml;q=0.8"
                     else "text/html, application/xhtml+xml;q=0.9")
                 .maxBodySize(DiscoveryPageBody.INDEX+1).timeout(if(rss)10_000 else 12_000).execute()
-            DiscoveryPageBody.checked(response,DiscoveryPageBody.INDEX).body()
+            val status=response.statusCode()
+            if(status!=200)throw PublicWebFailure(when(status){
+                401->PublicWebProblem.SIGN_IN
+                403->PublicWebProblem.ACCESS
+                429->PublicWebProblem.RATE_LIMIT
+                else->PublicWebProblem.HTTP
+            })
+            if(!DiscoveryPageBody.complete(status,response.header("Content-Range"),
+                response.header("Content-Length"),response.header("Content-Encoding"),
+                response.bodyAsBytes().size,DiscoveryPageBody.INDEX))
+                throw PublicWebFailure(PublicWebProblem.INCOMPLETE_RESPONSE)
+            response.body()
         }
 
     /** Bing organic web index, paged and never mistaken for original media. */

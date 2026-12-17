@@ -28,6 +28,24 @@ object NexusArtworkCatalogBridge {
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
     }
 
+    /** An unreadable saved account is not a disconnect. Apply the definite
+     * account set only after all of its locally stored slots were checked. */
+    internal fun reconcileAccountDirectory(context: Context, store: NexusArtworkCatalogStore,
+                                           keepGoing: () -> Boolean): List<String>? {
+        if (!keepGoing() || Thread.currentThread().isInterrupted)
+            throw InterruptedIOException("Catalogue preparation interrupted")
+        val scopes = try {
+            FgTeraboxClient.checkedAccounts(context).map { it.scope }
+        } catch (failure: Exception) {
+            if (!keepGoing() || Thread.currentThread().isInterrupted ||
+                failure is InterruptedException || failure is java.util.concurrent.CancellationException)
+                throw failure
+            return null
+        }
+        store.connectedAccounts(scopes, keepGoing)
+        return scopes
+    }
+
     private fun prepare(context: Context, keepGoing: () -> Boolean): Map<String, Any> {
         val evidence = context.getSharedPreferences(EVIDENCE_PREFS, Context.MODE_PRIVATE)
         val store = StandaloneRuntime.nexusArtworkCatalogStore()
@@ -56,8 +74,12 @@ object NexusArtworkCatalogBridge {
         }
         return try {
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
-            val accounts = FgTeraboxClient.accounts(context).map { it.scope }.distinct()
-            store.connectedAccounts(accounts, keepGoing)
+            val accounts = reconcileAccountDirectory(context, store, keepGoing)
+            if (accounts == null) {
+                save("partial", true, "AccountDirectoryUnavailable")
+                return mapOf("ok" to false, "status" to "catalogue_accounts_unavailable",
+                    "message" to "Saved TeraBox account settings could not be checked. Cloud catalogue and progress were kept.")
+            }
             save("preparing", true)
             for (account in accounts) {
                 if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")

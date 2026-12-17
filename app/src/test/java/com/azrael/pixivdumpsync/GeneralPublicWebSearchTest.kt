@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralPublicWebSearchTest {
+    @Test fun publicWebProblemsDiscloseOnlyStableReasons() {
+        val secret = "private query and signed URL"
+        assertEquals(PublicWebProblem.DNS,PublicWebProblem.from(
+            java.io.IOException(secret, java.net.UnknownHostException(secret))))
+        assertEquals(PublicWebProblem.TIMEOUT,PublicWebProblem.from(
+            java.net.SocketTimeoutException(secret)))
+        assertEquals(PublicWebProblem.SECURE_CONNECTION,PublicWebProblem.from(
+            javax.net.ssl.SSLException(secret)))
+        assertEquals(PublicWebProblem.UNAVAILABLE,PublicWebProblem.from(IllegalStateException(secret)))
+        assertTrue(PublicWebProblem.entries.none{it.explanation.contains(secret)})
+    }
+
+    @Test fun markupFailureKeepsTheExactStageAndDoesNotTriggerAnotherPage() {
+        val challenge=assertThrows(PublicWebFailure::class.java){
+            KeywordSources.readGeneralWeb("public astronomy",1L){_,rss->
+                assertFalse(rss); "<form id='challenge-form'></form>"
+            }
+        }
+        assertEquals(PublicWebProblem.ACCESS,challenge.problem)
+        val later=assertThrows(PublicWebFailure::class.java){
+            KeywordSources.readGeneralWeb("public astronomy",31L){_,rss->
+                assertFalse(rss); "<p>Not a results page</p>"
+            }
+        }
+        assertEquals(PublicWebProblem.UNREADABLE_NEXT,later.problem)
+    }
+
     @Test fun incompletePublicWebPageReplaysItsOwnOrdinalAndKeepsEarlierLinks(){
         val query="open source"
         val earlier="https://publisher.example/earlier"

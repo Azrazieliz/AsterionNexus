@@ -33,6 +33,23 @@ class AutomationSourcePolicyTest {
         assertEquals(null, policy.transportFailure("content://other/doc", timeout))
     }
 
+    @Test fun unreadableAccountDirectoryHoldsCloudWithoutConsumingTheCloudCursor() {
+        val failed = mapOf<String, Any>("ok" to false, "status" to "catalogue_accounts_unavailable")
+        val hold = policy.catalogueHold(failed)
+        assertEquals(policy.ACCOUNT_DIRECTORY, hold)
+        assertTrue(policy.holdCloud(hold))
+        assertEquals(false, policy.unavailable(hold))
+        assertEquals("", policy.catalogueHold(failed + ("ok" to true)))
+        assertEquals("", policy.catalogueHold(failed + ("status" to "catalogue_partial")))
+        assertEquals(hold, policy.waitingReason(mapOf(
+            "automation_status" to "queued", "automation_source_wait" to hold)))
+        val old = Cursor(Key(15, 4))
+        val next = old.advance(Key(15, 7), independentOnly = policy.holdCloud(hold), cloud = false)
+        assertEquals(old.main, next.main)
+        assertEquals(Key(15, 7), next.independent)
+        assertEquals(Key(15, 5), next.advance(Key(15, 5), independentOnly = false, cloud = true).main)
+    }
+
     @Test fun timeoutDoesNotOverrideNestedIntegrityAccessOrStop() {
         val timeout = java.net.SocketTimeoutException("neutral metadata deadline")
         val refused = listOf(
