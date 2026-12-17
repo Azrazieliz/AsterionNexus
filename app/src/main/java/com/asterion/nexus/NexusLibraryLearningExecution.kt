@@ -148,7 +148,8 @@ internal object NexusLibraryLearningExecution {
                             val uri = NexusLibraryProvider.uriForLocalReceipt(c, original)
                             val samples = NexusVisualLessonLibrary.read(c, uri, signal, NexusVisualStill.Purpose.PICTURE) { fd, receipt ->
                                 require(receipt.location == pin.locationId && receipt.sha == pin.sha256 &&
-                                    receipt.length == pin.length && receipt.mime == pin.mime)
+                                    receipt.length == pin.length && receipt.mime == pin.mime &&
+                                    receipt.source == original.sourceKind && receipt.account == original.accountKey)
                                 pixels(fd, count, signal)
                             }
                             scope(c, approvalSha256, signal)
