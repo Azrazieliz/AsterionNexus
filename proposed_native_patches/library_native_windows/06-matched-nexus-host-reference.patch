@@ -1,0 +1,89 @@
+diff --git a/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningFrontier.kt b/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningFrontier.kt
+--- a/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningFrontier.kt
++++ b/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningFrontier.kt
+@@ -81,6 +81,20 @@
+     internal fun digest(value: Any?): String =
+         p.hex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes(value)))
+ 
++    /** Stable private directory, not a graph/owner Namespace allocator.
++     * Each signed approval (even for the same roster) has separate work. */
++    internal fun jobForApproval(approvalSha256: String): String {
++        val pin = hash(approvalSha256)
++        val hash = java.security.MessageDigest.getInstance("SHA-256")
++        hash.update("nexus.whole-library-private-job/1\u0000".toByteArray(Charsets.UTF_8))
++        hash.update(ByteArray(32) { at -> pin.substring(2 * at, 2 * at + 2).toInt(16).toByte() })
++        val raw = hash.digest().copyOf(16)
++        raw[6] = ((raw[6].toInt() and 15) or 64).toByte()
++        raw[8] = ((raw[8].toInt() and 63) or 128).toByte()
++        val words = java.nio.ByteBuffer.wrap(raw)
++        return java.util.UUID(words.long, words.long).toString()
++    }
++
+     /** Authoritative adapter constructs this from a live signed LibraryApproval
+      * only, never from a preview, naked "read Library" grant, or app UI fields. */
+     data class Scope(val approvalSha256: String, val manifestSha256: String, val profile: String,
+@@ -89,7 +103,7 @@
+         init {
+             hash(approvalSha256); hash(manifestSha256); hash(recipeSha256); hash(ownerSha256); hash(hostSignerSha256)
+             require(ownerSha256 != hostSignerSha256)
+-            require(p.uuid.matches(job))
++            require(job == jobForApproval(approvalSha256))
+             require(profile == "E01" || profile == "E02")
+             require(eligibleCount in 1..MAX_SAFE)
+             NexusCreatorSpans.range(maximumStorageBytes)
+diff --git a/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningDriver.kt b/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningDriver.kt
+--- a/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningDriver.kt
++++ b/app/src/main/java/com/asterion/nexus/NexusWholeLibraryLearningDriver.kt
+@@ -14,7 +14,6 @@
+ import java.security.KeyFactory
+ import java.security.PublicKey
+ import java.security.spec.X509EncodedKeySpec
+-import java.util.UUID
+ 
+ /**
+  * Whole-Library visual driver. Only available when Files supplies the
+@@ -60,7 +59,7 @@
+         val witness = approvals.requireLibraryWitness(c,address,0,signal)
+         val owner = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(witness.ownerSpki))
+         val host = keys.operator()
+-        val job = UUID.nameUUIDFromBytes(p.utf8("nexus whole library component " + address)).toString()
++        val job = frontier.jobForApproval(address)
+         val course = NexusCreatorCurriculum(job,approved.profile,address,1)
+         val proposal = course.wholeLibraryVisualPlan(approved.eligibleCount,frontier.MAX_PAGE)
+         val scope = NexusWholeLibraryLearningFrontier.Scope(address,approved.manifestSha256,approved.profile,
+diff --git a/app/src/test/java/com/asterion/nexus/NexusWholeLibraryLearningFrontierTest.kt b/app/src/test/java/com/asterion/nexus/NexusWholeLibraryLearningFrontierTest.kt
+--- a/app/src/test/java/com/asterion/nexus/NexusWholeLibraryLearningFrontierTest.kt
++++ b/app/src/test/java/com/asterion/nexus/NexusWholeLibraryLearningFrontierTest.kt
+@@ -12,7 +12,7 @@
+     private fun digest(i: Long) = i.toString(16).padStart(64,'0')
+     private fun scope(count: Long) = NexusWholeLibraryLearningFrontier.Scope(
+         digest(1),digest(2),"E01",digest(3),count,64L shl 20,
+-        "4aed5843-b916-4884-a8b8-7258391c29c1",digest(4),digest(5))
++        NexusWholeLibraryLearningFrontier.jobForApproval(digest(1)),digest(4),digest(5))
+     private fun observations(first: Long,last: Long) = (first..last).map { ordinal ->
+         NexusWholeLibraryLearningFrontier.Observation(ordinal,ordinal,digest(ordinal+10),digest(ordinal+100),4096)
+     }
+@@ -35,6 +35,23 @@
+         .put("finiteOptimizerMovement",true).put("acquisitionPerformed",true)
+         .put("qualified",false).put("activated",false)
+ 
++    @Test fun exactPrivateJobMatchesRustWithoutAcceptingV3OrAnotherApproval() {
++        val approval = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
++        val job = NexusWholeLibraryLearningFrontier.jobForApproval(approval)
++        assertEquals("2ed41355-3f8e-43d9-9fcd-9bf30e1015d5",job)
++        val encoded = java.util.UUID.fromString(job)
++        assertEquals(4,encoded.version())
++        assertEquals(2,encoded.variant())
++        assertFalse(job == NexusWholeLibraryLearningFrontier.jobForApproval(digest(3)))
++        val bound = scope(33)
++        assertThrows(IllegalArgumentException::class.java) {
++            bound.copy(job = java.util.UUID.nameUUIDFromBytes(approval.toByteArray()).toString())
++        }
++        assertThrows(IllegalArgumentException::class.java) {
++            bound.copy(approvalSha256 = digest(3))
++        }
++    }
++
+     @Test fun privateWireDoesNotEscapeSerdeLiteralSlashes() {
+         val raw = NexusWholeLibraryLearningFrontier.bytes(JSONObject()
+             .put("schema","asterion.library-component-acquisition/1").put("parameter/codec","\n"))

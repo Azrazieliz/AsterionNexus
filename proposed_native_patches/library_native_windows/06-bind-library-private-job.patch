@@ -1,0 +1,100 @@
+diff --git a/native/src/initial_library_proof.rs b/native/src/initial_library_proof.rs
+--- a/native/src/initial_library_proof.rs
++++ b/native/src/initial_library_proof.rs
+@@ -3,7 +3,7 @@
+ //! calling here: the biometric owner over approval_wire, the local app over
+ //! scope/page/prior receipt. This module then independently binds those exact
+ //! bytes, their Merkle membership and continuation; it has no JNI entry point.
+-use super::{exact,parse,operative,Budget,NamespaceId,Result};
++use super::{exact,parse,operative,Budget,Digest,NamespaceId,Result};
+ use serde_json::{json,Value};
+ use sha2::{Digest as Hash,Sha256};
+ use std::collections::BTreeSet;
+@@ -32,6 +32,22 @@
+     if id.to_string()!=value{return Err("E_TYPE: canonical Library work identity".into());}
+     Ok(value)
+ }
++/// A roster UUID identifies the snapshot, not each separately signed approval
++/// of that snapshot. Bind this private directory only to the whole-Library
++/// approval digest. Keep normal Files namespaces strict UUIDv4; the adapter
++/// deterministically sets its version/variant bits on a separate SHA domain.
++fn job_for_approval(approval:&str)->Result<String>{
++    let digest:Digest=pin(approval)?.parse()?;
++    let mut hash=Sha256::new();
++    hash.update(b"nexus.whole-library-private-job/1\0");
++    hash.update(digest.0);
++    let mut raw:[u8;16]=hash.finalize()[..16].try_into()?;
++    raw[6]=(raw[6]&0x0f)|0x40;
++    raw[8]=(raw[8]&0x3f)|0x80;
++    let namespace=NamespaceId(raw);
++    namespace.validate()?;
++    Ok(namespace.to_string())
++}
+ fn positive(row:&Value,key:&str)->Result<u64>{
+     row[key].as_u64().filter(|n|*n>0).ok_or_else(||"E_TYPE: positive Library extent".into())
+ }
+@@ -111,10 +127,10 @@
+         let capsule=parse(scope_wire,b)?;
+         exact(&capsule,&["schema","job","profile","ownerSha256","approvalSha256","manifestSha256",
+             "recipeSha256","eligibleCount","maximumStorageBytes"])?;
+-        let job=uuid(operative::field(&capsule,"job")?)?.to_owned();
+         let recipe=pin(operative::field(&capsule,"recipeSha256")?)?.to_owned();
+         let approval=sha(approval_wire);
+-        if capsule["schema"]!=CAPSULE||capsule["profile"]!=profile||capsule["ownerSha256"]!=owner||
++        let job=job_for_approval(&approval)?;
++        if capsule["schema"]!=CAPSULE||capsule["job"]!=job||capsule["profile"]!=profile||capsule["ownerSha256"]!=owner||
+             capsule["approvalSha256"]!=approval||capsule["manifestSha256"]!=root||
+             capsule["eligibleCount"]!=count||capsule["maximumStorageBytes"]!=maximum{
+             return Err("E_STALE: Library capsule left the exact approved owner roster".into());
+@@ -353,6 +369,17 @@
+         raw
+     }
+     #[test]
++    fn private_job_matches_host_vector_without_widening_namespace_admission(){
++        let approval="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
++        let expected="2ed41355-3f8e-43d9-9fcd-9bf30e1015d5";
++        let actual=job_for_approval(approval).unwrap();
++        assert_eq!(actual,expected);
++        assert!(actual.parse::<NamespaceId>().is_ok());
++        assert!("2ed41355-3f8e-33d9-9fcd-9bf30e1015d5".parse::<NamespaceId>().is_err());
++        assert_ne!(job_for_approval(&"3".repeat(64)).unwrap(),actual);
++        assert!(job_for_approval(&"0".repeat(64)).is_err());
++    }
++    #[test]
+     fn decodes_kotlin_contract_golden_odd_merkle_leaf(){
+         // Independently generated BE UTF-8 dummy data from the pinned Nexus
+         // witness. There is deliberately no signature and no public entry can
+@@ -365,7 +392,7 @@
+         assert_eq!(golden["ownerAuthoritySha256"],sha(&approval));
+         assert_eq!(golden["leafSha256"],sha(&leaf));
+         let capsule=serde_json::to_vec(&json!({"schema":CAPSULE,
+-            "job":"12d452cd-0000-4000-8000-000000000001","profile":"E01",
++            "job":job_for_approval(golden["ownerAuthoritySha256"].as_str().unwrap()).unwrap(),"profile":"E01",
+             "ownerSha256":owner,"approvalSha256":golden["ownerAuthoritySha256"],"manifestSha256":golden["root"],
+             "recipeSha256":"5".repeat(64),"eligibleCount":golden["eligibleCount"],"maximumStorageBytes":134217728})).unwrap();
+         let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits::default(),&cancel);
+@@ -389,12 +416,21 @@
+         let mut approval=Vec::new();text(&mut approval,"nexus.whole-library-owner-consent/1");
+         approval.extend_from_slice(&(manifest.len()as u32).to_be_bytes());approval.extend_from_slice(&manifest);
+         text(&mut approval,&owner);number(&mut approval,1);number(&mut approval,1+APPROVAL_MS);
+-        let scope_wire=serde_json::to_vec(&json!({"schema":CAPSULE,"job":id,"profile":"E01",
+-            "ownerSha256":owner,"approvalSha256":sha(&approval),"manifestSha256":root,
+-            "recipeSha256":"5".repeat(64),"eligibleCount":65,"maximumStorageBytes":4<<20})).unwrap();
++        let address=sha(&approval);
++        let capsule=json!({"schema":CAPSULE,"job":job_for_approval(&address).unwrap(),"profile":"E01",
++            "ownerSha256":owner,"approvalSha256":address,"manifestSha256":root,
++            "recipeSha256":"5".repeat(64),"eligibleCount":65,"maximumStorageBytes":4<<20});
++        let scope_wire=serde_json::to_vec(&capsule).unwrap();
+         let cancel=AtomicBool::new(false);
+         let mut b=Budget::new(operative::Limits::default(),&cancel);
+         let scope=Scope::open(&scope_wire,&approval,&owner,2,4<<20,&mut b).unwrap();
++        // Even a valid owner-roster UUID or another syntactically valid
++        // private work UUID is not this exact signed approval's directory.
++        let mut substituted=capsule.clone();
++        substituted["job"]=json!(id);
++        assert!(Scope::open(&serde_json::to_vec(&substituted).unwrap(),&approval,&owner,2,4<<20,&mut b).is_err());
++        substituted["job"]=json!("12d452cd-0000-3000-8000-000000000001");
++        assert!(Scope::open(&serde_json::to_vec(&substituted).unwrap(),&approval,&owner,2,4<<20,&mut b).is_err());
+         assert!(Scope::open(&scope_wire,&approval,&signer,2,4<<20,&mut b).is_err());
+         assert!(Scope::open(&scope_wire,&approval,&owner,1+APPROVAL_MS,4<<20,&mut b).is_err());
+         let prior=previous(&scope,&[],&signer,&mut b).unwrap();

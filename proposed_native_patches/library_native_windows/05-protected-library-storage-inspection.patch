@@ -1,0 +1,451 @@
+diff --git a/native/src/initial_acquisition.rs b/native/src/initial_acquisition.rs
+--- a/native/src/initial_acquisition.rs
++++ b/native/src/initial_acquisition.rs
+@@ -38,6 +38,8 @@
+ mod library_proof;
+ #[path = "initial_library_acquisition.rs"]
+ mod library_acquisition;
++#[path = "initial_library_storage_inspection.rs"]
++mod library_storage_inspection;
+ pub(crate) use storage::visual_fields;
+ #[path = "initial_refinement.rs"]
+ mod refinement;
+diff --git a/native/src/initial_acquisition_store.rs b/native/src/initial_acquisition_store.rs
+--- a/native/src/initial_acquisition_store.rs
++++ b/native/src/initial_acquisition_store.rs
+@@ -55,6 +55,20 @@
+ }
+ impl Grant {
+     pub fn open(&self, request: &Value, b: &mut Budget<'_>) -> Result<Work> {
++        let work=self.open_locked(request,b)?;
++        if work.storage_footprint(b)?.bytes > self.maximum {
++            return Err("E_RESOURCE_EXHAUSTED: private job storage".into());
++        }
++        Ok(work)
++    }
++    /// Read-only inspection has its own metered census and may identify an
++    /// already over-budget work tree, but never opens it for writes or grants
++    /// credit for a payload that is not proven and authorized for retirement.
++    pub(super) fn open_inspection(&self,request:&Value,b:&mut Budget<'_>)->Result<Work>{
++        if !self.verify{return Err("E_PERMISSION: read-only numerical work inspection".into());}
++        self.open_locked(request,b)
++    }
++    fn open_locked(&self, request: &Value, b: &mut Budget<'_>) -> Result<Work> {
+         let job = operative::field(request, "job")?;
+         let directory = self
+             .root
+@@ -87,9 +101,6 @@
+         if work.root != self.root {
+             return Err("E_INTEGRITY: acquired journal root changed".into());
+         }
+-        if work.storage_footprint(b)?.bytes > self.maximum {
+-            return Err("E_RESOURCE_EXHAUSTED: private job storage".into());
+-        }
+         Ok(work)
+     }
+ }
+diff --git a/native/src/initial_library_storage_inspection.rs b/native/src/initial_library_storage_inspection.rs
+new file mode 100644
+--- /dev/null
++++ b/native/src/initial_library_storage_inspection.rs
+@@ -0,0 +1,295 @@
++//! Read-only resource admission for the distinct private Library optimizer.
++//! Verifies the actual app-witnessed CURRENT and its consumed-page witness
++//! before inspecting allocation. It cannot authorize payload retirement:
++//! neither the v1 owner approval nor the v1 host journal carries a retained
++//! optimizer predecessor or a consented numerical-history policy.
++use super::{exact,host,json,library_proof,operative,parse,Budget,Grant,JournalBudget,Limits,Result,Value};
++use crate::native_session::{
++    acquisition_storage::{span_path,verify_retained_checkpoint},
++    learning_cycle::Work,
++};
++use jni::{objects::{JByteArray,JClass},sys::{jbyteArray,jlong},JNIEnv};
++use sha2::{Digest as Hash,Sha256};
++use std::{collections::BTreeMap,fs,io::Read,path::{Path,PathBuf},
++    panic::{catch_unwind,AssertUnwindSafe},sync::atomic::AtomicBool};
++
++const CURRENT:&str="nexus.library-native-current/1";
++const WITNESS:&str="nexus.library-native-page-witness/1";
++const SCHEMA:&str="asterion.library-visual-storage-inspection/1";
++const ZERO:&str="0000000000000000000000000000000000000000000000000000000000000000";
++const SPAN_PREFIX:&str="acquisition-span-";
++
++fn sha(raw:&[u8])->String{format!("{:x}",Sha256::digest(raw))}
++fn valid_pin(value:&str)->bool{
++    value.len()==64&&value!=ZERO&&value.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f'))
++}
++fn exact_pin<'a>(value:&'a Value,key:&str)->Result<&'a str>{
++    value[key].as_str().filter(|pin|valid_pin(pin)).ok_or_else(||"E_INTEGRITY: exact Library inspection digest".into())
++}
++fn extent(value:&Value,key:&str)->Result<u64>{
++    value[key].as_u64().ok_or_else(||"E_INTEGRITY: exact Library inspection extent".into())
++}
++fn now()->Result<u64>{
++    Ok(u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis())?)
++}
++fn same_frame(path:&Path,expected:&[u8],b:&mut Budget<'_>)->Result<()> {
++    for suffix in [".bak",".new"]{
++        let mut candidate=path.as_os_str().to_os_string();candidate.push(suffix);
++        match fs::symlink_metadata(PathBuf::from(candidate)){
++            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
++            Err(e)=>return Err(e.into()),
++            Ok(_)=>return Err("E_STALE: Library CURRENT or witness is being replaced".into()),
++        }
++    }
++    let metadata=fs::symlink_metadata(path)?;
++    if !metadata.file_type().is_file()||metadata.len()!=expected.len()as u64 {
++        return Err("E_STALE: witnessed Library file changed type or extent".into());
++    }
++    let mut read=fs::File::open(path)?;
++    let mut buffer=[0u8;32<<10];
++    for expected in expected.chunks(buffer.len()){
++        b.charge(expected.len()as u64,expected.len()as u64)?;
++        read.read_exact(&mut buffer[..expected.len()])?;
++        if expected!=&buffer[..expected.len()]{
++            return Err("E_STALE: witnessed Library file changed after its signature check".into());
++        }
++    }
++    if read.read(&mut buffer[..1])?!=0{return Err("E_STALE: witnessed Library file grew".into());}
++    Ok(())
++}
++fn body(raw:&[u8])->Result<&[u8]>{
++    let split=raw.iter().position(|v|*v==b'\n').filter(|n|(1..=256).contains(n))
++        .ok_or("E_ENCODING: exact signed Library host frame")?;
++    let body=&raw[split+1..];
++    if body.is_empty(){return Err("E_ENCODING: missing signed Library host body".into());}
++    Ok(body)
++}
++fn control(root:&Path,approval:&str)->Result<PathBuf>{
++    if !valid_pin(approval){return Err("E_TYPE: exact Library approval address".into());}
++    let base=root.parent().and_then(Path::parent).and_then(Path::parent)
++        .ok_or("E_PERMISSION: private Library control location")?;
++    let directory=base.join("nexus-whole-library-component-v1").join(approval);
++    if directory.canonicalize()?!=directory||!directory.is_dir(){
++        return Err("E_PERMISSION: exact private Library control directory required".into());
++    }
++    Ok(directory)
++}
++fn scope_state(scope:&library_proof::Scope<'_>,signer:&str,head:&[u8],page:&[u8],
++               expected:&str,b:&mut Budget<'_>)->Result<(library_proof::Prior,u64)>{
++    // Signature verification of both exact framed byte arrays occurs in the
++    // Java boundary. Native code reopens identical files under Work, then
++    // independently checks every identity on which the resource plan relies.
++    let mut saved=parse(body(head)?,b)?;
++    let witness=parse(body(page)?,b)?;
++    exact(&saved,&["schema","scopeSha256","witnessAllowance","native"])?;
++    if saved["schema"]!=CURRENT||saved["scopeSha256"]!=scope.sha{
++        return Err("E_STALE: signed CURRENT belongs to a different Library scope".into());
++    }
++    let claimed=extent(&saved,"witnessAllowance")?;
++    let native=saved["native"].take();
++    let size=crate::native_program::value_bytes(&native,b.limits.memory_bytes,0)?;
++    if size.checked_mul(3).is_none_or(|n|n>b.limits.memory_bytes){
++        return Err("E_RESOURCE_EXHAUSTED: exact witnessed optimizer descriptor".into());
++    }
++    b.charge(size,0)?;
++    let raw=serde_json::to_vec(&native)?;
++    if sha(&raw)!=expected{return Err("E_STALE: Android CURRENT no longer names the selected Library receipt".into());}
++    let prior=library_proof::previous(scope,&raw,signer,b)?;
++    if prior.ordinal==0{return Err("E_UNAVAILABLE: Library optimizer has no witnessed current generation".into());}
++    exact(&witness,&["schema","scopeSha256","receiptSha256","optimizerSha256",
++        "priorLineageSha256","lineageSha256","previousAllowance","page"])?;
++    let page=&witness["page"];
++    let predecessor=operative::field(&witness,"priorLineageSha256")?;
++    let old_allowance=extent(&witness,"previousAllowance")?;
++    let old_ordinal=extent(&native,"firstOrdinal")?;
++    let page_hash=sha(&serde_json::to_vec(page)?);
++    let lineage=sha(&serde_json::to_vec(&json!({"schema":"nexus.library-consumed-lineage/1",
++        "scopeSha256":scope.sha,"priorLineageSha256":predecessor,"pageSha256":page_hash}))?);
++    if witness["schema"]!=WITNESS||witness["scopeSha256"]!=scope.sha||
++        witness["receiptSha256"]!=prior.digest||witness["optimizerSha256"]!=native["optimizerSha256"]||
++        witness["lineageSha256"]!=prior.lineage||lineage!=prior.lineage||
++        !(old_allowance<claimed&&claimed<=scope.maximum)||native["pageSha256"]!=page_hash||
++        page["scopeSha256"]!=scope.sha||page["priorReceiptSha256"]!=native["priorReceiptSha256"]||
++        page["firstOrdinal"]!=native["firstOrdinal"]||page["lastOrdinal"]!=native["lastOrdinal"]||
++        (if old_ordinal==1{predecessor!=ZERO||old_allowance!=0}else{!valid_pin(predecessor)||old_allowance==0}){
++        return Err("E_INTEGRITY: exact signed Library consumed-page witness does not match CURRENT".into());
++    }
++    Ok((prior,claimed))
++}
++type Live=BTreeMap<String,u64>;
++fn references(work:&Work,checkpoint:&Value,b:&mut Budget<'_>)->Result<Live>{
++    let mut live=Live::new();let reserve=b.limits.memory_bytes/8;
++    for parameter in checkpoint["parameters"].as_object().ok_or("E_INTEGRITY: Library optimizer parameter bank")?.values(){
++        for slot in ["tensor","first","second"]{
++            for reference in parameter[slot]["nativeSpans"].as_array().ok_or("E_INTEGRITY: Library optimizer span record")?{
++                b.branch()?;
++                span_path(&work.root,reference)?;
++                let digest=exact_pin(reference,"sha256")?;
++                let count=extent(reference,"bytes")?;
++                if let Some(old)=live.get(digest){
++                    if *old!=count{return Err("E_INTEGRITY: one retained Library span has conflicting extents".into());}
++                }else{
++                    if ((live.len()as u64)+1).checked_mul(256).is_none_or(|n|n>reserve){
++                        return Err("E_RESOURCE_EXHAUSTED: exact current Library span index".into());
++                    }
++                    live.insert(digest.to_owned(),count);
++                }
++            }
++        }
++    }
++    Ok(live)
++}
++
++#[derive(Default)]
++struct Usage{directory:u64,protected:u64,other_numeric:u64,entries:u64}
++fn inventory(work:&Work,mut live:Live,b:&mut Budget<'_>)->Result<Usage>{
++    let mut out=Usage::default();
++    for entry in fs::read_dir(&work.root)?{
++        b.charge(1,0)?;
++        out.entries=out.entries.checked_add(1).ok_or("E_LIMIT: private Library entry census")?;
++        if out.entries>Work::entry_limit(work.storage){return Err("E_RESOURCE_EXHAUSTED: private Library entry census".into());}
++        let entry=entry?;
++        if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected Library span work entry".into());}
++        let size=entry.metadata()?.len();
++        out.directory=out.directory.checked_add(size).ok_or("E_LIMIT: retained Library span extent")?;
++        let name=entry.file_name();let name=name.to_str().ok_or("E_ENCODING: private Library work name")?;
++        let Some(pin)=name.strip_prefix(SPAN_PREFIX)else{continue};
++        if !valid_pin(pin){return Err("E_INTEGRITY: invalid numerical Library span name".into());}
++        if let Some(expected)=live.remove(pin){
++            if size!=expected{return Err("E_INTEGRITY: witnessed Library span extent changed".into());}
++            out.protected=out.protected.checked_add(size).ok_or("E_LIMIT: protected Library span storage")?;
++        }else{
++            // This is observation only. It may include witnessed historical
++            // masters, moments, or an interruption newer than the committed
++            // head. No subtraction from the enforced allowance is authorized.
++            out.other_numeric=out.other_numeric.checked_add(size).ok_or("E_LIMIT: historical Library span extent")?;
++        }
++    }
++    if !live.is_empty(){return Err("E_INTEGRITY: witnessed Library span missing during inventory".into());}
++    Ok(out)
++}
++
++struct Wire<'a>{
++    scope:&'a[u8],recipe:&'a[u8],approval:&'a[u8],head:&'a[u8],witness:&'a[u8],
++    owner:&'a str,signer:&'a str,expected:&'a str,
++}
++fn inspect(wire:Wire<'_>,grant:Grant,resident:u64,journal:JournalBudget,cancel:&AtomicBool)->Result<Vec<u8>>{
++    if !grant.verify||!valid_pin(wire.expected)||!valid_pin(wire.signer)||wire.owner==wire.signer{
++        return Err("E_PERMISSION: read-only signed Library storage inspection required".into());
++    }
++    let available=journal.available(resident,&[wire.scope.len(),wire.recipe.len(),wire.approval.len(),wire.head.len(),
++        wire.witness.len()],16<<20)?;
++    let mut b=Budget::new(Limits{work:16_000_000_000,read_bytes:super::storage::read_window(grant.maximum)?,
++        memory_bytes:available,depth:64,output_bytes:journal.progress as u64,branches:journal.branches()},cancel);
++    let scope=library_proof::Scope::open(wire.scope,wire.approval,wire.owner,now()?,grant.maximum,&mut b)?;
++    scope.bind_recipe(wire.recipe,&mut b)?;
++    let work=grant.open_inspection(&json!({"job":scope.job}),&mut b)?;
++    let control=control(&work.root,&scope.approval)?;
++    let current=control.join("current.json");
++    let page=control.join(format!("page-{}.json",wire.expected));
++    same_frame(&current,wire.head,&mut b)?;same_frame(&page,wire.witness,&mut b)?;
++    let (prior,witness_allowance)=scope_state(&scope,wire.signer,wire.head,wire.witness,wire.expected,&mut b)?;
++    verify_retained_checkpoint(&work.root,&prior.checkpoint,&mut b)?;
++    let live=references(&work,&prior.checkpoint,&mut b)?;
++    let usage=inventory(&work,live,&mut b)?;
++    // Refuse to report a stale plan across a late Android publication.
++    same_frame(&current,wire.head,&mut b)?;same_frame(&page,wire.witness,&mut b)?;
++    if now()?>=scope.expires{return Err("E_PERMISSION: Library approval expired during storage inspection".into());}
++    let accounted=usage.directory.checked_add(witness_allowance).and_then(|n|n.checked_add(wire.head.len()as u64))
++        .ok_or("E_LIMIT: Library storage census and witnessed metadata allowance")?;
++    let out=json!({"schema":SCHEMA,"scopeSha256":scope.sha,"receiptSha256":prior.digest,"optimizerStep":prior.ordinal,
++        "maximumStorageBytes":scope.maximum,"storageObservedBytes":accounted,"verifiedCurrentSpanBytes":usage.protected,
++        "otherNumericSpanBytes":usage.other_numeric,"spanDirectoryBytes":usage.directory,"spanDirectoryEntries":usage.entries,
++        "signedWitnessAllowanceBytes":witness_allowance,"headroomBeforeAnyRetirementBytes":scope.maximum.saturating_sub(accounted),
++        "reclaimableBytes":0,"retirementAuthorized":false,"olderOptimizerCoverage":"not-established",
++        "readOnly":true,"anyPayloadDeleted":false});
++    let size=host::count_json(&out,journal.progress as u64,cancel)?;
++    host::encode_json(&out,size,cancel)
++}
++
++#[no_mangle]
++pub extern "system" fn Java_org_asterion_runtime_InitialAcquisition_libraryStorageInspection0(
++    mut env:JNIEnv,_:JClass,scope:JByteArray,recipe:JByteArray,approval:JByteArray,head:JByteArray,
++    witness:JByteArray,owner:JByteArray,signer:JByteArray,expected:JByteArray,root:JByteArray,maximum:jlong,
++)->jbyteArray {
++    let run=catch_unwind(AssertUnwindSafe(||->Result<jbyteArray>{
++        let admission=host::begin_learning_admission()?;
++        let resident=super::learning_memory(admission.memory_limit());
++        let journal=JournalBudget::jni(&mut env,resident)?;
++        for (arr,minimum,limit) in [(&scope,1,16<<10),(&recipe,1,journal.request),(&approval,1,4096),
++            (&head,1,journal.progress+256),(&witness,1,16<<10),(&owner,32,32),(&signer,32,32),(&expected,64,64),(&root,1,4096)]{
++            if !(minimum..=limit).contains(&usize::try_from(env.get_array_length(arr)?)?){
++                return Err("E_LIMIT: bounded Library inspection JNI wire".into());
++            }
++        }
++        let mut bytes=|value:&JByteArray|->Result<Vec<u8>>{Ok(env.convert_byte_array(value)?)};
++        let scope=bytes(&scope)?;let recipe=bytes(&recipe)?;let approval=bytes(&approval)?;
++        let head=bytes(&head)?;let witness=bytes(&witness)?;
++        let owner=super::Digest(bytes(&owner)?.try_into().map_err(|_|"E_TYPE: Library inspection owner key")?).to_string();
++        let signer=super::Digest(bytes(&signer)?.try_into().map_err(|_|"E_TYPE: Library inspection app key")?).to_string();
++        let expected=String::from_utf8(bytes(&expected)?)?;
++        let root=String::from_utf8(bytes(&root)?)?.into();
++        let cancel=AtomicBool::new(false);
++        let wire=Wire{scope:&scope,recipe:&recipe,approval:&approval,head:&head,witness:&witness,
++            owner:&owner,signer:&signer,expected:&expected};
++        let result=inspect(wire,Grant{root,maximum:u64::try_from(maximum)?,verify:true},
++            resident,journal,&cancel)?;
++        JournalBudget::admit_reply(&mut env,result.len())?;
++        Ok(env.byte_array_from_slice(&result)?.into_raw())
++    }));
++    match run{
++        Ok(Ok(reply))=>reply,
++        failed=>{
++            let error=match failed{
++                Ok(Err(error))=>error.to_string(),
++                _=>"E_INTERNAL: private Library storage inspection failed".into(),
++            };
++            #[cfg(target_os = "android")]
++            crate::android::report_diagnostic(&mut env,&error);
++            #[cfg(not(target_os = "android"))]
++            {let _=env.throw_new("java/io/IOException",error);}
++            std::ptr::null_mut()
++        },
++    }
++}
++
++#[cfg(test)]
++mod tests{
++    use super::*;
++    #[test]
++    fn exact_numeric_inventory_never_deletes_unaccounted_history(){
++        let folder=tempfile::tempdir().unwrap();
++        let configuration=json!({"journal":folder.path(),"maximumJournalBytes":8<<20,
++            "maximumStateBytes":2<<20});
++        let work=Work::open(&configuration,"spans",true).unwrap();
++        let current="a".repeat(64);let older="b".repeat(64);let scratch="c".repeat(64);
++        let master=work.root.join(format!("{SPAN_PREFIX}{current}"));
++        let historical=work.root.join(format!("{SPAN_PREFIX}{older}"));
++        let sample=work.root.join(format!("sample-{scratch}.json"));
++        fs::write(&master,b"live").unwrap();fs::write(&historical,b"history").unwrap();
++        fs::write(&sample,b"derived").unwrap();
++        let stop=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&stop);
++        let counts=inventory(&work,BTreeMap::from([(current.clone(),4)]),&mut b).unwrap();
++        assert_eq!(counts.protected,4);assert_eq!(counts.other_numeric,7);
++        assert!(counts.directory>=18);
++        assert!(inventory(&work,BTreeMap::from([(current,5)]),&mut b).is_err());
++        assert_eq!(fs::read(master).unwrap().as_slice(),b"live");
++        assert_eq!(fs::read(historical).unwrap().as_slice(),b"history");
++        assert_eq!(fs::read(sample).unwrap().as_slice(),b"derived");
++    }
++
++    #[test]
++    fn current_frame_must_be_identical_and_not_a_pending_atomic_replacement(){
++        let directory=tempfile::tempdir().unwrap();let path=directory.path().join("current.json");
++        let stop=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&stop);
++        let unsigned_fixture=b"signature-fixture\n{\"schema\":\"neutral\"}";
++        fs::write(&path,unsigned_fixture).unwrap();
++        assert!(same_frame(&path,unsigned_fixture,&mut b).is_ok());
++        assert!(same_frame(&path,b"signature-fixture\n{\"schema\":\"another\"}",&mut b).is_err());
++        let next=directory.path().join("current.json.new");
++        fs::write(&next,b"future transaction").unwrap();
++        assert!(same_frame(&path,unsigned_fixture,&mut b).is_err());
++        assert_eq!(fs::read(next).unwrap().as_slice(),b"future transaction");
++        assert_eq!(fs::read(path).unwrap().as_slice(),unsigned_fixture);
++    }
++}
+diff --git a/native/android/src/org/asterion/runtime/InitialAcquisition.java b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+--- a/native/android/src/org/asterion/runtime/InitialAcquisition.java
++++ b/native/android/src/org/asterion/runtime/InitialAcquisition.java
+@@ -87,6 +87,91 @@
+             throw new IOException("E_INTEGRITY: unexpected Library readback result");
+     }
+ 
++    /** Read actual storage against the verified atomic Android CURRENT and
++     * its adjacent signed consumed-page witness. This does not reclaim bytes,
++     * reschedule work, relax the allowance or authorize historical deletion. */
++    public static byte[] inspectLibraryVisualComponentStorage(byte[] scopeUtf8, byte[] scopeSignature,
++            byte[] recipeUtf8, byte[] approvalWire, byte[] approvalSignature, String expectedReceiptSha256,
++            PublicKey pinnedOwnerKey, PublicKey pinnedHostKey, File privateRoot, long maximumBytes)
++            throws IOException {
++        if (privateRoot == null || !privateRoot.isAbsolute() || !privateRoot.isDirectory() ||
++                !privateRoot.equals(privateRoot.getCanonicalFile()) || !"spans".equals(privateRoot.getName()) ||
++                expectedReceiptSha256 == null || !expectedReceiptSha256.matches("[0-9a-f]{64}") ||
++                maximumBytes < (4L << 20) || maximumBytes > 9_007_199_254_740_991L)
++            throw new IOException("E_PERMISSION: exact witnessed private Library inspection required");
++        File job = privateRoot.getParentFile();
++        File components = job == null ? null : job.getParentFile();
++        if (components == null || !"nexus-creator-components".equals(components.getName()) ||
++                !job.getName().matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
++            throw new IOException("E_PERMISSION: exact Library optimizer directory");
++        try {
++            byte[] owner = fingerprint(pinnedOwnerKey);
++            byte[] signer = fingerprint(pinnedHostKey);
++            if (MessageDigest.isEqual(owner, signer))
++                throw new IOException("E_PERMISSION: separate Library owner and host required");
++            byte[] approval = checked(approvalWire, approvalSignature, 4096, pinnedOwnerKey);
++            byte[] scope = checked(scopeUtf8, scopeSignature, 16 << 10, pinnedHostKey);
++            byte[] recipe = libraryInput(recipeUtf8, requestLimit());
++            StringBuilder address = new StringBuilder(64);
++            for (byte value : MessageDigest.getInstance("SHA-256").digest(approval))
++                address.append(Character.forDigit((value & 255) >>> 4,16)).append(Character.forDigit(value & 15,16));
++            File control = new File(new File(components.getParentFile(),"nexus-whole-library-component-v1"),address.toString());
++            if (!control.isDirectory() || !control.equals(control.getCanonicalFile()))
++                throw new IOException("E_PERMISSION: exact private Library CURRENT directory required");
++            byte[] head = signedLibraryHostFrame(new File(control,"current.json"), progressLimit()+256, pinnedHostKey);
++            byte[] witness = signedLibraryHostFrame(new File(control,"page-"+expectedReceiptSha256+".json"),
++                    16 << 10,pinnedHostKey);
++            admitCopy(scope.length+recipe.length+approval.length+head.length+witness.length);
++            System.loadLibrary("asterion_store");
++            byte[] result = libraryStorageInspection0(scope, recipe, approval, head, witness, owner, signer,
++                    expectedReceiptSha256.getBytes(StandardCharsets.US_ASCII),
++                    privateRoot.getAbsolutePath().getBytes(StandardCharsets.UTF_8), maximumBytes);
++            if (result == null || result.length == 0)
++                throw new IOException("E_INTEGRITY: no witnessed Library storage report");
++            return result;
++        } catch (GeneralSecurityException ex) {
++            throw new IOException("E_PERMISSION: witnessed Library inspection signature",ex);
++        }
++    }
++
++    /** Read-only NexusPhoneReview frame reader. Never runs AtomicFile recovery
++     * or consults a staging/backup file as if Android witnessed it. */
++    private static byte[] signedLibraryHostFrame(File file, int maximum, PublicKey key)
++            throws IOException, GeneralSecurityException {
++        if (!file.equals(file.getCanonicalFile()))
++            throw new IOException("E_PERMISSION: exact signed Library host file required");
++        byte[] frame;
++        try (java.nio.channels.SeekableByteChannel stream = java.nio.file.Files.newByteChannel(file.toPath(),
++                java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
++            long length = stream.size();
++            if (length <= 0 || length > maximum) throw new IOException("E_LIMIT: witnessed Library host frame");
++            admitCopy((int)length);
++            frame = new byte[(int)length];
++            java.nio.ByteBuffer into = java.nio.ByteBuffer.wrap(frame);
++            while (into.hasRemaining()) if (stream.read(into) <= 0)
++                throw new IOException("E_INTEGRITY: truncated signed Library host frame");
++            if (stream.read(java.nio.ByteBuffer.allocate(1)) != -1)
++                throw new IOException("E_INTEGRITY: signed Library host frame grew");
++        }
++        int split = 0;
++        while (split < frame.length && split <= 256 && frame[split] != 10) split++;
++        if (split < 1 || split > 256 || split >= frame.length-1)
++            throw new IOException("E_INTEGRITY: signed Library host envelope");
++        byte[] proof;
++        try {
++            proof = java.util.Base64.getDecoder().decode(java.util.Arrays.copyOfRange(frame,0,split));
++        } catch (IllegalArgumentException ex) {
++            throw new IOException("E_ENCODING: invalid signed Library host envelope",ex);
++        }
++        if (proof.length == 0 || proof.length > 128)
++            throw new IOException("E_LIMIT: signed Library host proof extent");
++        Signature verifier = Signature.getInstance("SHA256withECDSA");
++        verifier.initVerify(key);
++        verifier.update(frame,split+1,frame.length-split-1);
++        if (!verifier.verify(proof)) throw new IOException("E_PERMISSION: unverified Library CURRENT or witness");
++        return frame;
++    }
++
+     private static byte[] libraryVisual(byte[] scopeUtf8, byte[] scopeSignature, byte[] recipeUtf8,
+             byte[] pageUtf8, byte[] pageSignature, byte[] prior, byte[] priorSignature,
+             byte[] approvalWire, byte[] approvalSignature, byte[] leaf, byte[] siblings,
+@@ -437,6 +522,9 @@
+     private static native byte[] libraryVisual0(byte[] scope, byte[] recipe, byte[] page, byte[] previous,
+             byte[] approval, byte[] leaf, byte[] siblings, byte[] ownerDigest, byte[] signerDigest,
+             byte[] path, long maximumBytes, boolean verify) throws IOException;
++    private static native byte[] libraryStorageInspection0(byte[] scope, byte[] recipe, byte[] approval,
++            byte[] current, byte[] witness, byte[] ownerDigest, byte[] signerDigest, byte[] expectedReceipt,
++            byte[] path, long maximumBytes) throws IOException;
+     private static native byte[] recovered0(byte[] request, byte[] previous, byte[] keyDigest,
+             byte[] privatePath, long maximumBytes, byte[] recovery) throws IOException;
+ }
